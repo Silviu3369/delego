@@ -1,0 +1,32 @@
+# Rust build output (Cargo.lock is committed, never ignored)
+/target/
+**/*.rs.bk
+*.pdb
+
+# cargo-fuzz output
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+
+# Node
+node_modules/
+npm-debug.log*
+dist/
+dist-ssr/
+
+# Tauri (apps/desktop, created at T0.8)
+/apps/desktop/src-tauri/target/
+/apps/desktop/src-tauri/gen/schemas/
+
+# Local secrets and environment files: never committed
+.env
+.env.*
+
+# Personal, tool-specific settings (ADR-027: the repository depends on no AI tool)
+.claude/settings.local.json
+
+# Editors and OS
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

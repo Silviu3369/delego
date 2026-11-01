@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/engine",
+    "crates/delego-domain",
+    "crates/delego-protocol",
+    "crates/delego-policy",
+    "crates/delego-ledger",
+    "crates/delego-storage",
+    "crates/delego-runtime",
+    "crates/delego-context",
+    "crates/delego-models",
+    "crates/delego-tools",
+    "crates/delego-mcp",
+    "crates/delego-skills",
+    "crates/delego-memory",
+    "crates/delego-retrieval",
+    "crates/delego-artifacts",
+    "crates/delego-secrets",
+    "crates/delego-win",
+    "crates/delego-observability",
+    "crates/delego-testkit",
+]
+# Standalone manual tool, never part of the product build (M0 T0.10).
+exclude = ["tools/fixture-recorder"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+# No `license` until ADR-025 (distribution licence) is decided.
+
+# Every crate opts in with `[lints] workspace = true`, except `crates/delego-win`, which cannot:
+# Cargo rejects overriding inherited lints, and an inherited `forbid` cannot be relaxed by an
+# inner `#[allow]`. When a lint is added here, add it to `crates/delego-win/Cargo.toml` too.
+[workspace.lints.rust]
+unsafe_code = "forbid"

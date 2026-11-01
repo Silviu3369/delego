@@ -28,6 +28,14 @@ Facts in the design documents that describe third-party behaviour come from thes
 | Official Rust MCP SDK `rmcp` (1.x) | [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | ADR-014 |
 | `keyring` crate Windows backend; thread-ordering warning | [docs.rs — keyring](https://docs.rs/crate/keyring/=3.6.3) · [windows-native-keyring-store](https://docs.rs/windows-native-keyring-store) | ADR-021 |
 
+## Rust toolchain and Cargo (checked 1 Nov 2026, T0.1)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| Current stable Rust is 1.99.1 (2026-10-13) | [channel-rust-stable.toml](https://static.rust-lang.org/dist/channel-rust-stable.toml) (manifest date 2026-10-15) | `rust-toolchain.toml` |
+| `[lints]`, `[workspace.lints]`, `lints.workspace = true` | [Cargo — manifest `[lints]`](https://doc.rust-lang.org/cargo/reference/manifest.html#the-lints-section) · [Cargo — workspace lints](https://doc.rust-lang.org/cargo/reference/workspaces.html#the-lints-table) | T0.1 |
+| Not in the docs, **verified empirically** on 1.99.1: Cargo rejects `lints.workspace = true` combined with crate-level lint entries ("cannot override `workspace.lints` in `lints`"); an inherited `forbid` makes an inner `#[allow(unsafe_code)]` fail with E0453; a crate-level `deny` plus `#[allow(unsafe_code)]` on a function compiles | Probe workspace, reproduced in the real workspace with deliberate violations | `crates/delego-win/Cargo.toml` |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.

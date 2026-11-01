@@ -1,0 +1,13 @@
+[package]
+name = "delego-win"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Not `[lints] workspace = true`: Cargo rejects overriding inherited lints, and an inherited
+# `forbid` cannot be relaxed by an inner `#[allow]`. This crate uses `deny` and puts
+# `#[allow(unsafe_code)]` on each function that needs it, with a `// SAFETY:` comment.
+# Keep this table in sync with `[workspace.lints]` in the root Cargo.toml, except `unsafe_code`.
+[lints.rust]
+unsafe_code = "deny"

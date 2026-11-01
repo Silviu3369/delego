@@ -641,7 +641,7 @@ Failpoints are compiled only in test builds (a `failpoints` cargo feature that r
 
 | Concern | Choice | Status |
 | --- | --- | --- |
-| Language | Rust (stable, edition pinned in `rust-toolchain.toml`) | Decided (ADR-005) |
+| Language | Rust stable, toolchain pinned in `rust-toolchain.toml` (1.99.1 at T0.1); edition 2024 in `[workspace.package]` | Decided (ADR-005) |
 | Async | Tokio | Decided |
 | Desktop | Tauri 2.x, React + TypeScript, WebView2 | Decided (ADR-007); exact 2.x pinned at M0 |
 | Serialization | serde, serde_json | Decided |
