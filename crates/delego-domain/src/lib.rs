@@ -5,6 +5,7 @@
 //! Vendors and providers are unknown here; protocol families are opaque ids elsewhere
 //! (ADR-027).
 
+pub mod canonical;
 mod classes;
 mod ids;
 mod status;

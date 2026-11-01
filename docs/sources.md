@@ -39,6 +39,17 @@ Facts in the design documents that describe third-party behaviour come from thes
 | cargo-deny 0.20.2 configuration keys; `allow-wildcard-paths` lets private crates use path dependencies while `wildcards = "deny"` | `cargo deny init` template of the installed version; [cargo-deny book — bans](https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html) | `deny.toml`, T0.2 |
 | `cargo tree -e normal,build --prefix none -f "{p}\|{f}"` prints one package per line with its enabled features | `cargo tree --help` on 1.99.1 and a sample run | Q7 release-tree test |
 
+## Canonical JSON and digests (checked 1 Nov 2026, T0.5)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| JCS rules and test vectors: §3.2.2 sample input, §3.2.3 sorting data, §3.2.4 exact output bytes, Appendix B number table | [RFC 8785 text](https://www.rfc-editor.org/rfc/rfc8785.txt), read in full | `delego_domain::canonical` tests |
+| **Verified empirically**: Rust's `{:e}` gives the shortest round-trip digits but rounds an exact halfway case up, where ECMA-262 Note 2 takes the even digit (RFC Appendix B note 4: 1424953923781206.25 → `…206.2`; Rust gives `…206.3`) | RFC vector failed before the fix | `shortest_digits` tie correction |
+| **Verified empirically**: `serde_json` 1.0.154 parses floats best-effort by default and can be one ULP off (`-0.00021861871005822198` came back as another double); the `float_roundtrip` feature (in its manifest) parses with correct rounding | Property tests failed before the feature was enabled | workspace `serde_json` features |
+| **Verified empirically**: `serde_json::Value` keeps the last of duplicate object members silently | Scratch program | M1 T1.7 (reject duplicates) |
+| Delego's number output equals V8 `JSON.stringify` on 1,016,384 doubles (random bit patterns from a fixed seed plus edge families), 0 mismatches; 4,026 of them kept as a CI regression set | Node v24.20.0, V8 13.6.233.17; `tools/jcs-v8-samples/gen.mjs` | `crates/delego-domain/tests/data/jcs-v8-numbers.txt` |
+| SHA-256 one-shot API and the "hello world" vector | [docs.rs — sha2 0.11.1](https://docs.rs/sha2/0.11.1/sha2/) | `delego_ledger::digest` |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.

@@ -27,12 +27,12 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | Crate / package | Purpose | Used in | Security relevance | Status |
 | --- | --- | --- | --- | --- |
 | tokio | Async runtime, Windows named pipes (`tokio::net::windows::named_pipe`) | engine, runtime | High (IPC) | candidate |
-| serde_json 1.0.154 (MIT OR Apache-2.0) | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests | tests/architecture (T0.3); later domain, protocol | Medium (parses untrusted input once used in product code) | added (T0.3) |
+| serde_json 1.0.154 (MIT OR Apache-2.0), feature `float_roundtrip` | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests. `float_roundtrip` is required: without it floats parse best-effort and digests can differ (T0.5) | tests/architecture (T0.3); domain `canonical` (T0.5); later protocol | Medium (parses untrusted input) | added (T0.3) |
 | serde | Serialization derive | all | Medium (parsing untrusted input) | candidate |
 | schemars | JSON Schema from Rust types | protocol, skills | Low | candidate |
 | uuid 1.29.0 (Apache-2.0 OR MIT), features `v7` (+ default `std`) | UUIDv7 ids behind `IdSource` (`Uuid::now_v7`, `Builder::from_unix_timestamp_millis`, checked on docs.rs) | domain | Low (randomness and clock only inside `SystemIds`) | added (T0.4) |
-| sha2 | SHA-256 digests | ledger, artifacts | High | candidate |
-| RFC 8785 implementation | Canonical JSON for action digests | ledger | High | candidate (crate or in-house with test vectors) |
+| sha2 0.11.1 (MIT OR Apache-2.0) | SHA-256 for action digests (`Sha256::digest`, checked on docs.rs) | ledger; later artifacts | High | added (T0.5) |
+| RFC 8785 implementation | Canonical JSON for action digests | domain (`canonical`), used by ledger | High | **in-house** (T0.5): ~200 lines over `serde_json::Value`, tested with the RFC 8785 vectors (sections 3.2.2–3.2.4, Appendix B) and property tests; no third-party JCS crate |
 | rusqlite (bundled) | SQLite access | storage | High | candidate (confirm FTS5 enabled) |
 | reqwest (rustls) | HTTP client; built with proxies disabled (`no_proxy`) and the shared address-checking resolver | models, tools | High (egress) | candidate |
 | rustls-platform-verifier | TLS certificate verification through the Windows certificate store, instead of bundled roots | models, tools, mcp | High (TLS) | candidate (ADR-029) |
@@ -42,7 +42,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | tracing, tracing-subscriber | Structured logging | all | Medium (redaction) | candidate |
 | clap | Argument parsing for `delego-engine` | engine | Low | candidate |
 | thiserror | Error types | all | Low | candidate |
-| proptest | Property tests | dev | Low | candidate |
+| proptest 1.12.0 (MIT OR Apache-2.0) | Property tests | dev-dependency of domain, ledger | Low | added (T0.5) |
 | cargo-fuzz (tool) | Fuzzing | dev | Low | candidate |
 | cargo-deny 0.20.2 (tool, MIT OR Apache-2.0) | Licences, bans, advisories, sources (`deny.toml`) | CI, local | High | added (T0.2; installed with `cargo install --locked`, version pinned in `.github/workflows/ci.yml`) |
 | cargo-audit 0.22.2 (tool, MIT OR Apache-2.0) | RustSec advisory check of `Cargo.lock` | CI, local | High | added (T0.2; same) |

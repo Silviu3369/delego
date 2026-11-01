@@ -81,7 +81,8 @@ Done when: a test can start the worker as a child process, crash it at a named f
 
 Implements steps 2–15 of `architecture.md` §8.3 for the fake tools:
 
-- Schema validation of arguments (including the safe-number rule), canonicalisation, digest.
+- Parse tool-call arguments with a parser that **rejects duplicate member names** (RFC 8785 requires I-JSON input). `serde_json::Value` silently keeps the last duplicate (verified at T0.5): `{"to":"a","to":"b"}` becomes `{"to":"b"}`, so a component that read the text differently would see another action than the one digested and approved.
+- Schema validation of arguments (including the safe-number rule), canonicalisation (`CanonicalArgs`), digest (`delego_ledger::digest::action_digest`).
 - Intent commit before policy; policy decision recorded.
 - Approval check and atomic consumption with the `DISPATCHING` transition.
 - Credential resolution through a `CredentialRef` stub (real backend in M2).

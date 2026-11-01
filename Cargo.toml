@@ -34,7 +34,11 @@ publish = false
 
 # Shared third-party versions. Each entry is listed in docs/dependencies.md first.
 [workspace.dependencies]
-serde_json = "1.0.154"
+proptest = "1.12.0"
+# float_roundtrip: parse floats with correct rounding. The default parser is best-effort and can
+# be one ULP off, which changes canonical JSON and therefore digests (found by T0.5 tests).
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+sha2 = "0.11.1"
 uuid = { version = "1.29.0", features = ["v7"] }
 
 # Every crate opts in with `[lints] workspace = true`, except `crates/delego-win`, which cannot:
