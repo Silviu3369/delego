@@ -537,3 +537,114 @@ pub fn input_for(
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|payload| payload["answer"].as_str().map(str::to_string)))
 }
+
+/// Runs a worker should drive now: queued, active (their worker may have stopped; the lease
+/// decides), or not finished with a cancel request.
+pub fn runnable_runs(connection: &Connection) -> Result<Vec<String>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT id FROM runs
+         WHERE status IN ('QUEUED', 'ACTIVE')
+            OR (cancel_requested = 1 AND status = 'WAITING')
+         ORDER BY created_at, id",
+    )?;
+    let rows = statement.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Runs waiting for `reason`.
+pub fn runs_waiting(
+    connection: &Connection,
+    reason: WaitingReason,
+) -> Result<Vec<String>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT id FROM runs WHERE status = 'WAITING' AND waiting_reason = ?1 ORDER BY created_at, id",
+    )?;
+    let rows = statement.query_map(params![reason.as_str()], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The latest event of `stream` whose kind is one of `kinds`: (kind, created_at, payload).
+pub fn last_stream_event(
+    connection: &Connection,
+    stream: &StreamId,
+    kinds: &[&str],
+) -> Result<Option<(String, Timestamp, Option<Value>)>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT e.kind, e.created_at, CAST(p.body AS TEXT) FROM events e
+         LEFT JOIN payloads p ON p.id = e.payload_ref
+         WHERE e.stream_id = ?1 ORDER BY e.gseq DESC",
+    )?;
+    let mut rows = statement.query(params![stream.as_text()])?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        if kinds.contains(&kind.as_str()) {
+            let created_at: i64 = row.get(1)?;
+            let body: Option<String> = row.get(2)?;
+            let payload = body.and_then(|text| serde_json::from_str(&text).ok());
+            return Ok(Some((
+                kind,
+                Timestamp::from_unix_millis(created_at),
+                payload,
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// One event as clients see it: its place, kind and payload (if still stored).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventWithPayload {
+    pub gseq: i64,
+    pub seq: i64,
+    pub kind: String,
+    pub payload: Option<Value>,
+}
+
+/// The events of `stream` after global sequence `after_gseq`, oldest first.
+pub fn stream_events(
+    connection: &Connection,
+    stream: &StreamId,
+    after_gseq: i64,
+) -> Result<Vec<EventWithPayload>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT e.gseq, e.seq, e.kind, CAST(p.body AS TEXT) FROM events e
+         LEFT JOIN payloads p ON p.id = e.payload_ref
+         WHERE e.stream_id = ?1 AND e.gseq > ?2 ORDER BY e.gseq",
+    )?;
+    let rows = statement.query_map(params![stream.as_text(), after_gseq], |r| {
+        let body: Option<String> = r.get(3)?;
+        Ok(EventWithPayload {
+            gseq: r.get(0)?,
+            seq: r.get(1)?,
+            kind: r.get(2)?,
+            payload: body.and_then(|text| serde_json::from_str(&text).ok()),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The run an approval belongs to, and the decision if one was made.
+pub fn approval_state(
+    connection: &Connection,
+    approval: delego_domain::ApprovalId,
+) -> Result<Option<(String, Option<String>)>, LedgerError> {
+    Ok(connection
+        .query_row(
+            "SELECT o.run_id, a.decision FROM approvals a
+             JOIN operations o ON o.id = a.operation_id WHERE a.id = ?1",
+            params![approval.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// The oldest workspace, if any.
+pub fn first_workspace(connection: &Connection) -> Result<Option<String>, LedgerError> {
+    Ok(connection
+        .query_row(
+            "SELECT id FROM workspaces ORDER BY created_at, id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
+}

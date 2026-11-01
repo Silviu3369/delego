@@ -20,5 +20,8 @@ pub use frame::{
     read_frame,
 };
 pub use message::{
-    Envelope, ErrorBody, ErrorCode, HealthGet, HealthStatus, Message, PROTOCOL_VERSION,
+    ApprovalAnswer, ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ApprovalView,
+    Envelope, ErrorBody, ErrorCode, EventView, EventsVerified, EventsVerify, HealthGet,
+    HealthStatus, Message, PROTOCOL_VERSION, RunCancel, RunCancelRequested, RunEvents, RunGet,
+    RunState, RunWatch, TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
 };

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `events.verified`.",
+  "properties": {
+    "broken": {
+      "description": "Where the chain breaks, if it does.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "events": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "stream": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "stream",
+    "events"
+  ],
+  "title": "EventsVerified",
+  "type": "object"
+}

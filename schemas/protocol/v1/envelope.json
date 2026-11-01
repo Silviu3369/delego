@@ -5,7 +5,23 @@
       "enum": [
         "error",
         "health.get",
-        "health.status"
+        "health.status",
+        "task.submit",
+        "task.submitted",
+        "run.get",
+        "run.state",
+        "run.watch",
+        "run.events",
+        "run.cancel",
+        "run.cancel_requested",
+        "approval.list",
+        "approval.pending",
+        "approval.decide",
+        "approval.decided",
+        "events.verify",
+        "events.verified",
+        "worker.hello",
+        "worker.wake"
       ],
       "type": "string"
     }

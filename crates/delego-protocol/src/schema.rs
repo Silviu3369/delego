@@ -3,7 +3,11 @@
 //! The committed files in `schemas/protocol/v1/` must equal [`schemas`]; a test fails when they
 //! drift. Regenerate them with `DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol`.
 
-use crate::message::{ErrorBody, HealthGet, HealthStatus};
+use crate::message::{
+    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ErrorBody, EventsVerified,
+    EventsVerify, HealthGet, HealthStatus, RunCancel, RunCancelRequested, RunEvents, RunGet,
+    RunState, RunWatch, TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
+};
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
 use serde_json::Value;
@@ -41,6 +45,38 @@ enum Kind {
     HealthGet,
     #[serde(rename = "health.status")]
     HealthStatus,
+    #[serde(rename = "task.submit")]
+    TaskSubmit,
+    #[serde(rename = "task.submitted")]
+    TaskSubmitted,
+    #[serde(rename = "run.get")]
+    RunGet,
+    #[serde(rename = "run.state")]
+    RunState,
+    #[serde(rename = "run.watch")]
+    RunWatch,
+    #[serde(rename = "run.events")]
+    RunEvents,
+    #[serde(rename = "run.cancel")]
+    RunCancel,
+    #[serde(rename = "run.cancel_requested")]
+    RunCancelRequested,
+    #[serde(rename = "approval.list")]
+    ApprovalList,
+    #[serde(rename = "approval.pending")]
+    ApprovalPending,
+    #[serde(rename = "approval.decide")]
+    ApprovalDecide,
+    #[serde(rename = "approval.decided")]
+    ApprovalDecided,
+    #[serde(rename = "events.verify")]
+    EventsVerify,
+    #[serde(rename = "events.verified")]
+    EventsVerified,
+    #[serde(rename = "worker.hello")]
+    WorkerHello,
+    #[serde(rename = "worker.wake")]
+    WorkerWake,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -53,5 +89,24 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("error.json", value(schema_for!(ErrorBody))),
         ("health.get.json", value(schema_for!(HealthGet))),
         ("health.status.json", value(schema_for!(HealthStatus))),
+        ("task.submit.json", value(schema_for!(TaskSubmit))),
+        ("task.submitted.json", value(schema_for!(TaskSubmitted))),
+        ("run.get.json", value(schema_for!(RunGet))),
+        ("run.state.json", value(schema_for!(RunState))),
+        ("run.watch.json", value(schema_for!(RunWatch))),
+        ("run.events.json", value(schema_for!(RunEvents))),
+        ("run.cancel.json", value(schema_for!(RunCancel))),
+        (
+            "run.cancel_requested.json",
+            value(schema_for!(RunCancelRequested)),
+        ),
+        ("approval.list.json", value(schema_for!(ApprovalList))),
+        ("approval.pending.json", value(schema_for!(ApprovalPending))),
+        ("approval.decide.json", value(schema_for!(ApprovalDecide))),
+        ("approval.decided.json", value(schema_for!(ApprovalDecided))),
+        ("events.verify.json", value(schema_for!(EventsVerify))),
+        ("events.verified.json", value(schema_for!(EventsVerified))),
+        ("worker.hello.json", value(schema_for!(WorkerHello))),
+        ("worker.wake.json", value(schema_for!(WorkerWake))),
     ]
 }

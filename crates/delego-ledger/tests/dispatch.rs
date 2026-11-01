@@ -7,8 +7,8 @@ use delego_domain::{
 use delego_ledger::{
     AttemptResult, Fence, Ledger, LedgerError, NewApproval, NewEvent, NewOperation, OperationKind,
     Settlement, StreamId, approvals_of, attempts_of, begin_attempt, close_unapproved,
-    decide_approval, end_attempt, grants_of, insert_grant, last_payload_of, propose, receipt_of,
-    record_decision, revoke_grant, settle, verify_chain,
+    decide_approval, end_attempt, grants_of, insert_grant, last_payload_of, pending_approvals,
+    propose, receipt_of, record_decision, revoke_grant, settle, verify_chain,
 };
 use delego_policy::{
     ApprovalDecision, ApprovalReason, Basis, BoundRule, Decision, DenyReason, Grant,
@@ -169,6 +169,7 @@ fn awaiting(
         Some(NewApproval {
             id: approval,
             expires_at,
+            subject: json!({ "tool": "fake.write", "step": step }),
         }),
         event(),
         NOW,
@@ -297,6 +298,51 @@ fn decisions_are_recorded_with_their_effect_and_payload() {
             .expect("verify")
             .broken
             .is_none()
+    );
+}
+
+#[test]
+fn pending_approvals_are_the_undecided_unexpired_ones_with_what_they_authorise() {
+    let s = setup("pending");
+    let (waiting, approval) = awaiting(&s, "waiting", DIGEST, LATER);
+    let (_, decided) = awaiting(&s, "decided", DIGEST, LATER);
+    approve(&s, decided);
+    awaiting(
+        &s,
+        "short",
+        DIGEST,
+        Timestamp::from_unix_millis(NOW.unix_millis() + 10),
+    );
+    let later = Timestamp::from_unix_millis(NOW.unix_millis() + 20);
+    let (closed, closed_approval) = awaiting(&s, "closed", DIGEST, LATER);
+    record_decision(&s.database, s.fence, closed, deny(), None, event(), NOW).expect("deny");
+    let pending = pending_approvals(&raw(&s), later).expect("pending");
+    assert_eq!(
+        pending.len(),
+        1,
+        "decided, expired and closed ones are not pending"
+    );
+    assert!(
+        matches!(
+            decide_approval(
+                &s.database,
+                closed_approval,
+                ApprovalDecision::Approved,
+                "silviu",
+                event(),
+                NOW
+            ),
+            Err(LedgerError::ApprovalUnusable(_))
+        ),
+        "an approval of an operation that no longer waits cannot be decided"
+    );
+    assert_eq!(pending[0].approval_id, approval.to_string());
+    assert_eq!(pending[0].operation_id, waiting.to_string());
+    assert_eq!(pending[0].run_id, s.fence.run.to_string());
+    assert_eq!(pending[0].expires_at, LATER);
+    assert_eq!(
+        pending[0].subject,
+        json!({ "tool": "fake.write", "step": "waiting" })
     );
 }
 

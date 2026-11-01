@@ -1,0 +1,50 @@
+{
+  "$defs": {
+    "ApprovalView": {
+      "additionalProperties": false,
+      "description": "One approval waiting for the user.",
+      "properties": {
+        "approval_id": {
+          "type": "string"
+        },
+        "expires_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "subject": {
+          "description": "Exactly what the approval authorises: tool, operation, class, destination, account,\ncanonical arguments and action digest."
+        }
+      },
+      "required": [
+        "approval_id",
+        "run_id",
+        "operation_id",
+        "expires_at_ms",
+        "subject"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `approval.pending`.",
+  "properties": {
+    "approvals": {
+      "items": {
+        "$ref": "#/$defs/ApprovalView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "approvals"
+  ],
+  "title": "ApprovalPending",
+  "type": "object"
+}

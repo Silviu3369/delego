@@ -2,19 +2,38 @@
   "$defs": {
     "ErrorCode": {
       "description": "Stable error codes of protocol version 1.",
-      "enum": [
-        "empty_frame",
-        "frame_too_large",
-        "truncated",
-        "invalid_utf8",
-        "invalid_json",
-        "invalid_envelope",
-        "unsupported_version",
-        "unknown_kind",
-        "invalid_body",
-        "internal"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "empty_frame",
+            "frame_too_large",
+            "truncated",
+            "invalid_utf8",
+            "invalid_json",
+            "invalid_envelope",
+            "unsupported_version",
+            "unknown_kind",
+            "invalid_body",
+            "internal"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "The run, approval or stream does not exist.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "Understood but not allowed, such as an approval decision outside a development build.",
+          "type": "string"
+        },
+        {
+          "const": "conflict",
+          "description": "Not possible in the current state, such as cancelling a finished run.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

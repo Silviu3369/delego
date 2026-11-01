@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `run.watch`.",
+  "properties": {
+    "after_gseq": {
+      "default": 0,
+      "description": "Only events after this global sequence number.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "title": "RunWatch",
+  "type": "object"
+}

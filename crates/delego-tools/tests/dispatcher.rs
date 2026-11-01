@@ -487,6 +487,19 @@ async fn a_write_waits_for_approval_then_runs_once_with_the_credential() {
         }
     );
     assert_eq!(w.count("SELECT count(*) FROM approvals"), 1);
+    let pending = delego_ledger::pending_approvals(&w.raw(), w.now()).expect("pending");
+    let subject = &pending[0].subject;
+    assert_eq!(subject["tool"], "fake.write_idempotent");
+    assert_eq!(subject["destination"], "ops@example.test");
+    assert_eq!(
+        subject["arguments"],
+        json!({"to": "ops@example.test", "body": "hi"})
+    );
+    assert_eq!(
+        subject["connection"],
+        w.run.connections["fake.write_idempotent"].id.to_string()
+    );
+    assert_eq!(subject["digest"].as_str().map(str::len), Some(64));
 
     w.approve(approval, ApprovalDecision::Approved);
     let outcome = w.dispatch("send", "fake.write_idempotent", WRITE).await;

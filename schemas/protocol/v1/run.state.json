@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `run.state`.",
+  "properties": {
+    "cancel_requested": {
+      "type": "boolean"
+    },
+    "detail": {
+      "description": "The payload of the run's latest status event: what it waits for, or how it ended."
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "waiting_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "run_id",
+    "status",
+    "cancel_requested",
+    "detail"
+  ],
+  "title": "RunState",
+  "type": "object"
+}

@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "ApprovalAnswer": {
+      "description": "The user's answer to an approval.",
+      "enum": [
+        "approve",
+        "deny"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `approval.decide`.",
+  "properties": {
+    "approval_id": {
+      "type": "string"
+    },
+    "decision": {
+      "$ref": "#/$defs/ApprovalAnswer"
+    }
+  },
+  "required": [
+    "approval_id",
+    "decision"
+  ],
+  "title": "ApprovalDecide",
+  "type": "object"
+}

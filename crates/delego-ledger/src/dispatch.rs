@@ -33,10 +33,24 @@ use sha2::{Digest, Sha256};
 const JSON: &str = "application/json";
 
 /// A pending approval to create when policy asks for one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NewApproval {
     pub id: ApprovalId,
     pub expires_at: Timestamp,
+    /// Exactly what the user is asked to authorise (architecture.md §8.3 step 7): tool,
+    /// operation, class, destination, account, canonical arguments, action digest. Stored with
+    /// the request, so the approval screen shows what the digest covers.
+    pub subject: Value,
+}
+
+/// An approval waiting for the user's decision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingApproval {
+    pub approval_id: String,
+    pub run_id: String,
+    pub operation_id: String,
+    pub expires_at: Timestamp,
+    pub subject: Value,
 }
 
 /// An attempt as stored.
@@ -229,7 +243,7 @@ pub fn record_decision(
 ) -> Result<OperationRecord, LedgerError> {
     database.writer().transact(move |tx| {
         let mut record = owned_operation(tx, fence, operation)?;
-        let payload = decision_json(&decision);
+        let mut payload = decision_json(&decision);
         let kind = match (&decision, record.status) {
             (Decision::Allow { .. }, OperationStatus::Proposed) => "policy.allowed".to_string(),
             (Decision::RequireApproval { policy_version, .. }, OperationStatus::Proposed) => {
@@ -251,6 +265,8 @@ pub fn record_decision(
                     ],
                 )?;
                 set_status(tx, &mut record, OperationStatus::AwaitingApproval)?;
+                payload["approval_id"] = Value::String(approval.id.to_string());
+                payload["subject"] = approval.subject;
                 status_event_kind(OperationStatus::AwaitingApproval)
             }
             (
@@ -576,7 +592,8 @@ pub fn settle(
 }
 
 /// The user's decision on a pending approval (step 8). Not fenced: it is the user's act, not a
-/// worker's. Only a pending, unexpired approval can be decided, once.
+/// worker's. Only a pending, unexpired approval of an operation that still waits for it can be
+/// decided, once.
 pub fn decide_approval(
     database: &Database,
     approval: ApprovalId,
@@ -587,15 +604,20 @@ pub fn decide_approval(
 ) -> Result<(), LedgerError> {
     let approver = approver.to_string();
     database.writer().transact(move |tx| {
-        let row: Option<(String, Option<String>, i64)> = tx
+        let row: Option<(String, Option<String>, i64, String)> = tx
             .query_row(
-                "SELECT o.run_id, a.decision, a.expires_at
+                "SELECT o.run_id, a.decision, a.expires_at, o.status
                  FROM approvals a JOIN operations o ON o.id = a.operation_id WHERE a.id = ?1",
                 params![approval.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let (run_id, existing, expires_at) = row.ok_or(LedgerError::UnknownApproval)?;
+        let (run_id, existing, expires_at, status) = row.ok_or(LedgerError::UnknownApproval)?;
+        if status != OperationStatus::AwaitingApproval.as_str() {
+            return Err(LedgerError::ApprovalUnusable(format!(
+                "the operation is {status}, no longer waiting for this approval"
+            )));
+        }
         if existing.is_some() {
             return Err(LedgerError::ApprovalUnusable(
                 "the approval was already decided".to_string(),
@@ -874,6 +896,46 @@ pub fn attempts_of(
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Approvals not decided yet, not expired at `now`, whose operation still waits for them
+/// (not cancelled or denied meanwhile), oldest first, with their subject.
+pub fn pending_approvals(
+    connection: &Connection,
+    now: Timestamp,
+) -> Result<Vec<PendingApproval>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT a.id, o.run_id, o.id, a.expires_at FROM approvals a
+         JOIN operations o ON o.id = a.operation_id
+         WHERE a.decision IS NULL AND a.expires_at > ?1 AND o.status = 'AWAITING_APPROVAL'
+         ORDER BY a.created_at, a.id",
+    )?;
+    let rows = statement.query_map(params![now.unix_millis()], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut pending = Vec::new();
+    for row in rows {
+        let (approval_id, run_id, operation_id, expires_at) = row?;
+        let operation: OperationId = operation_id
+            .parse()
+            .map_err(|_| LedgerError::InvalidOperation("stored operation id".to_string()))?;
+        let subject = last_payload_of(connection, operation, "operation.awaiting_approval")?
+            .map(|mut payload| payload["subject"].take())
+            .unwrap_or(Value::Null);
+        pending.push(PendingApproval {
+            approval_id,
+            run_id,
+            operation_id,
+            expires_at: Timestamp::from_unix_millis(expires_at),
+            subject,
+        });
+    }
+    Ok(pending)
 }
 
 /// The JSON payload with this id, if it is still stored.

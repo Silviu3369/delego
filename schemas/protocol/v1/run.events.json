@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "EventView": {
+      "additionalProperties": false,
+      "description": "One event as clients see it.",
+      "properties": {
+        "gseq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "payload": {
+          "description": "The payload, if still stored. Never contains secrets."
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "gseq",
+        "seq",
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `run.events`.",
+  "properties": {
+    "events": {
+      "items": {
+        "$ref": "#/$defs/EventView"
+      },
+      "type": "array"
+    },
+    "finished": {
+      "description": "True on the last message: the run finished.",
+      "type": "boolean"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "events",
+    "finished"
+  ],
+  "title": "RunEvents",
+  "type": "object"
+}

@@ -211,6 +211,34 @@ fn deny_reason(reason: DenyReason) -> &'static str {
     }
 }
 
+/// The destination argument's value, if the tool has one.
+fn destination(checked: &Checked<'_>) -> Option<String> {
+    checked
+        .entry
+        .descriptor
+        .destination_argument
+        .as_ref()
+        .and_then(|name| checked.arguments.value().get(name))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// What an approval of this call authorises, as the approval screen shows it (§8.3 step 7).
+fn subject(checked: &Checked<'_>) -> Value {
+    let descriptor = &checked.entry.descriptor;
+    json!({
+        "tool": descriptor.id,
+        "version": descriptor.version,
+        "operation": descriptor.operation,
+        "class": format!("{:?}", descriptor.class),
+        "egress": descriptor.egress,
+        "destination": destination(checked),
+        "connection": checked.connection.as_ref().map(|binding| binding.id.to_string()),
+        "arguments": checked.arguments.value(),
+        "digest": checked.digest.to_hex(),
+    })
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -307,12 +335,7 @@ impl Dispatcher {
             operation: descriptor.operation.clone(),
             class: descriptor.class,
             connection: checked.connection.as_ref().map(|binding| binding.id),
-            destination: descriptor
-                .destination_argument
-                .as_ref()
-                .and_then(|name| arguments.get(name))
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            destination: destination(checked),
             egress: descriptor.egress,
             data_class: run.data_class,
             params,
@@ -471,6 +494,7 @@ impl Dispatcher {
                     Some(NewApproval {
                         id: approval,
                         expires_at,
+                        subject: subject(checked),
                     }),
                     event_id(),
                     self.now(),

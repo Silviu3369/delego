@@ -66,10 +66,12 @@ Exact commands, recorded at T0.9 and kept current. Prerequisites and explanation
 ```text
 rustup toolchain install                       # the toolchain pinned in rust-toolchain.toml
 cargo build --workspace
-cargo run -p delego-engine -- --role core --log-dir target/logs   # also: worker, ctl
+cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
+cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit <file>, run show|watch|cancel <id>, approval list, events verify <run>
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p delego-engine --features dev-approvals,dev-fakes   # end-to-end through ctl (development build; also clippy with these features)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

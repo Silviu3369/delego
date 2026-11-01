@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `task.submit`: a task as `ctl task submit` reads it from a file.",
+  "properties": {
+    "acceptance": {
+      "default": null,
+      "description": "What code checks before the run may succeed (`required_receipts`, `required_artifacts`)."
+    },
+    "config": {
+      "description": "The run configuration to pin (tools, classes, budgets, ...)."
+    },
+    "deadline_at_ms": {
+      "default": null,
+      "description": "Unix milliseconds after which the run expires.",
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "goal": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "goal",
+    "config"
+  ],
+  "title": "TaskSubmit",
+  "type": "object"
+}

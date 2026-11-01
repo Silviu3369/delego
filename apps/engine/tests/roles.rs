@@ -1,99 +1,123 @@
-//! Each role starts, logs its version and exits with code 0 (M0 T0.7). Logs go to a directory
-//! under the test target dir, never to the user's real log directory.
+//! The roles of `delego-engine` (M0 T0.7, updated at T1.9 when the roles gained behaviour):
+//! logging, role selection and refusing to guess paths. Logs go under the test target dir,
+//! never to the user's real log directory.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+mod common;
 
-fn engine() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_delego-engine"))
-}
+use common::{Core, ctl, dir_args, engine, fresh_dir};
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("engine-roles")
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-fn run(args: &[&str]) -> Output {
-    engine().args(args).output().expect("engine runs")
+fn log_messages(path: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+        .collect()
 }
 
 #[test]
-fn each_role_starts_logs_its_version_and_exits_with_code_0() {
+fn each_role_logs_its_start_with_its_version() {
+    let dir = fresh_dir("engine-roles", "start");
+    let core = Core::start(&dir);
+    // The worker started by Core logs too.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while log_messages(&dir.join("logs").join("worker.log")).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no worker log");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    drop(core);
     for role in ["core", "worker", "ctl"] {
-        let dir = fresh_dir(role);
-        let output = run(&[
-            "--role",
-            role,
-            "--log-dir",
-            dir.to_str().expect("UTF-8 path"),
-        ]);
-        assert_eq!(output.status.code(), Some(0), "{role}: {output:?}");
-        assert!(output.stdout.is_empty(), "{role} printed to stdout");
-
-        let log = std::fs::read_to_string(dir.join(format!("{role}.log"))).expect("log file");
-        let events: Vec<serde_json::Value> = log
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
-            .collect();
-        let messages: Vec<&str> = events
+        let events = log_messages(&dir.join("logs").join(format!("{role}.log")));
+        let start = events
             .iter()
-            .map(|e| e["fields"]["message"].as_str().expect("message"))
-            .collect();
-        assert_eq!(messages, ["starting", "stopping"], "{role}");
-        for event in &events {
-            assert_eq!(event["level"], "INFO");
-            assert_eq!(event["fields"]["role"], role);
-            assert_eq!(event["fields"]["version"], env!("CARGO_PKG_VERSION"));
-        }
+            .find(|e| e["fields"]["message"] == "starting")
+            .unwrap_or_else(|| panic!("{role} logged no start: {events:?}"));
+        assert_eq!(start["level"], "INFO");
+        assert_eq!(start["fields"]["role"], role);
+        assert_eq!(start["fields"]["version"], env!("CARGO_PKG_VERSION"));
     }
 }
 
 #[test]
-fn logs_append_across_runs() {
-    let dir = fresh_dir("append");
-    let dir_arg = dir.to_str().expect("UTF-8 path");
+fn ctl_without_core_says_so_and_logs_append_across_runs() {
+    let dir = fresh_dir("engine-roles", "no-core");
     for _ in 0..2 {
-        assert_eq!(
-            run(&["--role", "core", "--log-dir", dir_arg]).status.code(),
-            Some(0)
-        );
+        let (code, lines, stderr) = ctl(&dir, &["health"]);
+        assert_eq!(code, Some(2));
+        assert!(lines.is_empty());
+        assert!(stderr.contains("Core is not running"), "{stderr}");
     }
-    let log = std::fs::read_to_string(dir.join("core.log")).expect("log file");
-    assert_eq!(log.lines().count(), 4);
+    let events = log_messages(&dir.join("logs").join("ctl.log"));
+    let messages: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e["fields"]["message"].as_str())
+        .collect();
+    assert_eq!(messages, ["starting", "stopping", "starting", "stopping"]);
 }
 
 #[test]
-fn unknown_or_missing_role_is_rejected() {
-    let dir = fresh_dir("rejected");
-    let dir_arg = dir.to_str().expect("UTF-8 path");
-    let unknown = run(&["--role", "admin", "--log-dir", dir_arg]);
+fn a_worker_without_core_stops() {
+    let dir = fresh_dir("engine-roles", "lonely-worker");
+    let output = engine()
+        .args(["--role", "worker"])
+        .args(dir_args(&dir))
+        .output()
+        .expect("worker runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Core is not running"));
+}
+
+#[test]
+fn unknown_or_missing_role_and_misplaced_commands_are_rejected() {
+    let dir = fresh_dir("engine-roles", "rejected");
+    let args = dir_args(&dir);
+    let unknown = engine()
+        .args(["--role", "admin"])
+        .args(&args)
+        .output()
+        .expect("runs");
     assert_ne!(unknown.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(
         stderr.contains("core") && stderr.contains("worker") && stderr.contains("ctl"),
         "{stderr}"
     );
-    assert_ne!(run(&["--log-dir", dir_arg]).status.code(), Some(0));
-    assert!(!dir.exists(), "a rejected start must not create logs");
+    assert_ne!(
+        engine().args(&args).output().expect("runs").status.code(),
+        Some(0)
+    );
+    assert!(
+        !dir.join("logs").exists(),
+        "a rejected start must not create logs"
+    );
+    let misplaced = engine()
+        .args(["--role", "core"])
+        .args(&args)
+        .arg("health")
+        .output()
+        .expect("runs");
+    assert_eq!(misplaced.status.code(), Some(2));
+    let bare = engine()
+        .args(["--role", "ctl"])
+        .args(&args)
+        .output()
+        .expect("runs");
+    assert_eq!(bare.status.code(), Some(2));
 }
 
 #[test]
-fn without_localappdata_or_log_dir_the_engine_refuses_to_guess() {
+fn without_localappdata_or_data_dir_the_engine_refuses_to_guess() {
     let output = engine()
-        .args(["--role", "core"])
+        .args(["--role", "ctl", "health"])
         .env_remove("LOCALAPPDATA")
         .output()
         .expect("engine runs");
     assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--log-dir"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--data-dir"));
 }
 
 #[test]
 fn version_flag_prints_the_package_version() {
-    let output = run(&["--version"]);
+    let output = engine().arg("--version").output().expect("runs");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),

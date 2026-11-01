@@ -29,11 +29,63 @@ pub enum Message {
     HealthGet(HealthGet),
     /// Core's answer to `health.get`.
     HealthStatus(HealthStatus),
+    /// Submits a task; Core creates its run. Idempotent by envelope id.
+    TaskSubmit(TaskSubmit),
+    /// The run created for a submitted task.
+    TaskSubmitted(TaskSubmitted),
+    /// Asks for the state of a run.
+    RunGet(RunGet),
+    /// The state of a run.
+    RunState(RunState),
+    /// Subscribes to the events of a run until it finishes.
+    RunWatch(RunWatch),
+    /// Events of a watched run, pushed as they are recorded.
+    RunEvents(RunEvents),
+    /// Asks to cancel a run. Idempotent.
+    RunCancel(RunCancel),
+    /// The cancel request was recorded.
+    RunCancelRequested(RunCancelRequested),
+    /// Asks for the approvals waiting for the user.
+    ApprovalList(ApprovalList),
+    /// The approvals waiting for the user, with what each authorises.
+    ApprovalPending(ApprovalPending),
+    /// Decides an approval. Accepted only by development builds (`dev-approvals`, ADR-012).
+    ApprovalDecide(ApprovalDecide),
+    /// The decision was recorded.
+    ApprovalDecided(ApprovalDecided),
+    /// Asks Core to verify the hash chain of one stream.
+    EventsVerify(EventsVerify),
+    /// The result of a chain verification.
+    EventsVerified(EventsVerified),
+    /// The worker announces itself and waits for wake-ups.
+    WorkerHello(WorkerHello),
+    /// Core tells the worker that something may be runnable.
+    WorkerWake(WorkerWake),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 3] = ["error", "health.get", "health.status"];
+    pub const KINDS: [&'static str; 19] = [
+        "error",
+        "health.get",
+        "health.status",
+        "task.submit",
+        "task.submitted",
+        "run.get",
+        "run.state",
+        "run.watch",
+        "run.events",
+        "run.cancel",
+        "run.cancel_requested",
+        "approval.list",
+        "approval.pending",
+        "approval.decide",
+        "approval.decided",
+        "events.verify",
+        "events.verified",
+        "worker.hello",
+        "worker.wake",
+    ];
 
     /// The `kind` field for this message.
     pub fn kind(&self) -> &'static str {
@@ -41,6 +93,22 @@ impl Message {
             Message::Error(_) => "error",
             Message::HealthGet(_) => "health.get",
             Message::HealthStatus(_) => "health.status",
+            Message::TaskSubmit(_) => "task.submit",
+            Message::TaskSubmitted(_) => "task.submitted",
+            Message::RunGet(_) => "run.get",
+            Message::RunState(_) => "run.state",
+            Message::RunWatch(_) => "run.watch",
+            Message::RunEvents(_) => "run.events",
+            Message::RunCancel(_) => "run.cancel",
+            Message::RunCancelRequested(_) => "run.cancel_requested",
+            Message::ApprovalList(_) => "approval.list",
+            Message::ApprovalPending(_) => "approval.pending",
+            Message::ApprovalDecide(_) => "approval.decide",
+            Message::ApprovalDecided(_) => "approval.decided",
+            Message::EventsVerify(_) => "events.verify",
+            Message::EventsVerified(_) => "events.verified",
+            Message::WorkerHello(_) => "worker.hello",
+            Message::WorkerWake(_) => "worker.wake",
         }
     }
 
@@ -49,6 +117,22 @@ impl Message {
             Message::Error(body) => serde_json::to_value(body),
             Message::HealthGet(body) => serde_json::to_value(body),
             Message::HealthStatus(body) => serde_json::to_value(body),
+            Message::TaskSubmit(body) => serde_json::to_value(body),
+            Message::TaskSubmitted(body) => serde_json::to_value(body),
+            Message::RunGet(body) => serde_json::to_value(body),
+            Message::RunState(body) => serde_json::to_value(body),
+            Message::RunWatch(body) => serde_json::to_value(body),
+            Message::RunEvents(body) => serde_json::to_value(body),
+            Message::RunCancel(body) => serde_json::to_value(body),
+            Message::RunCancelRequested(body) => serde_json::to_value(body),
+            Message::ApprovalList(body) => serde_json::to_value(body),
+            Message::ApprovalPending(body) => serde_json::to_value(body),
+            Message::ApprovalDecide(body) => serde_json::to_value(body),
+            Message::ApprovalDecided(body) => serde_json::to_value(body),
+            Message::EventsVerify(body) => serde_json::to_value(body),
+            Message::EventsVerified(body) => serde_json::to_value(body),
+            Message::WorkerHello(body) => serde_json::to_value(body),
+            Message::WorkerWake(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -68,6 +152,24 @@ impl Message {
             "error" => parse("error", body).map(Message::Error),
             "health.get" => parse("health.get", body).map(Message::HealthGet),
             "health.status" => parse("health.status", body).map(Message::HealthStatus),
+            "task.submit" => parse("task.submit", body).map(Message::TaskSubmit),
+            "task.submitted" => parse("task.submitted", body).map(Message::TaskSubmitted),
+            "run.get" => parse("run.get", body).map(Message::RunGet),
+            "run.state" => parse("run.state", body).map(Message::RunState),
+            "run.watch" => parse("run.watch", body).map(Message::RunWatch),
+            "run.events" => parse("run.events", body).map(Message::RunEvents),
+            "run.cancel" => parse("run.cancel", body).map(Message::RunCancel),
+            "run.cancel_requested" => {
+                parse("run.cancel_requested", body).map(Message::RunCancelRequested)
+            }
+            "approval.list" => parse("approval.list", body).map(Message::ApprovalList),
+            "approval.pending" => parse("approval.pending", body).map(Message::ApprovalPending),
+            "approval.decide" => parse("approval.decide", body).map(Message::ApprovalDecide),
+            "approval.decided" => parse("approval.decided", body).map(Message::ApprovalDecided),
+            "events.verify" => parse("events.verify", body).map(Message::EventsVerify),
+            "events.verified" => parse("events.verified", body).map(Message::EventsVerified),
+            "worker.hello" => parse("worker.hello", body).map(Message::WorkerHello),
+            "worker.wake" => parse("worker.wake", body).map(Message::WorkerWake),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -87,6 +189,169 @@ pub struct HealthStatus {
     /// Version of the engine that answered.
     pub version: String,
 }
+
+/// Body of `task.submit`: a task as `ctl task submit` reads it from a file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSubmit {
+    pub goal: String,
+    /// What code checks before the run may succeed (`required_receipts`, `required_artifacts`).
+    #[serde(default)]
+    pub acceptance: Value,
+    /// The run configuration to pin (tools, classes, budgets, ...).
+    pub config: Value,
+    /// Unix milliseconds after which the run expires.
+    #[serde(default)]
+    pub deadline_at_ms: Option<i64>,
+}
+
+/// Body of `task.submitted`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSubmitted {
+    pub run_id: String,
+}
+
+/// Body of `run.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunGet {
+    pub run_id: String,
+}
+
+/// Body of `run.state`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunState {
+    pub run_id: String,
+    pub status: String,
+    pub waiting_reason: Option<String>,
+    pub cancel_requested: bool,
+    /// The payload of the run's latest status event: what it waits for, or how it ended.
+    pub detail: Value,
+}
+
+/// Body of `run.watch`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunWatch {
+    pub run_id: String,
+    /// Only events after this global sequence number.
+    #[serde(default)]
+    pub after_gseq: i64,
+}
+
+/// One event as clients see it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventView {
+    pub gseq: i64,
+    pub seq: i64,
+    pub kind: String,
+    /// The payload, if still stored. Never contains secrets.
+    pub payload: Option<Value>,
+}
+
+/// Body of `run.events`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunEvents {
+    pub run_id: String,
+    pub events: Vec<EventView>,
+    /// True on the last message: the run finished.
+    pub finished: bool,
+}
+
+/// Body of `run.cancel`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunCancel {
+    pub run_id: String,
+}
+
+/// Body of `run.cancel_requested`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunCancelRequested {
+    pub run_id: String,
+}
+
+/// Body of `approval.list`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalList {}
+
+/// One approval waiting for the user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalView {
+    pub approval_id: String,
+    pub run_id: String,
+    pub operation_id: String,
+    pub expires_at_ms: i64,
+    /// Exactly what the approval authorises: tool, operation, class, destination, account,
+    /// canonical arguments and action digest.
+    pub subject: Value,
+}
+
+/// Body of `approval.pending`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalPending {
+    pub approvals: Vec<ApprovalView>,
+}
+
+/// The user's answer to an approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalAnswer {
+    Approve,
+    Deny,
+}
+
+/// Body of `approval.decide`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalDecide {
+    pub approval_id: String,
+    pub decision: ApprovalAnswer,
+}
+
+/// Body of `approval.decided`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalDecided {
+    pub approval_id: String,
+    pub decision: ApprovalAnswer,
+}
+
+/// Body of `events.verify`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventsVerify {
+    /// A run id or a workspace id.
+    pub stream: String,
+}
+
+/// Body of `events.verified`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventsVerified {
+    pub stream: String,
+    pub events: u64,
+    /// Where the chain breaks, if it does.
+    pub broken: Option<String>,
+}
+
+/// Body of `worker.hello`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerHello {}
+
+/// Body of `worker.wake`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerWake {}
 
 /// Body of `error`: what went wrong with a request, as a stable code plus a short text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -111,6 +376,12 @@ pub enum ErrorCode {
     UnknownKind,
     InvalidBody,
     Internal,
+    /// The run, approval or stream does not exist.
+    NotFound,
+    /// Understood but not allowed, such as an approval decision outside a development build.
+    Refused,
+    /// Not possible in the current state, such as cancelling a finished run.
+    Conflict,
 }
 
 /// The envelope as it appears on the wire. Decoding goes through this type after the version

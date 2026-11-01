@@ -1,9 +1,16 @@
 //! `delego-engine`: the Delego engine binary (ADR-002). One binary, three roles, always run as
 //! separate processes: `core`, `worker` and `ctl`.
-//!
-//! M0 (T0.7): each role starts, logs its version and exits cleanly. No behaviour yet.
+
+mod clock;
+mod core;
+mod ctl;
+mod paths;
+mod verify;
+mod wire;
+mod worker;
 
 use clap::{Parser, ValueEnum};
+use paths::Paths;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -15,9 +22,17 @@ struct Args {
     #[arg(long, value_enum)]
     role: Role,
 
-    /// Directory for log files. Default: %LOCALAPPDATA%\Delego\logs.
+    /// Directory for the database and runtime files. Default: %LOCALAPPDATA%\Delego.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+
+    /// Directory for log files. Default: <data dir>\logs.
     #[arg(long)]
     log_dir: Option<PathBuf>,
+
+    /// The `ctl` command.
+    #[command(subcommand)]
+    command: Option<ctl::CtlCommand>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -40,26 +55,68 @@ impl Role {
     }
 }
 
-/// The installed location of the logs. Computed here, in the binary; library crates only ever
-/// receive a path.
-fn default_log_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Delego").join("logs"))
+/// The installed location of Delego's data. Computed here, in the binary; library crates only
+/// ever receive a path.
+fn default_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Delego"))
 }
 
-fn main() -> ExitCode {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
     let args = Args::parse();
-    let Some(log_dir) = args.log_dir.or_else(default_log_dir) else {
-        eprintln!("delego-engine: LOCALAPPDATA is not set; pass --log-dir");
+    let Some(data) = args.data_dir.or_else(default_data_dir) else {
+        eprintln!("delego-engine: LOCALAPPDATA is not set; pass --data-dir");
         return ExitCode::from(2);
     };
-    if let Err(error) = delego_observability::init_file_logging(&log_dir, args.role.name()) {
+    let logs = args.log_dir.unwrap_or_else(|| data.join("logs"));
+    if let Err(error) = delego_observability::init_file_logging(&logs, args.role.name()) {
         eprintln!("delego-engine: {error}");
         return ExitCode::from(1);
     }
-
+    let paths = Paths { data, logs };
     let version = env!("CARGO_PKG_VERSION");
     tracing::info!(role = args.role.name(), version, "starting");
-    // No behaviour in M0: the role exits right away.
+
+    let code = match (args.role, args.command) {
+        (Role::Ctl, Some(command)) => match ctl::run(paths, command).await {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("delego-engine ctl: {error}");
+                ExitCode::from(2)
+            }
+        },
+        (Role::Ctl, None) => {
+            eprintln!("delego-engine ctl: a command is required (see --help)");
+            ExitCode::from(2)
+        }
+        (_, Some(_)) => {
+            eprintln!("delego-engine: commands are for --role ctl only");
+            ExitCode::from(2)
+        }
+        (Role::Core, None) => match core::run(paths).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(core::CoreError::NameTaken { name, file }) => {
+                eprintln!(
+                    "delego-engine core: the pipe name {name} is already taken, possibly by another program squatting it. Core does not start. Delete {} to generate a new random name.",
+                    file.display()
+                );
+                tracing::error!(%name, "pipe name taken; not starting");
+                ExitCode::from(3)
+            }
+            Err(core::CoreError::Other(error)) => {
+                eprintln!("delego-engine core: {error}");
+                ExitCode::from(1)
+            }
+        },
+        (Role::Worker, None) => match worker::run(paths).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("delego-engine worker: {error}");
+                tracing::error!(%error, "worker stopped");
+                ExitCode::from(1)
+            }
+        },
+    };
     tracing::info!(role = args.role.name(), version, "stopping");
-    ExitCode::SUCCESS
+    code
 }

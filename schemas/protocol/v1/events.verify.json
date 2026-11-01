@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `events.verify`.",
+  "properties": {
+    "stream": {
+      "description": "A run id or a workspace id.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "stream"
+  ],
+  "title": "EventsVerify",
+  "type": "object"
+}

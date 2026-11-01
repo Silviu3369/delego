@@ -8,9 +8,10 @@ pub mod operations;
 pub mod runs;
 
 pub use dispatch::{
-    AttemptRecord, AttemptResult, NewApproval, Settlement, approvals_of, attempts_of,
-    begin_attempt, close_unapproved, decide_approval, end_attempt, grants_of, insert_grant,
-    last_payload_of, receipt_of, record_decision, revoke_grant, settle,
+    AttemptRecord, AttemptResult, NewApproval, PendingApproval, Settlement, approvals_of,
+    attempts_of, begin_attempt, close_unapproved, decide_approval, end_attempt, grants_of,
+    insert_grant, last_payload_of, pending_approvals, receipt_of, record_decision, revoke_grant,
+    settle,
 };
 pub use events::{
     BrokenLink, ChainCheck, Ledger, LedgerError, NewEvent, StoredEvent, StreamId, events_after,
@@ -22,6 +23,8 @@ pub use operations::{
     transition,
 };
 pub use runs::{
-    Closure, NewRun, RunRecord, activate, close, create_run, create_workspace, finish, input_for,
-    operations_of, provide_input, record_run_event, request_cancel, requeue, run, taint, wait,
+    Closure, EventWithPayload, NewRun, RunRecord, activate, approval_state, close, create_run,
+    create_workspace, finish, first_workspace, input_for, last_stream_event, operations_of,
+    provide_input, record_run_event, request_cancel, requeue, run, runnable_runs, runs_waiting,
+    stream_events, taint, wait,
 };

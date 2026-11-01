@@ -1,10 +1,7 @@
 //! Framing and validation tests (M0 T0.6): empty, exact limit, over limit, truncated,
 //! invalid UTF-8, unknown kind, unknown version, plus envelope and body checks.
 
-use delego_protocol::{
-    Envelope, ErrorBody, ErrorCode, HEADER_BYTES, HealthGet, HealthStatus, MAX_PAYLOAD_BYTES,
-    Message, ProtocolError, decode_frame, decode_payload, encode_frame, payload_len, read_frame,
-};
+use delego_protocol::*;
 use proptest::prelude::*;
 use std::io::{Cursor, Read};
 use uuid::Uuid;
@@ -64,6 +61,73 @@ fn round_trip_of_every_message_kind() {
         Message::HealthStatus(HealthStatus {
             version: "0.0.0".to_string(),
         }),
+        Message::TaskSubmit(TaskSubmit {
+            goal: "Send the report".to_string(),
+            acceptance: serde_json::json!({"required_receipts": ["fake.write_idempotent"]}),
+            config: serde_json::json!({"tools": ["fake.read"]}),
+            deadline_at_ms: Some(1_793_500_000_000),
+        }),
+        Message::TaskSubmitted(TaskSubmitted {
+            run_id: "r".to_string(),
+        }),
+        Message::RunGet(RunGet {
+            run_id: "r".to_string(),
+        }),
+        Message::RunState(RunState {
+            run_id: "r".to_string(),
+            status: "WAITING".to_string(),
+            waiting_reason: Some("APPROVAL".to_string()),
+            cancel_requested: false,
+            detail: serde_json::json!({"approval": "a"}),
+        }),
+        Message::RunWatch(RunWatch {
+            run_id: "r".to_string(),
+            after_gseq: 7,
+        }),
+        Message::RunEvents(RunEvents {
+            run_id: "r".to_string(),
+            events: vec![EventView {
+                gseq: 8,
+                seq: 2,
+                kind: "run.activated".to_string(),
+                payload: None,
+            }],
+            finished: false,
+        }),
+        Message::RunCancel(RunCancel {
+            run_id: "r".to_string(),
+        }),
+        Message::RunCancelRequested(RunCancelRequested {
+            run_id: "r".to_string(),
+        }),
+        Message::ApprovalList(ApprovalList {}),
+        Message::ApprovalPending(ApprovalPending {
+            approvals: vec![ApprovalView {
+                approval_id: "a".to_string(),
+                run_id: "r".to_string(),
+                operation_id: "o".to_string(),
+                expires_at_ms: 1,
+                subject: serde_json::json!({"tool": "fake.write_idempotent"}),
+            }],
+        }),
+        Message::ApprovalDecide(ApprovalDecide {
+            approval_id: "a".to_string(),
+            decision: ApprovalAnswer::Approve,
+        }),
+        Message::ApprovalDecided(ApprovalDecided {
+            approval_id: "a".to_string(),
+            decision: ApprovalAnswer::Deny,
+        }),
+        Message::EventsVerify(EventsVerify {
+            stream: "r".to_string(),
+        }),
+        Message::EventsVerified(EventsVerified {
+            stream: "r".to_string(),
+            events: 3,
+            broken: None,
+        }),
+        Message::WorkerHello(WorkerHello {}),
+        Message::WorkerWake(WorkerWake {}),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -248,9 +312,9 @@ fn unknown_version_is_rejected_before_anything_else() {
 
 #[test]
 fn unknown_kind_is_rejected() {
-    let text = GOOD.replace("health.get", "approval.decide");
+    let text = GOOD.replace("health.get", "approval.forge");
     match decode_payload(text.as_bytes()) {
-        Err(ProtocolError::UnknownKind { kind }) => assert_eq!(kind, "approval.decide"),
+        Err(ProtocolError::UnknownKind { kind }) => assert_eq!(kind, "approval.forge"),
         other => panic!("expected UnknownKind, got {other:?}"),
     }
 }

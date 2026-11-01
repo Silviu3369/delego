@@ -762,9 +762,21 @@ name = "delego-engine"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "delego-domain",
+ "delego-ledger",
+ "delego-models",
  "delego-observability",
+ "delego-policy",
+ "delego-protocol",
+ "delego-runtime",
+ "delego-secrets",
+ "delego-storage",
+ "delego-tools",
+ "delego-win",
  "serde_json",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

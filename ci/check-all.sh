@@ -15,6 +15,10 @@ step() {
 step cargo fmt --all -- --check
 step cargo clippy --workspace --all-targets -- -D warnings
 step cargo test --workspace
+# The development build of the engine (dev-approvals, dev-fakes): clippy, and the end-to-end
+# test that drives a run entirely through ctl. Cargo skips that test without these features.
+step cargo clippy -p delego-engine --all-targets --features dev-approvals,dev-fakes -- -D warnings
+step cargo test -p delego-engine --features dev-approvals,dev-fakes
 step cargo deny check
 step cargo audit
 step bash ci/test-check-gate-tests.sh

@@ -64,6 +64,14 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+      - name: development engine build (dev-approvals, dev-fakes)
+        # bash: stops at the first failing command (set -eo pipefail); PowerShell would report
+        # only the last command's exit code.
+        shell: bash
+        run: |
+          cargo clippy -p delego-engine --all-targets --features dev-approvals,dev-fakes -- -D warnings
+          cargo test -p delego-engine --features dev-approvals,dev-fakes
+
       - name: cargo deny
         run: cargo deny check
 

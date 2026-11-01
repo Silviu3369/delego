@@ -226,6 +226,7 @@ fn cancellation_is_a_flag_first_and_closing_cancels_only_undispatched_operations
         Some(NewApproval {
             id: delego_domain::ApprovalId::new(&mut SystemIds),
             expires_at: Timestamp::from_unix_millis(NOW.unix_millis() + 1_000),
+            subject: json!({}),
         }),
         event(),
         NOW,

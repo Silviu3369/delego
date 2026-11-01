@@ -7,11 +7,41 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+delego-domain = { path = "../../crates/delego-domain" }
+delego-ledger = { path = "../../crates/delego-ledger" }
+delego-models = { path = "../../crates/delego-models" }
 delego-observability = { path = "../../crates/delego-observability" }
+delego-policy = { path = "../../crates/delego-policy" }
+delego-protocol = { path = "../../crates/delego-protocol" }
+delego-runtime = { path = "../../crates/delego-runtime" }
+delego-secrets = { path = "../../crates/delego-secrets" }
+delego-storage = { path = "../../crates/delego-storage" }
+delego-tools = { path = "../../crates/delego-tools" }
+delego-win = { path = "../../crates/delego-win" }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
 tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[features]
+# Development and test builds only; release builds never enable them (gate Q7 architecture
+# test). `dev-approvals`: `ctl approval decide` and Core accepting it (ADR-012). `dev-fakes`:
+# the worker can run fake tools and a scripted model (decided by Silviu on 1 Nov 2026).
+dev-approvals = []
+dev-fakes = ["delego-tools/dev-fakes", "delego-models/dev-fakes"]
+failpoints = [
+    "delego-observability/failpoints",
+    "delego-tools/failpoints",
+    "delego-runtime/failpoints",
+]
+
+# The happy path driven entirely through ctl (T1.9) needs a development build.
+[[test]]
+name = "e2e"
+required-features = ["dev-approvals", "dev-fakes"]
 
 [lints]
 workspace = true
