@@ -892,6 +892,10 @@ dependencies = [
 [[package]]
 name = "delego-win"
 version = "0.0.0"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "deranged"

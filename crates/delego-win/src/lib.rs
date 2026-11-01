@@ -1,1 +1,22 @@
-//! Windows APIs: named-pipe security, process identity, DPAPI. The only crate allowed `unsafe`.
+//! Windows APIs: named-pipe security, process identity, job objects. The only crate allowed
+//! `unsafe` (architecture.md §6).
+//!
+//! Every `unsafe` block is as small as the call it wraps and says, in a `// SAFETY:` comment,
+//! why the pointers and handles it passes are valid. Handles are owned by `OwnedHandle` as soon
+//! as they exist, so every path closes them.
+
+#[cfg(windows)]
+mod identity;
+#[cfg(windows)]
+mod job;
+#[cfg(windows)]
+mod pipe;
+
+#[cfg(windows)]
+pub use identity::{current_user_sid, process_image_path, process_user_sid};
+#[cfg(windows)]
+pub use job::{Detachment, KillOnCloseJob, spawn_detached};
+#[cfg(windows)]
+pub use pipe::{
+    create_pipe_server, pipe_client_process_id, pipe_dacl_sddl, pipe_server_process_id,
+};

@@ -5,9 +5,10 @@
 # Rust 1.99.1, see docs/sources.md). The three network crates therefore carry their own
 # clippy.toml, and the architecture test fails if any other crate gets one.
 #
-# The tokio entries carry `allow-invalid = true`: tokio is already in the graph through Tauri, but
-# without its `net` feature, so these paths do not resolve yet and clippy would warn about them.
-# Re-check that they are enforced once a crate enables tokio's `net` feature (M1, named pipes).
+# The tokio entries carry `allow-invalid = true`: in crates that do not enable tokio's `net`
+# feature these paths do not resolve, and clippy would warn about them. Verified at T1.9, when
+# delego-win enabled `net` for the named pipe: a `tokio::net::TcpStream` there fails clippy with
+# "use of a disallowed type".
 disallowed-types = [
     { path = "std::net::TcpStream", reason = "network access only in delego-models, delego-tools, delego-mcp" },
     { path = "std::net::TcpListener", reason = "network access only in delego-models, delego-tools, delego-mcp" },

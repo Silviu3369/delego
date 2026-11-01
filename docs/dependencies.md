@@ -31,7 +31,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 
 | Crate / package | Purpose | Used in | Security relevance | Status |
 | --- | --- | --- | --- | --- |
-| tokio 1.54.1 (MIT), features `rt`, `macros`, `time`, `sync` (+ `test-util` in tests; `net` arrives with the named pipe in T1.9) | Async runtime for the gateway, dispatcher and run engine | testkit (T1.6); tools: timeouts and retry delays (T1.7); runtime: the run loop is async (T1.8); models and engine as they gain async code | High (IPC) | added (T1.6) |
+| tokio 1.54.1 (MIT), features `rt`, `macros`, `time`, `sync`; `net` in delego-win for the named pipe (T1.9; its TCP/UDP types stay banned by clippy) | Async runtime for the gateway, dispatcher and run engine | testkit (T1.6); tools: timeouts and retry delays (T1.7); runtime: the run loop is async (T1.8); models and engine as they gain async code | High (IPC) | added (T1.6) |
 | serde_json 1.0.154 (MIT OR Apache-2.0), feature `float_roundtrip` | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests. `float_roundtrip` is required: without it floats parse best-effort and digests can differ (T0.5) | tests/architecture (T0.3); domain `canonical` (T0.5); protocol; models, tools, testkit (T1.6); ledger payloads (T1.7) | Medium (parses untrusted input) | added (T0.3) |
 | serde 1.0.229 (MIT OR Apache-2.0), feature `derive` | Serialization derive for protocol messages; in tools, the visitor of the strict argument parser that rejects duplicate member names (T1.7) | protocol; tools; runtime: pinned configuration and acceptance (T1.8); later all | Medium (parsing untrusted input) | added (T0.6) |
 | schemars 1.2.3 (MIT), feature `uuid1` | JSON Schema from Rust types (`#[derive(JsonSchema)]`, `schema_for!`, checked on docs.rs) | protocol; later skills | Low | added (T0.6) |
@@ -44,7 +44,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | reqwest (rustls) | HTTP client; built with proxies disabled (`no_proxy`) and the shared address-checking resolver | models, tools | High (egress) | candidate |
 | rustls-platform-verifier | TLS certificate verification through the Windows certificate store, instead of bundled roots | models, tools, mcp | High (TLS) | candidate (ADR-029) |
 | rmcp | Official MCP Rust SDK | mcp (M5) | High | candidate (pin exact 1.x) |
-| windows / windows-sys | Win32 APIs: pipe security, process identity, DPAPI | delego-win | Critical (`unsafe`) | candidate |
+| windows-sys 0.61.2 (MIT OR Apache-2.0), features `Win32_Foundation`, `Win32_Security`, `Win32_Security_Authorization`, `Win32_System_JobObjects`, `Win32_System_Pipes`, `Win32_System_Threading` | Raw Win32 bindings: pipe security descriptor, client/server process ids, token user SID, process image path, job objects. The version already in the graph through Tauri; signatures read from its source. The `windows` crate (COM wrappers) is not needed: no COM is used (Core lifetime decision, architecture.md §5.1) | delego-win | Critical (`unsafe`) | added (T1.9) |
 | keyring (+ Windows backend) | Credential Manager access | secrets | Critical | candidate (ADR-021 spike) |
 | tracing 0.1.44 (MIT) | Structured logging macros | engine; later all | Medium (redaction) | added (T0.7) |
 | tracing-subscriber 0.3.23 (MIT), `default-features = false`, features `fmt`, `json`, `std` | JSON log lines to a file whose path the binary passes in (`fmt().json().with_writer(File)`, checked on docs.rs) | observability | Medium (redaction) | added (T0.7) |
