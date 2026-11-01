@@ -14,6 +14,7 @@ Facts in the design documents that describe third-party behaviour come from thes
 | DeepSeek Anthropic-compatible field gaps | [DeepSeek — Anthropic API guide](https://api-docs.deepseek.com/guides/anthropic_api) (read via a compatibility summary; re-read before M2) | §2.1 |
 | Qwen through Alibaba Cloud Model Studio, OpenAI-compatible mode, regional base URLs | [Model Studio OpenAI compatibility](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) (regional URLs read from secondary guides; confirm in the console) | §2.1, providers example |
 | No official Anthropic SDK for Rust | [Anthropic client SDKs overview](https://platform.claude.com/docs/en/cli-sdks-libraries/overview) (as reported by a secondary listing; re-check) | ADR-005 (background only: ADR-027 rules out vendor SDKs anyway) |
+| Gemini OpenAI-compatible endpoint: base URL `https://generativelanguage.googleapis.com/v1beta/openai/`, `Authorization: Bearer`, Chat Completions with streaming and tools, `/models`, `reasoning_effort` mapping, thought signatures supported in Chat Completions, unsupported parameters silently ignored (image generation); no Responses API documented. Checked 1 Nov 2026 | [Google AI — OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai) (the thought-signatures page itself not read yet) | `model-gateway.md` §2.1, T0.10 |
 
 ## Windows and Rust platform (checked 31 Oct 2026)
 

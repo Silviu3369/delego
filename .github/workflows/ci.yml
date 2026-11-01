@@ -104,6 +104,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Self-test of the fixture credential scan
+        shell: bash
+        run: bash ci/test-scan-fixtures-for-secrets.sh
+
+      - name: Recorded fixtures contain no credentials
+        shell: bash
+        run: bash ci/scan-fixtures-for-secrets.sh fixtures
+
       - name: Self-test of the gate check
         shell: bash
         run: bash ci/test-check-gate-tests.sh

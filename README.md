@@ -119,3 +119,20 @@ Type check and audit the frontend:
 ```bash
 npm run typecheck && npm audit --audit-level=moderate
 ```
+
+### Record provider fixtures (manual)
+
+`tools/fixture-recorder/record.mjs` records real exchanges with a model endpoint into `fixtures/providers/<protocol>/<provider>/<scenario>/` (M0 T0.10). It needs only Node. The key is read from an environment variable you set in your own terminal and is never written to any file; the recorder stops if a response would put it into a fixture. Example for Gemini through Google AI Studio, in PowerShell (paste the key only into your terminal):
+
+```powershell
+$env:DELEGO_RECORD_KEY = "<your key>"
+node tools/fixture-recorder/record.mjs --list-models --base-url https://generativelanguage.googleapis.com/v1beta/openai --key-env DELEGO_RECORD_KEY
+node tools/fixture-recorder/record.mjs --protocol openai-chat --provider gemini --base-url https://generativelanguage.googleapis.com/v1beta/openai --model <a model id from the list> --key-env DELEGO_RECORD_KEY
+Remove-Item Env:DELEGO_RECORD_KEY
+```
+
+Then check and commit the result:
+
+```bash
+bash ci/scan-fixtures-for-secrets.sh fixtures
+```

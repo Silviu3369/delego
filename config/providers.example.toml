@@ -44,6 +44,14 @@ credential_ref = "delego/provider/qwen"
 models = ["<model-id from Model Studio>"]
 
 [[provider]]
+id = "gemini"
+protocol = "openai-chat"               # OpenAI-compatible endpoint (beta); no Responses/Messages endpoint documented
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+auth = "bearer"
+credential_ref = "delego/provider/gemini"   # key from Google AI Studio
+models = ["<model id from the /models list>"]
+
+[[provider]]
 id = "ollama-local"
 protocol = "openai-chat"               # Ollama also exposes Responses- and Anthropic-compatible endpoints
 base_url = "http://localhost:11434/v1"

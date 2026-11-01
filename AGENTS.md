@@ -74,6 +74,10 @@ cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh
 bash ci/check-gate-tests.sh <base-commit> HEAD   # gate tests not removed or ignored
+bash ci/test-scan-fixtures-for-secrets.sh && bash ci/scan-fixtures-for-secrets.sh fixtures
+node tools/fixture-recorder/selftest.mjs         # recorder self-test against a fake server on 127.0.0.1
+# Recording real fixtures is manual and done by Silviu with his own key (never by an agent):
+# node tools/fixture-recorder/record.mjs --protocol openai-chat --provider <name> --base-url <url> --model <id> --key-env <ENV_VAR>
 DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas   # only after changing a message type
 cargo +nightly fuzz run frame_decoder   # in fuzz/; optional, needs nightly and cargo-fuzz
 # desktop, run in apps/desktop (Node 24.20.0, as in CI):
