@@ -1,1 +1,19 @@
 //! Domain types: ids, entities, statuses and errors. No I/O.
+//!
+//! No clock and no randomness either, with one exception: new ids come from an [`IdSource`],
+//! so tests can inject them and only [`SystemIds`] reads the clock and the random source.
+//! Vendors and providers are unknown here; protocol families are opaque ids elsewhere
+//! (ADR-027).
+
+mod classes;
+mod ids;
+mod status;
+mod taint;
+
+pub use classes::{DataClass, Locality, SideEffectClass};
+pub use ids::{
+    ApprovalId, ArtifactId, AttemptId, ConnectionId, EventId, GrantId, IdError, IdSource,
+    OperationId, ProviderId, RunId, SkillId, SourceId, SystemIds, TaskId, WorkspaceId,
+};
+pub use status::{OperationStatus, Phase, RunStatus, TransitionError, WaitingReason};
+pub use taint::Taint;

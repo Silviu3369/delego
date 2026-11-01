@@ -1,0 +1,402 @@
+//! Run and operation statuses and their allowed transitions (architecture.md §8.1, §8.3).
+//!
+//! Status drives recovery. Phase is display only and has no transitions. The transition tables
+//! below are the single definition in code; architecture.md §8.1 and §8.3.1 describe the same
+//! tables in prose.
+
+use std::fmt;
+
+/// Run status. Drives recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunStatus {
+    Queued,
+    Active,
+    Waiting,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+impl RunStatus {
+    /// Every status, once.
+    pub const ALL: [RunStatus; 7] = [
+        RunStatus::Queued,
+        RunStatus::Active,
+        RunStatus::Waiting,
+        RunStatus::Succeeded,
+        RunStatus::Failed,
+        RunStatus::Cancelled,
+        RunStatus::Expired,
+    ];
+
+    /// A terminal run never changes status again.
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled | RunStatus::Expired
+        )
+    }
+
+    /// Whether a run may move from `self` to `to`.
+    ///
+    /// Invariant: terminal statuses have no outgoing transitions, and only code reaches
+    /// `Succeeded` (completion checks, never a model saying "done").
+    pub const fn check_transition(self, to: RunStatus) -> Result<(), TransitionError> {
+        use RunStatus::*;
+        let allowed = match (self, to) {
+            // A worker claims the run's lease.
+            (Queued, Active) => true,
+            // Needs approval, user input, a retry delay or reconciliation.
+            (Active, Waiting) => true,
+            // Safe retry: give the lease back.
+            (Active, Queued) => true,
+            // Completion checks passed in code.
+            (Active, Succeeded) => true,
+            // Fatal error.
+            (Active, Failed) => true,
+            // Authorised continuation after waiting.
+            (Waiting, Queued) => true,
+            // Any non-terminal status can be cancelled or reach its deadline.
+            (Queued | Active | Waiting, Cancelled) => true,
+            (Queued | Active | Waiting, Expired) => true,
+            _ => false,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(TransitionError::Run { from: self, to })
+        }
+    }
+}
+
+/// Why a run is waiting. Meaningful only while the run is `Waiting`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WaitingReason {
+    Approval,
+    UserInput,
+    RetryDelay,
+    Reconciliation,
+    MissingCapability,
+    ProviderUnavailable,
+    ConnectionRequired,
+}
+
+/// What a run is doing, for display only. Never drives recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Phase {
+    Preparing,
+    Retrieving,
+    Planning,
+    Acting,
+    Verifying,
+    Finalising,
+}
+
+/// Operation status (architecture.md §8.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OperationStatus {
+    Proposed,
+    Denied,
+    AwaitingApproval,
+    Dispatching,
+    Succeeded,
+    Failed,
+    Unknown,
+    Reconciled,
+}
+
+impl OperationStatus {
+    /// Every status, once.
+    pub const ALL: [OperationStatus; 8] = [
+        OperationStatus::Proposed,
+        OperationStatus::Denied,
+        OperationStatus::AwaitingApproval,
+        OperationStatus::Dispatching,
+        OperationStatus::Succeeded,
+        OperationStatus::Failed,
+        OperationStatus::Unknown,
+        OperationStatus::Reconciled,
+    ];
+
+    /// A terminal operation never changes status again.
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            OperationStatus::Denied
+                | OperationStatus::Succeeded
+                | OperationStatus::Failed
+                | OperationStatus::Reconciled
+        )
+    }
+
+    /// Whether an operation may move from `self` to `to`.
+    ///
+    /// Invariants: nothing reaches `Dispatching` except from `Proposed` (policy allowed it) or
+    /// `AwaitingApproval` (an approval was consumed); `Unknown` never goes back to
+    /// `Dispatching` (no blind retry after an ambiguous side effect, only reconciliation).
+    pub const fn check_transition(self, to: OperationStatus) -> Result<(), TransitionError> {
+        use OperationStatus::*;
+        let allowed = match (self, to) {
+            // Policy decided: deny, require approval, or allow.
+            (Proposed, Denied) => true,
+            (Proposed, AwaitingApproval) => true,
+            (Proposed, Dispatching) => true,
+            // The approval is consumed atomically with this transition.
+            (AwaitingApproval, Dispatching) => true,
+            // The user denied, the approval expired, or authority was revoked first.
+            (AwaitingApproval, Denied) => true,
+            // A receipt was committed, a definite failure was classified, or the outcome is
+            // ambiguous.
+            (Dispatching, Succeeded) => true,
+            (Dispatching, Failed) => true,
+            (Dispatching, Unknown) => true,
+            // Reconciliation established the outcome; it is recorded with the receipt.
+            (Unknown, Reconciled) => true,
+            _ => false,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(TransitionError::Operation { from: self, to })
+        }
+    }
+}
+
+/// A status change that the transition table does not allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionError {
+    Run {
+        from: RunStatus,
+        to: RunStatus,
+    },
+    Operation {
+        from: OperationStatus,
+        to: OperationStatus,
+    },
+}
+
+impl fmt::Display for TransitionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TransitionError::Run { from, to } => {
+                write!(f, "run status cannot change from {from:?} to {to:?}")
+            }
+            TransitionError::Operation { from, to } => {
+                write!(f, "operation status cannot change from {from:?} to {to:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TransitionError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The expected tables are written out independently of the `match` above. The tests below
+    // check every (from, to) pair: everything listed must be allowed, everything else must be
+    // rejected with the right error. The forbidden set is generated, not hand-picked.
+
+    const RUN_ALLOWED: &[(RunStatus, RunStatus)] = {
+        use RunStatus::*;
+        &[
+            (Queued, Active),
+            (Active, Waiting),
+            (Active, Queued),
+            (Active, Succeeded),
+            (Active, Failed),
+            (Waiting, Queued),
+            (Queued, Cancelled),
+            (Active, Cancelled),
+            (Waiting, Cancelled),
+            (Queued, Expired),
+            (Active, Expired),
+            (Waiting, Expired),
+        ]
+    };
+
+    const OPERATION_ALLOWED: &[(OperationStatus, OperationStatus)] = {
+        use OperationStatus::*;
+        &[
+            (Proposed, Denied),
+            (Proposed, AwaitingApproval),
+            (Proposed, Dispatching),
+            (AwaitingApproval, Dispatching),
+            (AwaitingApproval, Denied),
+            (Dispatching, Succeeded),
+            (Dispatching, Failed),
+            (Dispatching, Unknown),
+            (Unknown, Reconciled),
+        ]
+    };
+
+    /// Position of a run status in `ALL`. The exhaustive `match` makes a new variant a compile
+    /// error here until it is added, and the test below then demands it in `ALL` as well.
+    fn run_ordinal(status: RunStatus) -> usize {
+        match status {
+            RunStatus::Queued => 0,
+            RunStatus::Active => 1,
+            RunStatus::Waiting => 2,
+            RunStatus::Succeeded => 3,
+            RunStatus::Failed => 4,
+            RunStatus::Cancelled => 5,
+            RunStatus::Expired => 6,
+        }
+    }
+
+    fn operation_ordinal(status: OperationStatus) -> usize {
+        match status {
+            OperationStatus::Proposed => 0,
+            OperationStatus::Denied => 1,
+            OperationStatus::AwaitingApproval => 2,
+            OperationStatus::Dispatching => 3,
+            OperationStatus::Succeeded => 4,
+            OperationStatus::Failed => 5,
+            OperationStatus::Unknown => 6,
+            OperationStatus::Reconciled => 7,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_run_status_once_in_order() {
+        for (index, status) in RunStatus::ALL.iter().enumerate() {
+            assert_eq!(run_ordinal(*status), index);
+        }
+    }
+
+    #[test]
+    fn all_lists_every_operation_status_once_in_order() {
+        for (index, status) in OperationStatus::ALL.iter().enumerate() {
+            assert_eq!(operation_ordinal(*status), index);
+        }
+    }
+
+    #[test]
+    fn run_transitions_are_exactly_the_table() {
+        let mut allowed = 0;
+        let mut forbidden = 0;
+        for from in RunStatus::ALL {
+            for to in RunStatus::ALL {
+                let result = from.check_transition(to);
+                if RUN_ALLOWED.contains(&(from, to)) {
+                    assert_eq!(result, Ok(()), "{from:?} -> {to:?} must be allowed");
+                    allowed += 1;
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(TransitionError::Run { from, to }),
+                        "{from:?} -> {to:?} must be rejected"
+                    );
+                    forbidden += 1;
+                }
+            }
+        }
+        assert_eq!(allowed, RUN_ALLOWED.len(), "the table lists a pair twice");
+        assert_eq!(allowed + forbidden, 49);
+    }
+
+    #[test]
+    fn operation_transitions_are_exactly_the_table() {
+        let mut allowed = 0;
+        let mut forbidden = 0;
+        for from in OperationStatus::ALL {
+            for to in OperationStatus::ALL {
+                let result = from.check_transition(to);
+                if OPERATION_ALLOWED.contains(&(from, to)) {
+                    assert_eq!(result, Ok(()), "{from:?} -> {to:?} must be allowed");
+                    allowed += 1;
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(TransitionError::Operation { from, to }),
+                        "{from:?} -> {to:?} must be rejected"
+                    );
+                    forbidden += 1;
+                }
+            }
+        }
+        assert_eq!(
+            allowed,
+            OPERATION_ALLOWED.len(),
+            "the table lists a pair twice"
+        );
+        assert_eq!(allowed + forbidden, 64);
+    }
+
+    #[test]
+    fn terminal_statuses_have_no_way_out() {
+        for from in RunStatus::ALL.into_iter().filter(|s| s.is_terminal()) {
+            for to in RunStatus::ALL {
+                assert!(from.check_transition(to).is_err(), "{from:?} -> {to:?}");
+            }
+        }
+        for from in OperationStatus::ALL.into_iter().filter(|s| s.is_terminal()) {
+            for to in OperationStatus::ALL {
+                assert!(from.check_transition(to).is_err(), "{from:?} -> {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn non_terminal_statuses_can_always_move_on() {
+        for from in RunStatus::ALL.into_iter().filter(|s| !s.is_terminal()) {
+            assert!(
+                RunStatus::ALL
+                    .iter()
+                    .any(|to| from.check_transition(*to).is_ok())
+            );
+        }
+        for from in OperationStatus::ALL
+            .into_iter()
+            .filter(|s| !s.is_terminal())
+        {
+            assert!(
+                OperationStatus::ALL
+                    .iter()
+                    .any(|to| from.check_transition(*to).is_ok())
+            );
+        }
+    }
+
+    #[test]
+    fn dispatch_is_reached_only_through_policy_or_a_consumed_approval() {
+        use OperationStatus::*;
+        let sources: Vec<OperationStatus> = OperationStatus::ALL
+            .into_iter()
+            .filter(|from| from.check_transition(Dispatching).is_ok())
+            .collect();
+        assert_eq!(sources, vec![Proposed, AwaitingApproval]);
+    }
+
+    #[test]
+    fn unknown_outcome_is_never_retried_blindly() {
+        use OperationStatus::*;
+        let targets: Vec<OperationStatus> = OperationStatus::ALL
+            .into_iter()
+            .filter(|to| Unknown.check_transition(*to).is_ok())
+            .collect();
+        assert_eq!(targets, vec![Reconciled]);
+    }
+
+    #[test]
+    fn only_an_active_run_can_succeed() {
+        let sources: Vec<RunStatus> = RunStatus::ALL
+            .into_iter()
+            .filter(|from| from.check_transition(RunStatus::Succeeded).is_ok())
+            .collect();
+        assert_eq!(sources, vec![RunStatus::Active]);
+    }
+
+    #[test]
+    fn transition_errors_explain_themselves() {
+        let error = RunStatus::Succeeded
+            .check_transition(RunStatus::Active)
+            .expect_err("terminal");
+        assert_eq!(
+            error.to_string(),
+            "run status cannot change from Succeeded to Active"
+        );
+    }
+}

@@ -30,7 +30,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | serde_json 1.0.154 (MIT OR Apache-2.0) | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests | tests/architecture (T0.3); later domain, protocol | Medium (parses untrusted input once used in product code) | added (T0.3) |
 | serde | Serialization derive | all | Medium (parsing untrusted input) | candidate |
 | schemars | JSON Schema from Rust types | protocol, skills | Low | candidate |
-| uuid (v7) | Ids | domain | Low | candidate |
+| uuid 1.29.0 (Apache-2.0 OR MIT), features `v7` (+ default `std`) | UUIDv7 ids behind `IdSource` (`Uuid::now_v7`, `Builder::from_unix_timestamp_millis`, checked on docs.rs) | domain | Low (randomness and clock only inside `SystemIds`) | added (T0.4) |
 | sha2 | SHA-256 digests | ledger, artifacts | High | candidate |
 | RFC 8785 implementation | Canonical JSON for action digests | ledger | High | candidate (crate or in-house with test vectors) |
 | rusqlite (bundled) | SQLite access | storage | High | candidate (confirm FTS5 enabled) |

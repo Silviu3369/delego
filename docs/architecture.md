@@ -387,6 +387,33 @@ An edited action has a new digest and therefore needs a new approval. No databas
 
 **Safe numbers.** RFC 8785 serialises numbers as IEEE-754 doubles. Integers beyond ±(2^53 − 1) lose precision, so two different values could share a digest. Tool schemas carry large identifiers as strings and money amounts as decimal strings. Argument validation rejects numbers outside the safe-integer range, and non-finite values, before canonicalisation.
 
+### 8.3.1 Status transition tables
+
+Implemented in `delego-domain` (`RunStatus::check_transition`, `OperationStatus::check_transition`) and tested over every pair of statuses. Anything not listed is rejected.
+
+| Run | Allowed next status |
+| --- | --- |
+| QUEUED | ACTIVE (lease claimed), CANCELLED, EXPIRED |
+| ACTIVE | WAITING, QUEUED (safe retry), SUCCEEDED (code checks passed), FAILED, CANCELLED, EXPIRED |
+| WAITING | QUEUED (authorised continuation), CANCELLED, EXPIRED |
+| SUCCEEDED, FAILED, CANCELLED, EXPIRED | none (terminal) |
+
+| Operation | Allowed next status |
+| --- | --- |
+| PROPOSED | DENIED, AWAITING_APPROVAL, DISPATCHING (policy allowed) |
+| AWAITING_APPROVAL | DISPATCHING (approval consumed in the same transaction), DENIED (denied, expired or revoked) |
+| DISPATCHING | SUCCEEDED (receipt), FAILED (definite failure), UNKNOWN (ambiguous outcome) |
+| UNKNOWN | RECONCILED (outcome established and recorded with the receipt) |
+| DENIED, SUCCEEDED, FAILED, RECONCILED | none (terminal) |
+
+Retries of a dispatching operation are new attempts of the same operation; the operation stays DISPATCHING. UNKNOWN never returns to DISPATCHING.
+
+Open questions for Silviu (T0.4; the code follows the conservative reading until decided):
+
+1. When a run is cancelled while an operation is PROPOSED or AWAITING_APPROVAL, the operation closes as DENIED with reason "cancelled". Or should OPERATION get its own CANCELLED status?
+2. RECONCILED does not say whether the effect happened. The outcome (happened / did not happen) lives in the receipt. Or should reconciliation end in SUCCEEDED / FAILED instead?
+3. For an idempotent tool, re-sending with the same idempotency key is safe. The table treats that as part of reconciliation (UNKNOWN → RECONCILED after the re-send returns), not as UNKNOWN → DISPATCHING. Is that the intended model?
+
 ### 8.4 Exactly-once
 
 Delego does not promise exactly-once effects on arbitrary external APIs. It provides durable intent, stable operation ids, idempotency keys where supported, stored receipts, reconciliation and an explicit `UNKNOWN` outcome. A non-idempotent action with an unknown outcome that cannot be queried safely stops the run in WAITING(RECONCILIATION). Delego does not guess and does not retry blindly.
