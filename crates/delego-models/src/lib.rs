@@ -6,6 +6,7 @@
 
 #[cfg(feature = "dev-fakes")]
 pub mod dev_fakes;
+pub mod egress;
 mod message;
 mod sealing;
 
