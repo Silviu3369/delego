@@ -205,7 +205,7 @@ pub(crate) fn check_fence(tx: &Transaction<'_>, fence: Fence) -> Result<(), Ledg
 const COLUMNS: &str =
     "id, run_id, step_key, kind, digest, status, idempotency_key, receipt_ref, created_at";
 
-fn read_operation(
+pub(crate) fn read_operation(
     row: &delego_storage::rusqlite::Row<'_>,
 ) -> delego_storage::rusqlite::Result<OperationRecord> {
     let status: String = row.get(5)?;

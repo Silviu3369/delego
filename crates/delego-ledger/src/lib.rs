@@ -5,6 +5,7 @@ pub mod dispatch;
 pub mod events;
 pub mod leases;
 pub mod operations;
+pub mod runs;
 
 pub use dispatch::{
     AttemptRecord, AttemptResult, NewApproval, Settlement, approvals_of, attempts_of,
@@ -19,4 +20,8 @@ pub use leases::{Lease, claim, release, renew};
 pub use operations::{
     Fence, NewOperation, OperationKind, OperationRecord, Proposal, idempotency_key, propose,
     transition,
+};
+pub use runs::{
+    Closure, NewRun, RunRecord, activate, close, create_run, create_workspace, finish, input_for,
+    operations_of, provide_input, record_run_event, request_cancel, requeue, run, taint, wait,
 };

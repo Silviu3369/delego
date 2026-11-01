@@ -1,0 +1,91 @@
+//! What a run pins at start (architecture.md §8.2) and what its task accepts as done (§8.9).
+
+use delego_domain::{DataClass, SideEffectClass};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The run's pinned configuration, stored as `runs.pinned_config_json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunConfig {
+    pub system: Vec<String>,
+    /// The run's envelope: the tools it may use.
+    pub tools: Vec<String>,
+    /// The highest side-effect class allowed, `R0`…`R4`.
+    pub max_class: String,
+    /// The highest data class the run reads, `PUBLIC`…`SECRET`.
+    pub data_class: String,
+    /// Tool id → the account it uses.
+    #[serde(default)]
+    pub connections: BTreeMap<String, ConnectionConfig>,
+    pub budgets: Budgets,
+    /// Whether the model may ask the user a question (`delego.ask_user`).
+    #[serde(default)]
+    pub ask_user: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionConfig {
+    pub connection_id: String,
+    pub credential: String,
+}
+
+/// Budgets enforced before each model call and each dispatch (§8.7). Wall-clock time is the
+/// run's deadline. Monetary cost arrives with providers that report it (M2); operations run
+/// one at a time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budgets {
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub total_tokens: u64,
+    pub max_output_tokens: u32,
+    /// Attempts per model call, the first one included.
+    pub model_attempts: u32,
+}
+
+/// What code checks before a run may succeed, stored as `tasks.acceptance_json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acceptance {
+    /// Tools that must have a successful operation (a receipt) in the run.
+    #[serde(default)]
+    pub required_receipts: Vec<String>,
+    /// Artifacts (by path id) the run must have produced.
+    #[serde(default)]
+    pub required_artifacts: Vec<String>,
+}
+
+pub(crate) fn side_effect_class(name: &str) -> Option<SideEffectClass> {
+    use SideEffectClass::*;
+    [R0, R1, R2, R3, R4]
+        .into_iter()
+        .find(|class| format!("{class:?}") == name)
+}
+
+pub(crate) fn data_class(name: &str) -> Option<DataClass> {
+    use DataClass::*;
+    [Public, Internal, Confidential, Secret]
+        .into_iter()
+        .find(|class| format!("{class:?}").to_ascii_uppercase() == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_names_parse_and_unknown_names_do_not() {
+        assert_eq!(side_effect_class("R3"), Some(SideEffectClass::R3));
+        assert_eq!(side_effect_class("r3"), None);
+        assert_eq!(data_class("CONFIDENTIAL"), Some(DataClass::Confidential));
+        assert_eq!(data_class("Confidential"), None);
+    }
+
+    #[test]
+    fn unknown_configuration_fields_are_refused() {
+        let text = r#"{"required_receipts": [], "required_artefacts": ["typo"]}"#;
+        assert!(serde_json::from_str::<Acceptance>(text).is_err());
+    }
+}

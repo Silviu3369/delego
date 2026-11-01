@@ -1,0 +1,921 @@
+//! The run engine (M1 T1.8) with the scripted model and the fake tools: the happy path,
+//! waiting states, budgets, cancellation (Q11), completion checks (Q10) and resuming.
+
+use delego_domain::{
+    Clock, ConnectionId, EventId, RunId, RunStatus, SideEffectClass, SystemIds, Timestamp,
+    WaitingReason, WorkspaceId,
+};
+use delego_ledger::{self as ledger, StreamId, verify_chain};
+use delego_models::{
+    FinishReason, Message, ModelError, ModelGateway, ModelRequest, StreamEvent, Usage,
+};
+use delego_policy::ApprovalDecision;
+use delego_runtime::{
+    ASK_USER, Acceptance, Budgets, ConnectionConfig, Drive, Engine, RunConfig, RunSpec,
+    answer_approval, start_run,
+};
+use delego_storage::Database;
+use delego_storage::rusqlite::Connection;
+use delego_testkit::{
+    EffectLog, FakeRead, FakeSlow, FakeWriteIdempotent, FakeWriteNonIdempotent, Fault,
+    MemoryCredentials, Reply, ScriptedModel, scripts,
+};
+use delego_tools::{
+    BoxFuture, DispatchToken, Dispatcher, Limits, Registry, Tool, ToolDescriptor, ToolFailure,
+    ToolInvocation, ToolOutcome,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const START: i64 = 1_793_500_000_000;
+const CREDENTIAL: &str = "delego/connection/test";
+const WRITE: &str = r#"{"to":"ops@example.test","body":"Q3 report"}"#;
+
+struct TestClock(AtomicI64);
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_millis(self.0.load(Ordering::SeqCst))
+    }
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+/// R1, local: the user asks to cancel the run while this tool runs; it still completes.
+struct CancelDuringCall {
+    database: Arc<Database>,
+    run: Mutex<Option<RunId>>,
+}
+
+impl Tool for CancelDuringCall {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.cancel_during_call".to_string(),
+            version: "1".to_string(),
+            operation: "work".to_string(),
+            class: SideEffectClass::R1,
+            egress: false,
+            destination_argument: None,
+            schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            idempotent: true,
+            queryable: false,
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        _invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            let run = self.run.lock().expect("run").expect("run set");
+            ledger::request_cancel(
+                &self.database,
+                run,
+                event(),
+                Timestamp::from_unix_millis(START),
+            )
+            .expect("cancel");
+            Ok(ToolOutcome::Done {
+                receipt: json!({"worked": true}),
+            })
+        })
+    }
+}
+
+/// The user asks to cancel while the first model call is in flight.
+struct CancelDuringModelCall {
+    inner: ScriptedModel,
+    database: Arc<Database>,
+    run: Mutex<Option<RunId>>,
+}
+
+impl ModelGateway for CancelDuringModelCall {
+    fn call(&self, request: ModelRequest) -> impl Future<Output = Reply> + Send {
+        if self.inner.requests().is_empty() {
+            let run = self.run.lock().expect("run").expect("run set");
+            ledger::request_cancel(
+                &self.database,
+                run,
+                event(),
+                Timestamp::from_unix_millis(START),
+            )
+            .expect("cancel");
+        }
+        self.inner.call(request)
+    }
+}
+
+/// The first call never answers (the worker dies during it); later calls use the script.
+struct HangOnce {
+    inner: ScriptedModel,
+    hung: AtomicBool,
+}
+
+impl ModelGateway for HangOnce {
+    fn call(&self, request: ModelRequest) -> impl Future<Output = Reply> + Send {
+        let reply = if self.hung.swap(true, Ordering::SeqCst) {
+            Some(self.inner.call(request))
+        } else {
+            None
+        };
+        async move {
+            match reply {
+                Some(reply) => reply.await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+}
+
+struct World<G> {
+    database: Arc<Database>,
+    path: PathBuf,
+    clock: Arc<TestClock>,
+    log: Arc<EffectLog>,
+    write_once: Arc<FakeWriteNonIdempotent>,
+    engine: Engine<G>,
+    run: RunId,
+}
+
+fn config() -> RunConfig {
+    RunConfig {
+        system: vec!["You are a careful assistant.".to_string()],
+        tools: [
+            "fake.read",
+            "fake.write_idempotent",
+            "fake.write_nonidempotent",
+            "fake.slow",
+            "test.cancel_during_call",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        max_class: "R3".to_string(),
+        data_class: "INTERNAL".to_string(),
+        connections: BTreeMap::from([(
+            "fake.write_idempotent".to_string(),
+            ConnectionConfig {
+                connection_id: ConnectionId::new(&mut SystemIds).to_string(),
+                credential: CREDENTIAL.to_string(),
+            },
+        )]),
+        budgets: Budgets {
+            model_calls: 10,
+            tool_calls: 10,
+            total_tokens: 100_000,
+            max_output_tokens: 1_000,
+            model_attempts: 3,
+        },
+        ask_user: true,
+    }
+}
+
+fn world<G: ModelGateway>(
+    name: &str,
+    acceptance: Acceptance,
+    adjust: impl FnOnce(&mut RunConfig, &mut Option<Timestamp>),
+    gateway: impl FnOnce(Arc<Database>, RunId) -> G,
+) -> World<G> {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "engine-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("delego.db");
+    let clock = Arc::new(TestClock(AtomicI64::new(START)));
+    let database = Arc::new(Database::open(&path, clock.as_ref()).expect("open"));
+    let workspace = WorkspaceId::new(&mut SystemIds);
+    ledger::create_workspace(&database, workspace, "w", event(), clock.now()).expect("workspace");
+    let mut run_config = config();
+    let mut deadline = None;
+    adjust(&mut run_config, &mut deadline);
+    let run = start_run(
+        &database,
+        RunSpec {
+            workspace,
+            owner: "silviu".to_string(),
+            goal: "Send the Q3 report to ops".to_string(),
+            acceptance,
+            config: run_config,
+            deadline_at: deadline,
+        },
+        clock.now(),
+    )
+    .expect("start");
+
+    let log = Arc::new(EffectLog::new(dir.join("effects.log")));
+    let write_once = Arc::new(FakeWriteNonIdempotent::new(log.clone()));
+    let cancel_tool = Arc::new(CancelDuringCall {
+        database: database.clone(),
+        run: Mutex::new(Some(run)),
+    });
+    let mut registry = Registry::new();
+    let tools: [Arc<dyn Tool>; 5] = [
+        Arc::new(FakeRead::new(log.clone())),
+        Arc::new(FakeWriteIdempotent::new(log.clone())),
+        write_once.clone(),
+        Arc::new(FakeSlow::new(log.clone())),
+        cancel_tool,
+    ];
+    for tool in tools {
+        registry.register(tool).expect("register");
+    }
+    let dispatcher = Dispatcher::new(
+        database.clone(),
+        registry,
+        Arc::new(MemoryCredentials::new(&[(CREDENTIAL, "token")])),
+        clock.clone(),
+        Limits::default(),
+    );
+    let engine = Engine::new(
+        database.clone(),
+        dispatcher,
+        gateway(database.clone(), run),
+        clock.clone(),
+        "worker-a",
+        30_000,
+    );
+    World {
+        database,
+        path,
+        clock,
+        log,
+        write_once,
+        engine,
+        run,
+    }
+}
+
+fn scripted(name: &str, acceptance: Acceptance, replies: Vec<Reply>) -> World<ScriptedModel> {
+    world(
+        name,
+        acceptance,
+        |_, _| {},
+        |_, _| ScriptedModel::new(replies),
+    )
+}
+
+fn receipts(tools: &[&str]) -> Acceptance {
+    Acceptance {
+        required_receipts: tools.iter().map(|t| t.to_string()).collect(),
+        required_artifacts: Vec::new(),
+    }
+}
+
+impl<G: ModelGateway> World<G> {
+    fn raw(&self) -> Connection {
+        Connection::open(&self.path).expect("raw")
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.raw().query_row(sql, [], |r| r.get(0)).expect("count")
+    }
+
+    fn status(&self) -> RunStatus {
+        ledger::run(&self.database.reader().expect("reader"), self.run)
+            .expect("read")
+            .expect("run")
+            .status
+    }
+
+    fn effects(&self, tool: &str) -> usize {
+        self.log.entries().iter().filter(|(t, _)| t == tool).count()
+    }
+
+    async fn drive(&self) -> Drive {
+        self.engine.drive(self.run).await.expect("drive")
+    }
+
+    fn approve(&self, detail: &Value, decision: ApprovalDecision) {
+        let approval = detail["approval"]
+            .as_str()
+            .expect("approval id")
+            .parse()
+            .expect("id");
+        answer_approval(
+            &self.database,
+            self.run,
+            approval,
+            decision,
+            "silviu",
+            self.clock.now(),
+        )
+        .expect("answer");
+    }
+}
+
+fn ok(events: Vec<StreamEvent>) -> Reply {
+    Ok(events)
+}
+
+fn tool_results(request: &ModelRequest) -> Vec<String> {
+    request
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+// --- The happy path of the milestone: read → write with approval → done. ---
+
+#[tokio::test]
+async fn a_scripted_run_reads_then_writes_with_approval_and_succeeds() {
+    let w = scripted(
+        "happy",
+        receipts(&["fake.write_idempotent"]),
+        vec![
+            ok(scripts::tool_call(
+                "c1",
+                "fake.read",
+                r#"{"path":"q3.txt"}"#,
+            )),
+            ok(scripts::tool_call("c2", "fake.write_idempotent", WRITE)),
+            ok(scripts::text("Done: the report was sent.")),
+        ],
+    );
+    let Drive::Waiting {
+        reason: WaitingReason::Approval,
+        detail,
+    } = w.drive().await
+    else {
+        panic!("the write waits for approval");
+    };
+    assert_eq!(
+        (w.effects(FakeRead::ID), w.effects(FakeWriteIdempotent::ID)),
+        (1, 0)
+    );
+    assert_eq!(w.status(), RunStatus::Waiting);
+
+    w.approve(&detail, ApprovalDecision::Approved);
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(w.status(), RunStatus::Succeeded);
+    assert_eq!(
+        (w.effects(FakeRead::ID), w.effects(FakeWriteIdempotent::ID)),
+        (1, 1)
+    );
+
+    let requests = w.engine.gateway().requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].messages,
+        vec![Message::User("Send the Q3 report to ops".to_string())]
+    );
+    assert_eq!(
+        requests[0].system,
+        vec!["You are a careful assistant.".to_string()]
+    );
+    let names: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"fake.write_idempotent") && names.contains(&ASK_USER));
+    assert_eq!(
+        tool_results(&requests[1]),
+        [r#"{"content":"contents of q3.txt"}"#]
+    );
+    assert!(tool_results(&requests[2])[1].contains("\"to\":\"ops@example.test\""));
+
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind = 'context.built'"),
+        3
+    );
+    assert_eq!(
+        w.count("SELECT taint FROM runs"),
+        1,
+        "model responses and tool output taint the run"
+    );
+    assert!(
+        verify_chain(&w.raw(), &StreamId::Run(w.run))
+            .expect("verify")
+            .broken
+            .is_none()
+    );
+    assert_eq!(
+        w.drive().await,
+        Drive::NotRunnable(RunStatus::Succeeded),
+        "nothing more to do"
+    );
+}
+
+// --- Completion checks (Q10). ---
+
+#[tokio::test]
+async fn q10_done_without_the_required_receipt_does_not_succeed() {
+    let w = scripted(
+        "q10-receipt",
+        receipts(&["fake.write_idempotent"]),
+        vec![ok(scripts::text("Done!"))],
+    );
+    let Drive::Failed { reason, .. } = w.drive().await else {
+        panic!("not a success");
+    };
+    assert_eq!(reason, "completion_checks_failed");
+    assert_eq!(w.status(), RunStatus::Failed);
+    let payload: String = w
+        .raw()
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref WHERE e.kind = 'run.failed'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("failure recorded");
+    assert!(
+        payload.contains("no receipt from fake.write_idempotent"),
+        "{payload}"
+    );
+    assert_eq!(
+        w.count("SELECT taint FROM runs"),
+        1,
+        "a model response alone taints the run"
+    );
+}
+
+#[tokio::test]
+async fn q10_done_without_the_required_artifact_does_not_succeed() {
+    let acceptance = Acceptance {
+        required_receipts: vec!["fake.read".to_string()],
+        required_artifacts: vec!["report.md".to_string()],
+    };
+    let w = scripted(
+        "q10-artifact",
+        acceptance,
+        vec![
+            ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a"}"#)),
+            ok(scripts::text("The report is attached.")),
+        ],
+    );
+    assert!(
+        matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "completion_checks_failed")
+    );
+    assert_eq!(w.status(), RunStatus::Failed);
+}
+
+// --- Cancellation (Q11). ---
+
+#[tokio::test]
+async fn q11_cancel_during_a_model_call_dispatches_nothing() {
+    let w = world(
+        "q11-model",
+        Acceptance::default(),
+        |_, _| {},
+        |database, run| CancelDuringModelCall {
+            inner: ScriptedModel::new([ok(scripts::tool_call(
+                "c1",
+                "fake.read",
+                r#"{"path":"a"}"#,
+            ))]),
+            database,
+            run: Mutex::new(Some(run)),
+        },
+    );
+    assert_eq!(w.drive().await, Drive::Cancelled(Default::default()));
+    assert_eq!(w.status(), RunStatus::Cancelled);
+    assert_eq!(w.log.total(), 0, "the proposed call was never dispatched");
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE kind = 'TOOL'"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn q11_cancel_during_a_tool_call_lists_it_and_stops_before_the_next_step() {
+    let w = scripted(
+        "q11-tool",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call("c1", "test.cancel_during_call", "{}")),
+            ok(scripts::tool_call("c2", "fake.read", r#"{"path":"a"}"#)),
+            ok(scripts::text("done")),
+        ],
+    );
+    let Drive::Cancelled(summary) = w.drive().await else {
+        panic!("cancelled");
+    };
+    let completed: Vec<&str> = summary.completed.iter().map(|e| e.tool.as_str()).collect();
+    assert_eq!(
+        completed,
+        ["test.cancel_during_call"],
+        "the completed effect is listed, not undone"
+    );
+    assert!(summary.unknown.is_empty() && summary.cancelled.is_empty());
+    assert_eq!(w.effects(FakeRead::ID), 0);
+    assert_eq!(
+        w.engine.gateway().requests().len(),
+        1,
+        "no model call after the cancel"
+    );
+}
+
+#[tokio::test]
+async fn q11_cancel_while_waiting_cancels_the_waiting_operation() {
+    let w = scripted(
+        "q11-waiting",
+        Acceptance::default(),
+        vec![ok(scripts::tool_call("c1", "fake.write_idempotent", WRITE))],
+    );
+    let Drive::Waiting {
+        reason: WaitingReason::Approval,
+        detail,
+    } = w.drive().await
+    else {
+        panic!("waiting");
+    };
+    let Drive::Cancelled(summary) = w.engine.cancel(w.run).await.expect("cancel") else {
+        panic!("cancelled");
+    };
+    let cancelled: Vec<&str> = summary.cancelled.iter().map(|e| e.tool.as_str()).collect();
+    assert_eq!(cancelled, ["fake.write_idempotent"]);
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE status = 'CANCELLED'"),
+        1
+    );
+    // A late approval cannot revive it.
+    let approval = detail["approval"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("id");
+    assert!(
+        answer_approval(
+            &w.database,
+            w.run,
+            approval,
+            ApprovalDecision::Approved,
+            "silviu",
+            w.clock.now()
+        )
+        .is_err()
+    );
+    assert_eq!(w.drive().await, Drive::NotRunnable(RunStatus::Cancelled));
+    assert_eq!(w.log.total(), 0);
+}
+
+// --- Budgets (Q11). ---
+
+#[tokio::test]
+async fn q11_an_exhausted_model_call_budget_stops_the_run() {
+    let w = world(
+        "q11-model-calls",
+        Acceptance::default(),
+        |config, _| config.budgets.model_calls = 1,
+        |_, _| {
+            ScriptedModel::new([
+                ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a"}"#)),
+                ok(scripts::text("done")),
+            ])
+        },
+    );
+    let Drive::Failed { reason, summary } = w.drive().await else {
+        panic!("failed");
+    };
+    assert_eq!(reason, "budget_exhausted");
+    assert_eq!(
+        summary.completed.len(),
+        1,
+        "the read that happened is listed"
+    );
+    assert_eq!(w.engine.gateway().requests().len(), 1);
+}
+
+#[tokio::test]
+async fn q11_an_exhausted_tool_call_budget_dispatches_nothing_more() {
+    let w = world(
+        "q11-tool-calls",
+        Acceptance::default(),
+        |config, _| config.budgets.tool_calls = 1,
+        |_, _| {
+            ScriptedModel::new([
+                ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a"}"#)),
+                ok(scripts::tool_call("c2", "fake.read", r#"{"path":"b"}"#)),
+                ok(scripts::text("done")),
+            ])
+        },
+    );
+    assert!(
+        matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "budget_exhausted")
+    );
+    assert_eq!(w.effects(FakeRead::ID), 1);
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE kind = 'TOOL'"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn q11_an_exhausted_token_budget_stops_before_the_next_model_call() {
+    let mut first = scripts::tool_call("c1", "fake.read", r#"{"path":"a"}"#);
+    first.insert(
+        first.len() - 1,
+        StreamEvent::Usage(Usage {
+            input_tokens: Some(40),
+            output_tokens: Some(10),
+            total_tokens: Some(50),
+        }),
+    );
+    let w = world(
+        "q11-tokens",
+        Acceptance::default(),
+        |config, _| config.budgets.total_tokens = 40,
+        |_, _| ScriptedModel::new([ok(first), ok(scripts::text("done"))]),
+    );
+    assert!(
+        matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "budget_exhausted")
+    );
+    assert_eq!(w.engine.gateway().requests().len(), 1);
+}
+
+#[tokio::test]
+async fn q11_the_deadline_expires_the_run_and_lists_what_never_ran() {
+    let w = world(
+        "q11-deadline",
+        Acceptance::default(),
+        |_, deadline| *deadline = Some(Timestamp::from_unix_millis(START + 60_000)),
+        |_, _| ScriptedModel::new([ok(scripts::tool_call("c1", "fake.write_idempotent", WRITE))]),
+    );
+    let Drive::Waiting { detail, .. } = w.drive().await else {
+        panic!("waiting");
+    };
+    w.approve(&detail, ApprovalDecision::Approved);
+    w.clock.0.fetch_add(61_000, Ordering::SeqCst);
+    let Drive::Expired(summary) = w.drive().await else {
+        panic!("expired");
+    };
+    assert_eq!(summary.cancelled.len(), 1, "the approved write never ran");
+    assert_eq!(w.status(), RunStatus::Expired);
+    assert_eq!(w.log.total(), 0);
+}
+
+// --- Other waiting states. ---
+
+#[tokio::test]
+async fn an_unknown_outcome_waits_for_reconciliation_then_the_run_continues() {
+    let w = scripted(
+        "reconcile",
+        receipts(&["fake.write_nonidempotent"]),
+        vec![
+            ok(scripts::tool_call("c1", "fake.write_nonidempotent", WRITE)),
+            ok(scripts::text("sent")),
+        ],
+    );
+    let Drive::Waiting { detail, .. } = w.drive().await else {
+        panic!("approval");
+    };
+    w.approve(&detail, ApprovalDecision::Approved);
+    w.write_once.inject(Fault::LoseResponse);
+    let Drive::Waiting { reason, .. } = w.drive().await else {
+        panic!("waiting");
+    };
+    assert_eq!(reason, WaitingReason::Reconciliation);
+    assert_eq!(
+        w.drive().await,
+        Drive::NotRunnable(RunStatus::Waiting),
+        "no blind retry"
+    );
+    assert_eq!(
+        w.engine.reconcile(w.run).await.expect("reconcile"),
+        Drive::Succeeded
+    );
+    assert_eq!(w.effects(FakeWriteNonIdempotent::ID), 1);
+}
+
+#[tokio::test]
+async fn a_transient_model_failure_waits_then_retries_the_same_call() {
+    let w = scripted(
+        "retry-delay",
+        Acceptance::default(),
+        vec![
+            Err(ModelError::RateLimited {
+                retry_after_ms: Some(5_000),
+            }),
+            ok(scripts::text("done")),
+        ],
+    );
+    let Drive::Waiting {
+        reason: WaitingReason::RetryDelay,
+        detail,
+    } = w.drive().await
+    else {
+        panic!("retry delay");
+    };
+    assert_eq!(detail["retry_after_ms"], 5_000);
+    ledger::requeue(&w.database, w.run, event(), w.clock.now()).expect("requeue");
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(
+        w.count("SELECT count(*) FROM attempts"),
+        2,
+        "one model operation, two attempts"
+    );
+    assert_eq!(w.count("SELECT count(*) FROM operations"), 1);
+}
+
+#[tokio::test]
+async fn a_model_failure_that_retrying_cannot_fix_fails_the_run() {
+    let w = scripted("auth", Acceptance::default(), vec![Err(ModelError::Auth)]);
+    assert!(
+        matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "model_error_auth")
+    );
+}
+
+#[tokio::test]
+async fn the_model_can_ask_the_user_and_gets_the_answer() {
+    let w = scripted(
+        "ask",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call(
+                "c1",
+                ASK_USER,
+                r#"{"question":"Which quarter?"}"#,
+            )),
+            ok(scripts::text("done")),
+        ],
+    );
+    let Drive::Waiting {
+        reason: WaitingReason::UserInput,
+        detail,
+    } = w.drive().await
+    else {
+        panic!("waits for the user");
+    };
+    assert_eq!(detail["question"], "Which quarter?");
+    let step = detail["step_key"].as_str().expect("step");
+    ledger::provide_input(&w.database, w.run, step, "Q3", event(), w.clock.now()).expect("input");
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(
+        tool_results(&w.engine.gateway().requests()[1]),
+        [r#"{"answer":"Q3"}"#]
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_call_is_reported_to_the_model_and_the_run_goes_on() {
+    let w = scripted(
+        "rejected",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call("c1", "fake.read", r#"{"path":1}"#)),
+            ok(scripts::text("done")),
+        ],
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let results = tool_results(&w.engine.gateway().requests()[1]);
+    assert!(results[0].contains("rejected"), "{results:?}");
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn a_denied_call_is_reported_to_the_model() {
+    let w = scripted(
+        "denied",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call("c1", "fake.write_idempotent", WRITE)),
+            ok(scripts::text("ok")),
+        ],
+    );
+    let Drive::Waiting { detail, .. } = w.drive().await else {
+        panic!("approval");
+    };
+    w.approve(&detail, ApprovalDecision::Denied);
+    assert_eq!(
+        w.drive().await,
+        Drive::Succeeded,
+        "the task accepts no receipt, so a refusal is fine"
+    );
+    assert_eq!(
+        tool_results(&w.engine.gateway().requests()[1]),
+        [r#"{"denied":"user_denied"}"#]
+    );
+    assert_eq!(w.log.total(), 0);
+}
+
+// --- Leases and resuming. ---
+
+#[tokio::test]
+async fn a_run_leased_by_another_worker_is_left_alone() {
+    let w = scripted(
+        "busy",
+        Acceptance::default(),
+        vec![ok(scripts::text("done"))],
+    );
+    ledger::claim(
+        &w.database,
+        w.run,
+        "worker-b",
+        w.clock.now(),
+        30_000,
+        event(),
+    )
+    .expect("claim")
+    .expect("free");
+    assert_eq!(w.drive().await, Drive::Busy);
+    assert!(w.engine.gateway().requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_worker_that_died_during_a_model_call_is_replaced_without_repeating_effects() {
+    let w = world(
+        "resume",
+        receipts(&["fake.read"]),
+        |_, _| {},
+        |_, _| HangOnce {
+            inner: ScriptedModel::new([
+                ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a"}"#)),
+                ok(scripts::text("done")),
+            ]),
+            hung: AtomicBool::new(false),
+        },
+    );
+    // The first worker dies during its first model call; its lease stays until it expires.
+    let died = tokio::time::timeout(Duration::from_millis(50), w.engine.drive(w.run)).await;
+    assert!(died.is_err());
+    assert_eq!(
+        w.drive().await,
+        Drive::Busy,
+        "the dead worker's lease is still valid"
+    );
+    w.clock.0.fetch_add(31_000, Ordering::SeqCst);
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(w.effects(FakeRead::ID), 1);
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE kind = 'MODEL'"),
+        2
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM attempts a JOIN operations o ON o.id = a.operation_id WHERE o.step_key = 'model-1'"),
+        1,
+        "the interrupted call was repeated under its open attempt"
+    );
+}
+
+#[tokio::test]
+async fn a_finished_stream_that_ends_early_is_retried_as_incomplete() {
+    let w = scripted(
+        "incomplete",
+        Acceptance::default(),
+        vec![
+            ok(scripts::no_terminal_event()),
+            ok(vec![
+                StreamEvent::TextDelta("ok".into()),
+                StreamEvent::Finished(FinishReason::Stop),
+            ]),
+        ],
+    );
+    let Drive::Waiting {
+        reason: WaitingReason::RetryDelay,
+        detail,
+    } = w.drive().await
+    else {
+        panic!("an incomplete stream is retried");
+    };
+    assert_eq!(detail["error_class"], "incomplete");
+}
+
+#[tokio::test]
+async fn q10_an_unresolved_operation_blocks_success_even_if_the_conversation_never_reached_it() {
+    // Defense in depth: the conversation stops at the first unresolved operation, so this needs
+    // an operation outside it (left by a bug or an older version), planted through the ledger.
+    let w = scripted(
+        "q10-orphan",
+        Acceptance::default(),
+        vec![ok(scripts::text("done"))],
+    );
+    let lease = ledger::claim(
+        &w.database,
+        w.run,
+        "planter",
+        w.clock.now(),
+        30_000,
+        event(),
+    )
+    .expect("claim")
+    .expect("free");
+    ledger::propose(
+        &w.database,
+        lease.fence(),
+        ledger::NewOperation {
+            id: delego_domain::OperationId::new(&mut SystemIds),
+            step_key: "orphan".to_string(),
+            kind: ledger::OperationKind::Tool,
+            digest: Some([3; 32]),
+        },
+        event(),
+        w.clock.now(),
+    )
+    .expect("plant");
+    ledger::release(&w.database, &lease, w.clock.now(), event()).expect("release");
+    assert!(
+        matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "completion_checks_failed")
+    );
+    assert_eq!(w.status(), RunStatus::Failed);
+}

@@ -828,6 +828,19 @@ version = "0.0.0"
 [[package]]
 name = "delego-runtime"
 version = "0.0.0"
+dependencies = [
+ "delego-domain",
+ "delego-ledger",
+ "delego-models",
+ "delego-observability",
+ "delego-policy",
+ "delego-storage",
+ "delego-testkit",
+ "delego-tools",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "delego-secrets"

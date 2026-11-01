@@ -10,6 +10,9 @@ mod registry;
 mod schema;
 mod tool;
 
+/// Re-exported so the run engine can bind a tool to its account without depending on
+/// `delego-secrets` (architecture.md §6).
+pub use delego_secrets::CredentialRef;
 pub use dispatcher::{
     CallError, ConnectionBinding, DispatchError, Dispatcher, Limits, Outcome, ProposedCall,
     RunContext, failpoints,

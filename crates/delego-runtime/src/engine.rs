@@ -1,0 +1,970 @@
+//! The run engine (architecture.md §8): one run, one step at a time, under a lease.
+//!
+//! [`Engine::drive`] claims the run's lease and loops: check the cancel flag and the deadline,
+//! rebuild the conversation from the ledger, then take the next step — a model call, a tool
+//! call through the dispatcher, a question to the user, or the completion checks. It stops
+//! when the run waits, finishes, or the lease is lost. Every step is recorded before the next
+//! one starts, so `drive` can be called again at any time, by any worker, and continues from
+//! what the ledger says.
+//!
+//! Rules this module keeps:
+//! - Budgets (§8.7) are checked before every model call and every new dispatch; an exhausted
+//!   budget fails the run and lists completed and unknown effects. No new dispatch follows.
+//! - Cancellation (§8.8) is checked before every step; nothing is dispatched after it.
+//! - "Done" from the model has no authority (§8.9): code checks required receipts, required
+//!   artifacts and that no operation is unresolved. A run that fails them is FAILED, with the
+//!   failures listed, never SUCCEEDED.
+//! - Model responses and tool output are untrusted: the run is tainted once it reads either.
+
+use crate::config::{Acceptance, RunConfig, data_class, side_effect_class};
+use crate::conversation::{response_from_json, response_to_json, tokens_used};
+use delego_domain::{
+    AttemptId, Clock, ConnectionId, EventId, OperationId, OperationStatus, RunId, RunStatus,
+    SystemIds, Taint, TaskId, Timestamp, WaitingReason, WorkspaceId,
+};
+use delego_ledger::{
+    self as ledger, AttemptResult, Fence, Lease, LedgerError, NewOperation, NewRun, OperationKind,
+    OperationRecord, RunRecord,
+};
+use delego_models::{
+    Message, ModelError, ModelGateway, ModelRequest, ToolCall, ToolSpec, assemble,
+};
+use delego_observability::failpoint;
+use delego_policy::{Basis, Decision, Envelope, POLICY_VERSION};
+use delego_storage::Database;
+use delego_storage::rusqlite::params;
+use delego_tools::{
+    ConnectionBinding, CredentialRef, DispatchError, Dispatcher, Outcome, ProposedCall, RunContext,
+    parse_strict,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+/// The tool through which the model asks the user a question; handled by the engine.
+pub const ASK_USER: &str = "delego.ask_user";
+
+/// Failpoints around model calls, for the recovery tests (gate Q1).
+pub mod failpoints {
+    pub const BEFORE_MODEL_CALL: &str = "engine.before_model_call";
+    pub const AFTER_MODEL_CALL: &str = "engine.after_model_call";
+}
+
+fn model_step_key(n: usize) -> String {
+    format!("model-{n}")
+}
+
+fn tool_step_key(n: usize, index: usize) -> String {
+    format!("tool-{n}-{index}")
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+/// One tool operation, for the lists a stopped run reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Effect {
+    pub operation: String,
+    pub tool: String,
+}
+
+/// The effects of a run that stopped: what happened, what may have happened, what never ran.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub completed: Vec<Effect>,
+    pub unknown: Vec<Effect>,
+    pub cancelled: Vec<Effect>,
+}
+
+/// Where [`Engine::drive`] left the run.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drive {
+    /// Another worker holds the lease.
+    Busy,
+    /// Nothing to do: the run is waiting or finished.
+    NotRunnable(RunStatus),
+    Waiting {
+        reason: WaitingReason,
+        detail: Value,
+    },
+    Succeeded,
+    Failed {
+        reason: String,
+        summary: Summary,
+    },
+    Cancelled(Summary),
+    Expired(Summary),
+}
+
+#[derive(Debug)]
+pub enum EngineError {
+    /// Includes `LeaseLost` and `StaleFence`: another worker owns the run now.
+    Ledger(LedgerError),
+    Dispatch(DispatchError),
+    Config(String),
+    Corrupt(String),
+}
+
+impl From<LedgerError> for EngineError {
+    fn from(error: LedgerError) -> Self {
+        EngineError::Ledger(error)
+    }
+}
+
+impl From<DispatchError> for EngineError {
+    fn from(error: DispatchError) -> Self {
+        EngineError::Dispatch(error)
+    }
+}
+
+impl From<delego_storage::StorageError> for EngineError {
+    fn from(error: delego_storage::StorageError) -> Self {
+        EngineError::Ledger(LedgerError::Storage(error))
+    }
+}
+
+impl From<delego_storage::rusqlite::Error> for EngineError {
+    fn from(error: delego_storage::rusqlite::Error) -> Self {
+        EngineError::Ledger(error.into())
+    }
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EngineError::Ledger(error) => write!(f, "{error}"),
+            EngineError::Dispatch(error) => write!(f, "{error}"),
+            EngineError::Config(reason) => write!(f, "run configuration: {reason}"),
+            EngineError::Corrupt(what) => write!(f, "stored value unreadable: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+fn corrupt(what: &str) -> EngineError {
+    EngineError::Corrupt(what.to_string())
+}
+
+/// The next thing the run must do, from the rebuilt conversation.
+enum Next {
+    Model { n: usize },
+    Tool { step: String, call: ToolCall },
+    AskUser { step: String, question: String },
+    Complete,
+    Fail(String),
+}
+
+struct State {
+    messages: Vec<Message>,
+    next: Next,
+    /// Step key → tool id, for every tool call the model made so far.
+    tools_by_step: BTreeMap<String, String>,
+    operations: Vec<OperationRecord>,
+    tokens: u64,
+}
+
+impl State {
+    fn has_operation(&self, step: &str) -> bool {
+        self.operations.iter().any(|op| op.step_key == step)
+    }
+
+    fn count(&self, kind: OperationKind) -> usize {
+        self.operations
+            .iter()
+            .filter(|op| op.kind == kind.as_str())
+            .count()
+    }
+}
+
+enum ModelStep {
+    Continue,
+    Wait(WaitingReason, Value),
+    Fail(String),
+}
+
+fn model_error_class(error: &ModelError) -> &'static str {
+    match error {
+        ModelError::Auth => "auth",
+        ModelError::RateLimited { .. } => "rate_limited",
+        ModelError::Overloaded => "overloaded",
+        ModelError::Timeout => "timeout",
+        ModelError::ContextTooLong => "context_too_long",
+        ModelError::InvalidRequest(_) => "invalid_request",
+        ModelError::ContentFiltered => "content_filtered",
+        ModelError::Incomplete => "incomplete",
+        ModelError::Unsupported(_) => "unsupported",
+    }
+}
+
+fn allowed_by_default() -> Decision {
+    Decision::Allow {
+        basis: Basis::ClassDefault,
+        policy_version: POLICY_VERSION,
+    }
+}
+
+/// What a new run is for and what it pins (§8.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSpec {
+    pub workspace: WorkspaceId,
+    pub owner: String,
+    pub goal: String,
+    pub acceptance: Acceptance,
+    pub config: RunConfig,
+    pub deadline_at: Option<Timestamp>,
+}
+
+/// Creates the task and its run, QUEUED, with everything pinned.
+pub fn start_run(database: &Database, spec: RunSpec, now: Timestamp) -> Result<RunId, EngineError> {
+    let run = RunId::new(&mut SystemIds);
+    let to_json = |value: Result<Value, serde_json::Error>| {
+        value.map_err(|error| EngineError::Config(error.to_string()))
+    };
+    ledger::create_run(
+        database,
+        NewRun {
+            workspace: spec.workspace,
+            task: TaskId::new(&mut SystemIds),
+            run,
+            owner: spec.owner,
+            goal: spec.goal,
+            acceptance: to_json(serde_json::to_value(&spec.acceptance))?,
+            pinned_config: to_json(serde_json::to_value(&spec.config))?,
+            deadline_at: spec.deadline_at,
+        },
+        event(),
+        now,
+    )?;
+    Ok(run)
+}
+
+/// The user's decision on an approval the run waits for, then the authorised continuation.
+pub fn answer_approval(
+    database: &Database,
+    run: RunId,
+    approval: delego_domain::ApprovalId,
+    decision: delego_policy::ApprovalDecision,
+    approver: &str,
+    now: Timestamp,
+) -> Result<(), EngineError> {
+    ledger::decide_approval(database, approval, decision, approver, event(), now)?;
+    ledger::requeue(database, run, event(), now)?;
+    Ok(())
+}
+
+pub struct Engine<G> {
+    database: Arc<Database>,
+    dispatcher: Dispatcher,
+    gateway: G,
+    clock: Arc<dyn Clock>,
+    worker: String,
+    lease_ms: i64,
+}
+
+impl<G: ModelGateway> Engine<G> {
+    pub fn new(
+        database: Arc<Database>,
+        dispatcher: Dispatcher,
+        gateway: G,
+        clock: Arc<dyn Clock>,
+        worker: &str,
+        lease_ms: i64,
+    ) -> Self {
+        Engine {
+            database,
+            dispatcher,
+            gateway,
+            clock,
+            worker: worker.to_string(),
+            lease_ms,
+        }
+    }
+
+    pub fn gateway(&self) -> &G {
+        &self.gateway
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    fn record(&self, run: RunId) -> Result<RunRecord, EngineError> {
+        ledger::run(&self.database.reader()?, run)?
+            .ok_or(EngineError::Ledger(LedgerError::UnknownRun))
+    }
+
+    /// Runs `run` until it waits, finishes, or another worker takes it over.
+    pub async fn drive(&self, run: RunId) -> Result<Drive, EngineError> {
+        let Some(mut lease) = ledger::claim(
+            &self.database,
+            run,
+            &self.worker,
+            self.now(),
+            self.lease_ms,
+            event(),
+        )?
+        else {
+            return Ok(Drive::Busy);
+        };
+        let result = self.run_loop(&mut lease).await;
+        self.give_back(&lease, &result);
+        result
+    }
+
+    /// Asks to cancel `run` (a durable flag), then closes it now unless another worker holds it;
+    /// that worker closes it before its next step.
+    pub async fn cancel(&self, run: RunId) -> Result<Drive, EngineError> {
+        ledger::request_cancel(&self.database, run, event(), self.now())?;
+        self.drive(run).await
+    }
+
+    /// For a run waiting with RECONCILIATION: tries to establish the unknown outcome
+    /// (dispatcher reconciliation) and, if it is known now, continues the run.
+    pub async fn reconcile(&self, run: RunId) -> Result<Drive, EngineError> {
+        let Some(mut lease) = ledger::claim(
+            &self.database,
+            run,
+            &self.worker,
+            self.now(),
+            self.lease_ms,
+            event(),
+        )?
+        else {
+            return Ok(Drive::Busy);
+        };
+        let result = self.reconcile_leased(&mut lease).await;
+        self.give_back(&lease, &result);
+        result
+    }
+
+    fn give_back(&self, lease: &Lease, result: &Result<Drive, EngineError>) {
+        let lost = matches!(
+            result,
+            Err(EngineError::Ledger(
+                LedgerError::LeaseLost | LedgerError::StaleFence { .. }
+            ))
+        );
+        if !lost {
+            // A failure to release only delays the next claim until the lease expires.
+            let _ = ledger::release(&self.database, lease, self.now(), event());
+        }
+    }
+
+    async fn reconcile_leased(&self, lease: &mut Lease) -> Result<Drive, EngineError> {
+        let fence = lease.fence();
+        let record = self.record(fence.run)?;
+        if record.cancel_requested || record.waiting_reason != Some(WaitingReason::Reconciliation) {
+            return self.run_loop(lease).await;
+        }
+        let config = Self::config(&record)?;
+        let state = self.rebuild(&record, &BTreeMap::new())?;
+        let Next::Tool { step, call } = &state.next else {
+            return Err(corrupt(
+                "a run waiting for reconciliation has no pending call",
+            ));
+        };
+        let context = self.context(&record, &config, fence, &state)?;
+        let call = ProposedCall {
+            step_key: step,
+            tool: &call.name,
+            arguments: &call.arguments,
+        };
+        if let Outcome::Unknown { operation } = self.dispatcher.reconcile(&context, call).await? {
+            return Ok(Drive::Waiting {
+                reason: WaitingReason::Reconciliation,
+                detail: json!({ "operation": operation.to_string(), "step_key": step }),
+            });
+        }
+        ledger::requeue(&self.database, fence.run, event(), self.now())?;
+        self.run_loop(lease).await
+    }
+
+    fn config(record: &RunRecord) -> Result<RunConfig, EngineError> {
+        serde_json::from_value(record.pinned_config.clone())
+            .map_err(|error| EngineError::Config(error.to_string()))
+    }
+
+    async fn run_loop(&self, lease: &mut Lease) -> Result<Drive, EngineError> {
+        let fence = lease.fence();
+        // Tool calls refused before any operation existed, by step; their result is
+        // recomputed (and identical) if the run is driven again after a stop.
+        let mut rejected: BTreeMap<String, String> = BTreeMap::new();
+        loop {
+            *lease = ledger::renew(&self.database, lease, self.now(), self.lease_ms)?;
+            let record = self.record(fence.run)?;
+            if record.status.is_terminal() {
+                return Ok(Drive::NotRunnable(record.status));
+            }
+            if record.cancel_requested {
+                return self.close(fence, &record, RunStatus::Cancelled);
+            }
+            if record
+                .deadline_at
+                .is_some_and(|deadline| deadline <= self.now())
+            {
+                return self.close(fence, &record, RunStatus::Expired);
+            }
+            match record.status {
+                RunStatus::Queued => ledger::activate(&self.database, fence, event(), self.now())?,
+                RunStatus::Active => {}
+                other => return Ok(Drive::NotRunnable(other)),
+            }
+            let config = Self::config(&record)?;
+            let state = self.rebuild(&record, &rejected)?;
+            match &state.next {
+                Next::Fail(reason) => return self.fail(fence, &state, reason, json!({})),
+                Next::Complete => return self.complete(fence, &record, &state),
+                Next::AskUser { step, question } => {
+                    let detail = json!({ "step_key": step, "question": question });
+                    return self.wait(fence, WaitingReason::UserInput, detail);
+                }
+                Next::Model { n } => {
+                    let budgets = &config.budgets;
+                    let started = state.has_operation(&model_step_key(*n));
+                    if !started && state.count(OperationKind::Model) >= budgets.model_calls as usize
+                    {
+                        return self.exhausted(fence, &state, "model_calls");
+                    }
+                    if state.tokens >= budgets.total_tokens {
+                        return self.exhausted(fence, &state, "total_tokens");
+                    }
+                    match self.model_step(fence, *n, &state, &config).await? {
+                        ModelStep::Continue => {}
+                        ModelStep::Wait(reason, detail) => return self.wait(fence, reason, detail),
+                        ModelStep::Fail(reason) => {
+                            return self.fail(fence, &state, &reason, json!({}));
+                        }
+                    }
+                }
+                Next::Tool { step, call } => {
+                    if !state.has_operation(step)
+                        && state.count(OperationKind::Tool) >= config.budgets.tool_calls as usize
+                    {
+                        return self.exhausted(fence, &state, "tool_calls");
+                    }
+                    let context = self.context(&record, &config, fence, &state)?;
+                    let proposed = ProposedCall {
+                        step_key: step,
+                        tool: &call.name,
+                        arguments: &call.arguments,
+                    };
+                    match self.dispatcher.dispatch(&context, proposed).await? {
+                        Outcome::Rejected(error) => {
+                            rejected.insert(
+                                step.clone(),
+                                json!({ "rejected": format!("{error:?}") }).to_string(),
+                            );
+                        }
+                        Outcome::AwaitingApproval {
+                            operation,
+                            approval,
+                        } => {
+                            let detail = json!({
+                                "operation": operation.to_string(),
+                                "approval": approval.to_string(),
+                                "step_key": step,
+                            });
+                            return self.wait(fence, WaitingReason::Approval, detail);
+                        }
+                        Outcome::Unknown { operation } => {
+                            let detail =
+                                json!({ "operation": operation.to_string(), "step_key": step });
+                            return self.wait(fence, WaitingReason::Reconciliation, detail);
+                        }
+                        Outcome::Succeeded { .. } => {
+                            ledger::taint(
+                                &self.database,
+                                fence,
+                                "tool_output",
+                                event(),
+                                self.now(),
+                            )?;
+                        }
+                        Outcome::Failed { .. }
+                        | Outcome::Denied { .. }
+                        | Outcome::Cancelled { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// The conversation so far and the next step, from the ledger alone (plus this drive's
+    /// rejected calls, which left no record).
+    fn rebuild(
+        &self,
+        record: &RunRecord,
+        rejected: &BTreeMap<String, String>,
+    ) -> Result<State, EngineError> {
+        let run: RunId = record.id.parse().map_err(|_| corrupt("run id"))?;
+        let reader = self.database.reader()?;
+        let operations = ledger::operations_of(&reader, run)?;
+        let by_step: BTreeMap<&str, &OperationRecord> = operations
+            .iter()
+            .map(|op| (op.step_key.as_str(), op))
+            .collect();
+        let mut messages = vec![Message::User(record.goal.clone())];
+        let mut tools_by_step = BTreeMap::new();
+        let mut tokens = 0;
+        let mut n = 1;
+        let next = loop {
+            let Some(model) = by_step.get(model_step_key(n).as_str()) else {
+                break Next::Model { n };
+            };
+            match model.status {
+                OperationStatus::Succeeded => {}
+                OperationStatus::Failed => break Next::Fail("model_call_failed".to_string()),
+                _ => break Next::Model { n },
+            }
+            let id: OperationId = model.id.parse().map_err(|_| corrupt("operation id"))?;
+            let receipt =
+                ledger::receipt_of(&reader, id)?.ok_or_else(|| corrupt("model receipt"))?;
+            let response = response_from_json(&receipt).ok_or_else(|| corrupt("model receipt"))?;
+            tokens += tokens_used(&response);
+            messages.push(Message::Assistant {
+                text: response.text.clone(),
+                tool_calls: response.tool_calls.clone(),
+                opaque: response.opaque.clone(),
+            });
+            if response.tool_calls.is_empty() {
+                break Next::Complete;
+            }
+            let mut pending = None;
+            for (index, call) in response.tool_calls.iter().enumerate() {
+                let step = tool_step_key(n, index);
+                tools_by_step.insert(step.clone(), call.name.clone());
+                if pending.is_some() {
+                    continue;
+                }
+                let content = if call.name == ASK_USER {
+                    let question = parse_strict(&call.arguments)
+                        .ok()
+                        .and_then(|args| args["question"].as_str().map(str::to_string));
+                    match (question, ledger::input_for(&reader, run, &step)?) {
+                        (None, _) => {
+                            json!({ "rejected": "ask_user needs a text `question`" }).to_string()
+                        }
+                        (Some(_), Some(answer)) => json!({ "answer": answer }).to_string(),
+                        (Some(question), None) => {
+                            pending = Some(Next::AskUser { step, question });
+                            continue;
+                        }
+                    }
+                } else if let Some(text) = rejected.get(&step) {
+                    text.clone()
+                } else {
+                    match by_step.get(step.as_str()) {
+                        Some(op) if op.status.is_terminal() => tool_result(&reader, op)?,
+                        _ => {
+                            pending = Some(Next::Tool {
+                                step,
+                                call: call.clone(),
+                            });
+                            continue;
+                        }
+                    }
+                };
+                messages.push(Message::ToolResult {
+                    call_id: call.call_id.clone(),
+                    content,
+                });
+            }
+            if let Some(next) = pending {
+                break next;
+            }
+            n += 1;
+        };
+        Ok(State {
+            messages,
+            next,
+            tools_by_step,
+            operations,
+            tokens,
+        })
+    }
+
+    fn context(
+        &self,
+        record: &RunRecord,
+        config: &RunConfig,
+        fence: Fence,
+        state: &State,
+    ) -> Result<RunContext, EngineError> {
+        let bad = |what: &str| EngineError::Config(what.to_string());
+        let mut connections = BTreeMap::new();
+        for (tool, connection) in &config.connections {
+            let id: ConnectionId = connection
+                .connection_id
+                .parse()
+                .map_err(|_| bad("connection id"))?;
+            connections.insert(
+                tool.clone(),
+                ConnectionBinding {
+                    id,
+                    credential: CredentialRef::new(connection.credential.clone()),
+                },
+            );
+        }
+        let used = u32::try_from(state.count(OperationKind::Tool)).unwrap_or(u32::MAX);
+        Ok(RunContext {
+            fence,
+            workspace: record
+                .workspace_id
+                .parse()
+                .map_err(|_| corrupt("workspace id"))?,
+            taint: if record.tainted {
+                Taint::UNTRUSTED
+            } else {
+                Taint::CLEAN
+            },
+            envelope: Envelope {
+                tools: config.tools.clone(),
+                max_class: side_effect_class(&config.max_class).ok_or_else(|| bad("max_class"))?,
+            },
+            tool_calls_remaining: config.budgets.tool_calls.saturating_sub(used),
+            data_class: data_class(&config.data_class).ok_or_else(|| bad("data_class"))?,
+            connections,
+        })
+    }
+
+    fn tool_specs(&self, config: &RunConfig) -> Vec<ToolSpec> {
+        let mut specs: Vec<ToolSpec> = config
+            .tools
+            .iter()
+            .filter_map(|id| self.dispatcher.registry().descriptor(id))
+            .map(|descriptor| ToolSpec {
+                name: descriptor.id.clone(),
+                description: descriptor.operation.clone(),
+                parameters: descriptor.schema.clone(),
+            })
+            .collect();
+        if config.ask_user {
+            specs.push(ToolSpec {
+                name: ASK_USER.to_string(),
+                description: "Ask the user a question and wait for the answer".to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {"question": {"type": "string"}},
+                    "required": ["question"],
+                    "additionalProperties": false
+                }),
+            });
+        }
+        specs
+    }
+
+    /// One model call, as an operation: retryable failures wait (RETRY_DELAY) and are retried
+    /// as new attempts, up to the budget; others fail the run.
+    async fn model_step(
+        &self,
+        fence: Fence,
+        n: usize,
+        state: &State,
+        config: &RunConfig,
+    ) -> Result<ModelStep, EngineError> {
+        let proposal = ledger::propose(
+            &self.database,
+            fence,
+            NewOperation {
+                id: OperationId::new(&mut SystemIds),
+                step_key: model_step_key(n),
+                kind: OperationKind::Model,
+                digest: None,
+            },
+            event(),
+            self.now(),
+        )?;
+        let operation: OperationId = proposal
+            .operation
+            .id
+            .parse()
+            .map_err(|_| corrupt("operation id"))?;
+        let attempt = match proposal.operation.status {
+            OperationStatus::Proposed => {
+                let attempt = AttemptId::new(&mut SystemIds);
+                ledger::begin_attempt(
+                    &self.database,
+                    fence,
+                    operation,
+                    allowed_by_default(),
+                    attempt,
+                    event(),
+                    self.now(),
+                )?;
+                attempt
+            }
+            // A retry after a delay, or a call the previous worker did not finish: repeat it
+            // under the open attempt (duplicate inference cost is accepted, §8.5).
+            OperationStatus::Dispatching => {
+                ledger::attempts_of(&self.database.reader()?, operation)?
+                    .into_iter()
+                    .find(|attempt| attempt.ended_at.is_none())
+                    .ok_or_else(|| corrupt("dispatching without an attempt"))?
+                    .id
+                    .parse()
+                    .map_err(|_| corrupt("attempt id"))?
+            }
+            other => return Err(corrupt(&format!("model operation in {}", other.as_str()))),
+        };
+        let tools = self.tool_specs(config);
+        ledger::record_run_event(
+            &self.database,
+            fence,
+            "context.built",
+            json!({
+                "operation_id": operation.to_string(),
+                "model_step": n,
+                "system": config.system.len(),
+                "messages": state.messages.len(),
+                "tools": tools.iter().map(|spec| spec.name.clone()).collect::<Vec<_>>(),
+            }),
+            event(),
+            self.now(),
+        )?;
+        let request = ModelRequest {
+            system: config.system.clone(),
+            messages: state.messages.clone(),
+            tools,
+            max_output_tokens: config.budgets.max_output_tokens,
+        };
+        failpoint::hit(failpoints::BEFORE_MODEL_CALL);
+        let result = self
+            .gateway
+            .call(request)
+            .await
+            .and_then(|events| assemble(&events));
+        failpoint::hit(failpoints::AFTER_MODEL_CALL);
+        let end = |result: AttemptResult| {
+            ledger::end_attempt(
+                &self.database,
+                fence,
+                operation,
+                attempt,
+                result,
+                event(),
+                self.now(),
+            )
+        };
+        match result {
+            Ok(response) => {
+                end(AttemptResult::Succeeded {
+                    receipt: response_to_json(&response),
+                })?;
+                ledger::taint(&self.database, fence, "model_response", event(), self.now())?;
+                Ok(ModelStep::Continue)
+            }
+            Err(error) => {
+                let class = model_error_class(&error).to_string();
+                let attempts = ledger::attempts_of(&self.database.reader()?, operation)?.len();
+                if error.is_retryable() && attempts < config.budgets.model_attempts as usize {
+                    let delay = match error {
+                        ModelError::RateLimited {
+                            retry_after_ms: Some(ms),
+                        } => ms,
+                        _ => 1_000,
+                    };
+                    end(AttemptResult::Retry {
+                        error_class: class.clone(),
+                        next: AttemptId::new(&mut SystemIds),
+                    })?;
+                    Ok(ModelStep::Wait(
+                        WaitingReason::RetryDelay,
+                        json!({ "operation": operation.to_string(), "error_class": class, "retry_after_ms": delay }),
+                    ))
+                } else {
+                    end(AttemptResult::Failed {
+                        error_class: class.clone(),
+                    })?;
+                    Ok(ModelStep::Fail(format!("model_error_{class}")))
+                }
+            }
+        }
+    }
+
+    fn wait(
+        &self,
+        fence: Fence,
+        reason: WaitingReason,
+        detail: Value,
+    ) -> Result<Drive, EngineError> {
+        ledger::wait(
+            &self.database,
+            fence,
+            reason,
+            detail.clone(),
+            event(),
+            self.now(),
+        )?;
+        Ok(Drive::Waiting { reason, detail })
+    }
+
+    fn summary(
+        &self,
+        run: RunId,
+        tools_by_step: &BTreeMap<String, String>,
+    ) -> Result<Summary, EngineError> {
+        let mut summary = Summary::default();
+        for op in ledger::operations_of(&self.database.reader()?, run)? {
+            if op.kind != OperationKind::Tool.as_str() {
+                continue;
+            }
+            let effect = Effect {
+                operation: op.id.clone(),
+                tool: tools_by_step.get(&op.step_key).cloned().unwrap_or_default(),
+            };
+            match op.status {
+                OperationStatus::Succeeded => summary.completed.push(effect),
+                OperationStatus::Unknown | OperationStatus::Dispatching => {
+                    summary.unknown.push(effect)
+                }
+                OperationStatus::Cancelled => summary.cancelled.push(effect),
+                _ => {}
+            }
+        }
+        Ok(summary)
+    }
+
+    fn summary_json(summary: &Summary) -> Value {
+        let list = |effects: &[Effect]| {
+            effects
+                .iter()
+                .map(|e| json!({ "operation": e.operation, "tool": e.tool }))
+                .collect::<Vec<_>>()
+        };
+        json!({
+            "completed": list(&summary.completed),
+            "unknown": list(&summary.unknown),
+            "cancelled": list(&summary.cancelled),
+        })
+    }
+
+    fn fail(
+        &self,
+        fence: Fence,
+        state: &State,
+        reason: &str,
+        extra: Value,
+    ) -> Result<Drive, EngineError> {
+        let summary = self.summary(fence.run, &state.tools_by_step)?;
+        let detail =
+            json!({ "reason": reason, "detail": extra, "effects": Self::summary_json(&summary) });
+        ledger::finish(
+            &self.database,
+            fence,
+            RunStatus::Failed,
+            detail,
+            event(),
+            self.now(),
+        )?;
+        Ok(Drive::Failed {
+            reason: reason.to_string(),
+            summary,
+        })
+    }
+
+    fn exhausted(&self, fence: Fence, state: &State, budget: &str) -> Result<Drive, EngineError> {
+        self.fail(
+            fence,
+            state,
+            "budget_exhausted",
+            json!({ "budget": budget }),
+        )
+    }
+
+    fn close(&self, fence: Fence, record: &RunRecord, to: RunStatus) -> Result<Drive, EngineError> {
+        let tools_by_step = self.rebuild(record, &BTreeMap::new())?.tools_by_step;
+        ledger::close(&self.database, fence, to, event(), self.now())?;
+        let summary = self.summary(fence.run, &tools_by_step)?;
+        Ok(match to {
+            RunStatus::Expired => Drive::Expired(summary),
+            _ => Drive::Cancelled(summary),
+        })
+    }
+
+    /// The completion checks of §8.9, in code.
+    fn complete(
+        &self,
+        fence: Fence,
+        record: &RunRecord,
+        state: &State,
+    ) -> Result<Drive, EngineError> {
+        let acceptance: Acceptance = serde_json::from_value(record.acceptance.clone())
+            .map_err(|error| EngineError::Config(error.to_string()))?;
+        let mut failures = Vec::new();
+        for op in &state.operations {
+            if !op.status.is_terminal() {
+                failures.push(format!(
+                    "unresolved operation {} ({})",
+                    op.step_key,
+                    op.status.as_str()
+                ));
+            }
+        }
+        for tool in &acceptance.required_receipts {
+            let has_receipt = state.operations.iter().any(|op| {
+                op.status == OperationStatus::Succeeded
+                    && op.kind == OperationKind::Tool.as_str()
+                    && state.tools_by_step.get(&op.step_key) == Some(tool)
+            });
+            if !has_receipt {
+                failures.push(format!("no receipt from {tool}"));
+            }
+        }
+        let reader = self.database.reader()?;
+        for artifact in &acceptance.required_artifacts {
+            let count: i64 = reader.query_row(
+                "SELECT count(*) FROM artifacts WHERE run_id = ?1 AND path_id = ?2",
+                params![record.id, artifact],
+                |r| r.get(0),
+            )?;
+            if count == 0 {
+                failures.push(format!("no artifact {artifact}"));
+            }
+        }
+        if !failures.is_empty() {
+            return self.fail(
+                fence,
+                state,
+                "completion_checks_failed",
+                json!({ "failures": failures }),
+            );
+        }
+        let summary = self.summary(fence.run, &state.tools_by_step)?;
+        let detail = json!({ "checks": "passed", "effects": Self::summary_json(&summary) });
+        ledger::finish(
+            &self.database,
+            fence,
+            RunStatus::Succeeded,
+            detail,
+            event(),
+            self.now(),
+        )?;
+        Ok(Drive::Succeeded)
+    }
+}
+
+/// What the model sees for a finished tool operation; untrusted data either way.
+fn tool_result(
+    reader: &delego_storage::rusqlite::Connection,
+    op: &OperationRecord,
+) -> Result<String, EngineError> {
+    let id: OperationId = op.id.parse().map_err(|_| corrupt("operation id"))?;
+    let text = |payload: Option<Value>, field: &str| {
+        payload
+            .and_then(|p| p[field].as_str().map(str::to_lowercase))
+            .unwrap_or_default()
+    };
+    Ok(match op.status {
+        OperationStatus::Succeeded => ledger::receipt_of(reader, id)?.unwrap_or(Value::Null).to_string(),
+        OperationStatus::Failed => {
+            json!({ "error": text(ledger::last_payload_of(reader, id, "operation.failed")?, "error_class") }).to_string()
+        }
+        OperationStatus::Denied => {
+            json!({ "denied": text(ledger::last_payload_of(reader, id, "operation.denied")?, "reason") }).to_string()
+        }
+        _ => json!({ "cancelled": true }).to_string(),
+    })
+}

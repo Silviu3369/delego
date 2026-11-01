@@ -5,5 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+delego-domain = { path = "../delego-domain" }
+delego-ledger = { path = "../delego-ledger" }
+delego-models = { path = "../delego-models" }
+delego-observability = { path = "../delego-observability" }
+delego-policy = { path = "../delego-policy" }
+delego-storage = { path = "../delego-storage" }
+delego-tools = { path = "../delego-tools" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+delego-testkit = { path = "../delego-testkit" }
+
+[features]
+# Test builds only; release builds never enable it (gate Q7 architecture test).
+failpoints = ["delego-observability/failpoints", "delego-tools/failpoints"]
+
 [lints]
 workspace = true
