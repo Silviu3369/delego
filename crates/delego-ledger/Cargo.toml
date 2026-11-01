@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 delego-domain = { path = "../delego-domain" }
+delego-storage = { path = "../delego-storage" }
 sha2.workspace = true
 
 [dev-dependencies]

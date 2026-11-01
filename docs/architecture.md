@@ -608,9 +608,9 @@ Logging uses `tracing` with redaction at capture: no secrets, no full document b
 
 ### 15.1 Hash chain and run bundle
 
-Each event's `hash` is SHA-256 over the RFC 8785 object `{ "d": "delego.event.v1", stream_id, seq, kind, schema_version, causation_id, correlation_id, payload_hash, created_at, prev_hash }`. The first event of a stream uses the hash of a genesis object naming the stream as `prev_hash`. The chain covers `payload_hash`, not the payload, so payloads can expire under retention and the chain still verifies.
+Each event's `hash` is SHA-256 over the RFC 8785 object `{ "d": "delego.event.v1", id, stream_id, seq, kind, schema_version, causation_id, correlation_id, payload_hash, created_at, prev_hash }` (`id` added at T1.2, so an edited event id is detected too). `gseq` is not hashed; the check requires it to increase with `seq` instead. The first event of a stream uses the hash of a genesis object naming the stream as `prev_hash`. The chain covers `payload_hash`, not the payload, so payloads can expire under retention and the chain still verifies.
 
-The chain is tamper-evident, not tamper-proof: same-user code can rewrite the whole chain (ADR-024). It still detects corruption and accidental edits. Combined with an export it lets someone outside Delego verify a run.
+The chain is tamper-evident, not tamper-proof: same-user code can rewrite the whole chain (ADR-024). Deleting the newest events of a stream leaves a valid, shorter chain, which the chain alone cannot see (shown by a T1.2 test); only a chain head kept elsewhere, as in a run bundle, reveals it. It still detects corruption and accidental edits. Combined with an export it lets someone outside Delego verify a run.
 
 A **run bundle** (export, M6) is a directory or archive holding the run's events, context manifests, receipts, the artifacts it produced and their hashes, plus a small manifest with the chain head. A documented verification procedure (and a small verifier) checks it without Delego's database (Q21).
 

@@ -59,6 +59,7 @@ Facts in the design documents that describe third-party behaviour come from thes
 | `SQLITE_BUSY_SNAPSHOT`: in WAL mode, promoting a read transaction to a write fails when another connection wrote in between; `BEGIN IMMEDIATE` starts the write transaction at once | [sqlite.org — result codes](https://www.sqlite.org/rescode.html) · [sqlite.org — transactions](https://www.sqlite.org/lang_transaction.html) | `architecture.md` §11.1, `delego-storage` writer |
 | Bundled SQLite 3.54.1 (rusqlite 0.41.1): `ENABLE_FTS5`, STRICT tables, `THREADSAFE=1` | `PRAGMA compile_options` and a probe program; FTS5 kept as a storage test | T1.1, M2 retrieval |
 | **Verified empirically**: two processes, 150 read-then-write transactions each through `BEGIN IMMEDIATE`, no failure and no lost row | `crates/delego-storage/tests/contention.rs` | T1.1 |
+| `PRAGMA data_version`: compared on the same connection, it changes only after another connection (any process) committed; own commits do not change it | [sqlite.org — pragma data_version](https://www.sqlite.org/pragma.html#pragma_data_version); kept as a storage test | §10.4, T1.2 |
 
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
@@ -67,7 +68,6 @@ These facts were used in v0.3.1 from general knowledge. Read the source and move
 | Topic | Where to check | Needed by |
 | --- | --- | --- |
 | `reqwest` uses system proxies by default (environment; possibly Windows settings); `ClientBuilder::no_proxy()`; custom DNS resolver hook | docs.rs — reqwest `ClientBuilder`, `Proxy` | `security.md` §11, M2 |
-| `PRAGMA data_version` changes when another connection commits | sqlite.org — `pragma.html#pragma_data_version` | §10.4, T1.2 |
 | `tokio::net::windows::named_pipe` requires the `net` feature | docs.rs — tokio feature flags | §6 network rule |
 | cargo-deny per-crate licence exceptions and `[bans]` syntax | cargo-deny book | T0.2, ADR-029 |
 | Licences of `option-ext`, `webpki-roots`, `rustls-platform-verifier` | crates.io / repositories | ADR-029 |

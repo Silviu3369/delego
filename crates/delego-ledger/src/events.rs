@@ -1,0 +1,345 @@
+//! The event log and its hash chain (architecture.md §9, §15.1; gate Q21).
+//!
+//! Every state change is committed together with its event, in one transaction: [`Ledger::record`]
+//! is the only public way to write, and it takes both. Each event gets the next sequence number
+//! of its stream and a hash that covers its fields and the previous event's hash, so a later edit,
+//! deletion, insertion or reordering of rows breaks the chain and [`verify_chain`] reports where.
+//! The chain is tamper-evident, not tamper-proof: code running as the same user can rewrite it
+//! whole (ADR-024).
+
+use delego_domain::canonical::canonical_string_literal;
+use delego_domain::{EventId, RunId, Timestamp, WorkspaceId};
+use delego_storage::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
+use delego_storage::{Database, StorageError};
+use sha2::{Digest, Sha256};
+use std::fmt;
+
+/// Domain-separation tags of the event hash and of a stream's genesis hash.
+pub const EVENT_HASH_TAG: &str = "delego.event.v1";
+pub const GENESIS_HASH_TAG: &str = "delego.event.genesis.v1";
+
+/// The stream an event belongs to: a run, or a workspace for events not tied to a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamId {
+    Run(RunId),
+    Workspace(WorkspaceId),
+}
+
+impl StreamId {
+    /// The stored form: the UUID of the run or workspace (both are UUIDv7, so they never clash).
+    pub fn as_text(&self) -> String {
+        match self {
+            StreamId::Run(id) => id.to_string(),
+            StreamId::Workspace(id) => id.to_string(),
+        }
+    }
+}
+
+/// An event to append. The ledger assigns `seq`, `gseq` and the hashes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewEvent {
+    pub id: EventId,
+    pub stream: StreamId,
+    /// Lowercase name such as `run.created`: letters, digits, `.` and `_`.
+    pub kind: String,
+    pub schema_version: u32,
+    pub causation_id: Option<EventId>,
+    pub correlation_id: Option<EventId>,
+    pub payload_ref: Option<String>,
+    pub payload_hash: Option<[u8; 32]>,
+    pub created_at: Timestamp,
+}
+
+/// An event as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEvent {
+    pub gseq: i64,
+    pub id: String,
+    pub stream_id: String,
+    pub seq: i64,
+    pub kind: String,
+    pub schema_version: i64,
+    pub causation_id: Option<String>,
+    pub correlation_id: Option<String>,
+    pub payload_ref: Option<String>,
+    pub payload_hash: Option<Vec<u8>>,
+    pub prev_hash: Vec<u8>,
+    pub hash: Vec<u8>,
+    pub created_at: i64,
+}
+
+/// Recording or reading the ledger failed.
+#[derive(Debug)]
+pub enum LedgerError {
+    Storage(StorageError),
+    InvalidEvent(String),
+}
+
+impl From<StorageError> for LedgerError {
+    fn from(error: StorageError) -> Self {
+        LedgerError::Storage(error)
+    }
+}
+
+impl From<rusqlite::Error> for LedgerError {
+    fn from(error: rusqlite::Error) -> Self {
+        LedgerError::Storage(StorageError::Sqlite(error))
+    }
+}
+
+impl fmt::Display for LedgerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LedgerError::Storage(error) => write!(f, "{error}"),
+            LedgerError::InvalidEvent(reason) => write!(f, "invalid event: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for LedgerError {}
+
+/// The ledger's write side.
+pub struct Ledger<'a> {
+    database: &'a Database,
+}
+
+impl<'a> Ledger<'a> {
+    pub fn new(database: &'a Database) -> Self {
+        Ledger { database }
+    }
+
+    /// Runs `change` and appends `event` in one transaction: both are committed, or neither.
+    ///
+    /// Invariant: no state change is recorded without its event, and no event without its
+    /// change. If `change` fails, or the event cannot be appended, the transaction rolls back.
+    pub fn record<T, F>(&self, event: NewEvent, change: F) -> Result<(T, StoredEvent), LedgerError>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T, StorageError> + Send + 'static,
+        T: Send + 'static,
+    {
+        validate(&event)?;
+        Ok(self.database.writer().write(move |tx| {
+            let value = change(tx)?;
+            let stored = append(tx, &event)?;
+            Ok((value, stored))
+        })?)
+    }
+}
+
+fn validate(event: &NewEvent) -> Result<(), LedgerError> {
+    let kind_ok = !event.kind.is_empty()
+        && event
+            .kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_');
+    if !kind_ok {
+        return Err(LedgerError::InvalidEvent(format!("kind `{}`", event.kind)));
+    }
+    if event.schema_version == 0 {
+        return Err(LedgerError::InvalidEvent("schema_version 0".to_string()));
+    }
+    if event.created_at.unix_millis() < 0 {
+        return Err(LedgerError::InvalidEvent(
+            "created_at before 1970".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Appends inside the caller's transaction (a `BEGIN IMMEDIATE` one, so reading the stream's
+/// last event and inserting the next cannot race with another process).
+fn append(tx: &Transaction<'_>, event: &NewEvent) -> Result<StoredEvent, StorageError> {
+    let stream_id = event.stream.as_text();
+    let last: Option<(i64, Vec<u8>)> = tx
+        .query_row(
+            "SELECT seq, hash FROM events WHERE stream_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![stream_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (seq, prev_hash) = match last {
+        Some((seq, hash)) => (seq + 1, hash),
+        None => (1, genesis_hash(&stream_id).to_vec()),
+    };
+
+    let mut stored = StoredEvent {
+        gseq: 0,
+        id: event.id.to_string(),
+        stream_id,
+        seq,
+        kind: event.kind.clone(),
+        schema_version: i64::from(event.schema_version),
+        causation_id: event.causation_id.map(|id| id.to_string()),
+        correlation_id: event.correlation_id.map(|id| id.to_string()),
+        payload_ref: event.payload_ref.clone(),
+        payload_hash: event.payload_hash.map(|h| h.to_vec()),
+        prev_hash,
+        hash: Vec::new(),
+        created_at: event.created_at.unix_millis(),
+    };
+    stored.hash = event_hash(&stored).to_vec();
+
+    tx.execute(
+        "INSERT INTO events (id, stream_id, seq, kind, schema_version, causation_id, correlation_id,
+                             payload_ref, payload_hash, prev_hash, hash, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            stored.id,
+            stored.stream_id,
+            stored.seq,
+            stored.kind,
+            stored.schema_version,
+            stored.causation_id,
+            stored.correlation_id,
+            stored.payload_ref,
+            stored.payload_hash,
+            stored.prev_hash,
+            stored.hash,
+            stored.created_at
+        ],
+    )?;
+    stored.gseq = tx.last_insert_rowid();
+    Ok(stored)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[usize::from(byte >> 4)] as char);
+        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn optional_literal(value: Option<&str>) -> String {
+    value.map_or_else(|| "null".to_string(), canonical_string_literal)
+}
+
+/// The RFC 8785 document an event's hash covers. Members in RFC 8785 order (sorted names, all
+/// ASCII). `gseq` and `payload_ref` are not covered: `gseq` is checked by order instead, and a
+/// payload may move under retention while its `payload_hash` stays.
+pub fn event_document(event: &StoredEvent) -> String {
+    format!(
+        "{{\"causation_id\":{},\"correlation_id\":{},\"created_at\":{},\"d\":{},\"id\":{},\"kind\":{},\"payload_hash\":{},\"prev_hash\":{},\"schema_version\":{},\"seq\":{},\"stream_id\":{}}}",
+        optional_literal(event.causation_id.as_deref()),
+        optional_literal(event.correlation_id.as_deref()),
+        event.created_at,
+        canonical_string_literal(EVENT_HASH_TAG),
+        canonical_string_literal(&event.id),
+        canonical_string_literal(&event.kind),
+        optional_literal(event.payload_hash.as_deref().map(hex).as_deref()),
+        canonical_string_literal(&hex(&event.prev_hash)),
+        event.schema_version,
+        event.seq,
+        canonical_string_literal(&event.stream_id),
+    )
+}
+
+pub fn event_hash(event: &StoredEvent) -> [u8; 32] {
+    Sha256::digest(event_document(event).as_bytes()).into()
+}
+
+/// The `prev_hash` of a stream's first event.
+pub fn genesis_hash(stream_id: &str) -> [u8; 32] {
+    let document = format!(
+        "{{\"d\":{},\"stream_id\":{}}}",
+        canonical_string_literal(GENESIS_HASH_TAG),
+        canonical_string_literal(stream_id)
+    );
+    Sha256::digest(document.as_bytes()).into()
+}
+
+fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEvent> {
+    Ok(StoredEvent {
+        gseq: row.get(0)?,
+        id: row.get(1)?,
+        stream_id: row.get(2)?,
+        seq: row.get(3)?,
+        kind: row.get(4)?,
+        schema_version: row.get(5)?,
+        causation_id: row.get(6)?,
+        correlation_id: row.get(7)?,
+        payload_ref: row.get(8)?,
+        payload_hash: row.get(9)?,
+        prev_hash: row.get(10)?,
+        hash: row.get(11)?,
+        created_at: row.get(12)?,
+    })
+}
+
+const COLUMNS: &str = "gseq, id, stream_id, seq, kind, schema_version, causation_id, correlation_id, payload_ref, payload_hash, prev_hash, hash, created_at";
+
+/// Events with `gseq` greater than `after`, in `gseq` order, at most `limit`. A subscriber that
+/// has seen up to `after` asks for what follows (architecture.md §10.4).
+pub fn events_after(
+    connection: &Connection,
+    after: i64,
+    limit: u32,
+) -> Result<Vec<StoredEvent>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM events WHERE gseq > ?1 ORDER BY gseq LIMIT ?2"
+    ))?;
+    let events = statement
+        .query_map(params![after, limit], read_event)?
+        .collect::<Result<_, _>>()?;
+    Ok(events)
+}
+
+/// Where a stream's chain is broken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokenLink {
+    /// The sequence number where the problem shows (the first event that does not fit).
+    pub seq: i64,
+    pub reason: String,
+}
+
+/// The result of checking one stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainCheck {
+    pub events: usize,
+    pub broken: Option<BrokenLink>,
+}
+
+/// Recomputes a stream's chain and reports the first broken link: a gap or repeat in `seq`, a
+/// `gseq` that does not increase with `seq`, a `prev_hash` that is not the previous event's hash
+/// (or the genesis hash), or a stored hash that does not match the event's fields.
+pub fn verify_chain(connection: &Connection, stream: &StreamId) -> Result<ChainCheck, LedgerError> {
+    let stream_id = stream.as_text();
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM events WHERE stream_id = ?1 ORDER BY seq"
+    ))?;
+    let events: Vec<StoredEvent> = statement
+        .query_map(params![stream_id], read_event)?
+        .collect::<Result<_, _>>()?;
+
+    let mut expected_prev = genesis_hash(&stream_id).to_vec();
+    let mut last_gseq = i64::MIN;
+    for (index, event) in events.iter().enumerate() {
+        let broken = |reason: &str| ChainCheck {
+            events: events.len(),
+            broken: Some(BrokenLink {
+                seq: event.seq,
+                reason: reason.to_string(),
+            }),
+        };
+        if event.seq != index as i64 + 1 {
+            return Ok(broken("sequence gap: an event is missing or was inserted"));
+        }
+        if event.gseq <= last_gseq {
+            return Ok(broken("global order does not follow the stream order"));
+        }
+        if event.prev_hash != expected_prev {
+            return Ok(broken("prev_hash is not the previous event's hash"));
+        }
+        if event.hash != event_hash(event).to_vec() {
+            return Ok(broken("hash does not match the event's fields"));
+        }
+        expected_prev = event.hash.clone();
+        last_gseq = event.gseq;
+    }
+    Ok(ChainCheck {
+        events: events.len(),
+        broken: None,
+    })
+}

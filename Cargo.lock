@@ -772,6 +772,7 @@ name = "delego-ledger"
 version = "0.0.0"
 dependencies = [
  "delego-domain",
+ "delego-storage",
  "proptest",
  "serde_json",
  "sha2 0.11.1",

@@ -5,7 +5,7 @@ use delego_domain::{
     Clock, IdSource, OperationStatus, Phase, RunStatus, SystemIds, Timestamp, WaitingReason,
 };
 use delego_storage::rusqlite::{Connection, params};
-use delego_storage::{Database, MIGRATIONS, StorageError, schema_version};
+use delego_storage::{Database, MIGRATIONS, StorageError, data_version, schema_version};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -447,4 +447,33 @@ fn readers_read_continuously_while_the_writer_writes() {
     }
     let reads = reading.join().expect("reader thread");
     assert!(reads > 0);
+}
+
+#[test]
+fn data_version_changes_only_after_another_connection_commits() {
+    let path = fresh_path("data-version");
+    let database = Database::open(&path, &NOW).expect("open");
+    let watcher = database.reader().expect("watcher");
+    let first = data_version(&watcher).expect("v1");
+    assert_eq!(
+        data_version(&watcher).expect("v2"),
+        first,
+        "no commit, no change"
+    );
+    database
+        .writer()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES ('dv', 'dv', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("write");
+    let after = data_version(&watcher).expect("v3");
+    assert_ne!(
+        after, first,
+        "the writer's commit is visible to the watcher"
+    );
+    assert_eq!(data_version(&watcher).expect("v4"), after);
 }

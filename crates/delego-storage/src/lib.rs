@@ -70,6 +70,14 @@ impl fmt::Display for StorageError {
 
 impl std::error::Error for StorageError {}
 
+/// `PRAGMA data_version` of this connection. Compared between two calls on the same connection, it
+/// changes only when another connection, in any process, committed in between; this connection's
+/// own commits do not change it (sqlite.org, checked 1 Nov 2026). Core uses it as the fallback
+/// signal that the worker wrote something.
+pub fn data_version(connection: &rusqlite::Connection) -> Result<i64, StorageError> {
+    Ok(connection.query_row("PRAGMA data_version", [], |row| row.get(0))?)
+}
+
 /// One Delego database: migrations applied, one writer thread, read connections on demand.
 pub struct Database {
     path: PathBuf,
