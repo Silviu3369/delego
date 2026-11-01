@@ -1,0 +1,174 @@
+# M2 — Model gateway and W1
+
+Status: **current milestone** (M1 gate passed on 1 November 2026; task list written from the v0.3.1 outline and what M1 taught us)
+Objective: real models, any provider, and the read-only workload W1 (evidence report) driven through `ctl`, with no workload tied to one vendor (ADR-027). W1 must run end to end on at least two providers that speak **different protocol families**.
+
+Gates to pass: Q13, Q18, Q19, Q20 (contract and manifest parts), plus W1 acceptance: an immutable report artifact with citations, a context manifest per model call, no side effect, on two protocol families (see `quality-gates.md`).
+
+Rules for this milestone:
+
+- Write the test for an invariant before the code that satisfies it (as in M1).
+- This is the first milestone with network access. It is allowed only in `delego-models` and `delego-tools` (adapters, built-in tools), never elsewhere (architecture test and clippy ban, unchanged).
+- Never install a local AI model or server: that is Silviu's call. When a task needs an endpoint or a key that does not exist yet, stop and ask; keys are stored only by Silviu, through `save-key.ps1`, in Windows Credential Manager.
+- Provider facts come from the provider's current documentation or a recording, never from memory (`model-gateway.md` §13). Model names come from configuration.
+
+---
+
+## What M1 taught us (applied below)
+
+1. **Tool ids are not wire names.** Delego tool ids contain dots (`fake.read`); most wire formats restrict function names (letters, digits, `_`, `-`). Adapters map ids to wire names reversibly, per request, and refuse a collision (T2.4).
+2. **Inference is egress, and M1 did not check it.** The run engine records every model call as an operation allowed by class default, because there was no network. In M2 a model call is a policy decision with the workspace data policy and the locality of the address actually connected to (`security.md` §3 rule 4, §9; T2.10).
+3. **Opaque provider state is stored in plain text in M1** (model receipts, with placeholders only). Real reasoning items and signatures must be encrypted at rest with a user- and machine-bound key (DPAPI, `delego-win`) before the first real provider runs (T2.1, T2.4).
+4. **Environments differ.** Two CI failures came from the environment, not the code (the runner's user is the local administrator; a registry request reset). Identity checks compare canonical values; tests that use a network depend only on loopback fake servers; live checks are opt-in and never part of `cargo test`.
+5. **Process-level tests must be looped.** Anything with real processes or sockets (fake servers, the gateway's timeouts) joins a suite that runs 20 times in a row before the gate, as `ci/recovery-suite.sh` does.
+6. **The conversation is rebuilt from receipts.** The model receipt format (`delego-runtime/src/conversation.rs`) becomes a stored contract once real runs exist: version it before T2.4 lands, so later changes are migrations, not silent breaks.
+7. **The approval subject is the approval screen.** W1 has no side effect, but egress approvals (a tainted run reading the web) must show the destination and the data that leaves; W2 adds the artifact hash (T2.12, T2.14).
+8. **The schema subset is in-house.** Skill output schemas are Delego-authored and can stay inside it; provider-specific schema dialects for structured output are the adapter's job (`schema_dialect` in the profile). Widening it is decided only if a real case needs it.
+
+---
+
+## T2.0 — Re-verify the facts M2 builds on
+
+- Every provider fact in `model-gateway.md` §2 and §2.1 against current documentation; record the date and source in `sources.md`.
+- The HTTP stack candidates (`architecture.md` §20): reqwest with rustls, `ClientBuilder::no_proxy()`, a custom resolver hook, rustls-platform-verifier for the Windows certificate store. Exact versions, licences (`cargo deny`), and the APIs this plan relies on, checked on docs.rs. If ADR-029 needs another exception, stop and ask.
+
+Done when: `sources.md` lists each fact with date and link; `dependencies.md` has a candidate row for each crate with the version to pin; nothing is added to `Cargo.toml` yet.
+
+## T2.1 — Credentials (ADR-021 spike) and encrypted provider state
+
+- Spike both backends behind `CredentialStore`: Windows Credential Manager (already used by the fixture recorder, target `delego/provider/<name>`) and a DPAPI-protected file. Compare: who can read it (same user only), what survives a backup and restore, how a user rotates or deletes a key, failure modes. Write the result into ADR-021 and **ask Silviu to decide**.
+- Implement the chosen backend in `delego-win` (the only `unsafe`), resolved by Core and the worker; `ctl` and the pipe never carry a key (`security.md` §6, §8.1): `ctl provider add` takes a credential reference, never a value.
+- DPAPI encryption for opaque provider state at rest (`architecture.md` §11.4, `model-gateway.md` §7): payloads holding `ProviderEnvelope`s are encrypted; the event's hash covers the ciphertext.
+
+Done when: ADR-021 is decided; a test resolves a stored credential and proves the value is in no log, payload or database page; opaque state round-trips encrypted and fails to decrypt for another user (manual, once) or with a corrupted blob (automated).
+
+## T2.2 — Egress foundation in `delego-models`
+
+- One HTTP client builder for the whole crate: proxies disabled, HTTPS only (HTTP only to an explicitly configured loopback server), redirects re-checked on every hop, request and response size limits, connect, first-token and total timeouts.
+- One shared resolver that applies the address rules of `security.md` §9 and §11 to every resolved address at connect time, and reports the address actually connected to; locality (local, LAN, remote) is computed from it, and a declared locality can only make it stricter.
+- Tests against loopback fake servers only; DNS rebinding simulated with a resolver that answers differently at configuration and at connect time; a proxy set through environment variables is ignored.
+
+Done when: the address table of `security.md` §9 is a table-driven test; the rebinding and proxy cases of Q19 pass at this level; the architecture test still finds no network client crate outside the network crates.
+
+## T2.3 — SSE parser
+
+- A small in-house parser for server-sent events (`model-gateway.md` §8): fields, multi-line data, comments, retries, a size limit per event and per stream; bytes split anywhere arrive as the same events.
+- A fuzz target next to `frame_decoder`.
+
+Done when: unit tests cover the specification's examples and every split point of the recorded fixtures; the fuzz target runs for a fixed time locally without a crash.
+
+## T2.4 — The `ProtocolAdapter` interface and `openai-chat`
+
+- The interface of `model-gateway.md` §2.0: build a request from a `ModelRequest`, decode a stream into `StreamEvent`s, map errors to `ModelError` (§9), report model identity, list models where the endpoint can. Provider wire types stay inside the adapter module.
+- The `openai-chat` adapter and its fake server (loopback, scripted from the recorded fixtures).
+- Tool name mapping (lesson 1) and opaque state echo (thought signatures, `extra_content`; lesson 3).
+- Golden tests: decoding each recorded fixture in `fixtures/providers/openai-chat/` produces the sequence the M1 scripted double mirrors (`delego-testkit` `scripts::recorded_*`), opaque payloads compared by position.
+- Version the model receipt format (lesson 6).
+
+Done when: golden tests pass on every recorded fixture; the fake server drives the run engine end to end with fake tools; the error fixtures (invalid key, 503) map to `Auth` and `Overloaded`.
+
+## T2.5 — `anthropic-messages` adapter
+
+- Adapter, fake server, golden tests. Thinking blocks that must be sent back are kept in the segment's envelope (§7).
+- Fixtures need a real endpoint speaking this format. **Ask Silviu** which one (hosted, or a local server he installs himself); record with the existing recorder and his stored key.
+
+Done when: as T2.4, for this family; if no endpoint is available yet, golden tests run on fixtures written from the official documentation and are marked as such until a recording replaces them.
+
+## T2.6 — `openai-responses` adapter
+
+- Adapter, fake server, golden tests; `store: false` and replay of reasoning items, including encrypted content (§7).
+- Fixtures: as T2.5, ask Silviu for the endpoint.
+
+Done when: as T2.5.
+
+## T2.7 — Provider contract suite (Q13)
+
+- `tests/contract/`: the same scenarios (text, stream, tool call, tool round trip, structured output, each error class, an unsupported option) against the fake server of every family; unsupported options fail explicitly, never silently dropped.
+- The W1 contract scenario of Q20 runs here on every family.
+
+Done when: Q13 passes on Windows CI, and the contract suite passes 20 consecutive local runs.
+
+## T2.8 — Provider configuration and `ctl provider`
+
+- Migration: `providers` and `model_profiles` (`architecture.md` §9, `model-gateway.md` §4). Providers are user configuration in the database; `config/providers.example.toml` documents the shape.
+- Protocol and `ctl`: `provider add|list|test`, `model enable` (model ids only from the user or a listing, never guessed). No silent fallback to another provider or model.
+- Runs pin provider, model, protocol, adapter version and profile version (§8.2); the worker replaces the M1 `WorkerModel` with the pinned provider.
+
+Done when: a provider is added, tested (one echo call), enabled and pinned by a run, all through `ctl`; a run whose pinned provider is disabled waits with PROVIDER_UNAVAILABLE instead of switching.
+
+## T2.9 — Capability profiles and qualification (Q18)
+
+- Profiles per `(provider, model, protocol, adapter_version)` with model identity (§5.1); a changed identity drops every capability to UNTESTED.
+- `tests/conformance/`: the qualification scenarios of §5.2, opt-in live runs with the user's key, N = 30 for tool calling, forced tool choice and structured output, pass counts in a stored report.
+- Assignment rule (§5.3): Core refuses a model whose profile does not satisfy a skill's required capabilities, with the reason.
+
+Done when: Q18 passes against fake servers; one live qualification report exists for each provider used by W1, with its pass counts and model identity.
+
+## T2.10 — Data policy and inference as egress (Q19)
+
+- Workspace data policy (`security.md` §9): data class → allowed localities, stored per workspace.
+- Before every model call, policy decides on the call as egress: the highest data class in the context, the provider's locality from the connected address, the run's taint. Refused before any byte leaves; the decision is recorded like any other (lesson 2).
+
+Done when: every Q19 case passes (confidential-local workspace and a remote provider; a provider declared local resolving to a public address; rebinding between configuration and connect; an environment proxy), with an event recorded for each refusal.
+
+## T2.11 — Context builder
+
+- `delego-context`: the slots of `architecture.md` §5.7 in order, each with a token budget; untrusted content fenced and labelled as data; every item with id, version or hash, provenance, taint and data class.
+- The context manifest of §13.3 replaces the M1 stub event `context.built`.
+
+Done when: unit tests cover slot order, budgets and truncation decisions; every model call of the engine tests writes a manifest naming each included item.
+
+## T2.12 — Artifact store and sources
+
+- `staging → hash → validate → atomic rename → database row` (§11.3); orphans reconciled at start-up; path rules of §11.2 (no `..`, absolute paths, alternate data streams, device names, reparse points).
+- Source ingestion for workspace documents: content-addressed, with origin, version and taint.
+- Artifact hashes become part of approval subjects where an action references artifacts (lesson 7).
+
+Done when: crash tests at each step of the artifact pipeline leave no reference to incomplete bytes; the path rules are a table-driven test.
+
+## T2.13 — Retrieval
+
+- Scoped FTS5 search (§13.4): authorisation before search and again before materialisation; forbidden data excluded before retrieval; bounded passages packed within a token budget.
+
+Done when: tests show a document outside the run's scope is never returned, even when it matches best; passages respect the budget.
+
+## T2.14 — Built-in tools for W1
+
+- Read tools through the dispatcher, each with a descriptor and schema inside the subset: workspace search (R1, local), source read (R1, local), one external information source (R1 with egress, destination checked by the egress rules; a tainted run needs authority, as policy rule 9 already says), and `artifact.write` (R2, creates a Delego-managed artifact).
+- Which external source W1 uses (a fetch of a user-given URL, or a file the user adds) is **Silviu's choice**; ask before implementing it.
+
+Done when: each tool has dispatcher tests like the fake tools in M1, including size and time limits and refused destinations.
+
+## T2.15 — Skills and `evidence-report`
+
+- Skill packages (`architecture.md` §12): `SKILL.md`, `delego.yaml` validated (capabilities only; a manifest naming a provider or model id is rejected: Q20 manifest part), schemas, evals; pinned by digest; lifecycle imported → validated → enabled.
+- The first-party skill `evidence-report`: procedure, output schema (report with citations), evals with negative cases.
+
+Done when: the Q20 manifest check passes; the skill's evals run against the scripted model.
+
+## T2.16 — W1 end to end
+
+- W1 through `ctl` on two providers of different protocol families, chosen with Silviu from what he has keys or local servers for. A local endpoint, if he provides one, passes the contract suite and gets an honest qualification report; W1 runs on it only if it qualifies for tool calling.
+- Acceptance checked by code: an immutable report artifact with citations that resolve to the sources used, a context manifest per model call, no side effect (no operation above R2).
+
+Done when: both W1 runs succeed and their run bundles verify; the reports are linked from the M2 status below.
+
+## T2.17 — Gate tests and review walkthrough
+
+- Gate tests named after their ids (`q13_*`, `q18_*`, `q19_*`, `q20_*`) in `tests/contract/`, `tests/security/` and `tests/architecture/`; contract and egress suites looped 20 times (lesson 5).
+- `docs/review/M2-gateway-and-egress.md`: a plain-language walkthrough of the adapter interface, the egress rules and inference-as-egress policy, linked to code and tests, as for M1.
+
+Done when: the gates pass on Windows CI and the walkthrough is written.
+
+---
+
+## M2 exit gate
+
+- [ ] ADR-021 decided and implemented
+- [ ] Q13, Q18, Q19, Q20 pass on Windows CI
+- [ ] Contract and egress suites pass 20 consecutive local runs
+- [ ] W1 succeeds end to end through `ctl` on two providers of different protocol families
+- [ ] No network access outside `delego-models` and `delego-tools` (architecture test and clippy socket ban)
+- [ ] `docs/review/M2-gateway-and-egress.md` written, and Silviu confirms he can follow it
+
+Then the M3 task list is written, using what M2 taught us.

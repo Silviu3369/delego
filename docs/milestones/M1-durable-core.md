@@ -1,6 +1,6 @@
 # M1 — Durable Core
 
-Status: **current milestone** (M0 gate passed on 1 November 2026; task list revised for v0.3.1)
+Status: **done** (exit gate passed on 1 November 2026; task list revised for v0.3.1)
 Objective: prove the execution and authority contract with **no live model and no network**. Everything external is a scripted double or a fake tool.
 
 Gates to pass: Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain part) (see `quality-gates.md`).
@@ -162,6 +162,6 @@ Write `docs/review/M1-policy-and-dispatch.md`: a plain-language walkthrough of `
 - [x] Happy path driven end to end through `ctl` (dev build); release `ctl` cannot decide approvals (`apps/engine/tests/e2e.rs`, `a_build_without_dev_approvals_has_no_approval_decide`)
 - [x] No network access anywhere in the codebase yet (architecture test and clippy socket ban; the ban was checked to reject a `tokio::net::TcpStream` once `tokio/net` was enabled for the pipe)
 - [x] `docs/review/M1-policy-and-dispatch.md` written
-- [ ] Silviu has read the walkthrough and the policy crate and confirms he can follow them; if not, simplify before M2
+- [x] Silviu has read the walkthrough and the policy crate and confirms he can follow them; if not, simplify before M2 (confirmed by Silviu on 1 Nov 2026)
 
-Then the M2 task list is written, using what M1 taught us.
+Then the M2 task list is written, using what M1 taught us: `docs/milestones/M2-model-gateway.md`.

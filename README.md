@@ -4,7 +4,7 @@
 
 Delego depends on no single model vendor and no single AI coding tool (ADR-027). Any provider that speaks one of its protocol families can be used, including only a local model, and the repository's instructions for AI assistants are tool-neutral (`AGENTS.md`).
 
-**Status:** architecture baseline v0.3.1 (1 November 2026). Milestone M0 (foundations) done on 1 November 2026: workspace, CI, architecture tests, domain types, canonical JSON and digests, IPC protocol, engine and desktop skeletons, first recorded provider fixtures. M1 (durable core) in progress: the ledger, policy, tool dispatcher, run engine, Core with its worker, and `ctl` work end to end with fake tools and a scripted model; real model providers and tools arrive in M2. No user interface beyond `ctl` yet.
+**Status:** architecture baseline v0.3.1 (1 November 2026). Milestone M0 (foundations) and M1 (durable core) done on 1 November 2026: the ledger, policy, tool dispatcher, run engine, Core with its supervised worker, and `ctl`, proven by the M1 gates (recovery with real processes, approval durability, completion, cancellation, pipe security, event chain), with fake tools and a scripted model. Next: M2 (model gateway and the first real workload, W1), with real providers from at least two protocol families. No user interface beyond `ctl` yet.
 
 ## Documents
 
@@ -17,7 +17,7 @@ Delego depends on no single model vendor and no single AI coding tool (ADR-027).
 | `docs/model-gateway.md` | Any-model design: protocol families, local models, qualification |
 | `docs/decisions.md` | Architecture Decision Records |
 | `docs/quality-gates.md` | Pass/fail gates per milestone |
-| `docs/milestones/` | Task lists: M0, M1 detailed; M2 outline |
+| `docs/milestones/` | Task lists: M0, M1 (done), M2 (current) |
 | `docs/ideas.md` | Proposals not yet accepted |
 | `docs/dependencies.md` | Every dependency with purpose and licence |
 | `docs/sources.md` | Sources checked and when, and facts still to verify |
