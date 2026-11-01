@@ -73,6 +73,19 @@ pub struct StoredEvent {
 pub enum LedgerError {
     Storage(StorageError),
     InvalidEvent(String),
+    InvalidOperation(String),
+    /// The step already has an operation for a different action.
+    StepConflict {
+        step_key: String,
+    },
+    UnknownRun,
+    UnknownOperation,
+    InvalidTransition(delego_domain::TransitionError),
+    /// A newer lease exists: this worker no longer owns the run (architecture.md §8.6).
+    StaleFence {
+        presented: i64,
+        current: i64,
+    },
 }
 
 impl From<StorageError> for LedgerError {
@@ -92,6 +105,20 @@ impl fmt::Display for LedgerError {
         match self {
             LedgerError::Storage(error) => write!(f, "{error}"),
             LedgerError::InvalidEvent(reason) => write!(f, "invalid event: {reason}"),
+            LedgerError::InvalidOperation(reason) => write!(f, "invalid operation: {reason}"),
+            LedgerError::StepConflict { step_key } => {
+                write!(
+                    f,
+                    "step `{step_key}` already has an operation for another action"
+                )
+            }
+            LedgerError::UnknownRun => write!(f, "unknown run"),
+            LedgerError::UnknownOperation => write!(f, "unknown operation for this run"),
+            LedgerError::InvalidTransition(error) => write!(f, "{error}"),
+            LedgerError::StaleFence { presented, current } => write!(
+                f,
+                "stale fence {presented}: the run's lease has fence {current}"
+            ),
         }
     }
 }
@@ -148,7 +175,7 @@ fn validate(event: &NewEvent) -> Result<(), LedgerError> {
 
 /// Appends inside the caller's transaction (a `BEGIN IMMEDIATE` one, so reading the stream's
 /// last event and inserting the next cannot race with another process).
-fn append(tx: &Transaction<'_>, event: &NewEvent) -> Result<StoredEvent, StorageError> {
+pub(crate) fn append(tx: &Transaction<'_>, event: &NewEvent) -> Result<StoredEvent, StorageError> {
     let stream_id = event.stream.as_text();
     let last: Option<(i64, Vec<u8>)> = tx
         .query_row(

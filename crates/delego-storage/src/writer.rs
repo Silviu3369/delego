@@ -46,6 +46,17 @@ impl Writer {
         F: FnOnce(&Transaction<'_>) -> Result<T, StorageError> + Send + 'static,
         T: Send + 'static,
     {
+        self.transact(work)
+    }
+
+    /// Like [`Writer::write`], with the caller's error type: any `Err` from `work` (a storage
+    /// error or a rule the caller enforces, such as a stale fence) rolls the transaction back.
+    pub fn transact<T, E, F>(&self, work: F) -> Result<T, E>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<StorageError> + Send + 'static,
+    {
         let (reply, answer) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |connection: &mut Connection| {
             let result = run_in_transaction(connection, work);
@@ -61,13 +72,18 @@ impl Writer {
     }
 }
 
-fn run_in_transaction<T, F>(connection: &mut Connection, work: F) -> Result<T, StorageError>
+fn run_in_transaction<T, E, F>(connection: &mut Connection, work: F) -> Result<T, E>
 where
-    F: FnOnce(&Transaction<'_>) -> Result<T, StorageError>,
+    F: FnOnce(&Transaction<'_>) -> Result<T, E>,
+    E: From<StorageError>,
 {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| E::from(StorageError::Sqlite(e)))?;
     let value = work(&transaction)?; // an error drops the transaction, which rolls it back
-    transaction.commit()?;
+    transaction
+        .commit()
+        .map_err(|e| E::from(StorageError::Sqlite(e)))?;
     Ok(value)
 }
 
