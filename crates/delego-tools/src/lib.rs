@@ -4,6 +4,8 @@
 //! strict argument parsing, the argument-schema subset, the [`Registry`] and the
 //! [`Dispatcher`]. Built-in tools arrive with M2.
 
+#[cfg(feature = "dev-fakes")]
+pub mod dev_fakes;
 mod dispatcher;
 mod json;
 mod registry;

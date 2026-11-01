@@ -242,7 +242,7 @@ pub const DNS_FUNCTIONS: &[&str] = &[
 ];
 
 /// Cargo features that exist only for tests and must never be on in a release build.
-pub const TEST_ONLY_FEATURES: &[&str] = &["failpoints", "dev-approvals"];
+pub const TEST_ONLY_FEATURES: &[&str] = &["failpoints", "dev-approvals", "dev-fakes"];
 
 // ---------------------------------------------------------------------------------------------
 // Reading `cargo metadata`.
@@ -857,9 +857,10 @@ disallowed-methods = [
         let tree = strings(&[
             "delego-engine v0.0.0|dev-approvals",
             "delego-runtime v0.0.0|default,failpoints",
+            "delego-tools v0.0.0|dev-fakes",
         ]);
         let v = check_release_tree("delego-engine", &tree);
-        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v.len(), 3, "{v:?}");
     }
 
     #[test]

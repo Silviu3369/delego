@@ -4,6 +4,8 @@
 //! and [`assemble`], which turns a stream of events into one response. No adapter, no network:
 //! the protocol adapters arrive in M2 (model-gateway.md).
 
+#[cfg(feature = "dev-fakes")]
+pub mod dev_fakes;
 mod message;
 
 pub use message::{

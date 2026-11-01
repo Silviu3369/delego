@@ -10,6 +10,11 @@ serde_json.workspace = true
 
 [dev-dependencies]
 delego-testkit = { path = "../delego-testkit" }
+tokio.workspace = true
+
+[features]
+# Test and development builds only; release builds never enable it (gate Q7 architecture test).
+dev-fakes = []
 
 [lints]
 workspace = true

@@ -22,6 +22,11 @@ pub struct RunConfig {
     /// Whether the model may ask the user a question (`delego.ask_user`).
     #[serde(default)]
     pub ask_user: bool,
+    /// A model script (`delego_models::dev_fakes::TurnScript`), honoured only by development
+    /// workers built with `dev-fakes`; any other worker refuses the run. Providers and models
+    /// proper are configured from M2 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_script: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

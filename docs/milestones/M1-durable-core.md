@@ -121,7 +121,9 @@ Done when: Q10 and Q11 pass and a scripted happy path (read → write with appro
 - Client side verifies the server before sending: token user SID first, then executable (`security.md` §6).
 - Core lifetime (from the T0.8 spike, `architecture.md` §5.1): when the shell starts Core, Core must survive the window closing *and* a launcher job with `KILL_ON_JOB_CLOSE`. Propose the mechanism (breakaway or an out-of-job launch) to Silviu before implementing, and test both cases now that Core stays running.
 
-Done when: Q9 and Q17 pass on Windows, the happy path from T1.8 can be driven entirely through `ctl` built with `dev-approvals`, and a release-profile build of `ctl` has no `approval decide` command (test it).
+- Development workers (feature `dev-fakes`, decided by Silviu on 1 Nov 2026): the fake tools live in `delego-tools` and a scripted model in `delego-models` behind `dev-fakes`, banned from release builds like `dev-approvals` and `failpoints`; `delego-testkit` re-exports them. A run's model script comes from its task file and is refused by any other build.
+
+Done when: Q9 and Q17 pass on Windows, the happy path from T1.8 can be driven entirely through `ctl` built with `dev-approvals` and `dev-fakes`, and a release-profile build of `ctl` has no `approval decide` command (test it).
 
 ## T1.10 — Gate tests
 

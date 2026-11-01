@@ -21,8 +21,9 @@ tokio.workspace = true
 delego-testkit = { path = "../delego-testkit" }
 
 [features]
-# Test builds only; release builds never enable it (gate Q7 architecture test).
+# Test and development builds only; release builds never enable them (gate Q7 architecture test).
 failpoints = ["delego-observability/failpoints"]
+dev-fakes = []
 
 [lints]
 workspace = true

@@ -182,7 +182,7 @@ Code verifies.
 
 Renders state, submits commands, requests approval decisions, shows notifications. Does not own run state, policy, credentials, execution, connectors, schedules or outcomes. Talks only to its own Rust shell; the shell talks only to Core. The Rust shell, not the WebView, shows the native confirmation that completes an approval (ADR-012). If Core is not running, the shell starts it as an independent process. Closing the window does not stop runs.
 
-Measured at T0.8 (Tauri 2.12.5, 1 Nov 2026): a process started by the shell with `std::process::Command` survives closing the window; Tauri and WebView2 do not terminate it. Limit of that test: the shell itself ran inside a job object inherited from its launcher, and children inherit it. If Delego.exe is ever started inside a job with `KILL_ON_JOB_CLOSE` (some launchers and terminals do this), Core would die when that job closes. Proposal for T1.9, not implemented: start Core so that it leaves the launcher's job (`CREATE_BREAKAWAY_FROM_JOB`, which works only when the job allows breakaway, otherwise start it through a launcher that is not in the job), and test both cases.
+Measured at T0.8 (Tauri 2.12.5, 1 Nov 2026): a process started by the shell with `std::process::Command` survives closing the window; Tauri and WebView2 do not terminate it. Limit of that test: the shell itself ran inside a job object inherited from its launcher, and children inherit it. If Delego.exe is ever started inside a job with `KILL_ON_JOB_CLOSE` (some launchers and terminals do this), Core would die when that job closes. **Decided by Silviu on 1 Nov 2026 (T1.9):** the shell starts Core with `CREATE_BREAKAWAY_FROM_JOB` when the launcher's job allows breakaway. When it does not, Core starts inside the job and the window shows a lasting notice that runs stop when the program that started Delego closes. No out-of-job launcher (Explorer shell or WMI): more `unsafe` code, and process creation through WMI is what security products flag. Both cases are tested.
 
 ### 5.2 Core (`delego-engine --role core`)
 
@@ -302,7 +302,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `apps/engine` | every crate above except testkit | roles `core`, `worker`, `ctl` |
 | `apps/desktop/src-tauri` | protocol, win | win for the server identity check; no storage, policy, models, tools, secrets, runtime |
 
-Test-support code never reaches a release build. `delego-testkit` appears only as a dev-dependency. Failpoint call sites and `ctl approval decide` exist only behind the `failpoints` and `dev-approvals` features. The architecture test resolves the release feature set and fails if either feature or the testkit is in it.
+Test-support code never reaches a release build. `delego-testkit` appears only as a dev-dependency. Failpoint call sites, `ctl approval decide`, and the fake tools and scripted model a development worker can run exist only behind the `failpoints`, `dev-approvals` and `dev-fakes` features. The architecture test resolves the release feature set and fails if any of these features or the testkit is in it. (`dev-fakes`: decided by Silviu on 1 Nov 2026, T1.9, so the T1.8 happy path can be driven entirely through `ctl`.)
 
 **Network.** Outbound requests and listening sockets exist only in `delego-models`, `delego-tools` (connector and tool adapters, OAuth listener) and `delego-mcp`. Depending on one of those three crates is allowed; that is their purpose. Enforcement:
 

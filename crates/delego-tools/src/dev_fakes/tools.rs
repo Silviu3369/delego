@@ -1,8 +1,8 @@
-//! Fake tools for dispatcher, engine and recovery tests.
+//! Fake tools for dispatcher, engine and recovery tests, and for development workers.
 //!
-//! Outside this crate a fake tool can only be called through [`Tool::invoke`] and
-//! [`Tool::query`], which need the dispatcher's [`DispatchToken`]. This crate's own tests call
-//! the `pub(crate)` `perform` and `lookup` directly.
+//! Like every tool, a fake tool can only be called through [`Tool::invoke`] and
+//! [`Tool::query`], which need the dispatcher's [`DispatchToken`]; the module's own tests call
+//! the private `perform` and `lookup` directly.
 //!
 //! Faults, either injected in-process with `inject` or set across processes with failpoints
 //! (`<tool id>.before_effect`, `<tool id>.after_effect`):
@@ -14,13 +14,13 @@
 //!
 //! `Fault::Unavailable` (in-process only) answers `Transient`, with no effect.
 
-use crate::EffectLog;
-use delego_domain::SideEffectClass;
-use delego_observability::failpoint::{self, Action};
-use delego_tools::{
+use super::EffectLog;
+use crate::tool::{
     BoxFuture, DispatchToken, QueryOutcome, Tool, ToolDescriptor, ToolFailure, ToolInvocation,
     ToolOutcome,
 };
+use delego_domain::SideEffectClass;
+use delego_observability::failpoint::{self, Action};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -361,8 +361,15 @@ impl Tool for FakeSlow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::failpoint_spec;
     use std::process::{Command, Stdio};
+
+    fn failpoint_spec(entries: &[(&str, &str)]) -> String {
+        entries
+            .iter()
+            .map(|(point, action)| format!("{point}={action}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     use std::time::Instant;
 
     fn log(name: &str) -> Arc<EffectLog> {
@@ -578,14 +585,14 @@ mod tests {
     fn run_child(log: &EffectLog, key: &str, failpoints: &str) -> (bool, String) {
         let mut child = Command::new(std::env::current_exe().expect("test binary"))
             .args([
-                "tools::tests::child_process",
+                "dev_fakes::tools::tests::child_process",
                 "--exact",
                 "--nocapture",
                 "--test-threads=1",
             ])
             .env(CHILD_LOG, log.path())
             .env(CHILD_KEY, key)
-            .env(crate::FAILPOINTS_ENV, failpoints)
+            .env(failpoint::ENV, failpoints)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()

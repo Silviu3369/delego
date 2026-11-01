@@ -793,6 +793,7 @@ version = "0.0.0"
 dependencies = [
  "delego-testkit",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

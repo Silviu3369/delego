@@ -46,7 +46,7 @@ Update this line when a milestone gate passes.
 - No hard-coded model names; they come from configuration.
 - No silent fallback to another provider or model.
 - No new dependency without an entry in `docs/dependencies.md` (purpose, licence, security relevance, update policy) and a passing `cargo deny check`.
-- No test-support code (`delego-testkit`, failpoints, `dev-approvals`) in a release build.
+- No test-support code (`delego-testkit`, failpoints, `dev-approvals`, `dev-fakes`) in a release build.
 - The WebView gets no filesystem, shell, HTTP or opener plugin permissions.
 - Never hold a database transaction open across a network call.
 

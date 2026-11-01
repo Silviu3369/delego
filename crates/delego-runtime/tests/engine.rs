@@ -174,6 +174,7 @@ fn config() -> RunConfig {
             model_attempts: 3,
         },
         ask_user: true,
+        model_script: None,
     }
 }
 
