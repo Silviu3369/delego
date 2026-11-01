@@ -157,7 +157,7 @@ Write `docs/review/M1-policy-and-dispatch.md`: a plain-language walkthrough of `
 
 ## M1 exit gate
 
-- [ ] Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain) pass on Windows CI
+- [x] Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain) pass on Windows CI (GitHub Actions run 41348480179, commit `a05f253`, 1 Nov 2026; every `qNN_` test in the log passed)
 - [x] Recovery suite passes 20 consecutive local runs (1 Nov 2026)
 - [x] Happy path driven end to end through `ctl` (dev build); release `ctl` cannot decide approvals (`apps/engine/tests/e2e.rs`, `a_build_without_dev_approvals_has_no_approval_decide`)
 - [x] No network access anywhere in the codebase yet (architecture test and clippy socket ban; the ban was checked to reject a `tokio::net::TcpStream` once `tokio/net` was enabled for the pipe)
