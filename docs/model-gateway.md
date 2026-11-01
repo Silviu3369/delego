@@ -21,11 +21,11 @@ Goal: the user can run Delego with **any** model: Claude, OpenAI, DeepSeek, Qwen
 
 ## 2. Protocol families
 
-| Family id | Wire format | Covers (as documented on 31 Oct 2026; verify before relying on it) |
+| Family id | Wire format | Covers (as documented; re-checked 1 Nov 2026, T2.0) |
 | --- | --- | --- |
 | `anthropic-messages` | Anthropic Messages API (`/v1/messages`) | Anthropic; DeepSeek's Anthropic-compatible endpoint; Ollama's and LM Studio's Anthropic-compatible endpoints |
-| `openai-responses` | OpenAI Responses API (`/v1/responses`) | OpenAI (recommended by OpenAI for new projects); Ollama and LM Studio also list a Responses endpoint |
-| `openai-chat` | OpenAI Chat Completions (`/v1/chat/completions`) | DeepSeek, Qwen via Alibaba Cloud Model Studio, Ollama, LM Studio, llama.cpp-style servers, most hosted OpenAI-compatible services |
+| `openai-responses` | OpenAI Responses API (`/v1/responses`) | OpenAI (recommended by OpenAI for new projects); Ollama (since v0.13.3, stateless only) and LM Studio |
+| `openai-chat` | OpenAI Chat Completions (`/v1/chat/completions`) | DeepSeek, Qwen via Alibaba Cloud Model Studio, Gemini (beta compatibility layer), Ollama, LM Studio, llama.cpp-style servers, most hosted OpenAI-compatible services |
 
 Why all three in M2:
 
@@ -39,20 +39,27 @@ Adding a provider that speaks one of these formats is configuration, not code. A
 
 Every protocol family implements one `ProtocolAdapter` interface inside `delego-models` (indicative: build a request from a `ModelRequest`, decode a stream into `StreamEvent`s, map errors to `ModelError`, report the model identity, list models if the endpoint can). The rest of Delego sees only this interface, the Delego message model (§3) and capability profiles (§5). Adding, replacing or removing a family touches only this crate, its fake server, its fixtures and this document. Family ids such as `anthropic-messages` name wire formats, not vendors.
 
-### 2.1 Compatibility notes found on 31 October 2026
+### 2.1 Compatibility notes (31 October 2026, re-checked 1 November 2026 for M2)
 
-These come from each project's documentation and are recorded so the adapters can handle known gaps. Re-verify before implementation; providers change.
+These come from each project's documentation and are recorded so the adapters can handle known gaps. Sources and dates: `sources.md`. Re-verify before implementing an adapter; providers change.
 
 | Endpoint | Documented gaps relevant to Delego |
 | --- | --- |
-| Ollama, OpenAI-compatible (`http://localhost:11434/v1`) | `tool_choice`, `logit_bias`, `user`, `n` not supported; images as base64 only |
-| Ollama, Anthropic-compatible (base `http://localhost:11434`) | `count_tokens`, `tool_choice`, `metadata`, prompt caching, batches, citations, PDF blocks not supported; token counts approximate |
-| LM Studio (`http://localhost:1234/v1`) | Structured output depends on the model; LM Studio notes that models below 7B parameters often fail it |
-| DeepSeek, Anthropic-compatible (`https://api.deepseek.com/anthropic`) | Several fields ignored (for example `top_k`, `thinking.budget_tokens`, `disable_parallel_tool_use`); document blocks unsupported |
-| DeepSeek, OpenAI-compatible (`https://api.deepseek.com`) | Model names have changed several times in 2026; never hard-code them |
-| Qwen via Model Studio | Region-specific base URLs (for example `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`); use the one shown in the user's console |
+| Ollama, OpenAI-compatible (`http://localhost:11434/v1`; cloud `https://ollama.com/v1`) | `tool_choice`, `logit_bias`, `user`, `n`, logprobs not supported; images as base64 only; `/v1/responses` exists (stateless only) |
+| Ollama, Anthropic-compatible (base `http://localhost:11434`; cloud `https://ollama.com` needs `Authorization: Bearer`) | `count_tokens`, `tool_choice`, `metadata`, prompt caching, batches, citations, PDF blocks not supported; thinking `budget_tokens` accepted but not enforced; token counts approximate; streamed errors may come as an HTTP status instead of an `error` event (the page says both) |
+| LM Studio (`http://localhost:1234/v1`) | Speaks all three families (Chat Completions, Responses, Anthropic Messages). Structured output depends on the model: "Not all models are capable of structured output, particularly LLMs below 7B parameters" |
+| DeepSeek, Anthropic-compatible (`https://api.deepseek.com/anthropic`) | Ignored: `top_k`, `thinking.budget_tokens`, `cache_control`, `disable_parallel_tool_use`. `tool_choice` `any` does **not** force a call (treated as `auto`); `tool` returns 400 in thinking mode. `document`, `search_result`, `redacted_thinking` blocks unsupported |
+| DeepSeek, OpenAI-compatible (`https://api.deepseek.com`) | Model names keep changing (now `deepseek-flash`, `deepseek-v4-pro`; older names accepted but routed to other models); never hard-code them, and treat the model identity as `UNVERIFIABLE` |
+| Qwen via Model Studio | Per-workspace, per-region base URLs (`https://{WorkspaceId}.<region>.maas.aliyuncs.com/compatible-mode/v1`); a key works only in its region (401 otherwise); **tools cannot be combined with streaming**; tools must be sent on the result turn too; only the first message may be `system` |
 | Gemini via Google AI Studio, OpenAI-compatible (`https://generativelanguage.googleapis.com/v1beta/openai`), checked 1 Nov 2026 | Chat Completions (with streaming, tools, `tool_choice`) and `/models`; no Responses or Messages endpoint is documented. Gemini 3 supports **thought signatures** in Chat Completions: opaque state attached to the assistant message, likely required back on the next turn (`reasoning_state` = OPAQUE_REPLAY_REQUIRED); the dedicated thought-signatures page has not been read yet, and the `tool_round_trip` recording will show it. `reasoning_effort` maps to Gemini thinking levels and cannot be combined with `thinking_level`/`thinking_budget` in `extra_body`. The compatibility layer **silently ignores** parameters it does not support (documented for image generation), which contradicts "unsupported means fail" (§1): qualification must check every capability instead of trusting that a request was honoured. Beta; Google recommends its native API, which would be a fourth protocol family |
 | Gemini, **observed in recordings** (`fixtures/providers/openai-chat/gemini/`, `gemini-3.8-flash`, 1 Nov 2026) | (1) Error bodies are a JSON **array**, `[{"error":{"code","message","status"}}]`, not the usual object. (2) An invalid key returns **HTTP 400** `INVALID_ARGUMENT` ("Please pass a valid API key"), not 401: `ModelError::Auth` must come from the body, not the status. (3) HTTP 503 `UNAVAILABLE` ("high demand") happens on the free tier; it is retryable (`Overloaded`). (4) A `thought_signature` comes with **every** assistant message, plain text included: in `message.extra_content.google`, inside each `tool_calls[i].extra_content.google`, and in streams on the final delta. Sending the assistant message back verbatim was accepted (`tool_round_trip`); whether omitting it fails was not tested. (5) Streamed tool calls arrive **whole in one chunk**, and the stream ends with `finish_reason: "stop"`, while the non-streamed call says `"tool_calls"`: tool calls are detected from the content, never from `finish_reason`. (6) `total_tokens` includes hidden thinking tokens that `completion_tokens` does not (pong: 1 completion, 125 total); streams carry no `usage` unless asked for (not tried). (7) `response_format` `json_schema` with `strict` was honoured in the one structured run (qualification needs 30) |
+
+Consequences of the M2 re-check (T2.0):
+
+- **Unknown stream events are skipped, unknown content is not.** Anthropic's versioning policy says new event types may appear and must be handled gracefully, so decoders skip and count unknown event types. A content block or delta of an unknown type is `Unsupported`, never dropped: dropping it would silently lose part of the answer.
+- **Streaming is a per-request capability.** Qwen refuses tools with streaming; the adapter sends such requests unstreamed, and the profile records `streaming` with tools separately.
+- **Strict tool schemas differ.** OpenAI's strict mode needs every property in `required` and `additionalProperties: false` everywhere. Delego schemas already forbid unnamed members; optional members are mapped to required-but-nullable for strict mode, or the call goes non-strict, decided per adapter and recorded in `schema_dialect`.
+- **Thought signatures are echoed always.** Google's own pages no longer show the OpenAI-compatible fields; secondary sources report HTTP 400 without them on Gemini 3. The adapter sends every `extra_content` back unchanged, and a recording without it decides whether omitting it fails.
 
 Consequence for the design: `tool_choice` cannot be relied on everywhere. Workflows that need "force this tool" must check the capability `forced_tool_choice` and otherwise use a workflow step that validates the model's output instead.
 
