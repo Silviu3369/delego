@@ -89,6 +89,11 @@ pub enum LedgerError {
     InvalidLease(String),
     /// The lease expired or was taken over; the worker must stop dispatching.
     LeaseLost,
+    UnknownApproval,
+    /// The approval exists but cannot authorise this dispatch; the reason says why.
+    ApprovalUnusable(String),
+    /// No open attempt with this id for the operation.
+    UnknownAttempt,
 }
 
 impl From<StorageError> for LedgerError {
@@ -124,6 +129,9 @@ impl fmt::Display for LedgerError {
             ),
             LedgerError::InvalidLease(reason) => write!(f, "invalid lease: {reason}"),
             LedgerError::LeaseLost => write!(f, "the lease expired or was taken over"),
+            LedgerError::UnknownApproval => write!(f, "unknown approval"),
+            LedgerError::ApprovalUnusable(reason) => write!(f, "approval unusable: {reason}"),
+            LedgerError::UnknownAttempt => write!(f, "no open attempt with this id"),
         }
     }
 }

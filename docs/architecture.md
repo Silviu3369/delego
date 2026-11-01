@@ -471,6 +471,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `approvals` | id, operation_id, digest, policy_version, decision, approver, expires_at, consumed_at |
 | `grants` | id, workspace_id, tool_id, operation, connection_id, destination, param_bounds_json, data_class, expires_at, revoked_at |
 | `artifacts` | id, workspace_id, run_id, version, sha256, media_type, taint, path_id, created_at |
+| `payloads` | id (the id of the event that carries it), sha256, media_type, body, created_at — policy decisions and receipts; the event keeps `payload_hash` after the payload expires (M1 T1.7) |
 | `sources` | id, workspace_id, version, sha256, origin, fetched_at, taint |
 | `memory_items` | id, workspace_id, statement, value_json, origin (user/model), source_refs, status, superseded_by, expires_at |
 | `providers` | id, protocol, base_url, locality (local/lan/remote), credential_ref, enabled |

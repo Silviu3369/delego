@@ -1,0 +1,906 @@
+//! Dispatch records (M1 T1.7): decisions, approvals, attempts, receipts, settlement, grants.
+
+use delego_domain::{
+    ApprovalId, AttemptId, Clock, ConnectionId, DataClass, EventId, GrantId, OperationId,
+    OperationStatus, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
+};
+use delego_ledger::{
+    AttemptResult, Fence, Ledger, LedgerError, NewApproval, NewEvent, NewOperation, OperationKind,
+    Settlement, StreamId, approvals_of, attempts_of, begin_attempt, close_unapproved,
+    decide_approval, end_attempt, grants_of, insert_grant, propose, receipt_of, record_decision,
+    revoke_grant, settle, verify_chain,
+};
+use delego_policy::{
+    ApprovalDecision, ApprovalReason, Basis, BoundRule, Decision, DenyReason, Grant,
+    POLICY_VERSION, ParamBound,
+};
+use delego_storage::Database;
+use delego_storage::rusqlite::{Connection, params};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const NOW: Timestamp = Timestamp::from_unix_millis(1_793_500_000_000);
+const LATER: Timestamp = Timestamp::from_unix_millis(1_793_500_060_000);
+const DIGEST: [u8; 32] = [7; 32];
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        NOW
+    }
+}
+
+struct Setup {
+    database: Database,
+    path: PathBuf,
+    workspace: WorkspaceId,
+    fence: Fence,
+}
+
+fn setup(name: &str) -> Setup {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dispatch-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("delego.db");
+    let database = Database::open(&path, &FixedClock).expect("open");
+    let workspace = WorkspaceId::new(&mut SystemIds);
+    let task = TaskId::new(&mut SystemIds);
+    let run = RunId::new(&mut SystemIds);
+    let (w, t, r) = (workspace.to_string(), task.to_string(), run.to_string());
+    Ledger::new(&database)
+        .record(
+            NewEvent {
+                id: event(),
+                stream: StreamId::Run(run),
+                kind: "run.created".to_string(),
+                schema_version: 1,
+                causation_id: None,
+                correlation_id: None,
+                payload_ref: None,
+                payload_hash: None,
+                created_at: NOW,
+            },
+            move |tx| {
+                tx.execute("INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', 1)", params![w])?;
+                tx.execute(
+                    "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at) VALUES (?1, ?2, 'silviu', 'g', '{}', 1)",
+                    params![t, w],
+                )?;
+                tx.execute(
+                    "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, fence, lease_owner, lease_expires_at, created_at)
+                     VALUES (?1, ?2, 'ACTIVE', 'ACTING', '{}', 0, 1, 'worker-a', ?3, 1)",
+                    params![r, t, NOW.unix_millis() + 30_000],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("run created");
+    Setup {
+        database,
+        path,
+        workspace,
+        fence: Fence { run, value: 1 },
+    }
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+fn proposed(s: &Setup, step: &str, digest: [u8; 32]) -> OperationId {
+    let id = OperationId::new(&mut SystemIds);
+    propose(
+        &s.database,
+        s.fence,
+        NewOperation {
+            id,
+            step_key: step.to_string(),
+            kind: OperationKind::Tool,
+            digest: Some(digest),
+        },
+        event(),
+        NOW,
+    )
+    .expect("propose");
+    id
+}
+
+fn allow(basis: Basis) -> Decision {
+    Decision::Allow {
+        basis,
+        policy_version: POLICY_VERSION,
+    }
+}
+
+fn require() -> Decision {
+    Decision::RequireApproval {
+        reason: ApprovalReason::SideEffect,
+        policy_version: POLICY_VERSION,
+    }
+}
+
+fn deny() -> Decision {
+    Decision::Deny {
+        reason: DenyReason::UserDenied,
+        policy_version: POLICY_VERSION,
+    }
+}
+
+fn raw(s: &Setup) -> Connection {
+    Connection::open(&s.path).expect("raw")
+}
+
+fn count(s: &Setup, sql: &str) -> i64 {
+    raw(s).query_row(sql, [], |r| r.get(0)).expect("count")
+}
+
+fn status(s: &Setup, op: OperationId) -> String {
+    raw(s)
+        .query_row(
+            "SELECT status FROM operations WHERE id = ?1",
+            params![op.to_string()],
+            |r| r.get(0),
+        )
+        .expect("status")
+}
+
+/// An operation awaiting the approval it returns.
+fn awaiting(
+    s: &Setup,
+    step: &str,
+    digest: [u8; 32],
+    expires_at: Timestamp,
+) -> (OperationId, ApprovalId) {
+    let op = proposed(s, step, digest);
+    let approval = ApprovalId::new(&mut SystemIds);
+    record_decision(
+        &s.database,
+        s.fence,
+        op,
+        require(),
+        Some(NewApproval {
+            id: approval,
+            expires_at,
+        }),
+        event(),
+        NOW,
+    )
+    .expect("await approval");
+    (op, approval)
+}
+
+fn approve(s: &Setup, approval: ApprovalId) {
+    decide_approval(
+        &s.database,
+        approval,
+        ApprovalDecision::Approved,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("approve");
+}
+
+#[test]
+fn decisions_are_recorded_with_their_effect_and_payload() {
+    let s = setup("decisions");
+    let allowed = proposed(&s, "a", DIGEST);
+    let record = record_decision(
+        &s.database,
+        s.fence,
+        allowed,
+        allow(Basis::ClassDefault),
+        None,
+        event(),
+        NOW,
+    )
+    .expect("allow");
+    assert_eq!(
+        record.status,
+        OperationStatus::Proposed,
+        "allowed stays PROPOSED until dispatch"
+    );
+
+    let denied = proposed(&s, "b", DIGEST);
+    let record =
+        record_decision(&s.database, s.fence, denied, deny(), None, event(), NOW).expect("deny");
+    assert_eq!(record.status, OperationStatus::Denied);
+    assert!(
+        record_decision(
+            &s.database,
+            s.fence,
+            denied,
+            allow(Basis::ClassDefault),
+            None,
+            event(),
+            NOW
+        )
+        .is_err(),
+        "a denied operation takes no further decision"
+    );
+
+    let (waiting, approval) = awaiting(&s, "c", DIGEST, LATER);
+    assert_eq!(status(&s, waiting), "AWAITING_APPROVAL");
+    let records = approvals_of(&raw(&s), waiting).expect("approvals");
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        (
+            records[0].id,
+            records[0].digest,
+            records[0].policy_version.as_str(),
+            records[0].decision,
+            records[0].expires_at
+        ),
+        (approval, DIGEST, POLICY_VERSION, None, LATER)
+    );
+
+    // Every decision event carries its payload, and the event's hash covers the payload's hash.
+    let rows: Vec<(String, Vec<u8>, Vec<u8>, String)> = {
+        let connection = raw(&s);
+        let mut statement = connection
+            .prepare(
+                "SELECT e.kind, e.payload_hash, p.sha256, CAST(p.body AS TEXT) FROM events e
+                 JOIN payloads p ON p.id = e.payload_ref ORDER BY e.gseq",
+            )
+            .expect("query");
+        statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .expect("rows")
+            .map(|row| row.expect("row"))
+            .collect()
+    };
+    let kinds: Vec<&str> = rows.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "policy.allowed",
+            "operation.denied",
+            "operation.awaiting_approval"
+        ]
+    );
+    for (kind, event_hash, stored_hash, body) in &rows {
+        assert_eq!(event_hash, stored_hash, "{kind}");
+        assert_eq!(
+            stored_hash.as_slice(),
+            Sha256::digest(body.as_bytes()).as_slice(),
+            "{kind}"
+        );
+    }
+    assert!(rows[0].3.contains("\"CLASS_DEFAULT\""));
+    assert!(rows[1].3.contains("\"USER_DENIED\""));
+    assert!(
+        verify_chain(&raw(&s), &StreamId::Run(s.fence.run))
+            .expect("verify")
+            .broken
+            .is_none()
+    );
+}
+
+#[test]
+fn an_approval_request_needs_its_approval_and_changes_nothing_without_it() {
+    let s = setup("no-approval");
+    let op = proposed(&s, "a", DIGEST);
+    let events = count(&s, "SELECT count(*) FROM events");
+    assert!(matches!(
+        record_decision(&s.database, s.fence, op, require(), None, event(), NOW),
+        Err(LedgerError::InvalidOperation(_))
+    ));
+    assert_eq!(status(&s, op), "PROPOSED");
+    assert_eq!(count(&s, "SELECT count(*) FROM events"), events);
+    assert_eq!(count(&s, "SELECT count(*) FROM approvals"), 0);
+}
+
+#[test]
+fn an_approved_approval_is_consumed_with_the_move_to_dispatching_once() {
+    let s = setup("consume");
+    let (op, approval) = awaiting(&s, "a", DIGEST, LATER);
+    approve(&s, approval);
+    let attempt = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::Approval(approval)),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("dispatch");
+    assert_eq!(attempt.n, 1);
+    assert_eq!(status(&s, op), "DISPATCHING");
+    let consumed = approvals_of(&raw(&s), op).expect("approvals")[0].consumed_at;
+    assert_eq!(consumed, Some(NOW));
+
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        attempt.id.parse().expect("attempt id"),
+        AttemptResult::Retry {
+            error_class: "transient".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("retry");
+    assert!(
+        matches!(
+            begin_attempt(
+                &s.database,
+                s.fence,
+                op,
+                allow(Basis::Approval(approval)),
+                AttemptId::new(&mut SystemIds),
+                event(),
+                NOW
+            ),
+            Err(LedgerError::ApprovalUnusable(_))
+        ),
+        "a consumed approval is never used again"
+    );
+}
+
+#[test]
+fn unusable_approvals_are_rejected_and_change_nothing() {
+    let s = setup("unusable");
+
+    // Expired.
+    let (expired_op, expired) = awaiting(&s, "expired", DIGEST, LATER);
+    approve(&s, expired);
+    // Not decided.
+    let (pending_op, pending) = awaiting(&s, "pending", DIGEST, LATER);
+    // Denied by the user.
+    let (denied_op, denied) = awaiting(&s, "denied", DIGEST, LATER);
+    decide_approval(
+        &s.database,
+        denied,
+        ApprovalDecision::Denied,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("deny");
+    // Approved, but for another operation (an edited action has a new operation and digest).
+    let (other_op, other) = awaiting(&s, "other", [9; 32], LATER);
+    approve(&s, other);
+    let (edited_op, _) = awaiting(&s, "edited", DIGEST, LATER);
+    // Approved for another operation with the same digest (the same action in another step).
+    let (twin_op, twin) = awaiting(&s, "twin", DIGEST, LATER);
+    approve(&s, twin);
+    let (same_digest_op, _) = awaiting(&s, "same-digest", DIGEST, LATER);
+    // Approved for this operation, but the stored digest no longer matches the operation's.
+    let (changed_op, changed) = awaiting(&s, "changed", DIGEST, LATER);
+    approve(&s, changed);
+    raw(&s)
+        .execute(
+            "UPDATE approvals SET digest = ?1 WHERE id = ?2",
+            params![vec![8u8; 32], changed.to_string()],
+        )
+        .expect("change digest");
+    // Approved under an older policy version.
+    let (old_op, old) = awaiting(&s, "old-policy", DIGEST, LATER);
+    approve(&s, old);
+    raw(&s)
+        .execute(
+            "UPDATE approvals SET policy_version = 'delego.policy.v0' WHERE id = ?1",
+            params![old.to_string()],
+        )
+        .expect("downgrade");
+
+    let events = count(&s, "SELECT count(*) FROM events");
+    for (op, approval, at, why) in [
+        (expired_op, expired, LATER, "expired"),
+        (pending_op, pending, NOW, "not approved"),
+        (denied_op, denied, NOW, "denied"),
+        (edited_op, other, NOW, "another action"),
+        (same_digest_op, twin, NOW, "another operation, same digest"),
+        (changed_op, changed, NOW, "same operation, another digest"),
+        (old_op, old, NOW, "policy version"),
+    ] {
+        let result = begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::Approval(approval)),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            at,
+        );
+        assert!(
+            matches!(result, Err(LedgerError::ApprovalUnusable(_))),
+            "{why}: {result:?}"
+        );
+        assert_eq!(status(&s, op), "AWAITING_APPROVAL", "{why}");
+    }
+    assert_eq!(status(&s, other_op), "AWAITING_APPROVAL");
+    assert_eq!(status(&s, twin_op), "AWAITING_APPROVAL");
+    assert_eq!(count(&s, "SELECT count(*) FROM attempts"), 0);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM approvals WHERE consumed_at IS NOT NULL"
+        ),
+        0
+    );
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM events"),
+        events,
+        "nothing recorded"
+    );
+    assert!(matches!(
+        begin_attempt(
+            &s.database,
+            s.fence,
+            pending_op,
+            allow(Basis::Approval(ApprovalId::new(&mut SystemIds))),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        ),
+        Err(LedgerError::UnknownApproval)
+    ));
+}
+
+#[test]
+fn waiting_operations_dispatch_only_with_their_approval() {
+    let s = setup("grant-basis");
+    let (op, _) = awaiting(&s, "a", DIGEST, LATER);
+    for decision in [
+        allow(Basis::ClassDefault),
+        allow(Basis::Grant(GrantId::new(&mut SystemIds))),
+        deny(),
+    ] {
+        assert!(
+            begin_attempt(
+                &s.database,
+                s.fence,
+                op,
+                decision.clone(),
+                AttemptId::new(&mut SystemIds),
+                event(),
+                NOW
+            )
+            .is_err(),
+            "{decision:?}"
+        );
+    }
+    assert_eq!(status(&s, op), "AWAITING_APPROVAL");
+    let closed = close_unapproved(&s.database, s.fence, op, "approval_expired", event(), LATER)
+        .expect("close");
+    assert_eq!(closed.status, OperationStatus::Denied);
+}
+
+#[test]
+fn approvals_are_decided_once_before_they_expire() {
+    let s = setup("decide");
+    let (_, approval) = awaiting(&s, "a", DIGEST, LATER);
+    assert!(matches!(
+        decide_approval(
+            &s.database,
+            approval,
+            ApprovalDecision::Approved,
+            "silviu",
+            event(),
+            LATER
+        ),
+        Err(LedgerError::ApprovalUnusable(_))
+    ));
+    approve(&s, approval);
+    assert!(matches!(
+        decide_approval(
+            &s.database,
+            approval,
+            ApprovalDecision::Denied,
+            "silviu",
+            event(),
+            NOW
+        ),
+        Err(LedgerError::ApprovalUnusable(_))
+    ));
+    assert!(matches!(
+        decide_approval(
+            &s.database,
+            ApprovalId::new(&mut SystemIds),
+            ApprovalDecision::Approved,
+            "silviu",
+            event(),
+            NOW
+        ),
+        Err(LedgerError::UnknownApproval)
+    ));
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM events WHERE kind = 'approval.decided'"
+        ),
+        1
+    );
+    assert!(
+        verify_chain(&raw(&s), &StreamId::Run(s.fence.run))
+            .expect("verify")
+            .broken
+            .is_none()
+    );
+}
+
+#[test]
+fn attempts_are_numbered_and_the_receipt_is_committed_with_success() {
+    let s = setup("attempts");
+    let op = proposed(&s, "a", DIGEST);
+    let first = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::ClassDefault),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("first");
+    assert!(
+        begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::ClassDefault),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        )
+        .is_err(),
+        "one open attempt at a time"
+    );
+    let first_id: AttemptId = first.id.parse().expect("id");
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        first_id,
+        AttemptResult::Retry {
+            error_class: "overloaded".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("retry");
+    assert_eq!(status(&s, op), "DISPATCHING");
+    assert!(matches!(
+        end_attempt(
+            &s.database,
+            s.fence,
+            op,
+            first_id,
+            AttemptResult::Failed {
+                error_class: "x".to_string()
+            },
+            event(),
+            NOW
+        ),
+        Err(LedgerError::UnknownAttempt)
+    ));
+    let second = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::ClassDefault),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("second");
+    assert_eq!(second.n, 2);
+    let receipt = json!({ "message_id": "m-1" });
+    let record = end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        second.id.parse().expect("id"),
+        AttemptResult::Succeeded {
+            receipt: receipt.clone(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("success");
+    assert_eq!(record.status, OperationStatus::Succeeded);
+    assert_eq!(receipt_of(&raw(&s), op).expect("read"), Some(receipt));
+    let outcomes: Vec<(i64, Option<String>)> = attempts_of(&raw(&s), op)
+        .expect("attempts")
+        .into_iter()
+        .map(|a| (a.n, a.outcome))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (1, Some("RETRY".to_string())),
+            (2, Some("SUCCEEDED".to_string()))
+        ]
+    );
+    assert!(
+        begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::ClassDefault),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        )
+        .is_err(),
+        "a finished operation is never dispatched again"
+    );
+}
+
+#[test]
+fn an_unknown_outcome_waits_and_resending_keeps_it_unknown_until_known() {
+    let s = setup("unknown");
+    let op = proposed(&s, "a", DIGEST);
+    let attempt = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::ClassDefault),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("attempt");
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        attempt.id.parse().expect("id"),
+        AttemptResult::Unknown {
+            error_class: "response_lost".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("unknown");
+    assert_eq!(status(&s, op), "UNKNOWN");
+
+    // Re-sending with the same key is a reconciliation step: the status stays UNKNOWN.
+    let resend = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::ClassDefault),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("resend");
+    assert_eq!(status(&s, op), "UNKNOWN");
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        resend.id.parse().expect("id"),
+        AttemptResult::Unknown {
+            error_class: "timeout".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("still unknown");
+    assert_eq!(status(&s, op), "UNKNOWN");
+    let last = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::ClassDefault),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("again");
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        last.id.parse().expect("id"),
+        AttemptResult::Succeeded {
+            receipt: json!({"ok": true}),
+        },
+        event(),
+        NOW,
+    )
+    .expect("known");
+    assert_eq!(status(&s, op), "SUCCEEDED");
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM events WHERE kind IN ('operation.dispatching', 'operation.unknown', 'attempt.started', 'attempt.ended', 'operation.succeeded')"
+        ),
+        6
+    );
+}
+
+#[test]
+fn settlement_ends_only_unknown_operations() {
+    let s = setup("settle");
+    let unknown = |step: &str| {
+        let op = proposed(&s, step, DIGEST);
+        let attempt = begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::ClassDefault),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW,
+        )
+        .expect("attempt");
+        end_attempt(
+            &s.database,
+            s.fence,
+            op,
+            attempt.id.parse().expect("id"),
+            AttemptResult::Unknown {
+                error_class: "lost".to_string(),
+            },
+            event(),
+            NOW,
+        )
+        .expect("unknown");
+        op
+    };
+    let happened = unknown("happened");
+    let receipt = json!({ "found": "by query" });
+    settle(
+        &s.database,
+        s.fence,
+        happened,
+        Settlement::Happened {
+            receipt: receipt.clone(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("settle");
+    assert_eq!(status(&s, happened), "SUCCEEDED");
+    assert_eq!(receipt_of(&raw(&s), happened).expect("read"), Some(receipt));
+
+    let not = unknown("not");
+    settle(
+        &s.database,
+        s.fence,
+        not,
+        Settlement::DidNotHappen,
+        event(),
+        NOW,
+    )
+    .expect("settle");
+    assert_eq!(status(&s, not), "FAILED");
+
+    let fresh = proposed(&s, "fresh", DIGEST);
+    assert!(
+        settle(
+            &s.database,
+            s.fence,
+            fresh,
+            Settlement::DidNotHappen,
+            event(),
+            NOW
+        )
+        .is_err()
+    );
+    assert!(
+        settle(
+            &s.database,
+            s.fence,
+            happened,
+            Settlement::DidNotHappen,
+            event(),
+            NOW
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn stale_fences_change_nothing() {
+    let s = setup("fence");
+    let (op, approval) = awaiting(&s, "a", DIGEST, LATER);
+    approve(&s, approval);
+    let stale = Fence {
+        run: s.fence.run,
+        value: 0,
+    };
+    let events = count(&s, "SELECT count(*) FROM events");
+    assert!(matches!(
+        begin_attempt(
+            &s.database,
+            stale,
+            op,
+            allow(Basis::Approval(approval)),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        ),
+        Err(LedgerError::StaleFence { .. })
+    ));
+    assert!(matches!(
+        record_decision(&s.database, stale, op, deny(), None, event(), NOW),
+        Err(LedgerError::StaleFence { .. })
+    ));
+    assert!(matches!(
+        settle(
+            &s.database,
+            stale,
+            op,
+            Settlement::DidNotHappen,
+            event(),
+            NOW
+        ),
+        Err(LedgerError::StaleFence { .. })
+    ));
+    assert!(matches!(
+        close_unapproved(&s.database, stale, op, "x", event(), NOW),
+        Err(LedgerError::StaleFence { .. })
+    ));
+    assert_eq!(count(&s, "SELECT count(*) FROM events"), events);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM approvals WHERE consumed_at IS NOT NULL"
+        ),
+        0
+    );
+}
+
+#[test]
+fn grants_round_trip_and_revocation_is_recorded() {
+    let s = setup("grants");
+    let grant = Grant {
+        id: GrantId::new(&mut SystemIds),
+        workspace: s.workspace,
+        tool_id: "fake.write_idempotent".to_string(),
+        operation: "write".to_string(),
+        connection: Some(ConnectionId::new(&mut SystemIds)),
+        destination: Some("ops@example.test".to_string()),
+        param_bounds: vec![
+            ParamBound {
+                name: "to".to_string(),
+                rule: BoundRule::Equals("ops@example.test".to_string()),
+            },
+            ParamBound {
+                name: "count".to_string(),
+                rule: BoundRule::AtMost(3),
+            },
+        ],
+        data_class: DataClass::Internal,
+        expires_at: LATER,
+        revoked_at: None,
+    };
+    insert_grant(&s.database, grant.clone(), event(), NOW).expect("insert");
+    assert_eq!(
+        grants_of(&raw(&s), s.workspace).expect("read"),
+        vec![grant.clone()]
+    );
+    revoke_grant(&s.database, grant.id, event(), LATER).expect("revoke");
+    assert_eq!(
+        grants_of(&raw(&s), s.workspace).expect("read")[0].revoked_at,
+        Some(LATER)
+    );
+    assert!(
+        revoke_grant(&s.database, grant.id, event(), LATER).is_err(),
+        "revoked once"
+    );
+    assert!(
+        grants_of(&raw(&s), WorkspaceId::new(&mut SystemIds))
+            .expect("read")
+            .is_empty()
+    );
+    let stream = StreamId::Workspace(s.workspace);
+    let check = verify_chain(&raw(&s), &stream).expect("verify");
+    assert!(check.broken.is_none());
+    assert_eq!(check.events, 2);
+}

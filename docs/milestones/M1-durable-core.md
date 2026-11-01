@@ -96,6 +96,8 @@ Implements steps 2–15 of `architecture.md` §8.3 for the fake tools:
 
 Done when: unit and integration tests cover every step, and Q3 passes.
 
+**Status (1 Nov 2026).** In progress. First part done: the ledger records the dispatcher writes (`delego_ledger::dispatch`, migration `0002_payloads.sql`). A policy decision is the payload of its event (`policy.allowed`, `operation.awaiting_approval`, `operation.denied`), so the event hash covers it. An approval is consumed in the same transaction as the move to DISPATCHING and only when it is approved, unconsumed, unexpired, for this operation and its digest, and for this policy version; an operation awaiting approval is dispatched only by consuming one. Attempts are numbered, one open at a time; the receipt is committed with SUCCEEDED; re-sending an UNKNOWN operation keeps it UNKNOWN until the outcome is known; `settle` records what a query established. Eleven integration tests; nine mutations of the approval and attempt rules were each caught (one survived at first, two tests were added). Next: the dispatcher itself in `delego-tools`.
+
 ## T1.8 — Run engine (`delego-runtime`)
 
 - Loop: claim lease → build context (stub that records a manifest) → call model double → handle tool calls through the dispatcher → check completion → next step or terminal state.

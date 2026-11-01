@@ -14,7 +14,7 @@
 use crate::events::{self, LedgerError, NewEvent, StreamId};
 use delego_domain::{EventId, OperationId, OperationStatus, RunId, Timestamp};
 use delego_storage::Database;
-use delego_storage::rusqlite::{OptionalExtension, Transaction, params};
+use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// The proof a worker holds that it owns a run: the fence value of its lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,11 +242,11 @@ fn find_by_step(
         .optional()?)
 }
 
-fn find_by_id(
-    tx: &Transaction<'_>,
+pub(crate) fn find_by_id(
+    connection: &Connection,
     id: OperationId,
 ) -> Result<Option<OperationRecord>, LedgerError> {
-    Ok(tx
+    Ok(connection
         .query_row(
             &format!("SELECT {COLUMNS} FROM operations WHERE id = ?1"),
             params![id.to_string()],

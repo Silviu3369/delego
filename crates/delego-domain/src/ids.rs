@@ -26,6 +26,8 @@ impl IdSource for SystemIds {
 pub enum IdError {
     /// Delego ids are UUIDv7; this UUID has another version.
     NotVersion7 { version: usize },
+    /// The text is not a UUID in hyphenated form.
+    NotAUuid,
 }
 
 impl fmt::Display for IdError {
@@ -34,6 +36,7 @@ impl fmt::Display for IdError {
             IdError::NotVersion7 { version } => {
                 write!(f, "expected a version 7 UUID, got version {version}")
             }
+            IdError::NotAUuid => write!(f, "expected a hyphenated UUID"),
         }
     }
 }
@@ -77,6 +80,19 @@ macro_rules! define_id {
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        /// Parses the stored form, the hyphenated UUID that `Display` writes; version 7 only.
+        impl std::str::FromStr for $name {
+            type Err = IdError;
+
+            fn from_str(text: &str) -> Result<Self, IdError> {
+                if text.len() != 36 {
+                    return Err(IdError::NotAUuid);
+                }
+                let uuid = Uuid::try_parse(text).map_err(|_| IdError::NotAUuid)?;
+                Self::try_from_uuid(uuid)
             }
         }
     };
@@ -196,6 +212,22 @@ mod tests {
         let id = TaskId::new(&mut SystemIds);
         assert_eq!(TaskId::try_from_uuid(id.as_uuid()), Ok(id));
         assert_eq!(id.to_string(), id.as_uuid().to_string());
+    }
+
+    #[test]
+    fn ids_parse_back_from_their_stored_form_only() {
+        let id = GrantId::new(&mut SystemIds);
+        assert_eq!(id.to_string().parse::<GrantId>(), Ok(id));
+        let v4 = Builder::from_random_bytes([7; 16]).into_uuid().to_string();
+        assert_eq!(
+            v4.parse::<GrantId>(),
+            Err(IdError::NotVersion7 { version: 4 })
+        );
+        let simple = id.as_uuid().simple().to_string();
+        let braced = id.as_uuid().braced().to_string();
+        for text in ["", "not-a-uuid", simple.as_str(), braced.as_str()] {
+            assert_eq!(text.parse::<GrantId>(), Err(IdError::NotAUuid), "{text:?}");
+        }
     }
 
     #[test]

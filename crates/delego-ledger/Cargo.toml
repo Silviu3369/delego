@@ -7,12 +7,13 @@ publish.workspace = true
 
 [dependencies]
 delego-domain = { path = "../delego-domain" }
+delego-policy = { path = "../delego-policy" }
 delego-storage = { path = "../delego-storage" }
+serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

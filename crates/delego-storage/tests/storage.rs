@@ -99,6 +99,7 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "events",
             "grants",
             "operations",
+            "payloads",
             "request_log",
             "runs",
             "schema_migrations",

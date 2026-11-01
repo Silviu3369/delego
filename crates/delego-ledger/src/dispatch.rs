@@ -1,0 +1,857 @@
+//! Ledger records of the dispatch protocol (architecture.md §8.3 steps 4–13, §8.5): policy
+//! decisions, approvals, attempts, receipts and grants.
+//!
+//! Invariants protected here:
+//! - Every write by a worker presents the run's fence; a stale fence changes nothing.
+//! - Every change is committed with its event; a decision or receipt is the event's payload, so
+//!   the event's hash covers it.
+//! - An approval is consumed in the same transaction as the operation's move to DISPATCHING, and
+//!   only if it is approved, unconsumed, unexpired, for this operation's digest and for this
+//!   policy version (ADR-012). Consumed once, never again.
+//! - An operation waiting for approval is dispatched only by consuming an approval.
+//! - The receipt is committed with the operation's terminal status; a replay reads it back
+//!   instead of dispatching again.
+
+use crate::events::{self, LedgerError, NewEvent, StreamId};
+use crate::operations::{Fence, OperationRecord, check_fence, find_by_id};
+use delego_domain::{
+    ApprovalId, AttemptId, ConnectionId, DataClass, EventId, GrantId, OperationId, OperationStatus,
+    RunId, Timestamp, WorkspaceId,
+};
+use delego_policy::{
+    ApprovalDecision, ApprovalReason, ApprovalRecord, Basis, BoundRule, Decision, DenyReason,
+    Grant, POLICY_VERSION, ParamBound,
+};
+use delego_storage::Database;
+use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const JSON: &str = "application/json";
+
+/// A pending approval to create when policy asks for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewApproval {
+    pub id: ApprovalId,
+    pub expires_at: Timestamp,
+}
+
+/// An attempt as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttemptRecord {
+    pub id: String,
+    pub operation_id: String,
+    pub n: i64,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub outcome: Option<String>,
+    pub error_class: Option<String>,
+}
+
+/// How one attempt ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttemptResult {
+    /// The effect happened; the operation succeeds with this receipt.
+    Succeeded { receipt: Value },
+    /// The effect certainly did not happen and will not; the operation fails.
+    Failed { error_class: String },
+    /// The effect did not happen; another attempt may follow. The status does not change.
+    Retry { error_class: String },
+    /// The effect may or may not have happened; the operation becomes (or stays) UNKNOWN.
+    Unknown { error_class: String },
+}
+
+/// What a reconciliation query established for an UNKNOWN operation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Settlement {
+    Happened { receipt: Value },
+    DidNotHappen,
+}
+
+fn basis_json(basis: Basis) -> Value {
+    match basis {
+        Basis::ClassDefault => json!({ "kind": "CLASS_DEFAULT" }),
+        Basis::Grant(id) => json!({ "kind": "GRANT", "grant_id": id.to_string() }),
+        Basis::Approval(id) => json!({ "kind": "APPROVAL", "approval_id": id.to_string() }),
+    }
+}
+
+fn deny_reason_name(reason: DenyReason) -> &'static str {
+    match reason {
+        DenyReason::DestructiveAction => "DESTRUCTIVE_ACTION",
+        DenyReason::OutsideWorkspace => "OUTSIDE_WORKSPACE",
+        DenyReason::OutsideEnvelope => "OUTSIDE_ENVELOPE",
+        DenyReason::BudgetExhausted => "BUDGET_EXHAUSTED",
+        DenyReason::SecretData => "SECRET_DATA",
+        DenyReason::Revoked => "REVOKED",
+        DenyReason::UserDenied => "USER_DENIED",
+    }
+}
+
+fn approval_reason_name(reason: ApprovalReason) -> &'static str {
+    match reason {
+        ApprovalReason::SideEffect => "SIDE_EFFECT",
+        ApprovalReason::TaintedEgress => "TAINTED_EGRESS",
+    }
+}
+
+/// The decision as it is stored in its event's payload.
+pub fn decision_json(decision: &Decision) -> Value {
+    match decision {
+        Decision::Allow {
+            basis,
+            policy_version,
+        } => {
+            json!({ "decision": "ALLOW", "basis": basis_json(*basis), "policy_version": policy_version })
+        }
+        Decision::RequireApproval {
+            reason,
+            policy_version,
+        } => json!({
+            "decision": "REQUIRE_APPROVAL",
+            "reason": approval_reason_name(*reason),
+            "policy_version": policy_version
+        }),
+        Decision::Deny {
+            reason,
+            policy_version,
+        } => json!({
+            "decision": "DENY",
+            "reason": deny_reason_name(*reason),
+            "policy_version": policy_version
+        }),
+    }
+}
+
+/// Appends `kind` to `stream` with `payload` as its payload, inside the caller's transaction.
+fn append_with_payload(
+    tx: &Transaction<'_>,
+    id: EventId,
+    stream: StreamId,
+    kind: &str,
+    payload: &Value,
+    now: Timestamp,
+) -> Result<String, LedgerError> {
+    let body = payload.to_string().into_bytes();
+    let hash: [u8; 32] = Sha256::digest(&body).into();
+    let event_id = id.to_string();
+    events::append(
+        tx,
+        &NewEvent {
+            id,
+            stream,
+            kind: kind.to_string(),
+            schema_version: 1,
+            causation_id: None,
+            correlation_id: None,
+            payload_ref: Some(event_id.clone()),
+            payload_hash: Some(hash),
+            created_at: now,
+        },
+    )?;
+    tx.execute(
+        "INSERT INTO payloads (id, sha256, media_type, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![event_id, hash.to_vec(), JSON, body, now.unix_millis()],
+    )?;
+    Ok(event_id)
+}
+
+/// The fenced run's operation, or `UnknownOperation`.
+fn owned_operation(
+    tx: &Transaction<'_>,
+    fence: Fence,
+    operation: OperationId,
+) -> Result<OperationRecord, LedgerError> {
+    check_fence(tx, fence)?;
+    let record = find_by_id(tx, operation)?.ok_or(LedgerError::UnknownOperation)?;
+    if record.run_id != fence.run.to_string() {
+        return Err(LedgerError::UnknownOperation);
+    }
+    Ok(record)
+}
+
+fn set_status(
+    tx: &Transaction<'_>,
+    record: &mut OperationRecord,
+    to: OperationStatus,
+) -> Result<(), LedgerError> {
+    record
+        .status
+        .check_transition(to)
+        .map_err(LedgerError::InvalidTransition)?;
+    tx.execute(
+        "UPDATE operations SET status = ?1 WHERE id = ?2",
+        params![to.as_str(), record.id],
+    )?;
+    record.status = to;
+    Ok(())
+}
+
+fn status_event_kind(status: OperationStatus) -> String {
+    format!("operation.{}", status.as_str().to_ascii_lowercase())
+}
+
+/// Records a policy decision taken before dispatch (step 5) and its effect on a PROPOSED
+/// operation, in one transaction with one event whose payload is the decision:
+///
+/// - Allow: the operation stays PROPOSED; event `policy.allowed`.
+/// - RequireApproval: AWAITING_APPROVAL, and the pending `approval` is created against the
+///   operation's digest; event `operation.awaiting_approval`.
+/// - Deny: DENIED; event `operation.denied`. Also accepted for an operation awaiting approval
+///   (step 9: revoked, denied by the user).
+pub fn record_decision(
+    database: &Database,
+    fence: Fence,
+    operation: OperationId,
+    decision: Decision,
+    approval: Option<NewApproval>,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<OperationRecord, LedgerError> {
+    database.writer().transact(move |tx| {
+        let mut record = owned_operation(tx, fence, operation)?;
+        let payload = decision_json(&decision);
+        let kind = match (&decision, record.status) {
+            (Decision::Allow { .. }, OperationStatus::Proposed) => "policy.allowed".to_string(),
+            (Decision::RequireApproval { policy_version, .. }, OperationStatus::Proposed) => {
+                let approval = approval.ok_or_else(|| {
+                    LedgerError::InvalidOperation(
+                        "an approval request needs an approval id and expiry".to_string(),
+                    )
+                })?;
+                tx.execute(
+                    "INSERT INTO approvals (id, operation_id, digest, policy_version, created_at, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        approval.id.to_string(),
+                        record.id,
+                        record.digest,
+                        policy_version,
+                        now.unix_millis(),
+                        approval.expires_at.unix_millis()
+                    ],
+                )?;
+                set_status(tx, &mut record, OperationStatus::AwaitingApproval)?;
+                status_event_kind(OperationStatus::AwaitingApproval)
+            }
+            (
+                Decision::Deny { .. },
+                OperationStatus::Proposed | OperationStatus::AwaitingApproval,
+            ) => {
+                set_status(tx, &mut record, OperationStatus::Denied)?;
+                status_event_kind(OperationStatus::Denied)
+            }
+            (_, status) => {
+                return Err(LedgerError::InvalidOperation(format!(
+                    "decision {} cannot be recorded for an operation in {}",
+                    payload["decision"],
+                    status.as_str()
+                )));
+            }
+        };
+        append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
+        Ok(record)
+    })
+}
+
+/// Closes an operation awaiting approval whose approval can no longer be used (expired, or
+/// never given before the deadline): DENIED, with `reason` in the event payload.
+pub fn close_unapproved(
+    database: &Database,
+    fence: Fence,
+    operation: OperationId,
+    reason: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<OperationRecord, LedgerError> {
+    let payload = json!({ "decision": "DENY", "reason": reason, "policy_version": POLICY_VERSION });
+    database.writer().transact(move |tx| {
+        let mut record = owned_operation(tx, fence, operation)?;
+        if record.status != OperationStatus::AwaitingApproval {
+            return Err(LedgerError::InvalidOperation(format!(
+                "operation is {}, not awaiting approval",
+                record.status.as_str()
+            )));
+        }
+        set_status(tx, &mut record, OperationStatus::Denied)?;
+        let kind = status_event_kind(OperationStatus::Denied);
+        append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
+        Ok(record)
+    })
+}
+
+/// Consumes the approval `id` of `record` inside the transaction, or explains why it cannot be.
+fn consume_approval(
+    tx: &Transaction<'_>,
+    record: &OperationRecord,
+    id: ApprovalId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    type Row = (String, Vec<u8>, String, Option<String>, i64, Option<i64>);
+    let row: Option<Row> = tx
+        .query_row(
+            "SELECT operation_id, digest, policy_version, decision, expires_at, consumed_at
+             FROM approvals WHERE id = ?1",
+            params![id.to_string()],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (operation_id, digest, policy_version, decision, expires_at, consumed_at) =
+        row.ok_or(LedgerError::UnknownApproval)?;
+    let unusable = |reason: &str| Err(LedgerError::ApprovalUnusable(reason.to_string()));
+    if operation_id != record.id || Some(digest) != record.digest {
+        return unusable("the approval is for another action");
+    }
+    if policy_version != POLICY_VERSION {
+        return unusable("the approval was given under another policy version");
+    }
+    if decision.as_deref() != Some("APPROVED") {
+        return unusable("the approval is not approved");
+    }
+    if consumed_at.is_some() {
+        return unusable("the approval was already used");
+    }
+    if expires_at <= now.unix_millis() {
+        return unusable("the approval expired");
+    }
+    tx.execute(
+        "UPDATE approvals SET consumed_at = ?1 WHERE id = ?2 AND consumed_at IS NULL",
+        params![now.unix_millis(), id.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Starts attempt `n` of the operation (steps 9–10): `decision` is the policy recheck made
+/// immediately before, and must be Allow.
+///
+/// - From PROPOSED or AWAITING_APPROVAL the operation moves to DISPATCHING; from AWAITING_APPROVAL
+///   only by consuming an approval. If the basis is an approval, it is consumed here, in the same
+///   transaction.
+/// - From DISPATCHING (a retry after a definite failure) or UNKNOWN (re-sending with the same
+///   idempotency key, a reconciliation step) the status does not change.
+pub fn begin_attempt(
+    database: &Database,
+    fence: Fence,
+    operation: OperationId,
+    decision: Decision,
+    attempt: AttemptId,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<AttemptRecord, LedgerError> {
+    database.writer().transact(move |tx| {
+        let mut record = owned_operation(tx, fence, operation)?;
+        let Decision::Allow { basis, .. } = decision else {
+            return Err(LedgerError::InvalidOperation(
+                "only an allowed action can be dispatched".to_string(),
+            ));
+        };
+        if let Basis::Approval(id) = basis {
+            consume_approval(tx, &record, id, now)?;
+        }
+        let kind = match record.status {
+            OperationStatus::AwaitingApproval if !matches!(basis, Basis::Approval(_)) => {
+                return Err(LedgerError::InvalidOperation(
+                    "an operation awaiting approval is dispatched only with its approval"
+                        .to_string(),
+                ));
+            }
+            OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
+                set_status(tx, &mut record, OperationStatus::Dispatching)?;
+                status_event_kind(OperationStatus::Dispatching)
+            }
+            OperationStatus::Dispatching | OperationStatus::Unknown => {
+                "attempt.started".to_string()
+            }
+            status => {
+                return Err(LedgerError::InvalidOperation(format!(
+                    "an operation in {} cannot be dispatched",
+                    status.as_str()
+                )));
+            }
+        };
+        let open: i64 = tx.query_row(
+            "SELECT count(*) FROM attempts WHERE operation_id = ?1 AND ended_at IS NULL",
+            params![record.id],
+            |r| r.get(0),
+        )?;
+        if open > 0 {
+            return Err(LedgerError::InvalidOperation(
+                "the previous attempt has not ended".to_string(),
+            ));
+        }
+        let n: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(n), 0) + 1 FROM attempts WHERE operation_id = ?1",
+            params![record.id],
+            |r| r.get(0),
+        )?;
+        let stored = AttemptRecord {
+            id: attempt.to_string(),
+            operation_id: record.id.clone(),
+            n,
+            started_at: now.unix_millis(),
+            ended_at: None,
+            outcome: None,
+            error_class: None,
+        };
+        tx.execute(
+            "INSERT INTO attempts (id, operation_id, n, started_at) VALUES (?1, ?2, ?3, ?4)",
+            params![stored.id, stored.operation_id, stored.n, stored.started_at],
+        )?;
+        let payload = json!({ "attempt": n, "policy": decision_json(&decision) });
+        append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
+        Ok(stored)
+    })
+}
+
+/// Ends the open attempt `attempt` and applies its result to the operation (step 13). A
+/// receipt becomes the payload of the `operation.succeeded` event and the operation's
+/// `receipt_ref`.
+pub fn end_attempt(
+    database: &Database,
+    fence: Fence,
+    operation: OperationId,
+    attempt: AttemptId,
+    result: AttemptResult,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<OperationRecord, LedgerError> {
+    database.writer().transact(move |tx| {
+        let mut record = owned_operation(tx, fence, operation)?;
+        let changed = tx.execute(
+            "UPDATE attempts SET ended_at = ?1, outcome = ?2, error_class = ?3
+             WHERE id = ?4 AND operation_id = ?5 AND ended_at IS NULL",
+            params![
+                now.unix_millis(),
+                match &result {
+                    AttemptResult::Succeeded { .. } => "SUCCEEDED",
+                    AttemptResult::Failed { .. } => "FAILED",
+                    AttemptResult::Retry { .. } => "RETRY",
+                    AttemptResult::Unknown { .. } => "UNKNOWN",
+                },
+                match &result {
+                    AttemptResult::Succeeded { .. } => None,
+                    AttemptResult::Failed { error_class }
+                    | AttemptResult::Retry { error_class }
+                    | AttemptResult::Unknown { error_class } => Some(error_class.clone()),
+                },
+                attempt.to_string(),
+                record.id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(LedgerError::UnknownAttempt);
+        }
+        let run = StreamId::Run(fence.run);
+        match result {
+            AttemptResult::Succeeded { receipt } => {
+                set_status(tx, &mut record, OperationStatus::Succeeded)?;
+                let kind = status_event_kind(OperationStatus::Succeeded);
+                let payload_id = append_with_payload(tx, event_id, run, &kind, &receipt, now)?;
+                tx.execute(
+                    "UPDATE operations SET receipt_ref = ?1 WHERE id = ?2",
+                    params![payload_id, record.id],
+                )?;
+                record.receipt_ref = Some(payload_id);
+            }
+            AttemptResult::Failed { error_class } => {
+                set_status(tx, &mut record, OperationStatus::Failed)?;
+                let kind = status_event_kind(OperationStatus::Failed);
+                let payload = json!({ "error_class": error_class });
+                append_with_payload(tx, event_id, run, &kind, &payload, now)?;
+            }
+            AttemptResult::Retry { error_class } => {
+                let payload = json!({ "error_class": error_class });
+                append_with_payload(tx, event_id, run, "attempt.ended", &payload, now)?;
+            }
+            AttemptResult::Unknown { error_class } => {
+                let kind = if record.status == OperationStatus::Unknown {
+                    "attempt.ended".to_string()
+                } else {
+                    set_status(tx, &mut record, OperationStatus::Unknown)?;
+                    status_event_kind(OperationStatus::Unknown)
+                };
+                let payload = json!({ "error_class": error_class });
+                append_with_payload(tx, event_id, run, &kind, &payload, now)?;
+            }
+        }
+        Ok(record)
+    })
+}
+
+/// Ends an UNKNOWN operation with what a reconciliation query established: SUCCEEDED with the
+/// receipt, or FAILED.
+pub fn settle(
+    database: &Database,
+    fence: Fence,
+    operation: OperationId,
+    settlement: Settlement,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<OperationRecord, LedgerError> {
+    database.writer().transact(move |tx| {
+        let mut record = owned_operation(tx, fence, operation)?;
+        if record.status != OperationStatus::Unknown {
+            return Err(LedgerError::InvalidOperation(format!(
+                "only an UNKNOWN operation is settled, not {}",
+                record.status.as_str()
+            )));
+        }
+        let run = StreamId::Run(fence.run);
+        match settlement {
+            Settlement::Happened { receipt } => {
+                set_status(tx, &mut record, OperationStatus::Succeeded)?;
+                let kind = status_event_kind(OperationStatus::Succeeded);
+                let payload_id = append_with_payload(tx, event_id, run, &kind, &receipt, now)?;
+                tx.execute(
+                    "UPDATE operations SET receipt_ref = ?1 WHERE id = ?2",
+                    params![payload_id, record.id],
+                )?;
+                record.receipt_ref = Some(payload_id);
+            }
+            Settlement::DidNotHappen => {
+                set_status(tx, &mut record, OperationStatus::Failed)?;
+                let kind = status_event_kind(OperationStatus::Failed);
+                let payload = json!({ "error_class": "reconciled_did_not_happen" });
+                append_with_payload(tx, event_id, run, &kind, &payload, now)?;
+            }
+        }
+        Ok(record)
+    })
+}
+
+/// The user's decision on a pending approval (step 8). Not fenced: it is the user's act, not a
+/// worker's. Only a pending, unexpired approval can be decided, once.
+pub fn decide_approval(
+    database: &Database,
+    approval: ApprovalId,
+    decision: ApprovalDecision,
+    approver: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let approver = approver.to_string();
+    database.writer().transact(move |tx| {
+        let row: Option<(String, Option<String>, i64)> = tx
+            .query_row(
+                "SELECT o.run_id, a.decision, a.expires_at
+                 FROM approvals a JOIN operations o ON o.id = a.operation_id WHERE a.id = ?1",
+                params![approval.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (run_id, existing, expires_at) = row.ok_or(LedgerError::UnknownApproval)?;
+        if existing.is_some() {
+            return Err(LedgerError::ApprovalUnusable(
+                "the approval was already decided".to_string(),
+            ));
+        }
+        if expires_at <= now.unix_millis() {
+            return Err(LedgerError::ApprovalUnusable(
+                "the approval expired".to_string(),
+            ));
+        }
+        let name = match decision {
+            ApprovalDecision::Approved => "APPROVED",
+            ApprovalDecision::Denied => "DENIED",
+        };
+        tx.execute(
+            "UPDATE approvals SET decision = ?1, approver = ?2, decided_at = ?3 WHERE id = ?4",
+            params![name, approver, now.unix_millis(), approval.to_string()],
+        )?;
+        let run = run_id
+            .parse::<RunId>()
+            .map_err(|_| LedgerError::InvalidOperation("stored run id".to_string()))?;
+        let payload =
+            json!({ "approval_id": approval.to_string(), "decision": name, "approver": approver });
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Run(run),
+            "approval.decided",
+            &payload,
+            now,
+        )?;
+        Ok(())
+    })
+}
+
+fn bounds_json(bounds: &[ParamBound]) -> Value {
+    Value::Array(
+        bounds
+            .iter()
+            .map(|bound| match &bound.rule {
+                BoundRule::Equals(text) => json!({ "name": bound.name, "equals": text }),
+                BoundRule::AtMost(limit) => json!({ "name": bound.name, "at_most": limit }),
+            })
+            .collect(),
+    )
+}
+
+fn parse_bounds(text: &str) -> Option<Vec<ParamBound>> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    value
+        .as_array()?
+        .iter()
+        .map(|bound| {
+            let name = bound.get("name")?.as_str()?.to_string();
+            let rule = match (bound.get("equals"), bound.get("at_most")) {
+                (Some(Value::String(text)), None) => BoundRule::Equals(text.clone()),
+                (None, Some(limit)) => BoundRule::AtMost(limit.as_i64()?),
+                _ => return None,
+            };
+            Some(ParamBound { name, rule })
+        })
+        .collect()
+}
+
+fn data_class_name(class: DataClass) -> &'static str {
+    match class {
+        DataClass::Public => "PUBLIC",
+        DataClass::Internal => "INTERNAL",
+        DataClass::Confidential => "CONFIDENTIAL",
+        DataClass::Secret => "SECRET",
+    }
+}
+
+fn parse_data_class(name: &str) -> Option<DataClass> {
+    [
+        DataClass::Public,
+        DataClass::Internal,
+        DataClass::Confidential,
+        DataClass::Secret,
+    ]
+    .into_iter()
+    .find(|class| data_class_name(*class) == name)
+}
+
+/// Stores a standing grant (security.md §5.1) with its workspace event `grant.created`.
+pub fn insert_grant(
+    database: &Database,
+    grant: Grant,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    database.writer().transact(move |tx| {
+        let bounds = bounds_json(&grant.param_bounds).to_string();
+        tx.execute(
+            "INSERT INTO grants (id, workspace_id, tool_id, operation, connection_id, destination,
+                                 param_bounds_json, data_class, created_at, expires_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                grant.id.to_string(),
+                grant.workspace.to_string(),
+                grant.tool_id,
+                grant.operation,
+                grant.connection.map(|id| id.to_string()),
+                grant.destination,
+                bounds,
+                data_class_name(grant.data_class),
+                now.unix_millis(),
+                grant.expires_at.unix_millis(),
+                grant.revoked_at.map(|t| t.unix_millis())
+            ],
+        )?;
+        let payload = json!({ "grant_id": grant.id.to_string(), "tool_id": grant.tool_id });
+        let stream = StreamId::Workspace(grant.workspace);
+        append_with_payload(tx, event_id, stream, "grant.created", &payload, now)?;
+        Ok(())
+    })
+}
+
+/// Revokes a grant from `now` on, with its workspace event `grant.revoked`.
+pub fn revoke_grant(
+    database: &Database,
+    grant: GrantId,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    database.writer().transact(move |tx| {
+        let workspace: Option<String> = tx
+            .query_row(
+                "SELECT workspace_id FROM grants WHERE id = ?1 AND revoked_at IS NULL",
+                params![grant.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let workspace = workspace
+            .ok_or_else(|| LedgerError::InvalidOperation("no such active grant".to_string()))?
+            .parse::<WorkspaceId>()
+            .map_err(|_| LedgerError::InvalidOperation("stored workspace id".to_string()))?;
+        tx.execute(
+            "UPDATE grants SET revoked_at = ?1 WHERE id = ?2",
+            params![now.unix_millis(), grant.to_string()],
+        )?;
+        let payload = json!({ "grant_id": grant.to_string() });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "grant.revoked", &payload, now)?;
+        Ok(())
+    })
+}
+
+// --- Reads, on any connection. ---
+
+/// The operation with this id, of any run.
+pub fn operation(
+    connection: &Connection,
+    id: OperationId,
+) -> Result<Option<OperationRecord>, LedgerError> {
+    find_by_id(connection, id)
+}
+
+/// Every approval record of the operation, as policy reads them.
+pub fn approvals_of(
+    connection: &Connection,
+    operation: OperationId,
+) -> Result<Vec<ApprovalRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT id, digest, policy_version, decision, expires_at, consumed_at
+         FROM approvals WHERE operation_id = ?1 ORDER BY id",
+    )?;
+    let rows = statement.query_map(params![operation.to_string()], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Vec<u8>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, Option<i64>>(5)?,
+        ))
+    })?;
+    let mut records = Vec::new();
+    for row in rows {
+        let (id, digest, policy_version, decision, expires_at, consumed_at) = row?;
+        let corrupt = || LedgerError::InvalidOperation("stored approval".to_string());
+        records.push(ApprovalRecord {
+            id: id.parse().map_err(|_| corrupt())?,
+            digest: digest.try_into().map_err(|_| corrupt())?,
+            policy_version,
+            decision: match decision.as_deref() {
+                None => None,
+                Some("APPROVED") => Some(ApprovalDecision::Approved),
+                Some("DENIED") => Some(ApprovalDecision::Denied),
+                Some(_) => return Err(corrupt()),
+            },
+            expires_at: Timestamp::from_unix_millis(expires_at),
+            consumed_at: consumed_at.map(Timestamp::from_unix_millis),
+        });
+    }
+    Ok(records)
+}
+
+/// Every grant of the workspace, expired and revoked ones included (policy needs revoked ones:
+/// a revocation that covers the action denies it).
+pub fn grants_of(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<Grant>, LedgerError> {
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        i64,
+        Option<i64>,
+    );
+    let mut statement = connection.prepare(
+        "SELECT id, tool_id, operation, connection_id, destination, param_bounds_json, data_class,
+                expires_at, revoked_at
+         FROM grants WHERE workspace_id = ?1 ORDER BY id",
+    )?;
+    let rows = statement.query_map(params![workspace.to_string()], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+        ))
+    })?;
+    let mut grants = Vec::new();
+    for row in rows {
+        let (id, tool_id, op, connection_id, destination, bounds, class, expires_at, revoked_at): Row =
+            row?;
+        let corrupt = || LedgerError::InvalidOperation(format!("stored grant {id}"));
+        grants.push(Grant {
+            id: id.parse().map_err(|_| corrupt())?,
+            workspace,
+            tool_id,
+            operation: op,
+            connection: connection_id
+                .map(|text| text.parse::<ConnectionId>())
+                .transpose()
+                .map_err(|_| corrupt())?,
+            destination,
+            param_bounds: parse_bounds(&bounds).ok_or_else(corrupt)?,
+            data_class: parse_data_class(&class).ok_or_else(corrupt)?,
+            expires_at: Timestamp::from_unix_millis(expires_at),
+            revoked_at: revoked_at.map(Timestamp::from_unix_millis),
+        });
+    }
+    Ok(grants)
+}
+
+/// The attempts of the operation, in order.
+pub fn attempts_of(
+    connection: &Connection,
+    operation: OperationId,
+) -> Result<Vec<AttemptRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT id, operation_id, n, started_at, ended_at, outcome, error_class
+         FROM attempts WHERE operation_id = ?1 ORDER BY n",
+    )?;
+    let rows = statement.query_map(params![operation.to_string()], |r| {
+        Ok(AttemptRecord {
+            id: r.get(0)?,
+            operation_id: r.get(1)?,
+            n: r.get(2)?,
+            started_at: r.get(3)?,
+            ended_at: r.get(4)?,
+            outcome: r.get(5)?,
+            error_class: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The JSON payload with this id, if it is still stored.
+pub fn payload(connection: &Connection, id: &str) -> Result<Option<Value>, LedgerError> {
+    let body: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT body FROM payloads WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    body.map(|bytes| {
+        serde_json::from_slice(&bytes)
+            .map_err(|_| LedgerError::InvalidOperation(format!("stored payload {id}")))
+    })
+    .transpose()
+}
+
+/// The receipt of a SUCCEEDED operation.
+pub fn receipt_of(
+    connection: &Connection,
+    operation: OperationId,
+) -> Result<Option<Value>, LedgerError> {
+    match find_by_id(connection, operation)?.and_then(|record| record.receipt_ref) {
+        Some(reference) => payload(connection, &reference),
+        None => Ok(None),
+    }
+}
