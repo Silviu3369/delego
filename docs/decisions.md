@@ -222,8 +222,17 @@ Development:
 
 ## ADR-029 — Licence exceptions for transitive dependencies
 
-**Status.** Proposed. Decide before T0.2, after the first `cargo deny check` on the real dependency graph.
-**Expected.** The allow-list will very likely meet MPL-2.0 (`option-ext`, through `dirs`, pulled in by Tauri) and CDLA-Permissive-2.0 (`webpki-roots`, if bundled TLS roots are used). Verify with `cargo deny check`; do not trust this list.
+**Status.** Proposed. **Waiting for Silviu's decision** (T0.8 stops here).
+**Found at T0.8** (`cargo deny check licenses`, 1 Nov 2026, Tauri 2.12.5 in the graph). Nothing else outside the allow-list:
+
+| Crate | Licence | Pulled in by |
+| --- | --- | --- |
+| `cssparser` 0.37.0, `cssparser-macros` 0.7.1, `dtoa-short` 0.3.5, `selectors` 0.38.0 | MPL-2.0 | `dom_query` ← `tauri-utils` ← `tauri`, `tauri-build`, `tauri-codegen` (Servo's CSS parser, used by Tauri to process HTML) |
+| `option-ext` 0.2.0 | MPL-2.0 | `dirs-sys` ← `dirs` ← Tauri |
+| `libfuzzer-sys` 0.4.13 | (MIT OR Apache-2.0) AND NCSA | `fuzz/` only, outside the product workspace (not seen by `cargo deny`) |
+
+`webpki-roots` does not appear (no TLS dependency yet; it is avoided by preferring `rustls-platform-verifier`).
+MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently licensed program is permitted, and distributing the program in executable form carries an obligation to make the MPL source files available and say how to get them. This note is not legal advice; it belongs with ADR-025.
 **Recommendation.** Allow such licences only as per-crate exceptions in `deny.toml`, each with a reason, never by widening the global allow-list. Prefer `rustls-platform-verifier` (Windows certificate store, which also works with corporate TLS inspection) over bundled roots.
 **Depends on.** ADR-025 (distribution licence).
 

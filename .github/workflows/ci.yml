@@ -14,6 +14,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_DENY_VERSION: "0.20.2"
   CARGO_AUDIT_VERSION: "0.22.2"
+  # The Node version the desktop app was built and tested with locally (T0.8). Node 26 is the
+  # newest LTS (Oct 2026); moving to it is a deliberate change.
+  NODE_VERSION: "24.20.0"
 
 jobs:
   rust:
@@ -50,6 +53,8 @@ jobs:
           cargo install --locked cargo-deny --version ${{ env.CARGO_DENY_VERSION }}
           cargo install --locked cargo-audit --version ${{ env.CARGO_AUDIT_VERSION }}
 
+      # Debug builds of the desktop crate (clippy, test) use devUrl and do not need the built
+      # frontend (checked at T0.8); only release builds embed apps/desktop/dist.
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
@@ -65,7 +70,32 @@ jobs:
       - name: cargo audit
         run: cargo audit
 
-  # Desktop steps (npm ci, TypeScript type check, lint) are added with apps/desktop in T0.8.
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install exactly the locked packages
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: TypeScript type check
+        working-directory: apps/desktop
+        run: npm run typecheck
+
+      - name: Frontend build
+        working-directory: apps/desktop
+        run: npm run build
+
+      - name: npm audit
+        working-directory: apps/desktop
+        run: npm audit --audit-level=moderate
+
+      # No linter yet: M0 requires the type check; a linter is added with the first real UI code.
 
   gate-protection:
     runs-on: windows-latest

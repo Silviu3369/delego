@@ -161,6 +161,10 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
             "delego-runtime",
         ]),
     ),
+    (
+        "delego-desktop",
+        Allowed::Only(&["delego-protocol", "delego-win"]),
+    ),
     ("delego-architecture-tests", Allowed::Only(&[])),
 ];
 

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/desktop/src-tauri",
     "apps/engine",
     "crates/delego-domain",
     "crates/delego-protocol",
@@ -43,6 +44,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 # be one ULP off, which changes canonical JSON and therefore digests (found by T0.5 tests).
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
+# Exact pins (ADR-007): a Tauri upgrade is a deliberate change, a major one needs its own ADR.
+tauri = "=2.12.5"
+tauri-build = "=2.7.4"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
 uuid = { version = "1.29.0", features = ["v7", "serde"] }

@@ -22,7 +22,12 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 
 | Crate | Licence | Pulled in by | Reason | Decided |
 | --- | --- | --- | --- | --- |
-| *decided at T0.8 from `cargo deny check` with Tauri in the graph; expected candidates: `option-ext` (MPL-2.0, via `dirs`), `webpki-roots` (CDLA-Permissive-2.0, only if bundled roots are used)* | | | | |
+| `cssparser` 0.37.0 | MPL-2.0 | `dom_query` ← `tauri-utils` ← Tauri | Tauri cannot be used without it | **pending** (ADR-029) |
+| `cssparser-macros` 0.7.1 | MPL-2.0 | `cssparser` | same | **pending** |
+| `dtoa-short` 0.3.5 | MPL-2.0 | `cssparser` | same | **pending** |
+| `selectors` 0.38.0 | MPL-2.0 | `dom_query` ← `tauri-utils` | same | **pending** |
+| `option-ext` 0.2.0 | MPL-2.0 | `dirs-sys` ← `dirs` ← Tauri | same | **pending** |
+| `libfuzzer-sys` 0.4.13 | (MIT OR Apache-2.0) AND NCSA | `fuzz/` only (outside the product graph) | development tool, never shipped | **pending** |
 
 | Crate / package | Purpose | Used in | Security relevance | Status |
 | --- | --- | --- | --- | --- |
@@ -49,8 +54,11 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | cargo-deny 0.20.2 (tool, MIT OR Apache-2.0) | Licences, bans, advisories, sources (`deny.toml`) | CI, local | High | added (T0.2; installed with `cargo install --locked`, version pinned in `.github/workflows/ci.yml`) |
 | cargo-audit 0.22.2 (tool, MIT OR Apache-2.0) | RustSec advisory check of `Cargo.lock` | CI, local | High | added (T0.2; same) |
 | actions/checkout v7.0.1, actions/cache v6.1.0 (GitHub Actions) | CI checkout and caching | CI | High (runs in CI with repository access) | added (T0.2; pinned to full commit SHA `3d3c42e…` and `55cc834…`) |
-| tauri 2.x (+ tauri-build) | Desktop shell; no updater plugin (ADR-030) | desktop | High | candidate (pin exact stable 2.x) |
-| @tauri-apps/api 2.x | Frontend bridge | desktop | Medium | candidate |
-| react, react-dom, typescript | UI | desktop | Medium | candidate |
+| tauri =2.12.5, tauri-build =2.7.4 (MIT OR Apache-2.0) | Desktop shell, no plugins, no commands yet; no updater plugin (ADR-030). Latest stable on crates.io on 1 Nov 2026; no Tauri 3 exists | desktop (`apps/desktop/src-tauri`) | High | added (T0.8), exact pins |
+| @tauri-apps/cli 2.12.4 (npm, exact) | Builds the desktop app (`npm run tauri build`) | desktop, dev | Medium | added (T0.8) |
+| @tauri-apps/api 2.x | Frontend bridge | desktop | Medium | candidate (not needed until the first command) |
+| react 19.3.1, react-dom 19.3.1, @types/react 19.3.0, @types/react-dom 19.3.0 (npm, exact) | UI | desktop | Medium | added (T0.8) |
+| typescript 6.0.3, vite 8.3.5, @vitejs/plugin-react 6.1.2 (npm, exact, dev) | Type check and frontend build. TypeScript stays on the 6.x line the Tauri template uses; 7.x is the native rewrite | desktop, dev | Medium | added (T0.8) |
+| create-tauri-app 4.7.5 (npm, run once) | Scaffolded the desktop skeleton in a scratch directory; every generated file was read before adoption, `tauri-plugin-opener`, the demo command and `core:default` were removed | — | Low | used once (T0.8), not a dependency |
 
 Update policy (default): patch updates monthly after `cargo audit`/`npm audit`; minor updates per milestone with tests; major updates only with a reason in the PR. Security advisories: immediately.

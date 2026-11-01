@@ -73,10 +73,12 @@ bash ci/test-check-gate-tests.sh
 bash ci/check-gate-tests.sh <base-commit> HEAD   # gate tests not removed or ignored
 DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas   # only after changing a message type
 cargo +nightly fuzz run frame_decoder   # in fuzz/; optional, needs nightly and cargo-fuzz
-# desktop (exact commands recorded at T0.8):
-# npm ci
-# npm run <typecheck>
-# npm run tauri build
+# desktop, run in apps/desktop (Node 24.20.0, as in CI):
+npm ci
+npm run typecheck
+npm audit --audit-level=moderate
+npm run tauri build -- --no-bundle   # release exe: target/release/delego-desktop.exe; no installer
+npm run tauri dev                    # development window with hot reload
 ```
 
 Windows-only tests (named pipes, process identity) use `#[cfg(windows)]`. CI runs on `windows-latest`.

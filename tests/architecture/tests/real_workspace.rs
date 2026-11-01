@@ -10,7 +10,7 @@ use std::process::Command;
 const SKIPPED_DIRS: &[&str] = &["target", ".git", "node_modules"];
 
 /// The binaries whose release builds must not contain test code.
-const RELEASE_BINARIES: &[&str] = &["delego-engine"];
+const RELEASE_BINARIES: &[&str] = &["delego-engine", "delego-desktop"];
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
