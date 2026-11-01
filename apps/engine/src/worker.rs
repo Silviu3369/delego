@@ -165,12 +165,16 @@ async fn drive(
             return;
         }
     };
+    let mut limits = Limits::default();
+    if let Some(ttl) = config.approval_ttl_ms {
+        limits.approval_ttl = Duration::from_millis(ttl);
+    }
     let dispatcher = Dispatcher::new(
         database.clone(),
         registry(paths),
         Arc::new(NoCredentials),
         clock.clone(),
-        Limits::default(),
+        limits,
     );
     let engine = Engine::new(
         database.clone(),

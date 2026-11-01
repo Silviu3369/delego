@@ -23,8 +23,8 @@ pub use operations::{
     transition,
 };
 pub use runs::{
-    Closure, EventWithPayload, NewRun, RunRecord, activate, approval_state, close, create_run,
-    create_workspace, finish, first_workspace, input_for, last_stream_event, operations_of,
-    provide_input, record_run_event, request_cancel, requeue, run, runnable_runs, runs_waiting,
-    stream_events, taint, wait,
+    ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, activate, approval_state, close,
+    create_run, create_workspace, finish, first_workspace, input_for, last_stream_event,
+    operations_of, provide_input, record_run_event, request_cancel, requeue, run, runnable_runs,
+    runs_waiting, stream_events, taint, wait,
 };

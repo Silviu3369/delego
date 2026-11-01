@@ -27,6 +27,9 @@ pub struct RunConfig {
     /// proper are configured from M2 on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_script: Option<serde_json::Value>,
+    /// How long the user has to decide on an approval, in milliseconds; default 24 hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_ttl_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

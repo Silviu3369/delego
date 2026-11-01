@@ -61,7 +61,16 @@ pub struct Core {
 
 impl Core {
     pub fn start(dir: &Path) -> Core {
-        let child = engine()
+        Core::start_with_env(dir, &[])
+    }
+
+    /// Starts Core with extra environment variables; its worker inherits them (failpoints).
+    pub fn start_with_env(dir: &Path, env: &[(&str, &str)]) -> Core {
+        let mut command = engine();
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let child = command
             .args(["--role", "core"])
             .args(dir_args(dir))
             .stdout(Stdio::null())
@@ -96,7 +105,7 @@ impl Drop for Core {
 
 /// Polls `run show` until `done` holds for its body, for up to 30 s.
 pub fn wait_for_run(dir: &Path, run: &str, done: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let (code, lines, stderr) = ctl(dir, &["run", "show", run]);
         assert_eq!(code, Some(0), "{stderr} {lines:?}");

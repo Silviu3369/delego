@@ -71,7 +71,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p delego-engine --features dev-approvals,dev-fakes   # end-to-end through ctl (development build; also clippy with these features)
+cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints   # e2e through ctl and the recovery gates (development build; also clippy with these features)
+bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

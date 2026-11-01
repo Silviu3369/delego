@@ -175,6 +175,7 @@ fn config() -> RunConfig {
         },
         ask_user: true,
         model_script: None,
+        approval_ttl_ms: None,
     }
 }
 

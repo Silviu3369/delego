@@ -623,17 +623,31 @@ pub fn stream_events(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// The run an approval belongs to, and the decision if one was made.
+/// What Core needs to know about one approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalState {
+    pub run_id: String,
+    pub decision: Option<String>,
+    pub expires_at: Timestamp,
+}
+
+/// The run an approval belongs to, its decision if one was made, and its expiry.
 pub fn approval_state(
     connection: &Connection,
     approval: delego_domain::ApprovalId,
-) -> Result<Option<(String, Option<String>)>, LedgerError> {
+) -> Result<Option<ApprovalState>, LedgerError> {
     Ok(connection
         .query_row(
-            "SELECT o.run_id, a.decision FROM approvals a
+            "SELECT o.run_id, a.decision, a.expires_at FROM approvals a
              JOIN operations o ON o.id = a.operation_id WHERE a.id = ?1",
             params![approval.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok(ApprovalState {
+                    run_id: r.get(0)?,
+                    decision: r.get(1)?,
+                    expires_at: Timestamp::from_unix_millis(r.get(2)?),
+                })
+            },
         )
         .optional()?)
 }

@@ -43,5 +43,16 @@ failpoints = [
 name = "e2e"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
+# are targets of this package because they need its binary.
+[[test]]
+name = "recovery"
+path = "../../tests/recovery/main.rs"
+required-features = ["dev-approvals", "dev-fakes", "failpoints"]
+
+[[test]]
+name = "security"
+path = "../../tests/security/main.rs"
+
 [lints]
 workspace = true

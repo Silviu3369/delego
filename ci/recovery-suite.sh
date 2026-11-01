@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The recovery suite, N times in a row (default 20; M1 T1.10), stopping at the first failure.
+# Flaky recovery tests hide real bugs, so every run must pass.
+#   - Q1, Q2 with real processes: tests/recovery (development build with failpoints)
+#   - Q3: crates/delego-tools/tests/dispatcher.rs; Q10, Q11: crates/delego-runtime/tests/engine.rs
+# Usage: bash ci/recovery-suite.sh [runs]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+runs="${1:-20}"
+features="dev-approvals,dev-fakes,failpoints"
+cargo build -q -p delego-engine --features "$features" --tests
+for i in $(seq 1 "$runs"); do
+  echo "== recovery suite run $i/$runs"
+  cargo test -q -p delego-engine --features "$features" --test recovery
+  cargo test -q -p delego-tools --test dispatcher -- q03_
+  cargo test -q -p delego-runtime --test engine -- q10_ q11_
+done
+echo "recovery suite: $runs consecutive runs passed"

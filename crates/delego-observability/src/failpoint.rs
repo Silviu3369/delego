@@ -6,9 +6,17 @@
 //! builds never enable the feature (checked by the architecture test, gate Q7).
 //!
 //! Configuration, read on every hit: `DELEGO_FAILPOINTS="name=abort,other=error,third=drop"`.
+//!
+//! `abort-once` aborts only the first time the failpoint is hit across processes: the hit is
+//! marked by a file `<name>.hit` in the directory named by `DELEGO_FAILPOINTS_STATE`, written
+//! and synced before the abort. A supervised process restarted after the crash then passes the
+//! same point (recovery tests, gate Q1). Without that directory, `abort-once` does nothing.
 
 /// The environment variable that configures failpoints.
 pub const ENV: &str = "DELEGO_FAILPOINTS";
+
+/// The directory where `abort-once` marks the failpoints already hit.
+pub const STATE_ENV: &str = "DELEGO_FAILPOINTS_STATE";
 
 /// What the code at a failpoint must do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,12 +44,32 @@ pub fn hit(name: &str) -> Action {
         }
         return match action.trim() {
             "abort" => std::process::abort(),
+            "abort-once" => abort_once(name),
             "error" => Action::Error,
             "drop" => Action::DropResponse,
             _ => Action::Continue,
         };
     }
     Action::Continue
+}
+
+/// Marks `name` as hit and aborts, unless it was hit before.
+#[cfg(feature = "failpoints")]
+fn abort_once(name: &str) -> Action {
+    let Some(dir) = std::env::var_os(STATE_ENV) else {
+        return Action::Continue;
+    };
+    let marker = std::path::Path::new(&dir).join(format!("{name}.hit"));
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+        .and_then(|file| file.sync_all());
+    match created {
+        Ok(()) => std::process::abort(),
+        // Already hit (or the directory is unusable): carry on.
+        Err(_) => Action::Continue,
+    }
 }
 
 /// Checks failpoint `name`. Without the `failpoints` feature this is always `Continue`.

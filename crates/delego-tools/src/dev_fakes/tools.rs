@@ -583,7 +583,20 @@ mod tests {
 
     /// Runs `child_process` with `failpoints`; returns whether it exited normally and its output.
     fn run_child(log: &EffectLog, key: &str, failpoints: &str) -> (bool, String) {
-        let mut child = Command::new(std::env::current_exe().expect("test binary"))
+        run_child_with_state(log, key, failpoints, None)
+    }
+
+    fn run_child_with_state(
+        log: &EffectLog,
+        key: &str,
+        failpoints: &str,
+        state: Option<&std::path::Path>,
+    ) -> (bool, String) {
+        let mut command = Command::new(std::env::current_exe().expect("test binary"));
+        if let Some(state) = state {
+            command.env(failpoint::STATE_ENV, state);
+        }
+        let mut child = command
             .args([
                 "dev_fakes::tools::tests::child_process",
                 "--exact",
@@ -612,6 +625,32 @@ mod tests {
         std::io::Read::read_to_string(&mut child.stdout.take().expect("stdout"), &mut output)
             .expect("read output");
         (status.success(), output)
+    }
+
+    #[test]
+    fn abort_once_crashes_only_the_first_process_that_gets_there() {
+        let log = log("abort-once");
+        let state = std::env::temp_dir().join(format!("delego-abort-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).expect("state dir");
+        let point = after_effect(FakeWriteNonIdempotent::ID);
+        let spec = failpoint_spec(&[(&point, "abort-once")]);
+        let (first, _) = run_child_with_state(&log, "k", &spec, Some(&state));
+        assert!(!first, "the first process aborts");
+        assert!(state.join(format!("{point}.hit")).exists());
+        let (second, output) = run_child_with_state(&log, "k", &spec, Some(&state));
+        assert!(second, "the restarted process passes: {output}");
+        assert!(output.contains("outcome: Ok(Done"), "{output}");
+        assert_eq!(
+            log.count(FakeWriteNonIdempotent::ID, "k"),
+            2,
+            "one effect per process"
+        );
+        let (without_state, _) = run_child_with_state(&log, "k2", &spec, None);
+        assert!(
+            without_state,
+            "without a state directory abort-once does nothing"
+        );
     }
 
     #[test]

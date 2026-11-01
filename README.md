@@ -4,7 +4,7 @@
 
 Delego depends on no single model vendor and no single AI coding tool (ADR-027). Any provider that speaks one of its protocol families can be used, including only a local model, and the repository's instructions for AI assistants are tool-neutral (`AGENTS.md`).
 
-**Status:** architecture baseline v0.3.1 (1 November 2026). Milestone M0 (foundations) done on 1 November 2026: workspace, CI, architecture tests, domain types, canonical JSON and digests, IPC protocol, engine and desktop skeletons, first recorded provider fixtures. Next: M1 (durable core). No product behaviour yet.
+**Status:** architecture baseline v0.3.1 (1 November 2026). Milestone M0 (foundations) done on 1 November 2026: workspace, CI, architecture tests, domain types, canonical JSON and digests, IPC protocol, engine and desktop skeletons, first recorded provider fixtures. M1 (durable core) in progress: the ledger, policy, tool dispatcher, run engine, Core with its worker, and `ctl` work end to end with fake tools and a scripted model; real model providers and tools arrive in M2. No user interface beyond `ctl` yet.
 
 ## Documents
 
@@ -88,13 +88,19 @@ DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas
 
 ### Run the engine
 
-One binary, three roles (ADR-002). In M0 each role starts, logs its version and exits with code 0.
+One binary, three roles (ADR-002): Core (long-lived; it starts and supervises its worker), the worker, and `ctl`, a command-line client to Core. Start Core:
 
 ```bash
-cargo run -p delego-engine -- --role core --log-dir target/logs
+cargo run -p delego-engine -- --role core --data-dir target/delego-data
 ```
 
-Use `--role worker` or `--role ctl` for the other roles. Logs are JSON lines in `<log-dir>/<role>.log`. Without `--log-dir` they go to `%LOCALAPPDATA%\Delego\logs`.
+Then, from another terminal:
+
+```bash
+cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health
+```
+
+Other `ctl` commands: `task submit <file.json>`, `run show <id>`, `run watch <id>`, `run cancel <id>`, `approval list`, `events verify <run id>`. `approval decide <id> approve|deny` exists only in development builds (`--features dev-approvals`); release builds complete approvals in a native confirmation (ADR-012, M3). Until providers arrive (M2) a run can only use a model script, in a development build with `--features dev-fakes` (see `apps/engine/tests/e2e.rs` for a task file). Without `--data-dir`, data goes to `%LOCALAPPDATA%\Delego`; logs are JSON lines in `<data dir>/logs/<role>.log` unless `--log-dir` says otherwise.
 
 ### Run the desktop app
 

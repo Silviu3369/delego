@@ -203,8 +203,8 @@ fn supervise_worker(paths: &Paths) {
     }
 }
 
-/// Every second: requeues runs whose retry delay passed, and runs whose approval was decided
-/// but not requeued (Core stopped in between).
+/// Every second: requeues runs whose retry delay passed, runs whose approval was decided but not
+/// requeued (Core stopped in between), and runs whose approval expired undecided.
 async fn schedule(state: Arc<CoreState>) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -473,10 +473,13 @@ impl CoreState {
         let approval: delego_domain::ApprovalId =
             decide.approval_id.parse().map_err(|_| not_found())?;
         let reader = self.database.reader().map_err(internal)?;
-        let (run, _) = ledger::approval_state(&reader, approval)
+        let state = ledger::approval_state(&reader, approval)
             .map_err(ledger_refusal)?
             .ok_or_else(not_found)?;
-        let run: RunId = run.parse().map_err(|_| internal("stored run id"))?;
+        let run: RunId = state
+            .run_id
+            .parse()
+            .map_err(|_| internal("stored run id"))?;
         let decision = match decide.decision {
             ApprovalAnswer::Approve => ApprovalDecision::Approved,
             ApprovalAnswer::Deny => ApprovalDecision::Denied,
@@ -529,7 +532,7 @@ impl CoreState {
         }))
     }
 
-    /// Runs waiting for a retry delay that passed, or for an approval already decided.
+    /// Runs waiting for a retry delay that passed, or for an approval decided or expired.
     fn due_runs(&self) -> Result<Vec<RunId>, String> {
         let reader = self.database.reader().map_err(|e| e.to_string())?;
         let mut due = Vec::new();
@@ -563,10 +566,14 @@ impl CoreState {
                         .and_then(|a| a.parse().ok())
                 });
             if let Some(approval) = approval {
-                let decided = ledger::approval_state(&reader, approval)
+                // Decided (Core stopped before requeueing), or expired undecided: the dispatcher
+                // then closes the operation as denied and the run goes on.
+                let settled = ledger::approval_state(&reader, approval)
                     .map_err(|e| e.to_string())?
-                    .is_some_and(|(_, decision)| decision.is_some());
-                if decided {
+                    .is_some_and(|state| {
+                        state.decision.is_some() || state.expires_at.unix_millis() <= now
+                    });
+                if settled {
                     due.push(id);
                 }
             }
