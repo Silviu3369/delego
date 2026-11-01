@@ -4,6 +4,8 @@
 //! decide where logs go; the binary does (architecture.md §15, M0 T0.7). Redaction at capture
 //! arrives with the first events that carry payloads (security.md §13).
 
+pub mod failpoint;
+
 use std::fmt;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};

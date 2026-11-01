@@ -9,5 +9,9 @@ publish.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[features]
+# Test builds only; release builds never enable it (gate Q7 architecture test).
+failpoints = []
+
 [lints]
 workspace = true

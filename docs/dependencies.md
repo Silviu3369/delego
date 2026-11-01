@@ -31,7 +31,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 
 | Crate / package | Purpose | Used in | Security relevance | Status |
 | --- | --- | --- | --- | --- |
-| tokio | Async runtime, Windows named pipes (`tokio::net::windows::named_pipe`) | engine, runtime | High (IPC) | candidate |
+| tokio 1.54.1 (MIT), features `rt`, `macros`, `time`, `sync` (+ `test-util` in tests; `net` arrives with the named pipe in T1.9) | Async runtime for the gateway, dispatcher and run engine | testkit (T1.6); tools, runtime, models and engine as they gain async code | High (IPC) | added (T1.6) |
 | serde_json 1.0.154 (MIT OR Apache-2.0), feature `float_roundtrip` | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests. `float_roundtrip` is required: without it floats parse best-effort and digests can differ (T0.5) | tests/architecture (T0.3); domain `canonical` (T0.5); later protocol | Medium (parses untrusted input) | added (T0.3) |
 | serde 1.0.229 (MIT OR Apache-2.0), feature `derive` | Serialization derive for protocol messages | protocol; later all | Medium (parsing untrusted input) | added (T0.6) |
 | schemars 1.2.3 (MIT), feature `uuid1` | JSON Schema from Rust types (`#[derive(JsonSchema)]`, `schema_for!`, checked on docs.rs) | protocol; later skills | Low | added (T0.6) |

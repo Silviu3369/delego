@@ -79,6 +79,8 @@ Done when: two workers racing for one run produce exactly one owner; an expired 
 
 Done when: a test can start the worker as a child process, crash it at a named failpoint and inspect the effect counters.
 
+**Status (1 Nov 2026).** Done for what exists today. The interfaces the doubles stand in for came first: the message model, `ModelGateway` and `assemble` in `delego-models` (tool calls recognised from their events, never from the finish reason; a stream without a terminal event or with an open tool call is `Incomplete`), and the `Tool` trait in `delego-tools`, whose `invoke` and `query` need a `DispatchToken` only that crate can create (two `compile_fail` doctests, each shown by mutation to fail for the right reason). Failpoints live in `delego-observability` behind the `failpoints` feature. The four fake tools write each real effect to an `EffectLog` file, synced before they answer; each has `before_effect` and `after_effect` failpoints and in-process faults (fail, lose the request, lose the response). Two `recorded_*` model sequences are checked against the recordings in `crates/delego-models/tests/recorded_shapes.rs`, the one place vendor names may appear (ADR-027); the others are marked hand-written. Limits: the worker does not exist yet, so the crash tests start the test binary itself as the child process, crash it before or after the effect and count effects from the parent; the same tests against the real worker come with T1.8 and T1.10. The failpoints at the boundaries of `architecture.md` §8.5 go into the dispatcher and the engine with T1.7 and T1.8, where those boundaries are.
+
 ## T1.7 — Tool dispatcher (`delego-tools`)
 
 Implements steps 2–15 of `architecture.md` §8.3 for the fake tools:
