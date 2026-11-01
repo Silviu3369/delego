@@ -24,7 +24,7 @@ Done when: `cargo build --workspace` and `cargo clippy --workspace --all-targets
 ## T0.2 — Supply chain and CI
 
 - `docs/dependencies.md` already exists; keep it current (purpose, licence, security relevance, update policy) for every dependency added from now on.
-- **First decide ADR-029** with Silviu: run `cargo deny check` once on the real graph (after T0.8 adds Tauri) and list every licence outside the allow-list with the crate that brings it in. Exceptions go into `deny.toml` per crate, with a reason, never as a wider global allow-list.
+- Licence exceptions (ADR-029) are decided with Silviu at T0.8, when Tauri brings in most of the graph: run `cargo deny check`, list every licence outside the allow-list with the crate that brings it in, and stop for the decision. Exceptions go into `deny.toml` per crate, with a reason, never as a wider global allow-list. Until then a licence outside the allow-list fails `cargo deny check`, which is the intended default.
 - `deny.toml` for cargo-deny: allow-list of licences (start with MIT, Apache-2.0, BSD-2/3-Clause, ISC, Unicode-3.0, Zlib; anything else needs a decision), deny unknown registries and git sources, warn on duplicate versions.
 - `deny.toml` `[bans]`: deny model vendor SDK crates (ADR-027). Look up the current crate names on crates.io, do not guess, and record the list in `dependencies.md`.
 - GitHub Actions workflow on `windows-latest`:
@@ -100,7 +100,7 @@ Done when: each role runs and exits with code 0.
 - No filesystem, shell, HTTP, opener or updater plugins (updates: ADR-030).
 - The window shows "Delego — engine not connected". No commands yet.
 - Spike, recorded in the PR: start `delego-engine --role core` from the shell, close the window, and check whether Core survives. If Tauri or WebView2 kills it (for example through a job object), write down what does and what fix you propose (`architecture.md` §5.1); do not implement the fix without asking.
-- Run `cargo deny check` with Tauri in the graph and bring the licence list to the ADR-029 decision (T0.2).
+- Run `cargo deny check` with Tauri in the graph and bring the licence list to Silviu for the ADR-029 decision; stop until it is decided.
 
 Done when: `npm run tauri build` (or the exact command the scaffold creates; record it in `AGENTS.md`) produces an app that opens the window, and the Core-lifetime spike result is recorded.
 

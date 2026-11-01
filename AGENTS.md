@@ -69,6 +69,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
 cargo audit
+bash ci/test-check-gate-tests.sh
+bash ci/check-gate-tests.sh <base-commit> HEAD   # gate tests not removed or ignored
 # desktop (exact commands recorded at T0.8):
 # npm ci
 # npm run <typecheck>

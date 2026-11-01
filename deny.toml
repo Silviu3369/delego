@@ -1,0 +1,89 @@
+# cargo-deny configuration (M0 T0.2). Format checked against the template of cargo-deny 0.20.2.
+# Every dependency is also listed in docs/dependencies.md before it is added.
+
+[graph]
+# Delego ships for Windows 11 x64 only (ADR-004); check the graph for that target.
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+# Allow-list from docs/dependencies.md. Anything else needs a decision (ADR-029): add it below as
+# a per-crate exception with a reason, never to this list.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# Delego's own crates are `publish = false` and carry no licence until ADR-025.
+ignore = true
+registries = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Lets Delego's private crates depend on each other by path; git sources stay denied in [sources].
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+allow-workspace = false
+# ADR-027: Delego reaches models only through its own protocol adapters. These crates exist on
+# crates.io (checked 1 Nov 2026) and are banned in every version. The architecture test (Q20)
+# also rejects any crate whose name contains a vendor name, for SDKs not listed here.
+deny = [
+    # Single-vendor SDKs and vendor wire types
+    { crate = "openai", reason = "vendor SDK (ADR-027)" },
+    { crate = "openai-api-rs", reason = "vendor SDK (ADR-027)" },
+    { crate = "async-openai", reason = "vendor SDK (ADR-027)" },
+    { crate = "async-openai-macros", reason = "vendor SDK (ADR-027)" },
+    { crate = "openai-protocol", reason = "vendor wire types outside delego-models (ADR-027)" },
+    { crate = "openai-harmony", reason = "vendor format crate (ADR-027)" },
+    { crate = "anthropic", reason = "vendor SDK (ADR-027)" },
+    { crate = "anthropic-sdk", reason = "vendor SDK (ADR-027)" },
+    { crate = "anthropic-rs", reason = "vendor SDK (ADR-027)" },
+    { crate = "async-anthropic", reason = "vendor SDK (ADR-027)" },
+    { crate = "misanthropy", reason = "vendor SDK (ADR-027)" },
+    { crate = "clust", reason = "vendor SDK (ADR-027)" },
+    { crate = "ollama", reason = "vendor SDK (ADR-027)" },
+    { crate = "ollama-rs", reason = "vendor SDK (ADR-027)" },
+    { crate = "gemini-rs", reason = "vendor SDK (ADR-027)" },
+    { crate = "mistralai-client", reason = "vendor SDK (ADR-027)" },
+    { crate = "deepseek-api", reason = "vendor SDK (ADR-027)" },
+    { crate = "qwen", reason = "vendor SDK (ADR-027)" },
+    { crate = "lm-studio-api", reason = "vendor SDK (ADR-027)" },
+    { crate = "lm-studio-api-extended", reason = "vendor SDK (ADR-027)" },
+    { crate = "github-copilot-sdk", reason = "vendor SDK (ADR-027)" },
+    # Multi-provider LLM clients and agent frameworks: Delego owns its gateway and run engine
+    # (ADR-006, ADR-015) instead of depending on a third-party abstraction.
+    { crate = "genai", reason = "third-party model abstraction (ADR-015, ADR-027)" },
+    { crate = "rig", reason = "agent framework (ADR-006, ADR-027)" },
+    { crate = "rig-core", reason = "agent framework (ADR-006, ADR-027)" },
+    { crate = "llm", reason = "third-party model abstraction (ADR-015, ADR-027)" },
+    { crate = "llm_adapter", reason = "third-party model abstraction (ADR-015, ADR-027)" },
+    { crate = "liter-llm", reason = "third-party model abstraction (ADR-015, ADR-027)" },
+    { crate = "langchain-rust", reason = "agent framework (ADR-006, ADR-027)" },
+    { crate = "swiftide", reason = "agent framework (ADR-006, ADR-027)" },
+    { crate = "swiftide-core", reason = "agent framework (ADR-006, ADR-027)" },
+    { crate = "edgequake-llm", reason = "third-party model abstraction (ADR-015, ADR-027)" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

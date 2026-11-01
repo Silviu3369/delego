@@ -1,0 +1,7 @@
+# Same bytes locally and in CI, whatever core.autocrlf says: text files are stored and checked
+# out with LF line endings.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.icns binary

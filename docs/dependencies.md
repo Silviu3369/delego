@@ -6,15 +6,23 @@ Licence allow-list (see `deny.toml`): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Claus
 
 **No model vendor SDKs (ADR-027).** Delego reaches models only through its own protocol adapters. Known vendor SDK crates are banned in `deny.toml`; keep the list here, with the date it was checked on crates.io.
 
-| Banned crate (vendor SDK) | Checked |
-| --- | --- |
-| *to be filled at T0.2 from crates.io; do not guess names* | — |
+Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API and `/api/v1/crates/<name>`). Banned in all versions in `deny.toml` `[bans]`. The Q20 architecture test also rejects any crate whose name contains a vendor name, which catches SDKs not listed here.
+
+| Banned crate | Kind | Checked |
+| --- | --- | --- |
+| `openai`, `openai-api-rs`, `async-openai`, `async-openai-macros` | OpenAI SDKs | 1 Nov 2026 |
+| `openai-protocol`, `openai-harmony` | OpenAI wire types and formats | 1 Nov 2026 |
+| `anthropic`, `anthropic-sdk`, `anthropic-rs`, `async-anthropic`, `misanthropy`, `clust` | Anthropic SDKs | 1 Nov 2026 |
+| `ollama`, `ollama-rs`, `lm-studio-api`, `lm-studio-api-extended` | Local server SDKs | 1 Nov 2026 |
+| `gemini-rs`, `mistralai-client`, `deepseek-api`, `qwen`, `github-copilot-sdk` | Other vendor SDKs | 1 Nov 2026 |
+| `genai`, `llm`, `llm_adapter`, `liter-llm`, `edgequake-llm` | Third-party multi-provider model abstractions (ADR-015) | 1 Nov 2026 |
+| `rig`, `rig-core`, `langchain-rust`, `swiftide`, `swiftide-core` | Agent frameworks (ADR-006) | 1 Nov 2026 |
 
 **Licence exceptions (ADR-029).**
 
 | Crate | Licence | Pulled in by | Reason | Decided |
 | --- | --- | --- | --- | --- |
-| *to be filled at T0.2 from `cargo deny check`; expected candidates: `option-ext` (MPL-2.0, via `dirs`), `webpki-roots` (CDLA-Permissive-2.0, only if bundled roots are used)* | | | | |
+| *decided at T0.8 from `cargo deny check` with Tauri in the graph; expected candidates: `option-ext` (MPL-2.0, via `dirs`), `webpki-roots` (CDLA-Permissive-2.0, only if bundled roots are used)* | | | | |
 
 | Crate / package | Purpose | Used in | Security relevance | Status |
 | --- | --- | --- | --- | --- |
@@ -35,7 +43,9 @@ Licence allow-list (see `deny.toml`): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Claus
 | thiserror | Error types | all | Low | candidate |
 | proptest | Property tests | dev | Low | candidate |
 | cargo-fuzz (tool) | Fuzzing | dev | Low | candidate |
-| cargo-deny, cargo-audit (tools) | Supply-chain checks | CI | High | candidate |
+| cargo-deny 0.20.2 (tool, MIT OR Apache-2.0) | Licences, bans, advisories, sources (`deny.toml`) | CI, local | High | added (T0.2; installed with `cargo install --locked`, version pinned in `.github/workflows/ci.yml`) |
+| cargo-audit 0.22.2 (tool, MIT OR Apache-2.0) | RustSec advisory check of `Cargo.lock` | CI, local | High | added (T0.2; same) |
+| actions/checkout v7.0.1, actions/cache v6.1.0 (GitHub Actions) | CI checkout and caching | CI | High (runs in CI with repository access) | added (T0.2; pinned to full commit SHA `3d3c42e…` and `55cc834…`) |
 | tauri 2.x (+ tauri-build) | Desktop shell; no updater plugin (ADR-030) | desktop | High | candidate (pin exact stable 2.x) |
 | @tauri-apps/api 2.x | Frontend bridge | desktop | Medium | candidate |
 | react, react-dom, typescript | UI | desktop | Medium | candidate |
