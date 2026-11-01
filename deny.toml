@@ -23,7 +23,18 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
-exceptions = []
+# ADR-029, decided by Silviu on 1 Nov 2026: per-crate exceptions, pinned to the exact version so
+# that an upgrade fails here and is reviewed again. MPL-2.0 is a file-level copyleft; a
+# distribution must say where the source of these files is available (see docs/dependencies.md).
+exceptions = [
+    # Servo's CSS parser, used by tauri-utils through dom_query; Tauri cannot be used without it.
+    { allow = ["MPL-2.0"], crate = "cssparser@0.37.0" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros@0.7.1" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short@0.3.5" },
+    { allow = ["MPL-2.0"], crate = "selectors@0.38.0" },
+    # Through dirs-sys and dirs, pulled in by Tauri.
+    { allow = ["MPL-2.0"], crate = "option-ext@0.2.0" },
+]
 
 [licenses.private]
 # Delego's own crates are `publish = false` and carry no licence until ADR-025.

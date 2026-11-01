@@ -180,7 +180,9 @@ Code verifies.
 
 ### 5.1 Desktop (`apps/desktop`)
 
-Renders state, submits commands, requests approval decisions, shows notifications. Does not own run state, policy, credentials, execution, connectors, schedules or outcomes. Talks only to its own Rust shell; the shell talks only to Core. The Rust shell, not the WebView, shows the native confirmation that completes an approval (ADR-012). If Core is not running, the shell starts it as an independent process. Closing the window does not stop runs; verify at T0.8 that neither Tauri nor WebView2 puts Core in a job object that is killed when the window closes.
+Renders state, submits commands, requests approval decisions, shows notifications. Does not own run state, policy, credentials, execution, connectors, schedules or outcomes. Talks only to its own Rust shell; the shell talks only to Core. The Rust shell, not the WebView, shows the native confirmation that completes an approval (ADR-012). If Core is not running, the shell starts it as an independent process. Closing the window does not stop runs.
+
+Measured at T0.8 (Tauri 2.12.5, 1 Nov 2026): a process started by the shell with `std::process::Command` survives closing the window; Tauri and WebView2 do not terminate it. Limit of that test: the shell itself ran inside a job object inherited from its launcher, and children inherit it. If Delego.exe is ever started inside a job with `KILL_ON_JOB_CLOSE` (some launchers and terminals do this), Core would die when that job closes. Proposal for T1.9, not implemented: start Core so that it leaves the launcher's job (`CREATE_BREAKAWAY_FROM_JOB`, which works only when the job allows breakaway, otherwise start it through a launcher that is not in the job), and test both cases.
 
 ### 5.2 Core (`delego-engine --role core`)
 

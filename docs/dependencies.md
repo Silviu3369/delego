@@ -22,12 +22,12 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 
 | Crate | Licence | Pulled in by | Reason | Decided |
 | --- | --- | --- | --- | --- |
-| `cssparser` 0.37.0 | MPL-2.0 | `dom_query` ← `tauri-utils` ← Tauri | Tauri cannot be used without it | **pending** (ADR-029) |
-| `cssparser-macros` 0.7.1 | MPL-2.0 | `cssparser` | same | **pending** |
-| `dtoa-short` 0.3.5 | MPL-2.0 | `cssparser` | same | **pending** |
-| `selectors` 0.38.0 | MPL-2.0 | `dom_query` ← `tauri-utils` | same | **pending** |
-| `option-ext` 0.2.0 | MPL-2.0 | `dirs-sys` ← `dirs` ← Tauri | same | **pending** |
-| `libfuzzer-sys` 0.4.13 | (MIT OR Apache-2.0) AND NCSA | `fuzz/` only (outside the product graph) | development tool, never shipped | **pending** |
+| `cssparser` 0.37.0 | MPL-2.0 | `dom_query` ← `tauri-utils` ← Tauri | Tauri cannot be used without it | accepted 1 Nov 2026 (ADR-029), pinned to this version |
+| `cssparser-macros` 0.7.1 | MPL-2.0 | `cssparser` | same | accepted 1 Nov 2026, pinned |
+| `dtoa-short` 0.3.5 | MPL-2.0 | `cssparser` | same | accepted 1 Nov 2026, pinned |
+| `selectors` 0.38.0 | MPL-2.0 | `dom_query` ← `tauri-utils` | same | accepted 1 Nov 2026, pinned |
+| `option-ext` 0.2.0 | MPL-2.0 | `dirs-sys` ← `dirs` ← Tauri | same | accepted 1 Nov 2026, pinned |
+| `libfuzzer-sys` 0.4.13 | (MIT OR Apache-2.0) AND NCSA | `fuzz/` only (outside the product graph) | development tool, never shipped | accepted 1 Nov 2026 for `fuzz/` only |
 
 | Crate / package | Purpose | Used in | Security relevance | Status |
 | --- | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | serde_json 1.0.154 (MIT OR Apache-2.0), feature `float_roundtrip` | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests. `float_roundtrip` is required: without it floats parse best-effort and digests can differ (T0.5) | tests/architecture (T0.3); domain `canonical` (T0.5); later protocol | Medium (parses untrusted input) | added (T0.3) |
 | serde 1.0.229 (MIT OR Apache-2.0), feature `derive` | Serialization derive for protocol messages | protocol; later all | Medium (parsing untrusted input) | added (T0.6) |
 | schemars 1.2.3 (MIT), feature `uuid1` | JSON Schema from Rust types (`#[derive(JsonSchema)]`, `schema_for!`, checked on docs.rs) | protocol; later skills | Low | added (T0.6) |
-| libfuzzer-sys 0.4.13 ((MIT OR Apache-2.0) AND NCSA) | cargo-fuzz target for the frame decoder | `fuzz/` only: a standalone crate outside the product workspace, never shipped and not seen by `cargo deny` | Low (development tool) | added (T0.6); **NCSA is outside the allow-list: listed for the ADR-029 decision** |
+| libfuzzer-sys 0.4.13 ((MIT OR Apache-2.0) AND NCSA) | cargo-fuzz target for the frame decoder | `fuzz/` only: a standalone crate outside the product workspace, never shipped and not seen by `cargo deny` | Low (development tool) | added (T0.6); **NCSA is outside the allow-list: accepted for `fuzz/` only (ADR-029)** |
 | uuid 1.29.0 (Apache-2.0 OR MIT), features `v7`, `serde` (+ default `std`) | UUIDv7 ids behind `IdSource` (`Uuid::now_v7`, `Builder::from_unix_timestamp_millis`, checked on docs.rs) | domain | Low (randomness and clock only inside `SystemIds`) | added (T0.4) |
 | sha2 0.11.1 (MIT OR Apache-2.0) | SHA-256 for action digests (`Sha256::digest`, checked on docs.rs) | ledger; later artifacts | High | added (T0.5) |
 | RFC 8785 implementation | Canonical JSON for action digests | domain (`canonical`), used by ledger | High | **in-house** (T0.5): ~200 lines over `serde_json::Value`, tested with the RFC 8785 vectors (sections 3.2.2–3.2.4, Appendix B) and property tests; no third-party JCS crate |

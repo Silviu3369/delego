@@ -38,7 +38,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 026 | Product name: Delego | Accepted (trademark check pending) |
 | 027 | Vendor independence: no single model vendor or AI coding tool | Accepted |
 | 028 | Containment of local MCP servers | Proposed |
-| 029 | Licence exceptions for transitive dependencies | Proposed |
+| 029 | Licence exceptions for transitive dependencies | Accepted |
 | 030 | Update mechanism | Open |
 
 ---
@@ -222,7 +222,8 @@ Development:
 
 ## ADR-029 — Licence exceptions for transitive dependencies
 
-**Status.** Proposed. **Waiting for Silviu's decision** (T0.8 stops here).
+**Status.** Accepted (1 Nov 2026, Silviu).
+**Decision.** The five MPL-2.0 crates below are allowed as per-crate exceptions in `deny.toml`, each pinned to its exact version so that an upgrade fails `cargo deny check` and is reviewed again. The global allow-list is unchanged. `libfuzzer-sys` (NCSA) is accepted for the standalone `fuzz/` crate only and must never enter the product graph. Any further licence outside the allow-list is a new decision under this ADR.
 **Found at T0.8** (`cargo deny check licenses`, 1 Nov 2026, Tauri 2.12.5 in the graph). Nothing else outside the allow-list:
 
 | Crate | Licence | Pulled in by |

@@ -109,6 +109,7 @@ Done when: Q10 and Q11 pass and a scripted happy path (read → write with appro
 - Core: pipe server, request validation, idempotent commands by request id, worker supervision inside a job object with kill-on-close (start, restart with backoff, stop), wake-up messages, event subscriptions.
 - `ctl` commands: `task submit <file.json>`, `run show <id>`, `run watch <id>`, `approval list`, `run cancel <id>`, `health`, `events verify <stream>`. `approval decide <id> approve|deny` exists only with the `dev-approvals` feature (ADR-012); the native confirmation that replaces it in release builds comes with the UI in M3.
 - Client side verifies the server before sending: token user SID first, then executable (`security.md` §6).
+- Core lifetime (from the T0.8 spike, `architecture.md` §5.1): when the shell starts Core, Core must survive the window closing *and* a launcher job with `KILL_ON_JOB_CLOSE`. Propose the mechanism (breakaway or an out-of-job launch) to Silviu before implementing, and test both cases now that Core stays running.
 
 Done when: Q9 and Q17 pass on Windows, the happy path from T1.8 can be driven entirely through `ctl` built with `dev-approvals`, and a release-profile build of `ctl` has no `approval decide` command (test it).
 
