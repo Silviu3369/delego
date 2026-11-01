@@ -801,6 +801,9 @@ dependencies = [
 [[package]]
 name = "delego-policy"
 version = "0.0.0"
+dependencies = [
+ "delego-domain",
+]
 
 [[package]]
 name = "delego-protocol"

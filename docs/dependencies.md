@@ -51,6 +51,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | thiserror | Error types | all | Low | candidate |
 | proptest 1.12.0 (MIT OR Apache-2.0) | Property tests | dev-dependency of domain, ledger | Low | added (T0.5) |
 | cargo-fuzz (tool) | Fuzzing | dev | Low | candidate |
+| cargo-llvm-cov 0.9.1 (tool, Apache-2.0 OR MIT) + rustup component llvm-tools | Coverage measurement (T1.3: policy coverage) | local, on demand | Low | added (T1.3); not in CI |
 | cargo-deny 0.20.2 (tool, MIT OR Apache-2.0) | Licences, bans, advisories, sources (`deny.toml`) | CI, local | High | added (T0.2; installed with `cargo install --locked`, version pinned in `.github/workflows/ci.yml`) |
 | cargo-audit 0.22.2 (tool, MIT OR Apache-2.0) | RustSec advisory check of `Cargo.lock` | CI, local | High | added (T0.2; same) |
 | actions/checkout v7.0.1, actions/cache v6.1.0 (GitHub Actions) | CI checkout and caching | CI | High (runs in CI with repository access) | added (T0.2; pinned to full commit SHA `3d3c42e…` and `55cc834…`) |
