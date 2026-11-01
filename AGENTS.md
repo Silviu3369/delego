@@ -61,9 +61,12 @@ Update this line when a milestone gate passes.
 
 ## Commands
 
-Fill in exact commands during M0 (T0.9) and keep them current.
+Exact commands, recorded at T0.9 and kept current. Prerequisites and explanations: `README.md`.
 
 ```text
+rustup toolchain install                       # the toolchain pinned in rust-toolchain.toml
+cargo build --workspace
+cargo run -p delego-engine -- --role core --log-dir target/logs   # also: worker, ctl
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

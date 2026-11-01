@@ -4,7 +4,7 @@
 
 Delego depends on no single model vendor and no single AI coding tool (ADR-027). Any provider that speaks one of its protocol families can be used, including only a local model, and the repository's instructions for AI assistants are tool-neutral (`AGENTS.md`).
 
-**Status:** architecture baseline v0.3.1 (1 November 2026). Implementation starts at milestone M0.
+**Status:** architecture baseline v0.3.1 (1 November 2026). Milestone M0 (foundations) in progress: workspace, CI, architecture tests, domain types, canonical JSON and digests, IPC protocol, engine and desktop skeletons. No product behaviour yet.
 
 ## Documents
 
@@ -22,6 +22,11 @@ Delego depends on no single model vendor and no single AI coding tool (ADR-027).
 | `docs/dependencies.md` | Every dependency with purpose and licence |
 | `docs/sources.md` | Sources checked and when, and facts still to verify |
 | `config/providers.example.toml` | Example model provider configuration |
+| `crates/`, `apps/` | The Rust workspace: 18 library crates, `delego-engine` (`apps/engine`) and the Tauri shell (`apps/desktop`) |
+| `tests/architecture/` | Architecture rules enforced as tests (gates Q7, Q20) |
+| `schemas/` | Generated JSON Schemas (do not edit by hand) |
+| `ci/`, `.github/workflows/` | Gate-test protection script and the Windows CI workflow |
+| `fuzz/`, `tools/` | Standalone fuzz targets and helper tools, outside the product build |
 
 ## Stack
 
@@ -29,4 +34,88 @@ Rust (Tokio) · Tauri 2 + React/TypeScript · SQLite (WAL) · Windows named pipe
 
 ## Build
 
-Instructions are added in M0 (task T0.9).
+Windows 11 x64 only (ADR-004). The same commands, kept current, are in `AGENTS.md` under "Commands".
+
+### Prerequisites
+
+| Tool | Version used | Notes |
+| --- | --- | --- |
+| Git | 2.54 | `.gitattributes` stores text with LF line endings |
+| rustup | 1.29 | `rust-toolchain.toml` pins Rust 1.99.1 with rustfmt and clippy; `rustup toolchain install` in the repository installs exactly that |
+| Visual Studio Build Tools 2022 | 17.14 | Workload "Desktop development with C++" (MSVC compiler and Windows SDK) for the `x86_64-pc-windows-msvc` target and Tauri |
+| Node.js | 24.20.0 | Desktop app only; CI uses the same version |
+| WebView2 Runtime | 156 | Part of Windows 11 |
+| cargo-deny, cargo-audit | 0.20.2, 0.22.2 | Supply-chain checks; same versions as CI |
+| nightly Rust + cargo-fuzz | — | Optional, only to run `fuzz/` |
+
+Install the supply-chain tools once:
+
+```bash
+cargo install --locked cargo-deny --version 0.20.2
+```
+
+```bash
+cargo install --locked cargo-audit --version 0.22.2
+```
+
+### Build and test
+
+From the repository root:
+
+```bash
+rustup toolchain install
+```
+
+```bash
+cargo build --workspace
+```
+
+```bash
+cargo test --workspace
+```
+
+Before every commit, all of these must pass:
+
+```bash
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo deny check && cargo audit && bash ci/test-check-gate-tests.sh
+```
+
+After changing an IPC message type, regenerate the committed schemas and review the diff:
+
+```bash
+DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas
+```
+
+### Run the engine
+
+One binary, three roles (ADR-002). In M0 each role starts, logs its version and exits with code 0.
+
+```bash
+cargo run -p delego-engine -- --role core --log-dir target/logs
+```
+
+Use `--role worker` or `--role ctl` for the other roles. Logs are JSON lines in `<log-dir>/<role>.log`. Without `--log-dir` they go to `%LOCALAPPDATA%\Delego\logs`.
+
+### Run the desktop app
+
+From `apps/desktop`:
+
+```bash
+npm ci
+```
+
+```bash
+npm run tauri dev
+```
+
+A release executable without an installer, at `target/release/delego-desktop.exe`:
+
+```bash
+npm run tauri build -- --no-bundle
+```
+
+Type check and audit the frontend:
+
+```bash
+npm run typecheck && npm audit --audit-level=moderate
+```
