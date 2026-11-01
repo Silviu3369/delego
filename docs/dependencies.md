@@ -27,7 +27,8 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | Crate / package | Purpose | Used in | Security relevance | Status |
 | --- | --- | --- | --- | --- |
 | tokio | Async runtime, Windows named pipes (`tokio::net::windows::named_pipe`) | engine, runtime | High (IPC) | candidate |
-| serde, serde_json | Serialization | all | Medium (parsing untrusted input) | candidate |
+| serde_json 1.0.154 (MIT OR Apache-2.0) | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests | tests/architecture (T0.3); later domain, protocol | Medium (parses untrusted input once used in product code) | added (T0.3) |
+| serde | Serialization derive | all | Medium (parsing untrusted input) | candidate |
 | schemars | JSON Schema from Rust types | protocol, skills | Low | candidate |
 | uuid (v7) | Ids | domain | Low | candidate |
 | sha2 | SHA-256 digests | ledger, artifacts | High | candidate |

@@ -1,0 +1,2 @@
+# Network crate: replaces the root clippy.toml, so socket and DNS APIs are allowed here
+# (architecture.md §6). Every outbound request still follows security.md §11.

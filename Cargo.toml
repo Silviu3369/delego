@@ -20,6 +20,7 @@ members = [
     "crates/delego-win",
     "crates/delego-observability",
     "crates/delego-testkit",
+    "tests/architecture",
 ]
 # Standalone manual tool, never part of the product build (M0 T0.10).
 exclude = ["tools/fixture-recorder"]
@@ -30,6 +31,10 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 # No `license` until ADR-025 (distribution licence) is decided.
+
+# Shared third-party versions. Each entry is listed in docs/dependencies.md first.
+[workspace.dependencies]
+serde_json = "1.0.154"
 
 # Every crate opts in with `[lints] workspace = true`, except `crates/delego-win`, which cannot:
 # Cargo rejects overriding inherited lints, and an inherited `forbid` cannot be relaxed by an

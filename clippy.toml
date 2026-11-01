@@ -1,0 +1,21 @@
+# Network confinement (architecture.md §6, Q7): socket and DNS APIs are banned in every crate
+# except crates/delego-models, crates/delego-tools and crates/delego-mcp.
+#
+# Clippy uses the nearest clippy.toml, and a crate's own file REPLACES this one (verified on
+# Rust 1.99.1, see docs/sources.md). The three network crates therefore carry their own
+# clippy.toml, and the architecture test fails if any other crate gets one.
+#
+# Paths that do not resolve yet (tokio is not a dependency) produce no warning.
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "network access only in delego-models, delego-tools, delego-mcp" },
+    { path = "std::net::TcpListener", reason = "network access only in delego-models, delego-tools, delego-mcp" },
+    { path = "std::net::UdpSocket", reason = "network access only in delego-models, delego-tools, delego-mcp" },
+    { path = "tokio::net::TcpStream", reason = "network access only in delego-models, delego-tools, delego-mcp" },
+    { path = "tokio::net::TcpListener", reason = "network access only in delego-models, delego-tools, delego-mcp" },
+    { path = "tokio::net::TcpSocket", reason = "network access only in delego-models, delego-tools, delego-mcp" },
+    { path = "tokio::net::UdpSocket", reason = "network access only in delego-models, delego-tools, delego-mcp" },
+]
+disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "DNS lookup is network access; only in the network crates" },
+    { path = "tokio::net::lookup_host", reason = "DNS lookup is network access; only in the network crates" },
+]

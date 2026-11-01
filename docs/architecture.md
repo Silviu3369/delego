@@ -295,6 +295,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-tools` | domain, policy, ledger, storage, secrets, mcp, artifacts, observability | network crate; the dispatcher; tool implementations private to the crate |
 | `delego-runtime` | domain, policy, ledger, storage, context, models, tools, artifacts, observability | no HTTP client of its own; reaches tools only through the dispatcher |
 | `delego-testkit` | any | **only** in `[dev-dependencies]`, never a normal or build dependency |
+| `delego-architecture-tests` (`tests/architecture`) | — | enforces this table; mirrors it in `DEPENDENCY_MATRIX` (change both together) |
 | `apps/engine` | every crate above except testkit | roles `core`, `worker`, `ctl` |
 | `apps/desktop/src-tauri` | protocol, win | win for the server identity check; no storage, policy, models, tools, secrets, runtime |
 
@@ -303,7 +304,7 @@ Test-support code never reaches a release build. `delego-testkit` appears only a
 **Network.** Outbound requests and listening sockets exist only in `delego-models`, `delego-tools` (connector and tool adapters, OAuth listener) and `delego-mcp`. Depending on one of those three crates is allowed; that is their purpose. Enforcement:
 
 1. The architecture test fails if any other workspace crate has an HTTP client crate as a **direct** external dependency.
-2. A root `clippy.toml` lists socket types under `disallowed-types`: `std::net::{TcpStream, TcpListener, UdpSocket}` and their `tokio::net` equivalents. The three network crates carry their own `clippy.toml` without that list. Tokio's `net` feature is needed for named pipes, so dependency checks alone cannot prove that no sockets are used. Verify at T0.3 how clippy locates `clippy.toml` for each crate.
+2. A root `clippy.toml` lists socket types under `disallowed-types` (`std::net::{TcpStream, TcpListener, UdpSocket}` and their `tokio::net` equivalents) and DNS lookups under `disallowed-methods` (`std::net::ToSocketAddrs::to_socket_addrs`, `tokio::net::lookup_host`). The three network crates carry their own `clippy.toml` without that list; a crate's own file replaces the root one (verified at T0.3), so the architecture test fails if any other crate gets a `clippy.toml`. Tokio's `net` feature is needed for named pipes, so dependency checks alone cannot prove that no sockets are used.
 
 **Vendors (ADR-027).** No vendor SDK crate anywhere (`deny.toml` bans). Vendor and product names in Rust source appear only under `crates/delego-models/`; the architecture test greps for them (Q20).
 

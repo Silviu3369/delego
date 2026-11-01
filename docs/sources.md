@@ -35,6 +35,9 @@ Facts in the design documents that describe third-party behaviour come from thes
 | Current stable Rust is 1.99.1 (2026-10-13) | [channel-rust-stable.toml](https://static.rust-lang.org/dist/channel-rust-stable.toml) (manifest date 2026-10-15) | `rust-toolchain.toml` |
 | `[lints]`, `[workspace.lints]`, `lints.workspace = true` | [Cargo — manifest `[lints]`](https://doc.rust-lang.org/cargo/reference/manifest.html#the-lints-section) · [Cargo — workspace lints](https://doc.rust-lang.org/cargo/reference/workspaces.html#the-lints-table) | T0.1 |
 | Not in the docs, **verified empirically** on 1.99.1: Cargo rejects `lints.workspace = true` combined with crate-level lint entries ("cannot override `workspace.lints` in `lints`"); an inherited `forbid` makes an inner `#[allow(unsafe_code)]` fail with E0453; a crate-level `deny` plus `#[allow(unsafe_code)]` on a function compiles | Probe workspace, reproduced in the real workspace with deliberate violations | `crates/delego-win/Cargo.toml` |
+| **Verified empirically** on Rust 1.99.1 / clippy 0.1.99 (T0.3): a crate without its own `clippy.toml` uses the workspace root's; a crate's own `clippy.toml` *replaces* the root one (no merging); `disallowed-types` and `disallowed-methods` entries with a `path` and `reason` work for std types and trait methods (`std::net::ToSocketAddrs::to_socket_addrs`); a path that does not resolve (tokio not in the graph) produces no warning | Probe workspace, then deliberate violations in `delego-domain` (fails) and `delego-models` (passes) | root `clippy.toml`, T0.3 |
+| cargo-deny 0.20.2 configuration keys; `allow-wildcard-paths` lets private crates use path dependencies while `wildcards = "deny"` | `cargo deny init` template of the installed version; [cargo-deny book — bans](https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html) | `deny.toml`, T0.2 |
+| `cargo tree -e normal,build --prefix none -f "{p}\|{f}"` prints one package per line with its enabled features | `cargo tree --help` on 1.99.1 and a sample run | Q7 release-tree test |
 
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
@@ -45,7 +48,6 @@ These facts were used in v0.3.1 from general knowledge. Read the source and move
 | `reqwest` uses system proxies by default (environment; possibly Windows settings); `ClientBuilder::no_proxy()`; custom DNS resolver hook | docs.rs — reqwest `ClientBuilder`, `Proxy` | `security.md` §11, M2 |
 | WAL mode: deferred transaction upgraded to write can return `SQLITE_BUSY` without the busy handler; `BEGIN IMMEDIATE` | sqlite.org — `wal.html`, `lang_transaction.html`, `rescode.html` | `architecture.md` §11.1, T1.1 |
 | `PRAGMA data_version` changes when another connection commits | sqlite.org — `pragma.html#pragma_data_version` | §10.4, T1.2 |
-| How clippy locates `clippy.toml` per crate; `disallowed-types` configuration | Clippy documentation (lint configuration) | T0.3 |
 | `tokio::net::windows::named_pipe` requires the `net` feature | docs.rs — tokio feature flags | §6 network rule |
 | cargo-deny per-crate licence exceptions and `[bans]` syntax | cargo-deny book | T0.2, ADR-029 |
 | Licences of `option-ext`, `webpki-roots`, `rustls-platform-verifier` | crates.io / repositories | ADR-029 |

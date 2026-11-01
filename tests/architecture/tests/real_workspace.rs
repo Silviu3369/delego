@@ -1,0 +1,199 @@
+//! Runs the architecture rules on the real workspace (Q7, Q20). The rules themselves, and the
+//! proof that each one can fail, live in `src/lib.rs`.
+
+use delego_architecture_tests as arch;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Directories never scanned: build output, VCS data and downloaded packages.
+const SKIPPED_DIRS: &[&str] = &["target", ".git", "node_modules"];
+
+/// The binaries whose release builds must not contain test code.
+const RELEASE_BINARIES: &[&str] = &["delego-engine"];
+
+const TARGET: &str = "x86_64-pc-windows-msvc";
+
+/// `tests/architecture` → workspace root. Not `canonicalize()`: on Windows it returns a `\\?\`
+/// path that no longer matches the paths `cargo metadata` reports.
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("tests/architecture sits two levels below the workspace root")
+        .to_path_buf()
+}
+
+fn cargo() -> Command {
+    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()))
+}
+
+fn run_cargo(args: &[&str]) -> String {
+    let output = cargo()
+        .args(args)
+        .current_dir(workspace_root())
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "cargo {args:?} failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("cargo prints UTF-8")
+}
+
+fn metadata() -> Value {
+    let json = run_cargo(&["metadata", "--format-version", "1", "--locked"]);
+    serde_json::from_str(&json).expect("cargo metadata prints JSON")
+}
+
+fn relative(path: &Path) -> String {
+    path.strip_prefix(workspace_root())
+        .expect("path is inside the workspace")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Every file under the workspace root whose name satisfies `wanted`, skipping `SKIPPED_DIRS`.
+fn files_where(wanted: &dyn Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![workspace_root()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("directory is readable") {
+            let entry = entry.expect("directory entry is readable");
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let file_type = entry.file_type().expect("file type is readable");
+            if file_type.is_dir() {
+                if !SKIPPED_DIRS.contains(&name.as_str()) {
+                    pending.push(path);
+                }
+            } else if wanted(&name) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn read(path: &Path) -> arch::SourceFile {
+    arch::SourceFile {
+        path: relative(path),
+        content: std::fs::read_to_string(path).expect("file is UTF-8 text"),
+    }
+}
+
+fn rust_files() -> Vec<arch::SourceFile> {
+    files_where(&|name| name.ends_with(".rs"))
+        .iter()
+        .map(|p| read(p))
+        .collect()
+}
+
+fn assert_clean(rule: &str, violations: Vec<arch::Violation>) {
+    assert!(
+        violations.is_empty(),
+        "{rule}: {} violation(s):\n  {}",
+        violations.len(),
+        violations.join("\n  ")
+    );
+}
+
+#[test]
+fn q07_workspace_dependency_matrix() {
+    let members = arch::members_from_metadata(&metadata()).expect("metadata parses");
+    assert_clean("dependency matrix", arch::check_dependency_matrix(&members));
+    assert_clean("matrix rows", arch::check_matrix_rows_exist(&members));
+}
+
+#[test]
+fn q07_workspace_network_clients_only_in_network_crates() {
+    let members = arch::members_from_metadata(&metadata()).expect("metadata parses");
+    assert_clean(
+        "network clients",
+        arch::check_network_client_dependencies(&members),
+    );
+}
+
+#[test]
+fn q07_workspace_clippy_socket_ban() {
+    let configs: Vec<String> = files_where(&|name| name == "clippy.toml" || name == ".clippy.toml")
+        .iter()
+        .map(|p| relative(p))
+        .collect();
+    let root = std::fs::read_to_string(workspace_root().join("clippy.toml")).ok();
+    assert_clean(
+        "clippy configs",
+        arch::check_clippy_configs(&configs, root.as_deref()),
+    );
+}
+
+#[test]
+fn q07_workspace_release_builds_have_no_test_code() {
+    for binary in RELEASE_BINARIES {
+        let tree = run_cargo(&[
+            "tree",
+            "--locked",
+            "-p",
+            binary,
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+            "-f",
+            "{p}|{f}",
+            "--target",
+            TARGET,
+        ]);
+        let lines: Vec<String> = tree.lines().map(str::to_string).collect();
+        assert!(
+            lines.first().is_some_and(|l| l.starts_with(binary)),
+            "unexpected cargo tree output for {binary}: {tree}"
+        );
+        assert_clean("release tree", arch::check_release_tree(binary, &lines));
+    }
+}
+
+#[test]
+fn q07_workspace_unsafe_confined_to_delego_win() {
+    assert_clean(
+        "unsafe allowances",
+        arch::check_unsafe_allowances(&rust_files()),
+    );
+
+    let metadata = metadata();
+    let member_ids: Vec<&str> = metadata["workspace_members"]
+        .as_array()
+        .expect("workspace members")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let manifests: Vec<arch::SourceFile> = metadata["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .filter(|p| member_ids.contains(&p["id"].as_str().unwrap_or("")))
+        .map(|p| {
+            read(Path::new(
+                p["manifest_path"].as_str().expect("manifest path"),
+            ))
+        })
+        .collect();
+    let root = std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("root manifest");
+    assert_clean("lint tables", arch::check_lint_tables(&root, &manifests));
+}
+
+#[test]
+fn q20_workspace_no_vendor_crates_in_graph() {
+    let names = arch::package_names_from_metadata(&metadata()).expect("metadata parses");
+    assert_clean("vendor crates", arch::check_vendor_crates(&names));
+}
+
+#[test]
+fn q20_workspace_vendor_names_only_in_delego_models() {
+    assert_clean(
+        "vendor names",
+        arch::check_vendor_names_in_sources(&rust_files()),
+    );
+}
