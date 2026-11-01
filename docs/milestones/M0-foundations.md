@@ -131,7 +131,7 @@ Done when: fixtures exist for all three protocol families and the CI scan passes
 
 Status on 1 Nov 2026 (each ticked item was run and checked locally):
 
-- [ ] CI green on Windows: fmt, clippy, test, deny, audit, desktop type check, gate protection (repository on GitHub since 1 Nov 2026; first runs in progress)
+- [x] CI green on Windows: fmt, clippy, test, deny, audit, desktop type check, gate protection (GitHub Actions, windows-latest: runs 41301353479 for `ba8b49c` and 41301940259 for `b131de8`, every job and step green, 1 Nov 2026)
 - [x] Architecture tests pass and detect each synthetic violation (dependency matrix, network, sockets, testkit, release features, vendors, `unsafe`)
 - [x] Q20 architecture part passes
 - [x] Domain transition tests exhaustive
