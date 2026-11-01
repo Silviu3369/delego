@@ -858,6 +858,9 @@ dependencies = [
 [[package]]
 name = "delego-secrets"
 version = "0.0.0"
+dependencies = [
+ "delego-win",
+]
 
 [[package]]
 name = "delego-skills"

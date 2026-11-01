@@ -5,6 +5,7 @@ mod clock;
 mod core;
 mod ctl;
 mod paths;
+mod sealer;
 mod verify;
 mod wire;
 mod worker;

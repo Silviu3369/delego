@@ -688,7 +688,7 @@ Failpoints are compiled only in test builds (a `failpoints` cargo feature that r
 | MCP | rmcp (official Rust SDK, 1.x) | Candidate, pin exact version |
 | Named pipes | `tokio::net::windows::named_pipe` + `delego-win` for security attributes | Decided |
 | Windows APIs | `windows` / `windows-sys` crates, only inside `delego-win` | Decided |
-| Credentials | Windows Credential Manager or DPAPI file | Open (ADR-021), spike in M2 |
+| Credentials | Windows Credential Manager, generic credentials kept on this computer only; DPAPI for opaque provider state | Decided (ADR-021, M2 T2.1) |
 | Hashing | SHA-256 | Decided |
 | IDs | UUIDv7 | Decided |
 | Tracing | tracing + tracing-subscriber | Decided |

@@ -27,7 +27,7 @@ use delego_ledger::{
     OperationRecord, RunRecord,
 };
 use delego_models::{
-    Message, ModelError, ModelGateway, ModelRequest, ToolCall, ToolSpec, assemble,
+    Message, ModelError, ModelGateway, ModelRequest, StateSealer, ToolCall, ToolSpec, assemble,
 };
 use delego_observability::failpoint;
 use delego_policy::{Basis, Decision, Envelope, POLICY_VERSION};
@@ -259,6 +259,8 @@ pub struct Engine<G> {
     database: Arc<Database>,
     dispatcher: Dispatcher,
     gateway: G,
+    /// Seals the provider's opaque state in model receipts (model-gateway.md §7).
+    sealer: Arc<dyn StateSealer>,
     clock: Arc<dyn Clock>,
     worker: String,
     lease_ms: i64,
@@ -269,6 +271,7 @@ impl<G: ModelGateway> Engine<G> {
         database: Arc<Database>,
         dispatcher: Dispatcher,
         gateway: G,
+        sealer: Arc<dyn StateSealer>,
         clock: Arc<dyn Clock>,
         worker: &str,
         lease_ms: i64,
@@ -277,6 +280,7 @@ impl<G: ModelGateway> Engine<G> {
             database,
             dispatcher,
             gateway,
+            sealer,
             clock,
             worker: worker.to_string(),
             lease_ms,
@@ -522,7 +526,8 @@ impl<G: ModelGateway> Engine<G> {
             let id: OperationId = model.id.parse().map_err(|_| corrupt("operation id"))?;
             let receipt =
                 ledger::receipt_of(&reader, id)?.ok_or_else(|| corrupt("model receipt"))?;
-            let response = response_from_json(&receipt).ok_or_else(|| corrupt("model receipt"))?;
+            let response = response_from_json(&receipt, self.sealer.as_ref())
+                .map_err(|error| EngineError::Corrupt(format!("model receipt: {error}")))?;
             tokens += tokens_used(&response);
             messages.push(Message::Assistant {
                 text: response.text.clone(),
@@ -751,7 +756,9 @@ impl<G: ModelGateway> Engine<G> {
         match result {
             Ok(response) => {
                 end(AttemptResult::Succeeded {
-                    receipt: response_to_json(&response),
+                    receipt: response_to_json(&response, self.sealer.as_ref()).map_err(
+                        |error| EngineError::Corrupt(format!("sealing provider state: {error}")),
+                    )?,
                 })?;
                 ledger::taint(&self.database, fence, "model_response", event(), self.now())?;
                 Ok(ModelStep::Continue)

@@ -1,0 +1,72 @@
+//! The Windows backend (ADR-021): generic credentials in Windows Credential Manager.
+
+use crate::{CredentialError, CredentialRef, CredentialStore, Secret};
+use std::time::Duration;
+
+/// How often a "not found" is retried, and how long apart: a read during a replacement can find
+/// the credential missing for a moment (measured in the ADR-021 spike).
+const ATTEMPTS: u32 = 5;
+const PAUSE: Duration = Duration::from_millis(20);
+
+/// Resolves references in Windows Credential Manager, as the current user.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowsCredentials;
+
+impl CredentialStore for WindowsCredentials {
+    fn resolve(&self, reference: &CredentialRef) -> Result<Secret, CredentialError> {
+        for attempt in 1..=ATTEMPTS {
+            match delego_win::credentials::read_credential(reference.name()) {
+                Ok(Some(stored)) => return Ok(Secret::new(stored.secret)),
+                Ok(None) if attempt < ATTEMPTS => std::thread::sleep(PAUSE),
+                Ok(None) => return Err(CredentialError::NotFound),
+                // The OS error never contains the secret.
+                Err(error) => return Err(CredentialError::Unavailable(error.to_string())),
+            }
+        }
+        Err(CredentialError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use delego_win::credentials::{delete_credential, write_credential};
+
+    #[test]
+    fn a_stored_credential_resolves_and_a_missing_one_is_not_found() {
+        let name = format!("delego/test/secrets-{}", std::process::id());
+        write_credential(&name, "test-key-123").expect("write");
+        let secret = WindowsCredentials
+            .resolve(&CredentialRef::new(&name))
+            .expect("resolve");
+        assert_eq!(secret.expose(), "test-key-123");
+        delete_credential(&name).expect("delete");
+        assert_eq!(
+            WindowsCredentials.resolve(&CredentialRef::new(&name)).err(),
+            Some(CredentialError::NotFound)
+        );
+    }
+
+    #[test]
+    fn resolving_during_a_replacement_waits_instead_of_failing() {
+        let name = format!("delego/test/secrets-rotation-{}", std::process::id());
+        write_credential(&name, "old").expect("write");
+        let writer = {
+            let name = name.clone();
+            std::thread::spawn(move || {
+                for round in 0..200 {
+                    write_credential(&name, if round % 2 == 0 { "new" } else { "old" })
+                        .expect("rotate");
+                }
+            })
+        };
+        for _ in 0..200 {
+            let secret = WindowsCredentials
+                .resolve(&CredentialRef::new(&name))
+                .expect("found despite the rotation");
+            assert!(matches!(secret.expose(), "old" | "new"));
+        }
+        writer.join().expect("writer");
+        delete_credential(&name).expect("delete");
+    }
+}

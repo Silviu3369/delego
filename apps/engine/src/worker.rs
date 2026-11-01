@@ -17,7 +17,7 @@ use delego_ledger as ledger;
 use delego_models::{ModelError, ModelGateway, ModelRequest, StreamEvent};
 use delego_protocol::{Message, WorkerHello};
 use delego_runtime::{Drive, Engine, RunConfig};
-use delego_secrets::NoCredentials;
+use delego_secrets::WindowsCredentials;
 use delego_storage::Database;
 use delego_tools::{Dispatcher, Limits, Registry};
 use std::sync::Arc;
@@ -172,7 +172,7 @@ async fn drive(
     let dispatcher = Dispatcher::new(
         database.clone(),
         registry(paths),
-        Arc::new(NoCredentials),
+        Arc::new(WindowsCredentials),
         clock.clone(),
         limits,
     );
@@ -180,6 +180,7 @@ async fn drive(
         database.clone(),
         dispatcher,
         WorkerModel::for_run(&config),
+        Arc::new(crate::sealer::DpapiSealer),
         clock.clone(),
         worker,
         LEASE_MS,

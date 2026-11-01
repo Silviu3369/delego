@@ -18,7 +18,7 @@ use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
 use delego_testkit::{
     EffectLog, FakeRead, FakeSlow, FakeWriteIdempotent, FakeWriteNonIdempotent, Fault,
-    MemoryCredentials, Reply, ScriptedModel, scripts,
+    MemoryCredentials, Reply, ScriptedModel, TestSealer, scripts,
 };
 use delego_tools::{
     BoxFuture, DispatchToken, Dispatcher, Limits, Registry, Tool, ToolDescriptor, ToolFailure,
@@ -243,6 +243,7 @@ fn world<G: ModelGateway>(
         database.clone(),
         dispatcher,
         gateway(database.clone(), run),
+        Arc::new(TestSealer),
         clock.clone(),
         "worker-a",
         30_000,
@@ -920,4 +921,94 @@ async fn q10_an_unresolved_operation_blocks_success_even_if_the_conversation_nev
         matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "completion_checks_failed")
     );
     assert_eq!(w.status(), RunStatus::Failed);
+}
+
+// --- Opaque provider state at rest (M2 T2.1). ---
+
+fn with_opaque(mut events: Vec<StreamEvent>) -> Vec<StreamEvent> {
+    events.insert(events.len() - 1, scripts::opaque());
+    events
+}
+
+#[tokio::test]
+async fn opaque_provider_state_is_sealed_at_rest_and_sent_back_unchanged() {
+    let w = scripted(
+        "sealed",
+        Acceptance::default(),
+        vec![
+            ok(with_opaque(scripts::tool_call(
+                "c1",
+                "fake.read",
+                r#"{"path":"a"}"#,
+            ))),
+            ok(scripts::text("done")),
+        ],
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let in_clear = w.count(
+        "SELECT count(*) FROM payloads WHERE instr(CAST(body AS TEXT), 'opaque provider state') > 0",
+    );
+    assert_eq!(in_clear, 0, "the provider state is never stored in clear");
+    let second = &w.engine.gateway().requests()[1];
+    let echoed = second.messages.iter().any(|message| {
+        matches!(message, Message::Assistant { opaque, .. }
+            if opaque.first().map(|e| e.0["placeholder"] == "opaque provider state") == Some(true))
+    });
+    assert!(
+        echoed,
+        "the next turn sends the provider's state back: {second:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_sealed_state_stops_the_run_instead_of_losing_it() {
+    let w = scripted(
+        "sealed-changed",
+        Acceptance::default(),
+        vec![
+            ok(with_opaque(scripts::tool_call(
+                "c1",
+                "fake.write_idempotent",
+                WRITE,
+            ))),
+            ok(scripts::text("done")),
+        ],
+    );
+    let Drive::Waiting { detail, .. } = w.drive().await else {
+        panic!("approval");
+    };
+    // Change one hex digit of the sealed state in the stored model receipt.
+    let raw = w.raw();
+    let (id, body): (String, String) = raw
+        .query_row(
+            "SELECT p.id, CAST(p.body AS TEXT) FROM payloads p JOIN events e ON e.id = p.id
+             WHERE e.kind = 'operation.succeeded' AND instr(CAST(p.body AS TEXT), 'opaque_sealed') > 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("model receipt");
+    let mut payload: Value = serde_json::from_str(&body).expect("json");
+    let hex = payload["receipt"]["opaque_sealed"]
+        .as_str()
+        .expect("sealed")
+        .to_string();
+    let flipped = format!(
+        "{}{}",
+        if hex.starts_with('a') { "b" } else { "a" },
+        &hex[1..]
+    );
+    payload["receipt"]["opaque_sealed"] = Value::String(flipped);
+    raw.execute(
+        "UPDATE payloads SET body = ?1 WHERE id = ?2",
+        delego_storage::rusqlite::params![payload.to_string().into_bytes(), id],
+    )
+    .expect("tamper");
+    w.approve(&detail, ApprovalDecision::Approved);
+    let error = w.engine.drive(w.run).await.expect_err("does not continue");
+    assert!(error.to_string().contains("does not open"), "{error}");
+    assert_eq!(
+        w.log.total(),
+        0,
+        "nothing was dispatched on a broken conversation"
+    );
 }

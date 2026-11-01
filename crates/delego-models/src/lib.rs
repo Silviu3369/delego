@@ -7,8 +7,10 @@
 #[cfg(feature = "dev-fakes")]
 pub mod dev_fakes;
 mod message;
+mod sealing;
 
 pub use message::{
     AssembledResponse, FinishReason, Message, ModelError, ModelGateway, ModelRequest,
     ProviderEnvelope, StreamEvent, ToolCall, ToolSpec, Usage, assemble,
 };
+pub use sealing::StateSealer;

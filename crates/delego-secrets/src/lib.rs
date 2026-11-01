@@ -1,11 +1,16 @@
 //! Credential-reference interface; secret values never cross this boundary.
 //!
-//! M1 (T1.7): the interface only. A [`CredentialRef`] names a credential in the operating
-//! system's store; it comes from a provider or connection record, never from model output
-//! (security.md §8.1). Only the dispatcher and the model gateway resolve one, right before use.
-//! The Windows backend is decided in ADR-021 after the M2 spike.
+//! A [`CredentialRef`] names a credential in the operating system's store; it comes from a
+//! provider or connection record, never from model output (security.md §8.1). Only the
+//! dispatcher and the model gateway resolve one, right before use. The Windows backend is
+//! Credential Manager (ADR-021): [`WindowsCredentials`].
 
 use std::fmt;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::WindowsCredentials;
 
 /// The name of a credential in the store, for example `delego/connection/<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

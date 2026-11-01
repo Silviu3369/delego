@@ -156,10 +156,27 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 
 ## ADR-021 — Credential storage backend
 
-**Status.** Proposed. Decided at the M2 spike.
-**Options.** (a) Windows Credential Manager via the `keyring` crate's Windows backend; (b) a DPAPI-protected file per credential via `CryptProtectData`.
+**Status.** Accepted.
+**Decision** (Silviu, 1 Nov 2026, after the M2 T2.1 spike). Credentials live in Windows Credential Manager as generic credentials, written by Delego with `CRED_PERSIST_LOCAL_MACHINE` (never roamed), as UTF-16 text. Resolving retries briefly when a credential is "not found", because a read during a replacement can find it missing. DPAPI encrypts opaque provider state at rest. Secrets longer than 2,560 bytes are decided with ADR-022 (M4).
+**Options.** (a) Windows Credential Manager, generic credentials (called directly through `windows-sys` in `delego-win`; the `keyring` crate is not needed); (b) a DPAPI-protected file per credential via `CryptProtectData`.
 **Criteria.** Size limits for long tokens, behaviour under concurrent access (the `keyring` docs warn that Windows does not guarantee call ordering across threads), backup and restore behaviour, auditability, simplicity of the `unsafe` surface.
 **Fixed regardless.** Both resolve to the user account (ADR-024). Secrets never reach SQLite, logs, the WebView or models.
+
+**Spike results** (`crates/delego-win/src/credentials.rs`, `dpapi.rs`, with tests; Microsoft documentation in `sources.md`):
+
+| Criterion | (a) Credential Manager | (b) DPAPI file |
+| --- | --- | --- |
+| Who can read it | The same user, in any of their logon sessions on this computer | The same user on this computer (with a roaming profile also on other computers); never `CRYPTPROTECT_LOCAL_MACHINE` |
+| Size | At most 2,560 bytes (1,280 UTF-16 characters): enough for API keys, possibly not for long OAuth tokens (M4) | No practical limit (1 MiB tested) |
+| Concurrent access | Values are never torn, but **while a credential is replaced, a concurrent read can find it missing** (measured: up to ~40% of reads during 200 back-to-back rewrites, none in one run). Readers must retry briefly on "not found" | Write a new file and rename it atomically: readers see the old or the new value, never nothing |
+| Backup and restore | Outside Delego's data directory, so never in a Delego backup; a restore elsewhere means entering the key again (as `architecture.md` §11.4 already says) | Inside the data directory: backups must exclude the files, and a restore on another computer or account cannot decrypt them anyway |
+| Auditability and control | Visible in Windows (Control Panel → Credential Manager → Generic credentials): the user can see that a key exists, replace it or delete it without Delego. Keys added by hand there or with `cmdkey` read the same (UTF-16 text) | Opaque files; only Delego can show or change them |
+| Roaming | Delego writes `CRED_PERSIST_LOCAL_MACHINE` (never roamed). **Found:** `cmdkey`, which `save-key.ps1` used, wrote the Gemini key as `CRED_PERSIST_ENTERPRISE`, which roams if the account has a roaming profile (otherwise it stays local) | Bound to the user's DPAPI master key |
+| `unsafe` surface | `CredReadW`, `CredWriteW`, `CredDeleteW`, `CredFree` | `CryptProtectData`, `CryptUnprotectData`, `LocalFree` (needed anyway for opaque provider state) |
+| Integrity | Windows' own | A keyed check over the encrypted data: a changed blob never opens to other data (tested on every byte); a change in a header field DPAPI does not use (its provider id) still opens to the original data |
+
+**Also found:** `save-key.ps1` passes the key to `cmdkey` on its command line, where process-creation auditing can record it. Whatever is decided, the script writes the credential through `CredWrite` instead.
+**Recommendation.** (a) for credentials, with a short retry on "not found" when resolving; DPAPI for opaque provider state at rest. Secrets longer than 2,560 bytes (OAuth, M4) are decided with ADR-022.
 
 ## ADR-022 — OAuth redirect for native app
 

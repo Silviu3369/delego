@@ -3,9 +3,19 @@
 //! The conversation is never stored as such. It is rebuilt on every step from the task goal,
 //! the receipts of the model operations and the outcomes of the tool operations, so after a
 //! crash or a wait the run continues from exactly what the ledger says happened.
+//!
+//! Receipt format, version 1 (M2 T2.1; a later change is a new version, read alongside):
+//! `{"v": 1, "text", "tool_calls": [{"call_id", "name", "arguments"}], "opaque_sealed": <hex> |
+//! null, "usage": {...} | null, "finish"}`. The provider's opaque state is sealed
+//! ([`StateSealer`]) before it is stored and opened when the conversation is rebuilt.
 
-use delego_models::{AssembledResponse, FinishReason, ProviderEnvelope, ToolCall, Usage};
+use delego_models::{
+    AssembledResponse, FinishReason, ProviderEnvelope, StateSealer, ToolCall, Usage,
+};
 use serde_json::{Value, json};
+
+/// The receipt format this build writes and reads.
+pub(crate) const RECEIPT_VERSION: u64 = 1;
 
 fn finish_name(finish: FinishReason) -> &'static str {
     match finish {
@@ -27,29 +37,71 @@ fn parse_finish(name: &str) -> Option<FinishReason> {
     .find(|finish| finish_name(*finish) == name)
 }
 
-/// The receipt of a model operation.
-pub(crate) fn response_to_json(response: &AssembledResponse) -> Value {
-    json!({
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// The receipt of a model operation, with the opaque state sealed.
+pub(crate) fn response_to_json(
+    response: &AssembledResponse,
+    sealer: &dyn StateSealer,
+) -> Result<Value, String> {
+    let opaque_sealed = if response.opaque.is_empty() {
+        Value::Null
+    } else {
+        let plain: Vec<Value> = response
+            .opaque
+            .iter()
+            .map(|envelope| envelope.0.clone())
+            .collect();
+        let bytes = serde_json::to_vec(&plain).map_err(|error| error.to_string())?;
+        Value::String(to_hex(&sealer.seal(&bytes)?))
+    };
+    Ok(json!({
+        "v": RECEIPT_VERSION,
         "text": response.text,
         "tool_calls": response.tool_calls.iter().map(|call| json!({
             "call_id": call.call_id,
             "name": call.name,
             "arguments": call.arguments,
         })).collect::<Vec<_>>(),
-        "opaque": response.opaque.iter().map(|envelope| envelope.0.clone()).collect::<Vec<_>>(),
+        "opaque_sealed": opaque_sealed,
         "usage": response.usage.map(|usage| json!({
             "input_tokens": usage.input_tokens,
             "output_tokens": usage.output_tokens,
             "total_tokens": usage.total_tokens,
         })),
         "finish": finish_name(response.finish),
-    })
+    }))
 }
 
-pub(crate) fn response_from_json(value: &Value) -> Option<AssembledResponse> {
+/// Reads a receipt back; a receipt of another format, or sealed state that does not open, is an
+/// error, never a response with something missing.
+pub(crate) fn response_from_json(
+    value: &Value,
+    sealer: &dyn StateSealer,
+) -> Result<AssembledResponse, String> {
+    let malformed = || "malformed model receipt".to_string();
+    if value["v"].as_u64() != Some(RECEIPT_VERSION) {
+        return Err(format!(
+            "unsupported model receipt format {} (this build reads {RECEIPT_VERSION})",
+            value["v"]
+        ));
+    }
     let text = |v: &Value| v.as_str().map(str::to_string);
     let tool_calls = value["tool_calls"]
-        .as_array()?
+        .as_array()
+        .ok_or_else(malformed)?
         .iter()
         .map(|call| {
             Some(ToolCall {
@@ -58,7 +110,20 @@ pub(crate) fn response_from_json(value: &Value) -> Option<AssembledResponse> {
                 arguments: text(&call["arguments"])?,
             })
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(malformed)?;
+    let opaque = match &value["opaque_sealed"] {
+        Value::Null => Vec::new(),
+        Value::String(hex) => {
+            let sealed = from_hex(hex).ok_or_else(malformed)?;
+            let plain = sealer
+                .open(&sealed)
+                .map_err(|error| format!("provider state does not open: {error}"))?;
+            let items: Vec<Value> = serde_json::from_slice(&plain).map_err(|_| malformed())?;
+            items.into_iter().map(ProviderEnvelope).collect()
+        }
+        _ => return Err(malformed()),
+    };
     let usage = match &value["usage"] {
         Value::Null => None,
         usage => Some(Usage {
@@ -67,17 +132,15 @@ pub(crate) fn response_from_json(value: &Value) -> Option<AssembledResponse> {
             total_tokens: usage["total_tokens"].as_u64(),
         }),
     };
-    Some(AssembledResponse {
-        text: text(&value["text"])?,
+    Ok(AssembledResponse {
+        text: text(&value["text"]).ok_or_else(malformed)?,
         tool_calls,
-        opaque: value["opaque"]
-            .as_array()?
-            .iter()
-            .cloned()
-            .map(ProviderEnvelope)
-            .collect(),
+        opaque,
         usage,
-        finish: parse_finish(value["finish"].as_str()?)?,
+        finish: value["finish"]
+            .as_str()
+            .and_then(parse_finish)
+            .ok_or_else(malformed)?,
     })
 }
 
@@ -94,26 +157,89 @@ pub(crate) fn tokens_used(response: &AssembledResponse) -> u64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn responses_round_trip_through_their_receipt() {
-        let response = AssembledResponse {
+    /// Reverses the bytes and appends their sum: not secret, but not plain either, and a
+    /// change makes it fail to open.
+    struct Reverse;
+
+    impl StateSealer for Reverse {
+        fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+            let mut sealed: Vec<u8> = plain.iter().rev().copied().collect();
+            sealed.push(plain.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)));
+            Ok(sealed)
+        }
+        fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, String> {
+            let (sum, body) = sealed.split_last().ok_or("empty")?;
+            let plain: Vec<u8> = body.iter().rev().copied().collect();
+            if plain.iter().fold(0u8, |s, b| s.wrapping_add(*b)) != *sum {
+                return Err("changed".to_string());
+            }
+            Ok(plain)
+        }
+    }
+
+    fn response() -> AssembledResponse {
+        AssembledResponse {
             text: "Checking.".to_string(),
             tool_calls: vec![ToolCall {
                 call_id: "c1".to_string(),
                 name: "fake.read".to_string(),
                 arguments: r#"{"path":"a"}"#.to_string(),
             }],
-            opaque: vec![ProviderEnvelope(json!({"signature": "s"}))],
+            opaque: vec![ProviderEnvelope(json!({"signature": "secret-ish-state"}))],
             usage: Some(Usage {
                 input_tokens: Some(10),
                 output_tokens: Some(2),
                 total_tokens: None,
             }),
             finish: FinishReason::Stop,
-        };
-        let back = response_from_json(&response_to_json(&response)).expect("parse");
-        assert_eq!(back, response);
+        }
+    }
+
+    #[test]
+    fn responses_round_trip_with_the_opaque_state_sealed() {
+        let receipt = response_to_json(&response(), &Reverse).expect("seal");
+        assert_eq!(receipt["v"], 1);
+        assert!(
+            !receipt.to_string().contains("secret-ish-state"),
+            "{receipt}"
+        );
+        let back = response_from_json(&receipt, &Reverse).expect("parse");
+        assert_eq!(back, response());
         assert_eq!(tokens_used(&back), 12);
-        assert!(response_from_json(&json!({"text": "x"})).is_none());
+    }
+
+    #[test]
+    fn without_opaque_state_nothing_is_sealed() {
+        let mut plain = response();
+        plain.opaque.clear();
+        let receipt = response_to_json(&plain, &Reverse).expect("seal");
+        assert_eq!(receipt["opaque_sealed"], Value::Null);
+        assert_eq!(
+            response_from_json(&receipt, &Reverse).expect("parse"),
+            plain
+        );
+    }
+
+    #[test]
+    fn changed_sealed_state_and_other_formats_are_errors() {
+        let mut receipt = response_to_json(&response(), &Reverse).expect("seal");
+        let hex = receipt["opaque_sealed"].as_str().expect("hex").to_string();
+        let flipped = format!(
+            "{}{}",
+            if hex.starts_with('0') { "1" } else { "0" },
+            &hex[1..]
+        );
+        receipt["opaque_sealed"] = Value::String(flipped);
+        let error = response_from_json(&receipt, &Reverse).expect_err("changed");
+        assert!(error.contains("does not open"), "{error}");
+
+        let mut old = response_to_json(&response(), &Reverse).expect("seal");
+        old.as_object_mut().expect("object").remove("v");
+        assert!(
+            response_from_json(&old, &Reverse)
+                .expect_err("no version")
+                .contains("format")
+        );
+        assert!(response_from_json(&json!({"v": 1, "text": "x"}), &Reverse).is_err());
     }
 }

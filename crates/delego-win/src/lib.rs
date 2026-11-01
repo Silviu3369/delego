@@ -6,6 +6,10 @@
 //! as they exist, so every path closes them.
 
 #[cfg(windows)]
+pub mod credentials;
+#[cfg(windows)]
+pub mod dpapi;
+#[cfg(windows)]
 mod identity;
 #[cfg(windows)]
 mod job;

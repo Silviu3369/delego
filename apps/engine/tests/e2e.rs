@@ -158,3 +158,79 @@ fn a_waiting_run_is_cancelled_through_ctl() {
     assert_eq!(code, Some(1), "a finished run cannot be cancelled");
     assert_eq!(lines[0]["body"]["code"], "conflict");
 }
+
+/// Every file under `dir` (database, its WAL, logs) is searched for `needle` as UTF-8 and UTF-16.
+fn appears_anywhere(dir: &std::path::Path, needle: &str) -> Vec<String> {
+    let utf16: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).expect("dir").flatten() {
+                pending.push(entry.path());
+            }
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
+            if has(needle.as_bytes()) || has(&utf16) {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found
+}
+
+fn write_task_with_credential(credential: &str) -> Value {
+    let mut task = task(
+        happy_script(),
+        json!({"required_receipts": ["fake.write_idempotent"]}),
+    );
+    task["config"]["connections"] = json!({
+        "fake.write_idempotent": {
+            "connection_id": uuid::Uuid::now_v7().to_string(),
+            "credential": credential
+        }
+    });
+    task
+}
+
+#[test]
+fn the_worker_resolves_the_account_credential_and_it_is_stored_nowhere() {
+    let dir = fresh_dir("engine-e2e", "credential");
+    let name = format!("delego/test/e2e-{}", std::process::id());
+    let secret = format!("e2e-secret-{}-do-not-store", std::process::id());
+    delego_win::credentials::write_credential(&name, &secret).expect("store the test key");
+    let core = Core::start(&dir);
+    let run = submit(&dir, &write_task_with_credential(&name));
+    wait_for_run(&dir, &run, |body| body["waiting_reason"] == "APPROVAL");
+    let (_, lines, _) = ctl(&dir, &["approval", "list"]);
+    let approval = lines[0]["body"]["approvals"][0]["approval_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    ctl(&dir, &["approval", "decide", &approval, "approve"]);
+    // Succeeding needs the credential: the dispatcher resolves it before the call.
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    drop(core);
+    delego_win::credentials::delete_credential(&name).expect("clean up");
+    assert_eq!(appears_anywhere(&dir, &secret), Vec::<String>::new());
+}
+
+#[test]
+fn a_missing_account_credential_fails_the_call_before_it_is_made() {
+    let dir = fresh_dir("engine-e2e", "no-credential");
+    let _core = Core::start(&dir);
+    let run = submit(
+        &dir,
+        &write_task_with_credential("delego/test/does-not-exist"),
+    );
+    wait_for_run(&dir, &run, |body| body["waiting_reason"] == "APPROVAL");
+    let (_, lines, _) = ctl(&dir, &["approval", "list"]);
+    let approval = lines[0]["body"]["approvals"][0]["approval_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    ctl(&dir, &["approval", "decide", &approval, "approve"]);
+    let end = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    assert_eq!(end["detail"]["reason"], "completion_checks_failed");
+    assert_eq!(effects(&dir, "fake.write_idempotent"), 0);
+}

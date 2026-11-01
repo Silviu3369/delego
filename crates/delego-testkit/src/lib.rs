@@ -10,6 +10,7 @@
 mod credentials;
 mod model;
 pub mod scripts;
+mod sealer;
 
 pub use credentials::MemoryCredentials;
 pub use delego_observability::failpoint::ENV as FAILPOINTS_ENV;
@@ -18,6 +19,7 @@ pub use delego_tools::dev_fakes::{
     after_effect, before_effect,
 };
 pub use model::{Reply, ScriptedModel};
+pub use sealer::TestSealer;
 
 /// The value of `DELEGO_FAILPOINTS` for `(failpoint, action)` pairs, where the action is
 /// `abort`, `error` or `drop`.
