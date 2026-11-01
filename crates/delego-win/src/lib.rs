@@ -13,7 +13,7 @@ mod job;
 mod pipe;
 
 #[cfg(windows)]
-pub use identity::{current_user_sid, process_image_path, process_user_sid};
+pub use identity::{canonical_sid, current_user_sid, process_image_path, process_user_sid};
 #[cfg(windows)]
 pub use job::{Detachment, KillOnCloseJob, spawn_detached};
 #[cfg(windows)]

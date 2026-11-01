@@ -7,7 +7,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
@@ -45,6 +45,22 @@ fn sid_to_string(sid: PSID) -> io::Result<String> {
     // SAFETY: `text` was allocated by ConvertSidToStringSidW and is freed exactly once.
     unsafe { LocalFree(text.cast()) };
     Ok(result)
+}
+
+/// A SID as SDDL writes it, either `S-1-…` or a well-known alias such as `LA` (the local
+/// administrator) or `NU` (network logon), in its canonical `S-1-…` form.
+#[allow(unsafe_code)]
+pub fn canonical_sid(text: &str) -> io::Result<String> {
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut sid: PSID = null_mut();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; `sid` receives a LocalAlloc'ed SID.
+    if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let result = sid_to_string(sid);
+    // SAFETY: allocated by ConvertStringSidToSidW, freed exactly once.
+    unsafe { LocalFree(sid) };
+    result
 }
 
 /// The user SID in the token of `process` (a handle with at least
@@ -148,6 +164,15 @@ mod tests {
             image.canonicalize().expect("canonical"),
             expected.canonicalize().expect("canonical")
         );
+    }
+
+    #[test]
+    fn sddl_aliases_and_sid_strings_become_canonical_sids() {
+        assert_eq!(canonical_sid("NU").expect("alias"), "S-1-5-2");
+        assert_eq!(canonical_sid("S-1-5-2").expect("sid"), "S-1-5-2");
+        let own = current_user_sid().expect("sid");
+        assert_eq!(canonical_sid(&own).expect("own"), own);
+        assert!(canonical_sid("not a sid").is_err());
     }
 
     #[test]

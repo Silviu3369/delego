@@ -2,7 +2,7 @@
 #![cfg(windows)]
 
 use delego_win::{
-    create_pipe_server, current_user_sid, pipe_client_process_id, pipe_dacl_sddl,
+    canonical_sid, create_pipe_server, current_user_sid, pipe_client_process_id, pipe_dacl_sddl,
     pipe_server_process_id,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,13 +19,16 @@ fn unique_name(test: &str) -> String {
     )
 }
 
-/// (ACE type, SID) pairs of an SDDL DACL such as `D:P(D;;FA;;;NU)(A;;FA;;;S-1-…)`.
+/// (ACE type, canonical SID) pairs of an SDDL DACL such as `D:P(D;;FA;;;NU)(A;;FA;;;S-1-…)`.
+/// Windows writes well-known SIDs as aliases (`NU`, or `LA` when the user is the local
+/// administrator, as on CI runners), so each SID is resolved through Windows.
 fn aces(sddl: &str) -> Vec<(String, String)> {
     sddl.split('(')
         .skip(1)
         .map(|ace| {
             let fields: Vec<&str> = ace.trim_end_matches(')').split(';').collect();
-            (fields[0].to_string(), fields[5].to_string())
+            let sid = canonical_sid(fields[5]).expect("a SID Windows wrote");
+            (fields[0].to_string(), sid)
         })
         .collect()
 }
@@ -41,7 +44,10 @@ async fn q09_the_pipe_grants_only_the_user_and_denies_the_network() {
     let sid = current_user_sid().expect("sid");
     assert_eq!(
         aces(&sddl),
-        [("D".to_string(), "NU".to_string()), ("A".to_string(), sid)],
+        [
+            ("D".to_string(), "S-1-5-2".to_string()),
+            ("A".to_string(), sid)
+        ],
         "{sddl}"
     );
 }
