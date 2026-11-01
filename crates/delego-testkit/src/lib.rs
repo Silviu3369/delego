@@ -5,13 +5,16 @@
 //! - The fake tools ([`FakeRead`], [`FakeWriteIdempotent`], [`FakeWriteNonIdempotent`],
 //!   [`FakeSlow`]) write every real effect to an [`EffectLog`] on disk before they answer, so a
 //!   test can count effects after the process that made them crashed.
+//! - [`MemoryCredentials`] stands in for the credential store and records what was resolved.
 //! - [`failpoint_spec`] builds the `DELEGO_FAILPOINTS` value for a child process.
 
+mod credentials;
 mod effects;
 mod model;
 pub mod scripts;
 mod tools;
 
+pub use credentials::MemoryCredentials;
 pub use delego_observability::failpoint::ENV as FAILPOINTS_ENV;
 pub use effects::EffectLog;
 pub use model::{Reply, ScriptedModel};

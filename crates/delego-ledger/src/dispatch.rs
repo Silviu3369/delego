@@ -9,6 +9,9 @@
 //!   only if it is approved, unconsumed, unexpired, for this operation's digest and for this
 //!   policy version (ADR-012). Consumed once, never again.
 //! - An operation waiting for approval is dispatched only by consuming an approval.
+//! - A DISPATCHING operation always has exactly one open attempt: a retry ends one attempt and
+//!   opens the next in the same transaction. So after a crash an open attempt means the outcome
+//!   is unknown, and there is no in-between state.
 //! - The receipt is committed with the operation's terminal status; a replay reads it back
 //!   instead of dispatching again.
 
@@ -55,8 +58,12 @@ pub enum AttemptResult {
     Succeeded { receipt: Value },
     /// The effect certainly did not happen and will not; the operation fails.
     Failed { error_class: String },
-    /// The effect did not happen; another attempt may follow. The status does not change.
-    Retry { error_class: String },
+    /// The effect did not happen; attempt `next` opens in the same transaction and the status
+    /// stays DISPATCHING. Only for a DISPATCHING operation.
+    Retry {
+        error_class: String,
+        next: AttemptId,
+    },
     /// The effect may or may not have happened; the operation becomes (or stays) UNKNOWN.
     Unknown { error_class: String },
 }
@@ -123,8 +130,20 @@ pub fn decision_json(decision: &Decision) -> Value {
     }
 }
 
+/// `payload` with the id of the operation it is about, so every operation event names its
+/// operation.
+fn for_operation(operation_id: &str, mut payload: Value) -> Value {
+    if let Value::Object(members) = &mut payload {
+        members.insert(
+            "operation_id".to_string(),
+            Value::String(operation_id.to_string()),
+        );
+    }
+    payload
+}
+
 /// Appends `kind` to `stream` with `payload` as its payload, inside the caller's transaction.
-fn append_with_payload(
+pub(crate) fn append_with_payload(
     tx: &Transaction<'_>,
     id: EventId,
     stream: StreamId,
@@ -249,6 +268,7 @@ pub fn record_decision(
                 )));
             }
         };
+        let payload = for_operation(&record.id, payload);
         append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
         Ok(record)
     })
@@ -275,6 +295,7 @@ pub fn close_unapproved(
         }
         set_status(tx, &mut record, OperationStatus::Denied)?;
         let kind = status_event_kind(OperationStatus::Denied);
+        let payload = for_operation(&record.id, payload);
         append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
         Ok(record)
     })
@@ -330,14 +351,17 @@ fn consume_approval(
     Ok(())
 }
 
-/// Starts attempt `n` of the operation (steps 9–10): `decision` is the policy recheck made
-/// immediately before, and must be Allow.
+/// Opens an attempt of the operation (steps 9–10). `decision` is the policy recheck made
+/// immediately before.
 ///
-/// - From PROPOSED or AWAITING_APPROVAL the operation moves to DISPATCHING; from AWAITING_APPROVAL
-///   only by consuming an approval. If the basis is an approval, it is consumed here, in the same
-///   transaction.
-/// - From DISPATCHING (a retry after a definite failure) or UNKNOWN (re-sending with the same
-///   idempotency key, a reconciliation step) the status does not change.
+/// - From PROPOSED or AWAITING_APPROVAL the decision must be Allow and the operation moves to
+///   DISPATCHING; from AWAITING_APPROVAL only by consuming an approval. If the basis is an
+///   approval, it is consumed here, in the same transaction.
+/// - From UNKNOWN (re-sending with the same idempotency key, a reconciliation step) the status
+///   does not change. The authority is the one used when the operation was first dispatched, so
+///   the recheck only must not deny.
+/// - A DISPATCHING operation already has its open attempt; retries go through
+///   [`AttemptResult::Retry`].
 pub fn begin_attempt(
     database: &Database,
     fence: Fence,
@@ -349,33 +373,32 @@ pub fn begin_attempt(
 ) -> Result<AttemptRecord, LedgerError> {
     database.writer().transact(move |tx| {
         let mut record = owned_operation(tx, fence, operation)?;
-        let Decision::Allow { basis, .. } = decision else {
-            return Err(LedgerError::InvalidOperation(
-                "only an allowed action can be dispatched".to_string(),
-            ));
-        };
-        if let Basis::Approval(id) = basis {
-            consume_approval(tx, &record, id, now)?;
-        }
-        let kind = match record.status {
-            OperationStatus::AwaitingApproval if !matches!(basis, Basis::Approval(_)) => {
-                return Err(LedgerError::InvalidOperation(
-                    "an operation awaiting approval is dispatched only with its approval"
-                        .to_string(),
-                ));
+        let refuse = |reason: String| Err(LedgerError::InvalidOperation(reason));
+        let kind = match (record.status, &decision) {
+            (_, Decision::Deny { .. }) => {
+                return refuse("a denied action is not dispatched".to_string());
             }
-            OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
+            (
+                OperationStatus::Proposed | OperationStatus::AwaitingApproval,
+                Decision::Allow { basis, .. },
+            ) => {
+                if let Basis::Approval(id) = basis {
+                    consume_approval(tx, &record, *id, now)?;
+                } else if record.status == OperationStatus::AwaitingApproval {
+                    return refuse(
+                        "an operation awaiting approval is dispatched only with its approval"
+                            .to_string(),
+                    );
+                }
                 set_status(tx, &mut record, OperationStatus::Dispatching)?;
                 status_event_kind(OperationStatus::Dispatching)
             }
-            OperationStatus::Dispatching | OperationStatus::Unknown => {
-                "attempt.started".to_string()
-            }
-            status => {
-                return Err(LedgerError::InvalidOperation(format!(
-                    "an operation in {} cannot be dispatched",
+            (OperationStatus::Unknown, _) => "attempt.started".to_string(),
+            (status, _) => {
+                return refuse(format!(
+                    "an operation in {} cannot start an attempt with this decision",
                     status.as_str()
-                )));
+                ));
             }
         };
         let open: i64 = tx.query_row(
@@ -384,32 +407,41 @@ pub fn begin_attempt(
             |r| r.get(0),
         )?;
         if open > 0 {
-            return Err(LedgerError::InvalidOperation(
-                "the previous attempt has not ended".to_string(),
-            ));
+            return refuse("the previous attempt has not ended".to_string());
         }
-        let n: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(n), 0) + 1 FROM attempts WHERE operation_id = ?1",
-            params![record.id],
-            |r| r.get(0),
-        )?;
-        let stored = AttemptRecord {
-            id: attempt.to_string(),
-            operation_id: record.id.clone(),
-            n,
-            started_at: now.unix_millis(),
-            ended_at: None,
-            outcome: None,
-            error_class: None,
-        };
-        tx.execute(
-            "INSERT INTO attempts (id, operation_id, n, started_at) VALUES (?1, ?2, ?3, ?4)",
-            params![stored.id, stored.operation_id, stored.n, stored.started_at],
-        )?;
-        let payload = json!({ "attempt": n, "policy": decision_json(&decision) });
+        let stored = open_attempt(tx, &record.id, attempt, now)?;
+        let payload = json!({ "attempt": stored.n, "policy": decision_json(&decision) });
+        let payload = for_operation(&record.id, payload);
         append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
         Ok(stored)
     })
+}
+
+fn open_attempt(
+    tx: &Transaction<'_>,
+    operation_id: &str,
+    attempt: AttemptId,
+    now: Timestamp,
+) -> Result<AttemptRecord, LedgerError> {
+    let n: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(n), 0) + 1 FROM attempts WHERE operation_id = ?1",
+        params![operation_id],
+        |r| r.get(0),
+    )?;
+    let stored = AttemptRecord {
+        id: attempt.to_string(),
+        operation_id: operation_id.to_string(),
+        n,
+        started_at: now.unix_millis(),
+        ended_at: None,
+        outcome: None,
+        error_class: None,
+    };
+    tx.execute(
+        "INSERT INTO attempts (id, operation_id, n, started_at) VALUES (?1, ?2, ?3, ?4)",
+        params![stored.id, stored.operation_id, stored.n, stored.started_at],
+    )?;
+    Ok(stored)
 }
 
 /// Ends the open attempt `attempt` and applies its result to the operation (step 13). A
@@ -426,6 +458,14 @@ pub fn end_attempt(
 ) -> Result<OperationRecord, LedgerError> {
     database.writer().transact(move |tx| {
         let mut record = owned_operation(tx, fence, operation)?;
+        if matches!(result, AttemptResult::Retry { .. })
+            && record.status != OperationStatus::Dispatching
+        {
+            return Err(LedgerError::InvalidOperation(format!(
+                "only a DISPATCHING operation is retried, not {}",
+                record.status.as_str()
+            )));
+        }
         let changed = tx.execute(
             "UPDATE attempts SET ended_at = ?1, outcome = ?2, error_class = ?3
              WHERE id = ?4 AND operation_id = ?5 AND ended_at IS NULL",
@@ -440,7 +480,7 @@ pub fn end_attempt(
                 match &result {
                     AttemptResult::Succeeded { .. } => None,
                     AttemptResult::Failed { error_class }
-                    | AttemptResult::Retry { error_class }
+                    | AttemptResult::Retry { error_class, .. }
                     | AttemptResult::Unknown { error_class } => Some(error_class.clone()),
                 },
                 attempt.to_string(),
@@ -455,7 +495,8 @@ pub fn end_attempt(
             AttemptResult::Succeeded { receipt } => {
                 set_status(tx, &mut record, OperationStatus::Succeeded)?;
                 let kind = status_event_kind(OperationStatus::Succeeded);
-                let payload_id = append_with_payload(tx, event_id, run, &kind, &receipt, now)?;
+                let payload = for_operation(&record.id, json!({ "receipt": receipt }));
+                let payload_id = append_with_payload(tx, event_id, run, &kind, &payload, now)?;
                 tx.execute(
                     "UPDATE operations SET receipt_ref = ?1 WHERE id = ?2",
                     params![payload_id, record.id],
@@ -466,11 +507,14 @@ pub fn end_attempt(
                 set_status(tx, &mut record, OperationStatus::Failed)?;
                 let kind = status_event_kind(OperationStatus::Failed);
                 let payload = json!({ "error_class": error_class });
+                let payload = for_operation(&record.id, payload);
                 append_with_payload(tx, event_id, run, &kind, &payload, now)?;
             }
-            AttemptResult::Retry { error_class } => {
-                let payload = json!({ "error_class": error_class });
-                append_with_payload(tx, event_id, run, "attempt.ended", &payload, now)?;
+            AttemptResult::Retry { error_class, next } => {
+                let next = open_attempt(tx, &record.id, next, now)?;
+                let payload = json!({ "error_class": error_class, "next_attempt": next.n });
+                let payload = for_operation(&record.id, payload);
+                append_with_payload(tx, event_id, run, "attempt.retried", &payload, now)?;
             }
             AttemptResult::Unknown { error_class } => {
                 let kind = if record.status == OperationStatus::Unknown {
@@ -480,6 +524,7 @@ pub fn end_attempt(
                     status_event_kind(OperationStatus::Unknown)
                 };
                 let payload = json!({ "error_class": error_class });
+                let payload = for_operation(&record.id, payload);
                 append_with_payload(tx, event_id, run, &kind, &payload, now)?;
             }
         }
@@ -510,7 +555,8 @@ pub fn settle(
             Settlement::Happened { receipt } => {
                 set_status(tx, &mut record, OperationStatus::Succeeded)?;
                 let kind = status_event_kind(OperationStatus::Succeeded);
-                let payload_id = append_with_payload(tx, event_id, run, &kind, &receipt, now)?;
+                let payload = for_operation(&record.id, json!({ "receipt": receipt }));
+                let payload_id = append_with_payload(tx, event_id, run, &kind, &payload, now)?;
                 tx.execute(
                     "UPDATE operations SET receipt_ref = ?1 WHERE id = ?2",
                     params![payload_id, record.id],
@@ -521,6 +567,7 @@ pub fn settle(
                 set_status(tx, &mut record, OperationStatus::Failed)?;
                 let kind = status_event_kind(OperationStatus::Failed);
                 let payload = json!({ "error_class": "reconciled_did_not_happen" });
+                let payload = for_operation(&record.id, payload);
                 append_with_payload(tx, event_id, run, &kind, &payload, now)?;
             }
         }
@@ -851,7 +898,31 @@ pub fn receipt_of(
     operation: OperationId,
 ) -> Result<Option<Value>, LedgerError> {
     match find_by_id(connection, operation)?.and_then(|record| record.receipt_ref) {
-        Some(reference) => payload(connection, &reference),
+        Some(reference) => {
+            Ok(payload(connection, &reference)?.map(|mut stored| stored["receipt"].take()))
+        }
+        None => Ok(None),
+    }
+}
+
+/// The payload of the operation's latest event of `kind` (for example the decision of
+/// `operation.denied`), if it is still stored.
+pub fn last_payload_of(
+    connection: &Connection,
+    operation: OperationId,
+    kind: &str,
+) -> Result<Option<Value>, LedgerError> {
+    let id: Option<String> = connection
+        .query_row(
+            "SELECT e.id FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = ?1 AND json_extract(CAST(p.body AS TEXT), '$.operation_id') = ?2
+             ORDER BY e.gseq DESC LIMIT 1",
+            params![kind, operation.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => payload(connection, &id),
         None => Ok(None),
     }
 }

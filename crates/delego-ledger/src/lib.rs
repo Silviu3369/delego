@@ -9,7 +9,7 @@ pub mod operations;
 pub use dispatch::{
     AttemptRecord, AttemptResult, NewApproval, Settlement, approvals_of, attempts_of,
     begin_attempt, close_unapproved, decide_approval, end_attempt, grants_of, insert_grant,
-    receipt_of, record_decision, revoke_grant, settle,
+    last_payload_of, receipt_of, record_decision, revoke_grant, settle,
 };
 pub use events::{
     BrokenLink, ChainCheck, Ledger, LedgerError, NewEvent, StoredEvent, StreamId, events_after,

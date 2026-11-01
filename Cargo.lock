@@ -852,6 +852,7 @@ dependencies = [
  "delego-domain",
  "delego-models",
  "delego-observability",
+ "delego-secrets",
  "delego-tools",
  "serde_json",
  "tokio",
@@ -862,7 +863,16 @@ name = "delego-tools"
 version = "0.0.0"
 dependencies = [
  "delego-domain",
+ "delego-ledger",
+ "delego-observability",
+ "delego-policy",
+ "delego-secrets",
+ "delego-storage",
+ "delego-testkit",
+ "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "tokio",
 ]
 
 [[package]]

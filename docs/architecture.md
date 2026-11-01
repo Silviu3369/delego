@@ -409,7 +409,7 @@ Implemented in `delego-domain` (`RunStatus::check_transition`, `OperationStatus:
 | UNKNOWN | SUCCEEDED, FAILED (outcome established by reconciliation) |
 | DENIED, CANCELLED, SUCCEEDED, FAILED | none (terminal) |
 
-Retries of a dispatching operation are new attempts of the same operation; the operation stays DISPATCHING. UNKNOWN never returns to DISPATCHING.
+Retries of a dispatching operation are new attempts of the same operation; the operation stays DISPATCHING. UNKNOWN never returns to DISPATCHING. A DISPATCHING operation always has exactly one open attempt: a retry closes one attempt and opens the next in the same transaction (T1.7). So after a crash, an open attempt means the outcome is unknown, and the operation becomes UNKNOWN; there is no in-between state to guess about.
 
 Decided by Silviu on 1 Nov 2026 (the open questions of T0.4):
 

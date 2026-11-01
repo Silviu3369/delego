@@ -1,10 +1,22 @@
 //! Tool dispatcher, tool registry and built-in tools: the only path to a side effect.
 //!
-//! M1 (T1.6): the [`Tool`] interface and the [`DispatchToken`] that only this crate can create.
-//! The dispatcher arrives in T1.7.
+//! M1 (T1.7): the [`Tool`] interface and the [`DispatchToken`] that only this crate can create,
+//! strict argument parsing, the argument-schema subset, the [`Registry`] and the
+//! [`Dispatcher`]. Built-in tools arrive with M2.
 
+mod dispatcher;
+mod json;
+mod registry;
+mod schema;
 mod tool;
 
+pub use dispatcher::{
+    CallError, ConnectionBinding, DispatchError, Dispatcher, Limits, Outcome, ProposedCall,
+    RunContext, failpoints,
+};
+pub use json::parse_strict;
+pub use registry::Registry;
+pub use schema::ArgumentSchema;
 pub use tool::{
     BoxFuture, DispatchToken, QueryOutcome, Tool, ToolDescriptor, ToolFailure, ToolInvocation,
     ToolOutcome,

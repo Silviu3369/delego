@@ -11,10 +11,12 @@
 //!   worker whose lease was taken over cannot change anything.
 //! - Every change is committed together with its event.
 
-use crate::events::{self, LedgerError, NewEvent, StreamId};
+use crate::dispatch::append_with_payload;
+use crate::events::{LedgerError, StreamId};
 use delego_domain::{EventId, OperationId, OperationStatus, RunId, Timestamp};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::json;
 
 /// The proof a worker holds that it owns a run: the fence value of its lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +136,13 @@ pub fn propose(
                 record.created_at
             ],
         )?;
-        events::append(tx, &operation_event(event_id, fence.run, "operation.proposed", now))?;
+        let payload = json!({
+            "operation_id": record.id,
+            "step_key": record.step_key,
+            "kind": record.kind
+        });
+        let run = StreamId::Run(fence.run);
+        append_with_payload(tx, event_id, run, "operation.proposed", &payload, now)?;
         Ok(Proposal {
             operation: record,
             created: true,
@@ -169,23 +177,10 @@ pub fn transition(
         )?;
         record.status = to;
         let kind = format!("operation.{}", to.as_str().to_ascii_lowercase());
-        events::append(tx, &operation_event(event_id, fence.run, &kind, now))?;
+        let payload = json!({ "operation_id": record.id });
+        append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
         Ok(record)
     })
-}
-
-fn operation_event(id: EventId, run: RunId, kind: &str, now: Timestamp) -> NewEvent {
-    NewEvent {
-        id,
-        stream: StreamId::Run(run),
-        kind: kind.to_string(),
-        schema_version: 1,
-        causation_id: None,
-        correlation_id: None,
-        payload_ref: None,
-        payload_hash: None,
-        created_at: now,
-    }
 }
 
 /// The run must exist and its stored fence must equal the presented one.

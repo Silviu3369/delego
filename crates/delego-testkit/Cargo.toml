@@ -9,6 +9,7 @@ publish.workspace = true
 delego-domain = { path = "../delego-domain" }
 delego-models = { path = "../delego-models" }
 delego-observability = { path = "../delego-observability", features = ["failpoints"] }
+delego-secrets = { path = "../delego-secrets" }
 delego-tools = { path = "../delego-tools" }
 serde_json.workspace = true
 tokio.workspace = true

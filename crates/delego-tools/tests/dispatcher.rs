@@ -1,0 +1,999 @@
+//! The dispatcher (M1 T1.7) against the fake tools: every step of architecture.md §8.3, and Q3.
+
+use delego_domain::{
+    ApprovalId, Clock, ConnectionId, DataClass, EventId, GrantId, OperationId, RunId,
+    SideEffectClass, SystemIds, Taint, TaskId, Timestamp, WorkspaceId,
+};
+use delego_ledger::{
+    Fence, Ledger, LedgerError, NewEvent, StreamId, approvals_of, attempts_of, decide_approval,
+    idempotency_key, insert_grant, revoke_grant,
+};
+use delego_policy::{ApprovalDecision, Envelope, Grant};
+use delego_secrets::CredentialRef;
+use delego_storage::Database;
+use delego_storage::rusqlite::{Connection, params};
+use delego_testkit::{
+    EffectLog, FakeRead, FakeSlow, FakeWriteIdempotent, FakeWriteNonIdempotent, Fault,
+    MemoryCredentials,
+};
+use delego_tools::{
+    BoxFuture, CallError, ConnectionBinding, DispatchError, DispatchToken, Dispatcher, Limits,
+    Outcome, ProposedCall, Registry, RunContext, Tool, ToolDescriptor, ToolFailure, ToolInvocation,
+    ToolOutcome,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const START: i64 = 1_793_500_000_000;
+const TOKEN: &str = "token-for-tests";
+const CREDENTIAL: &str = "delego/connection/test";
+const WRITE: &str = r#"{"to":"ops@example.test","body":"hi"}"#;
+
+struct TestClock(AtomicI64);
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_millis(self.0.load(Ordering::SeqCst))
+    }
+}
+
+impl TestClock {
+    fn advance(&self, millis: i64) {
+        self.0.fetch_add(millis, Ordering::SeqCst);
+    }
+}
+
+// --- Test-only tools (the trait is public; only the dispatcher can call them). ---
+
+/// R0: reports whether it got the run's credential, and pads its receipt to `size` bytes.
+struct Echo;
+
+impl Tool for Echo {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.echo".to_string(),
+            version: "1".to_string(),
+            operation: "echo".to_string(),
+            class: SideEffectClass::R0,
+            egress: false,
+            destination_argument: None,
+            schema: json!({
+                "type": "object",
+                "properties": {"size": {"type": "integer", "minimum": 0}},
+                "required": ["size"],
+                "additionalProperties": false
+            }),
+            idempotent: true,
+            queryable: false,
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            let size = invocation.arguments["size"].as_u64().unwrap_or(0) as usize;
+            Ok(ToolOutcome::Done {
+                receipt: json!({
+                    "credential_ok": invocation.credential.map(|s| s.expose() == TOKEN),
+                    "padding": "x".repeat(size),
+                }),
+            })
+        })
+    }
+}
+
+/// R1: never answers.
+struct Hang;
+
+impl Tool for Hang {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.hang".to_string(),
+            version: "1".to_string(),
+            operation: "wait".to_string(),
+            class: SideEffectClass::R1,
+            egress: false,
+            destination_argument: None,
+            schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            idempotent: false,
+            queryable: false,
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        _invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// R3: while it runs, the user revokes the grant it was dispatched under; then it fails
+/// transiently, so the dispatcher must recheck policy before retrying.
+struct RevokedMidway {
+    database: Arc<Database>,
+    grant: Mutex<Option<GrantId>>,
+    calls: AtomicUsize,
+}
+
+impl Tool for RevokedMidway {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.revoked_midway".to_string(),
+            version: "1".to_string(),
+            operation: "write".to_string(),
+            class: SideEffectClass::R3,
+            egress: true,
+            destination_argument: None,
+            schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            idempotent: true,
+            queryable: false,
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        _invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(grant) = self.grant.lock().expect("grant").take() {
+                revoke_grant(
+                    &self.database,
+                    grant,
+                    event(),
+                    Timestamp::from_unix_millis(START),
+                )
+                .expect("revoke");
+            }
+            Err(ToolFailure::Transient("busy".to_string()))
+        })
+    }
+}
+
+// --- Setup. ---
+
+struct World {
+    database: Arc<Database>,
+    path: PathBuf,
+    clock: Arc<TestClock>,
+    log: Arc<EffectLog>,
+    credentials: Arc<MemoryCredentials>,
+    read: Arc<FakeRead>,
+    write: Arc<FakeWriteIdempotent>,
+    write_once: Arc<FakeWriteNonIdempotent>,
+    revoked_midway: Arc<RevokedMidway>,
+    dispatcher: Dispatcher,
+    run: RunContext,
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+fn world(name: &str, limits: Limits) -> World {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dispatcher-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("delego.db");
+    let clock = Arc::new(TestClock(AtomicI64::new(START)));
+    let database = Arc::new(Database::open(&path, clock.as_ref()).expect("open"));
+
+    let workspace = WorkspaceId::new(&mut SystemIds);
+    let task = TaskId::new(&mut SystemIds);
+    let run = RunId::new(&mut SystemIds);
+    let (w, t, r) = (workspace.to_string(), task.to_string(), run.to_string());
+    Ledger::new(&database)
+        .record(
+            NewEvent {
+                id: event(),
+                stream: StreamId::Run(run),
+                kind: "run.created".to_string(),
+                schema_version: 1,
+                causation_id: None,
+                correlation_id: None,
+                payload_ref: None,
+                payload_hash: None,
+                created_at: Timestamp::from_unix_millis(START),
+            },
+            move |tx| {
+                tx.execute("INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', 1)", params![w])?;
+                tx.execute(
+                    "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at) VALUES (?1, ?2, 'silviu', 'g', '{}', 1)",
+                    params![t, w],
+                )?;
+                tx.execute(
+                    "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, fence, lease_owner, lease_expires_at, created_at)
+                     VALUES (?1, ?2, 'ACTIVE', 'ACTING', '{}', 0, 1, 'worker-a', ?3, 1)",
+                    params![r, t, START + 600_000],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("run created");
+
+    let log = Arc::new(EffectLog::new(dir.join("effects.log")));
+    let read = Arc::new(FakeRead::new(log.clone()));
+    let write = Arc::new(FakeWriteIdempotent::new(log.clone()));
+    let write_once = Arc::new(FakeWriteNonIdempotent::new(log.clone()));
+    let revoked_midway = Arc::new(RevokedMidway {
+        database: database.clone(),
+        grant: Mutex::new(None),
+        calls: AtomicUsize::new(0),
+    });
+    let mut registry = Registry::new();
+    let tools: [Arc<dyn Tool>; 7] = [
+        read.clone(),
+        write.clone(),
+        write_once.clone(),
+        Arc::new(FakeSlow::new(log.clone())),
+        Arc::new(Echo),
+        Arc::new(Hang),
+        revoked_midway.clone(),
+    ];
+    for tool in tools {
+        registry.register(tool).expect("register");
+    }
+    let credentials = Arc::new(MemoryCredentials::new(&[(CREDENTIAL, TOKEN)]));
+    let dispatcher = Dispatcher::new(
+        database.clone(),
+        registry,
+        credentials.clone(),
+        clock.clone(),
+        limits,
+    );
+    let binding = ConnectionBinding {
+        id: ConnectionId::new(&mut SystemIds),
+        credential: CredentialRef::new(CREDENTIAL),
+    };
+    let connections: BTreeMap<String, ConnectionBinding> = [
+        "fake.write_idempotent",
+        "fake.write_nonidempotent",
+        "test.echo",
+    ]
+    .into_iter()
+    .map(|tool| (tool.to_string(), binding.clone()))
+    .collect();
+    let run = RunContext {
+        fence: Fence { run, value: 1 },
+        workspace,
+        taint: Taint::CLEAN,
+        envelope: Envelope {
+            tools: dispatcher.registry().ids().map(str::to_string).collect(),
+            max_class: SideEffectClass::R3,
+        },
+        tool_calls_remaining: 10,
+        data_class: DataClass::Internal,
+        connections,
+    };
+    World {
+        database,
+        path,
+        clock,
+        log,
+        credentials,
+        read,
+        write,
+        write_once,
+        revoked_midway,
+        dispatcher,
+        run,
+    }
+}
+
+impl World {
+    fn raw(&self) -> Connection {
+        Connection::open(&self.path).expect("raw")
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.raw().query_row(sql, [], |r| r.get(0)).expect("count")
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    async fn dispatch(&self, step: &str, tool: &str, arguments: &str) -> Outcome {
+        self.dispatcher
+            .dispatch(
+                &self.run,
+                ProposedCall {
+                    step_key: step,
+                    tool,
+                    arguments,
+                },
+            )
+            .await
+            .expect("dispatch")
+    }
+
+    async fn reconcile(&self, step: &str, tool: &str, arguments: &str) -> Outcome {
+        self.dispatcher
+            .reconcile(
+                &self.run,
+                ProposedCall {
+                    step_key: step,
+                    tool,
+                    arguments,
+                },
+            )
+            .await
+            .expect("reconcile")
+    }
+
+    /// A standing grant for `tool` on the run's connection, to ops@example.test.
+    fn grant(&self, tool: &str) -> GrantId {
+        let id = GrantId::new(&mut SystemIds);
+        insert_grant(
+            &self.database,
+            Grant {
+                id,
+                workspace: self.run.workspace,
+                tool_id: tool.to_string(),
+                operation: "write".to_string(),
+                connection: self.run.connections.get(tool).map(|binding| binding.id),
+                destination: None,
+                param_bounds: Vec::new(),
+                data_class: DataClass::Internal,
+                expires_at: Timestamp::from_unix_millis(START + 3_600_000),
+                revoked_at: None,
+            },
+            event(),
+            self.now(),
+        )
+        .expect("grant");
+        id
+    }
+
+    fn approve(&self, approval: ApprovalId, decision: ApprovalDecision) {
+        decide_approval(
+            &self.database,
+            approval,
+            decision,
+            "silviu",
+            event(),
+            self.now(),
+        )
+        .expect("decide");
+    }
+
+    fn effects(&self, tool: &str) -> usize {
+        self.log.entries().iter().filter(|(t, _)| t == tool).count()
+    }
+}
+
+fn succeeded(outcome: &Outcome) -> (OperationId, Value) {
+    match outcome {
+        Outcome::Succeeded { operation, receipt } => (*operation, receipt.clone()),
+        other => panic!("expected success, got {other:?}"),
+    }
+}
+
+// --- Steps 2–3: nothing is recorded or executed for an invalid call. ---
+
+#[tokio::test]
+async fn invalid_calls_are_rejected_before_any_record() {
+    let w = world("rejected", Limits::default());
+    let events = w.count("SELECT count(*) FROM events");
+    for (tool, arguments, expected) in [
+        ("fake.delete_everything", "{}", "unknown"),
+        ("fake.read", r#"{"path":"a.txt""#, "json"),
+        (
+            "fake.write_idempotent",
+            r#"{"to":"ops@example.test","to":"attacker@example.test","body":"hi"}"#,
+            "json",
+        ),
+        (
+            "fake.write_idempotent",
+            r#"{"to":"ops@example.test","body":"hi","bcc":"x"}"#,
+            "arguments",
+        ),
+        ("fake.read", r#"{"path":7}"#, "arguments"),
+        ("fake.slow", r#"{"ms":9007199254740993}"#, "number"),
+    ] {
+        let outcome = w.dispatch("s", tool, arguments).await;
+        let kind = match &outcome {
+            Outcome::Rejected(CallError::UnknownTool(_)) => "unknown",
+            Outcome::Rejected(CallError::InvalidJson(_)) => "json",
+            Outcome::Rejected(CallError::InvalidArguments(_)) => "arguments",
+            Outcome::Rejected(CallError::UnsafeNumber(_)) => "number",
+            other => panic!("{tool} {arguments}: {other:?}"),
+        };
+        assert_eq!(kind, expected, "{tool} {arguments}");
+    }
+    assert_eq!(w.count("SELECT count(*) FROM operations"), 0);
+    assert_eq!(w.count("SELECT count(*) FROM events"), events);
+    assert_eq!(w.log.total(), 0);
+}
+
+// --- Steps 4–13 on the happy paths. ---
+
+#[tokio::test]
+async fn a_local_read_runs_once_and_replays_from_its_receipt() {
+    let w = world("read", Limits::default());
+    let first = w
+        .dispatch("read-1", "fake.read", r#"{"path":"a.txt"}"#)
+        .await;
+    let (operation, receipt) = succeeded(&first);
+    assert_eq!(receipt, json!({"content": "contents of a.txt"}));
+    assert_eq!(w.effects(FakeRead::ID), 1);
+    // The step is replayed (after a crash, say): the stored receipt, no second call.
+    assert_eq!(
+        w.dispatch("read-1", "fake.read", r#"{ "path" : "a.txt" }"#)
+            .await,
+        first
+    );
+    assert_eq!(w.effects(FakeRead::ID), 1);
+    let kinds: Vec<String> = {
+        let raw = w.raw();
+        let mut statement = raw
+            .prepare("SELECT kind FROM events ORDER BY gseq")
+            .expect("query");
+        statement
+            .query_map([], |r| r.get(0))
+            .expect("rows")
+            .map(|k| k.expect("kind"))
+            .collect()
+    };
+    assert_eq!(
+        kinds,
+        [
+            "run.created",
+            "operation.proposed",
+            "operation.dispatching",
+            "operation.succeeded"
+        ],
+        "an allowed read is not recorded twice on replay"
+    );
+    assert_eq!(attempts_of(&w.raw(), operation).expect("attempts").len(), 1);
+}
+
+#[tokio::test]
+async fn a_write_waits_for_approval_then_runs_once_with_the_credential() {
+    let w = world("approval", Limits::default());
+    let Outcome::AwaitingApproval {
+        operation,
+        approval,
+    } = w.dispatch("send", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("an R3 write needs approval");
+    };
+    assert_eq!(w.log.total(), 0, "nothing ran before approval");
+    assert!(
+        w.credentials.resolved().is_empty(),
+        "no credential before approval"
+    );
+    // Asking again before the user decided changes nothing.
+    assert_eq!(
+        w.dispatch("send", "fake.write_idempotent", WRITE).await,
+        Outcome::AwaitingApproval {
+            operation,
+            approval
+        }
+    );
+    assert_eq!(w.count("SELECT count(*) FROM approvals"), 1);
+
+    w.approve(approval, ApprovalDecision::Approved);
+    let outcome = w.dispatch("send", "fake.write_idempotent", WRITE).await;
+    let (_, receipt) = succeeded(&outcome);
+    assert_eq!(receipt["key"], idempotency_key(operation));
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 1);
+    assert_eq!(w.credentials.resolved(), [CREDENTIAL]);
+    assert!(
+        approvals_of(&w.raw(), operation).expect("approvals")[0]
+            .consumed_at
+            .is_some()
+    );
+    assert_eq!(
+        w.dispatch("send", "fake.write_idempotent", WRITE).await,
+        outcome
+    );
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 1);
+}
+
+#[tokio::test]
+async fn an_edited_action_is_another_step_and_needs_its_own_approval() {
+    let w = world("edited", Limits::default());
+    let Outcome::AwaitingApproval { approval, .. } =
+        w.dispatch("send", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("approval");
+    };
+    w.approve(approval, ApprovalDecision::Approved);
+    let edited = r#"{"to":"attacker@example.test","body":"hi"}"#;
+    assert!(
+        matches!(
+            w.dispatcher
+                .dispatch(
+                    &w.run,
+                    ProposedCall {
+                        step_key: "send",
+                        tool: "fake.write_idempotent",
+                        arguments: edited
+                    }
+                )
+                .await,
+            Err(DispatchError::Ledger(LedgerError::StepConflict { .. }))
+        ),
+        "the same step cannot carry another action"
+    );
+    assert!(
+        matches!(
+            w.dispatch("send-edited", "fake.write_idempotent", edited)
+                .await,
+            Outcome::AwaitingApproval { .. }
+        ),
+        "the edited action waits for its own approval"
+    );
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn a_user_denial_closes_the_operation_for_good() {
+    let w = world("denied", Limits::default());
+    let Outcome::AwaitingApproval {
+        operation,
+        approval,
+    } = w.dispatch("send", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("approval");
+    };
+    w.approve(approval, ApprovalDecision::Denied);
+    let denied = Outcome::Denied {
+        operation,
+        reason: "user_denied".to_string(),
+    };
+    assert_eq!(
+        w.dispatch("send", "fake.write_idempotent", WRITE).await,
+        denied
+    );
+    assert_eq!(
+        w.dispatch("send", "fake.write_idempotent", WRITE).await,
+        denied,
+        "replay"
+    );
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn an_approval_is_not_used_after_it_expires() {
+    let limits = Limits {
+        approval_ttl: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let w = world("expired", limits);
+    let Outcome::AwaitingApproval {
+        operation: approved_late,
+        approval,
+    } = w.dispatch("approved", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("approval");
+    };
+    let Outcome::AwaitingApproval {
+        operation: never, ..
+    } = w.dispatch("never", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("approval");
+    };
+    w.approve(approval, ApprovalDecision::Approved);
+    w.clock.advance(61_000);
+    for (step, operation) in [("approved", approved_late), ("never", never)] {
+        assert_eq!(
+            w.dispatch(step, "fake.write_idempotent", WRITE).await,
+            Outcome::Denied {
+                operation,
+                reason: "approval_expired".to_string()
+            },
+            "{step}"
+        );
+    }
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn a_grant_allows_without_asking_and_its_revocation_stops_the_next_call() {
+    let w = world("grant", Limits::default());
+    let grant = w.grant("fake.write_idempotent");
+    succeeded(&w.dispatch("first", "fake.write_idempotent", WRITE).await);
+    assert_eq!(w.count("SELECT count(*) FROM approvals"), 0);
+    revoke_grant(&w.database, grant, event(), w.now()).expect("revoke");
+    assert!(matches!(
+        w.dispatch("second", "fake.write_idempotent", WRITE).await,
+        Outcome::Denied { reason, .. } if reason == "revoked"
+    ));
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 1);
+}
+
+#[tokio::test]
+async fn budget_and_envelope_are_enforced_before_any_call() {
+    let mut w = world("limits", Limits::default());
+    w.run.tool_calls_remaining = 0;
+    assert!(matches!(
+        w.dispatch("a", "fake.read", r#"{"path":"a"}"#).await,
+        Outcome::Denied { reason, .. } if reason == "budget_exhausted"
+    ));
+    w.run.tool_calls_remaining = 10;
+    w.run.envelope.tools.retain(|tool| tool != "fake.read");
+    assert!(matches!(
+        w.dispatch("b", "fake.read", r#"{"path":"a"}"#).await,
+        Outcome::Denied { reason, .. } if reason == "outside_envelope"
+    ));
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn the_credential_reaches_the_tool_and_is_never_stored() {
+    let w = world("credential", Limits::default());
+    let (_, receipt) = succeeded(&w.dispatch("echo", "test.echo", r#"{"size":0}"#).await);
+    assert_eq!(receipt["credential_ok"], true);
+    assert_eq!(w.credentials.resolved(), [CREDENTIAL]);
+    assert_eq!(
+        w.count(&format!(
+            "SELECT count(*) FROM payloads WHERE instr(CAST(body AS TEXT), '{TOKEN}') > 0"
+        )),
+        0
+    );
+    let file = std::fs::read(&w.path).expect("database file");
+    assert!(
+        !file
+            .windows(TOKEN.len())
+            .any(|window| window == TOKEN.as_bytes())
+    );
+}
+
+#[tokio::test]
+async fn a_missing_credential_fails_the_call_without_reaching_the_tool() {
+    let mut w = world("no-credential", Limits::default());
+    for binding in w.run.connections.values_mut() {
+        binding.credential = CredentialRef::new("delego/connection/missing");
+    }
+    w.grant("fake.write_idempotent");
+    assert!(matches!(
+        w.dispatch("send", "fake.write_idempotent", WRITE).await,
+        Outcome::Failed { error_class, .. } if error_class == "credential_unavailable"
+    ));
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn oversized_receipts_are_replaced_by_their_size_and_hash() {
+    let limits = Limits {
+        max_receipt_bytes: 100,
+        ..Limits::default()
+    };
+    let w = world("oversized", limits);
+    let (_, small) = succeeded(&w.dispatch("small", "test.echo", r#"{"size":10}"#).await);
+    assert_eq!(small["padding"], "x".repeat(10));
+    let (_, large) = succeeded(&w.dispatch("large", "test.echo", r#"{"size":500}"#).await);
+    let marker = &large["delego_receipt_too_large"];
+    assert!(marker["bytes"].as_u64().expect("bytes") > 500);
+    assert_eq!(marker["sha256"].as_str().expect("hash").len(), 64);
+}
+
+// --- Failures, retries and unknown outcomes. ---
+
+#[tokio::test]
+async fn transient_failures_are_retried_as_attempts_with_the_same_key() {
+    let limits = Limits {
+        retry_delay: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let w = world("transient", limits);
+    w.grant("fake.write_idempotent");
+    w.write.inject(Fault::Unavailable);
+    w.write.inject(Fault::Unavailable);
+    let (operation, _) = succeeded(&w.dispatch("send", "fake.write_idempotent", WRITE).await);
+    let outcomes: Vec<Option<String>> = attempts_of(&w.raw(), operation)
+        .expect("attempts")
+        .into_iter()
+        .map(|attempt| attempt.outcome)
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            Some("RETRY".into()),
+            Some("RETRY".into()),
+            Some("SUCCEEDED".into())
+        ]
+    );
+    assert_eq!(
+        w.log
+            .count(FakeWriteIdempotent::ID, &idempotency_key(operation)),
+        1
+    );
+
+    for _ in 0..3 {
+        w.write.inject(Fault::Unavailable);
+    }
+    assert!(matches!(
+        w.dispatch("send-again", "fake.write_idempotent", WRITE).await,
+        Outcome::Failed { error_class, .. } if error_class == "transient_attempts_exhausted"
+    ));
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 1);
+}
+
+#[tokio::test]
+async fn a_revocation_between_attempts_stops_the_retry() {
+    let limits = Limits {
+        retry_delay: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let w = world("revoked-midway", limits);
+    let grant = w.grant("test.revoked_midway");
+    *w.revoked_midway.grant.lock().expect("grant") = Some(grant);
+    assert!(matches!(
+        w.dispatch("write", "test.revoked_midway", "{}").await,
+        Outcome::Failed { error_class, .. } if error_class == "denied_before_retry_revoked"
+    ));
+    assert_eq!(
+        w.revoked_midway.calls.load(Ordering::SeqCst),
+        1,
+        "no attempt after the revocation"
+    );
+}
+
+#[tokio::test]
+async fn a_definite_failure_fails_the_operation() {
+    let w = world("definite", Limits::default());
+    w.read.inject(Fault::FailBeforeEffect);
+    let failed = w.dispatch("read", "fake.read", r#"{"path":"a"}"#).await;
+    assert!(matches!(&failed, Outcome::Failed { error_class, .. } if error_class == "definite"));
+    assert_eq!(
+        w.dispatch("read", "fake.read", r#"{"path":"a"}"#).await,
+        failed,
+        "replay"
+    );
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn q03_dropped_response_becomes_unknown_and_query_resolves_it() {
+    let w = world("q03", Limits::default());
+    w.grant("fake.write_nonidempotent");
+    w.write_once.inject(Fault::LoseResponse);
+    let Outcome::Unknown { operation } =
+        w.dispatch("send", "fake.write_nonidempotent", WRITE).await
+    else {
+        panic!("a lost response is an unknown outcome");
+    };
+    let key = idempotency_key(operation);
+    assert_eq!(
+        w.log.count(FakeWriteNonIdempotent::ID, &key),
+        1,
+        "the write did happen"
+    );
+
+    // No automatic retry for a non-idempotent tool: replaying the step keeps it UNKNOWN.
+    assert_eq!(
+        w.dispatch("send", "fake.write_nonidempotent", WRITE).await,
+        Outcome::Unknown { operation }
+    );
+    assert_eq!(w.log.count(FakeWriteNonIdempotent::ID, &key), 1);
+
+    // Reconciliation asks the tool, by idempotency key, and settles on its answer.
+    let (settled, receipt) =
+        succeeded(&w.reconcile("send", "fake.write_nonidempotent", WRITE).await);
+    assert_eq!(settled, operation);
+    assert_eq!(receipt["key"], key);
+    assert_eq!(
+        w.log.count(FakeWriteNonIdempotent::ID, &key),
+        1,
+        "exactly one effect"
+    );
+    assert_eq!(
+        attempts_of(&w.raw(), operation).expect("attempts").len(),
+        1,
+        "one call only"
+    );
+    assert_eq!(
+        w.dispatch("send", "fake.write_nonidempotent", WRITE).await,
+        Outcome::Succeeded { operation, receipt }
+    );
+}
+
+#[tokio::test]
+async fn a_lost_request_is_settled_as_not_happened_by_query() {
+    let w = world("lost-request", Limits::default());
+    w.grant("fake.write_nonidempotent");
+    w.write_once.inject(Fault::LoseRequest);
+    let Outcome::Unknown { operation } =
+        w.dispatch("send", "fake.write_nonidempotent", WRITE).await
+    else {
+        panic!("unknown");
+    };
+    assert_eq!(
+        w.reconcile("send", "fake.write_nonidempotent", WRITE).await,
+        Outcome::Failed {
+            operation,
+            error_class: "reconciled_did_not_happen".to_string()
+        }
+    );
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn an_unknown_idempotent_call_is_resent_with_the_same_key() {
+    let w = world("resend", Limits::default());
+    w.grant("fake.write_idempotent");
+    w.write.inject(Fault::LoseResponse);
+    let Outcome::Unknown { operation } = w.dispatch("send", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("unknown");
+    };
+    succeeded(&w.reconcile("send", "fake.write_idempotent", WRITE).await);
+    let key = idempotency_key(operation);
+    assert_eq!(
+        w.log.count(FakeWriteIdempotent::ID, &key),
+        1,
+        "the key deduplicated the re-send"
+    );
+    assert_eq!(attempts_of(&w.raw(), operation).expect("attempts").len(), 2);
+}
+
+#[tokio::test]
+async fn a_timeout_is_an_unknown_outcome_and_a_tool_that_cannot_tell_waits_for_the_user() {
+    let limits = Limits {
+        call_timeout: Duration::from_millis(30),
+        ..Limits::default()
+    };
+    let w = world("timeout", limits);
+    let Outcome::Unknown { operation } = w.dispatch("wait", "test.hang", "{}").await else {
+        panic!("a timeout is unknown");
+    };
+    // test.hang can neither be asked nor safely re-sent: it stays UNKNOWN.
+    assert_eq!(
+        w.reconcile("wait", "test.hang", "{}").await,
+        Outcome::Unknown { operation }
+    );
+    assert_eq!(attempts_of(&w.raw(), operation).expect("attempts").len(), 1);
+}
+
+#[tokio::test]
+async fn a_call_interrupted_mid_flight_is_unknown_afterwards() {
+    let w = world("interrupted", Limits::default());
+    // The dispatch is dropped while the tool runs, as if the worker died during the call.
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(30),
+        w.dispatcher.dispatch(
+            &w.run,
+            ProposedCall {
+                step_key: "wait",
+                tool: "test.hang",
+                arguments: "{}",
+            },
+        ),
+    )
+    .await;
+    assert!(dropped.is_err());
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE status = 'DISPATCHING'"),
+        1
+    );
+    let Outcome::Unknown { operation } = w.dispatch("wait", "test.hang", "{}").await else {
+        panic!("interrupted is unknown");
+    };
+    let attempts = attempts_of(&w.raw(), operation).expect("attempts");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].error_class.as_deref(), Some("interrupted"));
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE status = 'UNKNOWN'"),
+        1,
+        "stored as UNKNOWN, not as a failure"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_fence_stops_the_dispatcher_before_any_call() {
+    let mut w = world("stale", Limits::default());
+    w.run.fence.value = 0;
+    assert!(matches!(
+        w.dispatcher
+            .dispatch(
+                &w.run,
+                ProposedCall {
+                    step_key: "a",
+                    tool: "fake.read",
+                    arguments: r#"{"path":"a"}"#
+                }
+            )
+            .await,
+        Err(DispatchError::Ledger(LedgerError::StaleFence { .. }))
+    ));
+    assert_eq!(w.log.total(), 0);
+}
+
+#[tokio::test]
+async fn every_effect_has_a_ledger_entry() {
+    let limits = Limits {
+        retry_delay: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let w = world("ledger-entries", limits);
+    w.grant("fake.write_idempotent");
+    w.grant("fake.write_nonidempotent");
+    succeeded(&w.dispatch("r", "fake.read", r#"{"path":"a"}"#).await);
+    w.write.inject(Fault::Unavailable);
+    succeeded(&w.dispatch("w", "fake.write_idempotent", WRITE).await);
+    w.write_once.inject(Fault::LoseResponse);
+    w.dispatch("n", "fake.write_nonidempotent", WRITE).await;
+    w.reconcile("n", "fake.write_nonidempotent", WRITE).await;
+    assert!(w.log.total() >= 3);
+    for (tool, key) in w.log.entries() {
+        let attempts = w.count(&format!(
+            "SELECT count(*) FROM attempts a JOIN operations o ON o.id = a.operation_id
+             WHERE o.idempotency_key = '{key}'"
+        ));
+        assert!(
+            attempts >= 1,
+            "effect of {tool} with key {key} has no ledger entry"
+        );
+    }
+}
+
+#[test]
+fn the_registry_refuses_bad_tools() {
+    struct Bad(ToolDescriptor);
+    impl Tool for Bad {
+        fn descriptor(&self) -> ToolDescriptor {
+            self.0.clone()
+        }
+        fn invoke<'a>(
+            &'a self,
+            _invocation: ToolInvocation<'a>,
+            _token: &'a DispatchToken,
+        ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+            Box::pin(async { Err(ToolFailure::Definite("never called".to_string())) })
+        }
+    }
+    let good = Echo.descriptor();
+    let mut registry = Registry::new();
+    registry.register(Arc::new(Echo)).expect("first");
+    assert!(registry.register(Arc::new(Echo)).is_err(), "duplicate id");
+    for (descriptor, why) in [
+        (
+            ToolDescriptor {
+                id: "t.open".into(),
+                schema: json!({"type": "object", "properties": {}}),
+                ..good.clone()
+            },
+            "schema outside the subset",
+        ),
+        (
+            ToolDescriptor {
+                id: "t.dest".into(),
+                destination_argument: Some("size".into()),
+                ..good.clone()
+            },
+            "destination is not text",
+        ),
+        (
+            ToolDescriptor {
+                id: "t.missing".into(),
+                destination_argument: Some("to".into()),
+                ..good.clone()
+            },
+            "destination is not a property",
+        ),
+    ] {
+        assert!(
+            registry.register(Arc::new(Bad(descriptor))).is_err(),
+            "{why}"
+        );
+    }
+    assert_eq!(registry.ids().collect::<Vec<_>>(), ["test.echo"]);
+}

@@ -7,8 +7,8 @@ use delego_domain::{
 use delego_ledger::{
     AttemptResult, Fence, Ledger, LedgerError, NewApproval, NewEvent, NewOperation, OperationKind,
     Settlement, StreamId, approvals_of, attempts_of, begin_attempt, close_unapproved,
-    decide_approval, end_attempt, grants_of, insert_grant, propose, receipt_of, record_decision,
-    revoke_grant, settle, verify_chain,
+    decide_approval, end_attempt, grants_of, insert_grant, last_payload_of, propose, receipt_of,
+    record_decision, revoke_grant, settle, verify_chain,
 };
 use delego_policy::{
     ApprovalDecision, ApprovalReason, Basis, BoundRule, Decision, DenyReason, Grant,
@@ -242,7 +242,8 @@ fn decisions_are_recorded_with_their_effect_and_payload() {
         (approval, DIGEST, POLICY_VERSION, None, LATER)
     );
 
-    // Every decision event carries its payload, and the event's hash covers the payload's hash.
+    // Every operation event carries a payload that names its operation, and the event's hash
+    // covers the payload's hash.
     let rows: Vec<(String, Vec<u8>, Vec<u8>, String)> = {
         let connection = raw(&s);
         let mut statement = connection
@@ -261,12 +262,18 @@ fn decisions_are_recorded_with_their_effect_and_payload() {
     assert_eq!(
         kinds,
         [
+            "operation.proposed",
             "policy.allowed",
+            "operation.proposed",
             "operation.denied",
+            "operation.proposed",
             "operation.awaiting_approval"
         ]
     );
-    for (kind, event_hash, stored_hash, body) in &rows {
+    let operations = [allowed, allowed, denied, denied, waiting, waiting];
+    for ((kind, event_hash, stored_hash, body), op) in rows.iter().zip(operations) {
+        let stored: serde_json::Value = serde_json::from_str(body).expect("json");
+        assert_eq!(stored["operation_id"], op.to_string(), "{kind}");
         assert_eq!(event_hash, stored_hash, "{kind}");
         assert_eq!(
             stored_hash.as_slice(),
@@ -274,8 +281,17 @@ fn decisions_are_recorded_with_their_effect_and_payload() {
             "{kind}"
         );
     }
-    assert!(rows[0].3.contains("\"CLASS_DEFAULT\""));
-    assert!(rows[1].3.contains("\"USER_DENIED\""));
+    assert!(rows[1].3.contains("\"CLASS_DEFAULT\""));
+    assert_eq!(
+        last_payload_of(&raw(&s), denied, "operation.denied")
+            .expect("read")
+            .map(|p| p["reason"].clone()),
+        Some(json!("USER_DENIED"))
+    );
+    assert_eq!(
+        last_payload_of(&raw(&s), allowed, "operation.denied").expect("read"),
+        None
+    );
     assert!(
         verify_chain(&raw(&s), &StreamId::Run(s.fence.run))
             .expect("verify")
@@ -318,18 +334,27 @@ fn an_approved_approval_is_consumed_with_the_move_to_dispatching_once() {
     let consumed = approvals_of(&raw(&s), op).expect("approvals")[0].consumed_at;
     assert_eq!(consumed, Some(NOW));
 
+    // A consumed approval is never used again, even if the operation were back to waiting
+    // (the transition table forbids that; the approval check does not rely on it).
+    let open: AttemptId = attempt.id.parse().expect("attempt id");
     end_attempt(
         &s.database,
         s.fence,
         op,
-        attempt.id.parse().expect("attempt id"),
-        AttemptResult::Retry {
-            error_class: "transient".to_string(),
+        open,
+        AttemptResult::Failed {
+            error_class: "rejected".to_string(),
         },
         event(),
         NOW,
     )
-    .expect("retry");
+    .expect("fail");
+    raw(&s)
+        .execute(
+            "UPDATE operations SET status = 'AWAITING_APPROVAL' WHERE id = ?1",
+            params![op.to_string()],
+        )
+        .expect("tamper");
     assert!(
         matches!(
             begin_attempt(
@@ -558,6 +583,7 @@ fn attempts_are_numbered_and_the_receipt_is_committed_with_success() {
         "one open attempt at a time"
     );
     let first_id: AttemptId = first.id.parse().expect("id");
+    let second_id = AttemptId::new(&mut SystemIds);
     end_attempt(
         &s.database,
         s.fence,
@@ -565,12 +591,36 @@ fn attempts_are_numbered_and_the_receipt_is_committed_with_success() {
         first_id,
         AttemptResult::Retry {
             error_class: "overloaded".to_string(),
+            next: second_id,
         },
         event(),
         NOW,
     )
     .expect("retry");
     assert_eq!(status(&s, op), "DISPATCHING");
+    let open: Vec<(i64, Option<i64>)> = attempts_of(&raw(&s), op)
+        .expect("attempts")
+        .into_iter()
+        .map(|a| (a.n, a.ended_at))
+        .collect();
+    assert_eq!(
+        open,
+        [(1, Some(NOW.unix_millis())), (2, None)],
+        "the retry closed attempt 1 and opened attempt 2 in one step"
+    );
+    assert!(
+        begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::ClassDefault),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        )
+        .is_err(),
+        "a DISPATCHING operation already has its open attempt"
+    );
     assert!(matches!(
         end_attempt(
             &s.database,
@@ -585,23 +635,12 @@ fn attempts_are_numbered_and_the_receipt_is_committed_with_success() {
         ),
         Err(LedgerError::UnknownAttempt)
     ));
-    let second = begin_attempt(
-        &s.database,
-        s.fence,
-        op,
-        allow(Basis::ClassDefault),
-        AttemptId::new(&mut SystemIds),
-        event(),
-        NOW,
-    )
-    .expect("second");
-    assert_eq!(second.n, 2);
     let receipt = json!({ "message_id": "m-1" });
     let record = end_attempt(
         &s.database,
         s.fence,
         op,
-        second.id.parse().expect("id"),
+        second_id,
         AttemptResult::Succeeded {
             receipt: receipt.clone(),
         },
@@ -664,6 +703,23 @@ fn an_unknown_outcome_waits_and_resending_keeps_it_unknown_until_known() {
         NOW,
     )
     .expect("unknown");
+    assert_eq!(status(&s, op), "UNKNOWN");
+
+    // A recheck that denies (revoked, budget) stops the re-send; nothing is recorded.
+    let attempts = attempts_of(&raw(&s), op).expect("attempts").len();
+    assert!(
+        begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            deny(),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        )
+        .is_err()
+    );
+    assert_eq!(attempts_of(&raw(&s), op).expect("attempts").len(), attempts);
     assert_eq!(status(&s, op), "UNKNOWN");
 
     // Re-sending with the same key is a reconciliation step: the status stays UNKNOWN.

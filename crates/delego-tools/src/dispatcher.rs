@@ -1,0 +1,817 @@
+//! The dispatcher: the only code that calls a tool (architecture.md §8.3 steps 2–13, §8.5).
+//!
+//! [`Dispatcher::dispatch`] takes one tool call the model proposed for one step of a run and
+//! moves it as far as it can go: validation, canonical arguments and digest, intent commit,
+//! policy, approval, the call itself and its receipt. It is safe to call again for the same
+//! step after a crash, after the user decided on an approval, or after a lost lease was
+//! regained: the step's operation is found again by its key and continues from its stored
+//! status, and a finished operation returns its stored outcome without a second call.
+//!
+//! Rules this module keeps:
+//! - Nothing reaches a tool before its intent is committed and policy allowed the exact action.
+//! - Policy runs again immediately before every attempt; a revocation or an exhausted budget
+//!   stops the call even after approval.
+//! - A lost response, a timeout or a crash during a call makes the operation UNKNOWN. It is
+//!   never retried blindly: [`Dispatcher::reconcile`] asks the tool if it can answer, re-sends
+//!   with the same idempotency key if the tool honours keys, and otherwise leaves it for the
+//!   user.
+//! - Only definite, transient failures are retried, as new attempts with the same key.
+//! - Credentials are resolved here, right before each call, and never returned.
+//!
+//! Ledger writes are blocking SQLite transactions on the writer thread; they are short and no
+//! transaction is held across a tool call.
+
+use crate::json::parse_strict;
+use crate::registry::{Registered, Registry};
+use crate::tool::{DispatchToken, QueryOutcome, ToolFailure, ToolInvocation, ToolOutcome};
+use delego_domain::canonical::CanonicalArgs;
+use delego_domain::{
+    ApprovalId, AttemptId, Clock, ConnectionId, DataClass, EventId, OperationId, OperationStatus,
+    SystemIds, Taint, Timestamp, WorkspaceId,
+};
+use delego_ledger::digest::{ActionDigest, action_digest};
+use delego_ledger::{
+    self as ledger, AttemptResult, Fence, LedgerError, NewApproval, NewOperation, OperationKind,
+    OperationRecord, Settlement,
+};
+use delego_observability::failpoint::{self, Action as Failpoint};
+use delego_policy::{Action, Decision, DenyReason, Envelope, ParamValue, PolicyInput, decide};
+use delego_secrets::{CredentialRef, CredentialStore, Secret};
+use delego_storage::Database;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Failpoints at the boundaries of architecture.md §8.5, for the recovery tests (gate Q1).
+/// `abort` stops the process there; at [`failpoints::AFTER_INVOKE`], `error` and `drop` also
+/// lose the tool's response.
+pub mod failpoints {
+    pub const BEFORE_INTENT: &str = "dispatch.before_intent";
+    pub const AFTER_INTENT: &str = "dispatch.after_intent";
+    pub const BEFORE_INVOKE: &str = "dispatch.before_invoke";
+    pub const AFTER_INVOKE: &str = "dispatch.after_invoke";
+    pub const AFTER_RECEIPT: &str = "dispatch.after_receipt";
+}
+
+/// The account a tool uses in this run, from the run's pinned configuration. Model output never
+/// chooses it (security.md §8.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionBinding {
+    pub id: ConnectionId,
+    pub credential: CredentialRef,
+}
+
+/// What the dispatcher needs to know about the run.
+#[derive(Clone, Debug)]
+pub struct RunContext {
+    pub fence: Fence,
+    pub workspace: WorkspaceId,
+    pub taint: Taint,
+    pub envelope: Envelope,
+    pub tool_calls_remaining: u32,
+    /// The highest data class the run has read; any of it may travel with the action.
+    pub data_class: DataClass,
+    /// Tool id → the account it uses.
+    pub connections: BTreeMap<String, ConnectionBinding>,
+}
+
+/// One tool call as the model proposed it, for one step of the run.
+#[derive(Clone, Copy, Debug)]
+pub struct ProposedCall<'a> {
+    /// Stable for the step across replays, so the step finds its operation again.
+    pub step_key: &'a str,
+    pub tool: &'a str,
+    /// The raw argument text, exactly as the model produced it.
+    pub arguments: &'a str,
+}
+
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// How long one call may take before its outcome counts as unknown.
+    pub call_timeout: Duration,
+    /// Attempts per operation for transient failures, the first one included.
+    pub max_attempts: u32,
+    pub retry_delay: Duration,
+    /// A larger receipt is replaced by its size and hash.
+    pub max_receipt_bytes: usize,
+    /// How long the user has to decide on an approval.
+    pub approval_ttl: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            call_timeout: Duration::from_secs(30),
+            max_attempts: 3,
+            retry_delay: Duration::from_millis(200),
+            max_receipt_bytes: 256 * 1024,
+            approval_ttl: Duration::from_secs(24 * 60 * 60),
+        }
+    }
+}
+
+/// Why a call was refused before any operation existed. It goes back to the model as the
+/// tool result; nothing was recorded or executed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallError {
+    UnknownTool(String),
+    InvalidJson(String),
+    InvalidArguments(Vec<String>),
+    /// A number outside ±(2^53 − 1) or not finite: large ids and amounts are text.
+    UnsafeNumber(String),
+}
+
+/// Where the step's operation stands after this call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Rejected(CallError),
+    /// The run waits for the user's decision on `approval` (WAITING(APPROVAL)).
+    AwaitingApproval {
+        operation: OperationId,
+        approval: ApprovalId,
+    },
+    Denied {
+        operation: OperationId,
+        reason: String,
+    },
+    /// The receipt is untrusted data; the run updates its taint (step 14).
+    Succeeded {
+        operation: OperationId,
+        receipt: Value,
+    },
+    Failed {
+        operation: OperationId,
+        error_class: String,
+    },
+    /// The effect may or may not have happened; the run waits with RECONCILIATION.
+    Unknown {
+        operation: OperationId,
+    },
+    /// The run was cancelled before this operation was dispatched.
+    Cancelled {
+        operation: OperationId,
+    },
+}
+
+#[derive(Debug)]
+pub enum DispatchError {
+    /// Includes `StaleFence`: another worker owns the run now, so this one must stop.
+    Ledger(LedgerError),
+    /// A stored value could not be read back.
+    Corrupt(String),
+}
+
+impl From<LedgerError> for DispatchError {
+    fn from(error: LedgerError) -> Self {
+        DispatchError::Ledger(error)
+    }
+}
+
+impl From<delego_storage::StorageError> for DispatchError {
+    fn from(error: delego_storage::StorageError) -> Self {
+        DispatchError::Ledger(LedgerError::Storage(error))
+    }
+}
+
+impl fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DispatchError::Ledger(error) => write!(f, "{error}"),
+            DispatchError::Corrupt(what) => write!(f, "stored value unreadable: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for DispatchError {}
+
+/// A call that passed steps 2–3.
+struct Checked<'r> {
+    entry: &'r Registered,
+    arguments: CanonicalArgs,
+    digest: ActionDigest,
+    connection: Option<ConnectionBinding>,
+}
+
+fn event_id() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+fn deny_reason(reason: DenyReason) -> &'static str {
+    match reason {
+        DenyReason::DestructiveAction => "destructive_action",
+        DenyReason::OutsideWorkspace => "outside_workspace",
+        DenyReason::OutsideEnvelope => "outside_envelope",
+        DenyReason::BudgetExhausted => "budget_exhausted",
+        DenyReason::SecretData => "secret_data",
+        DenyReason::Revoked => "revoked",
+        DenyReason::UserDenied => "user_denied",
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub struct Dispatcher {
+    database: Arc<Database>,
+    registry: Registry,
+    credentials: Arc<dyn CredentialStore>,
+    clock: Arc<dyn Clock>,
+    limits: Limits,
+}
+
+impl Dispatcher {
+    pub fn new(
+        database: Arc<Database>,
+        registry: Registry,
+        credentials: Arc<dyn CredentialStore>,
+        clock: Arc<dyn Clock>,
+        limits: Limits,
+    ) -> Self {
+        Dispatcher {
+            database,
+            registry,
+            credentials,
+            clock,
+            limits,
+        }
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    /// Steps 2–3: known tool, strict JSON, schema, safe numbers, canonical form, digest.
+    fn check(&self, run: &RunContext, call: ProposedCall<'_>) -> Result<Checked<'_>, CallError> {
+        let entry = self
+            .registry
+            .get(call.tool)
+            .ok_or_else(|| CallError::UnknownTool(call.tool.to_string()))?;
+        let value = parse_strict(call.arguments).map_err(CallError::InvalidJson)?;
+        entry
+            .schema
+            .validate(&value)
+            .map_err(CallError::InvalidArguments)?;
+        let arguments = CanonicalArgs::new(value)
+            .map_err(|error| CallError::UnsafeNumber(error.to_string()))?;
+        let connection = run.connections.get(call.tool).cloned();
+        let digest = action_digest(
+            &entry.descriptor.id,
+            &entry.descriptor.version,
+            &entry.schema_digest,
+            connection.as_ref().map(|binding| binding.id),
+            &arguments,
+            &[],
+        );
+        Ok(Checked {
+            entry,
+            arguments,
+            digest,
+            connection,
+        })
+    }
+
+    /// Step 5 (and 9): the policy decision for this exact action, now.
+    fn decide(
+        &self,
+        run: &RunContext,
+        checked: &Checked<'_>,
+        operation: OperationId,
+    ) -> Result<Decision, DispatchError> {
+        let reader = self.database.reader()?;
+        let descriptor = &checked.entry.descriptor;
+        let arguments = checked.arguments.value();
+        let params = arguments
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| {
+                let value = match value {
+                    Value::String(text) => ParamValue::Text(text.clone()),
+                    Value::Number(number) => ParamValue::Int(number.as_i64()?),
+                    _ => return None,
+                };
+                Some((name.clone(), value))
+            })
+            .collect();
+        let action = Action {
+            workspace: run.workspace,
+            tool_id: descriptor.id.clone(),
+            operation: descriptor.operation.clone(),
+            class: descriptor.class,
+            connection: checked.connection.as_ref().map(|binding| binding.id),
+            destination: descriptor
+                .destination_argument
+                .as_ref()
+                .and_then(|name| arguments.get(name))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            egress: descriptor.egress,
+            data_class: run.data_class,
+            params,
+            digest: *checked.digest.as_bytes(),
+        };
+        Ok(decide(&PolicyInput {
+            now: self.now(),
+            run_workspace: run.workspace,
+            run_taint: run.taint,
+            envelope: run.envelope.clone(),
+            tool_calls_remaining: run.tool_calls_remaining,
+            action,
+            grants: ledger::grants_of(&reader, run.workspace)?,
+            approvals: ledger::approvals_of(&reader, operation)?,
+        }))
+    }
+
+    /// Steps 2–13 for one proposed call. See the module documentation.
+    pub async fn dispatch(
+        &self,
+        run: &RunContext,
+        call: ProposedCall<'_>,
+    ) -> Result<Outcome, DispatchError> {
+        let checked = match self.check(run, call) {
+            Ok(checked) => checked,
+            Err(error) => return Ok(Outcome::Rejected(error)),
+        };
+        let (operation, record) = self.intent(run, call, &checked)?;
+        match record.status {
+            OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
+                self.authorise_and_call(run, &checked, operation, record.status)
+                    .await
+            }
+            _ => self.settled_outcome(run, operation, &record),
+        }
+    }
+
+    /// Step 4: the step's operation, created in PROPOSED the first time.
+    fn intent(
+        &self,
+        run: &RunContext,
+        call: ProposedCall<'_>,
+        checked: &Checked<'_>,
+    ) -> Result<(OperationId, OperationRecord), DispatchError> {
+        failpoint::hit(failpoints::BEFORE_INTENT);
+        let proposal = ledger::propose(
+            &self.database,
+            run.fence,
+            NewOperation {
+                id: OperationId::new(&mut SystemIds),
+                step_key: call.step_key.to_string(),
+                kind: OperationKind::Tool,
+                digest: Some(*checked.digest.as_bytes()),
+            },
+            event_id(),
+            self.now(),
+        )?;
+        failpoint::hit(failpoints::AFTER_INTENT);
+        let operation = proposal
+            .operation
+            .id
+            .parse()
+            .map_err(|_| DispatchError::Corrupt("operation id".to_string()))?;
+        Ok((operation, proposal.operation))
+    }
+
+    /// The outcome of an operation that is past authorisation. A DISPATCHING operation always
+    /// has an open attempt; finding one here means the process stopped during the call, so the
+    /// outcome is unknown.
+    fn settled_outcome(
+        &self,
+        run: &RunContext,
+        operation: OperationId,
+        record: &OperationRecord,
+    ) -> Result<Outcome, DispatchError> {
+        let reader = self.database.reader()?;
+        Ok(match record.status {
+            OperationStatus::Succeeded => Outcome::Succeeded {
+                operation,
+                receipt: ledger::receipt_of(&reader, operation)?.unwrap_or(Value::Null),
+            },
+            OperationStatus::Failed => Outcome::Failed {
+                operation,
+                error_class: ledger::last_payload_of(&reader, operation, "operation.failed")?
+                    .and_then(|payload| payload["error_class"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| "failed".to_string()),
+            },
+            OperationStatus::Denied => Outcome::Denied {
+                operation,
+                reason: ledger::last_payload_of(&reader, operation, "operation.denied")?
+                    .and_then(|payload| payload["reason"].as_str().map(str::to_lowercase))
+                    .unwrap_or_else(|| "denied".to_string()),
+            },
+            OperationStatus::Cancelled => Outcome::Cancelled { operation },
+            OperationStatus::Unknown => Outcome::Unknown { operation },
+            OperationStatus::Dispatching => {
+                let open = ledger::attempts_of(&reader, operation)?
+                    .into_iter()
+                    .find(|attempt| attempt.ended_at.is_none())
+                    .ok_or_else(|| {
+                        DispatchError::Corrupt("dispatching without an attempt".to_string())
+                    })?;
+                let attempt = open
+                    .id
+                    .parse()
+                    .map_err(|_| DispatchError::Corrupt("attempt id".to_string()))?;
+                self.end(
+                    run,
+                    operation,
+                    attempt,
+                    AttemptResult::Unknown {
+                        error_class: "interrupted".to_string(),
+                    },
+                )?;
+                Outcome::Unknown { operation }
+            }
+            OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
+                return Err(DispatchError::Corrupt("not yet authorised".to_string()));
+            }
+        })
+    }
+
+    /// Steps 5–10, then the call.
+    async fn authorise_and_call(
+        &self,
+        run: &RunContext,
+        checked: &Checked<'_>,
+        operation: OperationId,
+        status: OperationStatus,
+    ) -> Result<Outcome, DispatchError> {
+        let decision = self.decide(run, checked, operation)?;
+        match (&decision, status) {
+            (Decision::Deny { reason, .. }, _) => {
+                let reason = deny_reason(*reason).to_string();
+                ledger::record_decision(
+                    &self.database,
+                    run.fence,
+                    operation,
+                    decision,
+                    None,
+                    event_id(),
+                    self.now(),
+                )?;
+                Ok(Outcome::Denied { operation, reason })
+            }
+            (Decision::RequireApproval { .. }, OperationStatus::Proposed) => {
+                let approval = ApprovalId::new(&mut SystemIds);
+                let ttl = i64::try_from(self.limits.approval_ttl.as_millis()).unwrap_or(i64::MAX);
+                let expires_at =
+                    Timestamp::from_unix_millis(self.now().unix_millis().saturating_add(ttl));
+                ledger::record_decision(
+                    &self.database,
+                    run.fence,
+                    operation,
+                    decision,
+                    Some(NewApproval {
+                        id: approval,
+                        expires_at,
+                    }),
+                    event_id(),
+                    self.now(),
+                )?;
+                Ok(Outcome::AwaitingApproval {
+                    operation,
+                    approval,
+                })
+            }
+            (Decision::RequireApproval { .. }, _) => {
+                // Waiting already: either the user has not decided yet, or the approval can no
+                // longer be used (expired before it was used).
+                let now = self.now();
+                let reader = self.database.reader()?;
+                let pending =
+                    ledger::approvals_of(&reader, operation)?
+                        .into_iter()
+                        .find(|record| {
+                            record.decision.is_none()
+                                && record.consumed_at.is_none()
+                                && record.expires_at > now
+                        });
+                match pending {
+                    Some(record) => Ok(Outcome::AwaitingApproval {
+                        operation,
+                        approval: record.id,
+                    }),
+                    None => {
+                        ledger::close_unapproved(
+                            &self.database,
+                            run.fence,
+                            operation,
+                            "APPROVAL_EXPIRED",
+                            event_id(),
+                            now,
+                        )?;
+                        Ok(Outcome::Denied {
+                            operation,
+                            reason: "approval_expired".to_string(),
+                        })
+                    }
+                }
+            }
+            (Decision::Allow { .. }, _) => {
+                let attempt = AttemptId::new(&mut SystemIds);
+                ledger::begin_attempt(
+                    &self.database,
+                    run.fence,
+                    operation,
+                    decision,
+                    attempt,
+                    event_id(),
+                    self.now(),
+                )?;
+                self.call(run, checked, operation, attempt).await
+            }
+        }
+    }
+
+    fn end(
+        &self,
+        run: &RunContext,
+        operation: OperationId,
+        attempt: AttemptId,
+        result: AttemptResult,
+    ) -> Result<OperationRecord, DispatchError> {
+        Ok(ledger::end_attempt(
+            &self.database,
+            run.fence,
+            operation,
+            attempt,
+            result,
+            event_id(),
+            self.now(),
+        )?)
+    }
+
+    /// A receipt as it is stored and returned: unchanged, or its size and hash if too large.
+    fn bounded(&self, receipt: Value) -> Value {
+        let text = receipt.to_string();
+        if text.len() <= self.limits.max_receipt_bytes {
+            return receipt;
+        }
+        json!({ "delego_receipt_too_large": {
+            "bytes": text.len(),
+            "sha256": hex(&Sha256::digest(text.as_bytes())),
+        }})
+    }
+
+    fn credential(&self, checked: &Checked<'_>) -> Result<Option<Secret>, ()> {
+        match &checked.connection {
+            None => Ok(None),
+            Some(binding) => self
+                .credentials
+                .resolve(&binding.credential)
+                .map(Some)
+                .map_err(|_| ()),
+        }
+    }
+
+    /// One tool call with timeout, without ledger writes.
+    async fn invoke(
+        &self,
+        checked: &Checked<'_>,
+        operation: OperationId,
+        credential: Option<&Secret>,
+    ) -> Result<ToolOutcome, ToolFailure> {
+        let key = ledger::idempotency_key(operation);
+        let token = DispatchToken::new();
+        let invocation = ToolInvocation {
+            arguments: checked.arguments.value(),
+            idempotency_key: &key,
+            credential,
+        };
+        failpoint::hit(failpoints::BEFORE_INVOKE);
+        let result = match tokio::time::timeout(
+            self.limits.call_timeout,
+            checked.entry.tool.invoke(invocation, &token),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(ToolFailure::Ambiguous("no answer in time".to_string())),
+        };
+        if failpoint::hit(failpoints::AFTER_INVOKE) != Failpoint::Continue {
+            return Err(ToolFailure::Ambiguous("response dropped".to_string()));
+        }
+        result
+    }
+
+    /// Steps 11–13 from an open attempt: credential, call, receipt; transient failures retried.
+    async fn call(
+        &self,
+        run: &RunContext,
+        checked: &Checked<'_>,
+        operation: OperationId,
+        mut attempt: AttemptId,
+    ) -> Result<Outcome, DispatchError> {
+        let mut number = 1;
+        loop {
+            let Ok(credential) = self.credential(checked) else {
+                self.end(
+                    run,
+                    operation,
+                    attempt,
+                    AttemptResult::Failed {
+                        error_class: "credential_unavailable".to_string(),
+                    },
+                )?;
+                return Ok(Outcome::Failed {
+                    operation,
+                    error_class: "credential_unavailable".to_string(),
+                });
+            };
+            let result = self.invoke(checked, operation, credential.as_ref()).await;
+            drop(credential);
+            match result {
+                Ok(ToolOutcome::Done { receipt }) => {
+                    let receipt = self.bounded(receipt);
+                    self.end(
+                        run,
+                        operation,
+                        attempt,
+                        AttemptResult::Succeeded {
+                            receipt: receipt.clone(),
+                        },
+                    )?;
+                    failpoint::hit(failpoints::AFTER_RECEIPT);
+                    return Ok(Outcome::Succeeded { operation, receipt });
+                }
+                Err(ToolFailure::Definite(_)) => {
+                    return self.fail(run, operation, attempt, "definite");
+                }
+                Err(ToolFailure::Ambiguous(_)) => {
+                    self.end(
+                        run,
+                        operation,
+                        attempt,
+                        AttemptResult::Unknown {
+                            error_class: "ambiguous".to_string(),
+                        },
+                    )?;
+                    return Ok(Outcome::Unknown { operation });
+                }
+                Err(ToolFailure::Transient(_)) if number >= self.limits.max_attempts => {
+                    return self.fail(run, operation, attempt, "transient_attempts_exhausted");
+                }
+                Err(ToolFailure::Transient(_)) => {
+                    // Step 9 again before the next attempt: a revocation stops the retry.
+                    if let Decision::Deny { reason, .. } = self.decide(run, checked, operation)? {
+                        let class = format!("denied_before_retry_{}", deny_reason(reason));
+                        return self.fail(run, operation, attempt, &class);
+                    }
+                    tokio::time::sleep(self.limits.retry_delay).await;
+                    let next = AttemptId::new(&mut SystemIds);
+                    self.end(
+                        run,
+                        operation,
+                        attempt,
+                        AttemptResult::Retry {
+                            error_class: "transient".to_string(),
+                            next,
+                        },
+                    )?;
+                    attempt = next;
+                    number += 1;
+                }
+            }
+        }
+    }
+
+    fn fail(
+        &self,
+        run: &RunContext,
+        operation: OperationId,
+        attempt: AttemptId,
+        error_class: &str,
+    ) -> Result<Outcome, DispatchError> {
+        self.end(
+            run,
+            operation,
+            attempt,
+            AttemptResult::Failed {
+                error_class: error_class.to_string(),
+            },
+        )?;
+        Ok(Outcome::Failed {
+            operation,
+            error_class: error_class.to_string(),
+        })
+    }
+
+    /// Resolves an UNKNOWN operation if it can be resolved without guessing: by asking a tool
+    /// that can answer, else by re-sending with the same idempotency key to a tool that honours
+    /// keys. Otherwise it stays UNKNOWN for the user. Any other status returns its outcome.
+    pub async fn reconcile(
+        &self,
+        run: &RunContext,
+        call: ProposedCall<'_>,
+    ) -> Result<Outcome, DispatchError> {
+        let checked = match self.check(run, call) {
+            Ok(checked) => checked,
+            Err(error) => return Ok(Outcome::Rejected(error)),
+        };
+        let (operation, record) = self.intent(run, call, &checked)?;
+        match record.status {
+            OperationStatus::Unknown => {}
+            OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
+                return self
+                    .authorise_and_call(run, &checked, operation, record.status)
+                    .await;
+            }
+            _ => {
+                let outcome = self.settled_outcome(run, operation, &record)?;
+                if outcome != (Outcome::Unknown { operation }) {
+                    return Ok(outcome);
+                }
+            }
+        }
+        let descriptor = &checked.entry.descriptor;
+        if descriptor.queryable {
+            let key = ledger::idempotency_key(operation);
+            let token = DispatchToken::new();
+            let answer = tokio::time::timeout(
+                self.limits.call_timeout,
+                checked.entry.tool.query(&key, &token),
+            )
+            .await
+            .unwrap_or(QueryOutcome::StillUnknown);
+            let settlement = match answer {
+                QueryOutcome::Happened { receipt } => Settlement::Happened {
+                    receipt: self.bounded(receipt),
+                },
+                QueryOutcome::DidNotHappen => Settlement::DidNotHappen,
+                QueryOutcome::StillUnknown => return Ok(Outcome::Unknown { operation }),
+            };
+            let record = ledger::settle(
+                &self.database,
+                run.fence,
+                operation,
+                settlement,
+                event_id(),
+                self.now(),
+            )?;
+            return self.settled_outcome(run, operation, &record);
+        }
+        if descriptor.idempotent {
+            let decision = self.decide(run, &checked, operation)?;
+            if matches!(decision, Decision::Deny { .. }) {
+                return Ok(Outcome::Unknown { operation });
+            }
+            let attempt = AttemptId::new(&mut SystemIds);
+            ledger::begin_attempt(
+                &self.database,
+                run.fence,
+                operation,
+                decision,
+                attempt,
+                event_id(),
+                self.now(),
+            )?;
+            let Ok(credential) = self.credential(&checked) else {
+                self.end(
+                    run,
+                    operation,
+                    attempt,
+                    AttemptResult::Unknown {
+                        error_class: "credential_unavailable".to_string(),
+                    },
+                )?;
+                return Ok(Outcome::Unknown { operation });
+            };
+            let result = self.invoke(&checked, operation, credential.as_ref()).await;
+            drop(credential);
+            return match result {
+                Ok(ToolOutcome::Done { receipt }) => {
+                    let receipt = self.bounded(receipt);
+                    self.end(
+                        run,
+                        operation,
+                        attempt,
+                        AttemptResult::Succeeded {
+                            receipt: receipt.clone(),
+                        },
+                    )?;
+                    Ok(Outcome::Succeeded { operation, receipt })
+                }
+                Err(ToolFailure::Definite(_)) => self.fail(run, operation, attempt, "definite"),
+                Err(ToolFailure::Transient(_) | ToolFailure::Ambiguous(_)) => {
+                    self.end(
+                        run,
+                        operation,
+                        attempt,
+                        AttemptResult::Unknown {
+                            error_class: "resend_inconclusive".to_string(),
+                        },
+                    )?;
+                    Ok(Outcome::Unknown { operation })
+                }
+            };
+        }
+        Ok(Outcome::Unknown { operation })
+    }
+}

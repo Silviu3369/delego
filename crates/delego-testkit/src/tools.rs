@@ -11,6 +11,8 @@
 //! | --- | --- | --- | --- |
 //! | before the effect | crash, no effect | `Definite`, no effect | `Ambiguous`, no effect |
 //! | after the effect | crash, effect made | `Ambiguous`, effect made | `Ambiguous`, effect made |
+//!
+//! `Fault::Unavailable` (in-process only) answers `Transient`, with no effect.
 
 use crate::EffectLog;
 use delego_domain::SideEffectClass;
@@ -39,6 +41,8 @@ pub fn after_effect(tool_id: &str) -> String {
 pub enum Fault {
     /// A definite error; no effect.
     FailBeforeEffect,
+    /// Busy: a transient error; no effect.
+    Unavailable,
     /// The request is lost: no effect, but the caller cannot know that.
     LoseRequest,
     /// The effect is made, then the response is lost.
@@ -83,6 +87,9 @@ impl Core {
                 "injected failure before the effect".to_string(),
             ));
         }
+        if fault == Some(Fault::Unavailable) {
+            return Err(ToolFailure::Transient("busy".to_string()));
+        }
         if fault == Some(Fault::LoseRequest) || before == Action::DropResponse {
             return Err(ToolFailure::Ambiguous("request lost".to_string()));
         }
@@ -97,20 +104,18 @@ impl Core {
     }
 }
 
-fn descriptor(
-    id: &str,
-    class: SideEffectClass,
-    schema: Value,
-    idempotent: bool,
-    queryable: bool,
-) -> ToolDescriptor {
+/// A local, idempotent, not queryable tool; each fake overrides what differs.
+fn descriptor(id: &str, operation: &str, class: SideEffectClass, schema: Value) -> ToolDescriptor {
     ToolDescriptor {
         id: id.to_string(),
         version: "1".to_string(),
+        operation: operation.to_string(),
         class,
+        egress: false,
+        destination_argument: None,
         schema,
-        idempotent,
-        queryable,
+        idempotent: true,
+        queryable: false,
     }
 }
 
@@ -166,7 +171,10 @@ impl Tool for FakeRead {
             "required": ["path"],
             "additionalProperties": false
         });
-        descriptor(Self::ID, SideEffectClass::R1, schema, true, false)
+        ToolDescriptor {
+            destination_argument: Some("path".to_string()),
+            ..descriptor(Self::ID, "read", SideEffectClass::R1, schema)
+        }
     }
 
     fn invoke<'a>(
@@ -212,7 +220,11 @@ impl FakeWriteIdempotent {
 
 impl Tool for FakeWriteIdempotent {
     fn descriptor(&self) -> ToolDescriptor {
-        descriptor(Self::ID, SideEffectClass::R3, write_schema(), true, false)
+        ToolDescriptor {
+            egress: true,
+            destination_argument: Some("to".to_string()),
+            ..descriptor(Self::ID, "write", SideEffectClass::R3, write_schema())
+        }
     }
 
     fn invoke<'a>(
@@ -267,7 +279,13 @@ impl FakeWriteNonIdempotent {
 
 impl Tool for FakeWriteNonIdempotent {
     fn descriptor(&self) -> ToolDescriptor {
-        descriptor(Self::ID, SideEffectClass::R3, write_schema(), false, true)
+        ToolDescriptor {
+            egress: true,
+            destination_argument: Some("to".to_string()),
+            idempotent: false,
+            queryable: true,
+            ..descriptor(Self::ID, "write", SideEffectClass::R3, write_schema())
+        }
     }
 
     fn invoke<'a>(
@@ -328,7 +346,7 @@ impl Tool for FakeSlow {
             "required": ["ms"],
             "additionalProperties": false
         });
-        descriptor(Self::ID, SideEffectClass::R1, schema, true, false)
+        descriptor(Self::ID, "sleep", SideEffectClass::R1, schema)
     }
 
     fn invoke<'a>(
@@ -359,6 +377,7 @@ mod tests {
         ToolInvocation {
             arguments,
             idempotency_key: key,
+            credential: None,
         }
     }
 
@@ -369,23 +388,53 @@ mod tests {
     #[test]
     fn descriptors_state_class_and_recovery_options() {
         let log = log("descriptors");
-        let table: Vec<(String, SideEffectClass, bool, bool)> = [
+        let table: Vec<(String, SideEffectClass, bool, bool, bool, Option<String>)> = [
             FakeRead::new(log.clone()).descriptor(),
             FakeWriteIdempotent::new(log.clone()).descriptor(),
             FakeWriteNonIdempotent::new(log.clone()).descriptor(),
             FakeSlow::new(log).descriptor(),
         ]
         .into_iter()
-        .map(|d| (d.id, d.class, d.idempotent, d.queryable))
+        .map(|d| {
+            (
+                d.id,
+                d.class,
+                d.idempotent,
+                d.queryable,
+                d.egress,
+                d.destination_argument,
+            )
+        })
         .collect();
         use SideEffectClass::{R1, R3};
         assert_eq!(
             table,
             [
-                ("fake.read".to_string(), R1, true, false),
-                ("fake.write_idempotent".to_string(), R3, true, false),
-                ("fake.write_nonidempotent".to_string(), R3, false, true),
-                ("fake.slow".to_string(), R1, true, false),
+                (
+                    "fake.read".to_string(),
+                    R1,
+                    true,
+                    false,
+                    false,
+                    Some("path".to_string())
+                ),
+                (
+                    "fake.write_idempotent".to_string(),
+                    R3,
+                    true,
+                    false,
+                    true,
+                    Some("to".to_string())
+                ),
+                (
+                    "fake.write_nonidempotent".to_string(),
+                    R3,
+                    false,
+                    true,
+                    true,
+                    Some("to".to_string())
+                ),
+                ("fake.slow".to_string(), R1, true, false, false, None),
             ]
         );
     }
@@ -465,6 +514,13 @@ mod tests {
             Err(ToolFailure::Definite(_))
         ));
         assert_eq!(log.count(id, "a"), 0);
+
+        tool.inject(Fault::Unavailable);
+        assert!(matches!(
+            tool.perform(call(&args, "u")),
+            Err(ToolFailure::Transient(_))
+        ));
+        assert_eq!(log.count(id, "u"), 0);
 
         tool.inject(Fault::LoseRequest);
         assert!(matches!(

@@ -4,6 +4,7 @@
 //! [`Tool::query`]: both take a [`DispatchToken`], which only the dispatcher can create (Q7).
 
 use delego_domain::SideEffectClass;
+use delego_secrets::Secret;
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
@@ -29,8 +30,6 @@ pub struct DispatchToken {
 }
 
 impl DispatchToken {
-    // Used by the dispatcher (T1.7).
-    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         DispatchToken { _private: () }
     }
@@ -41,8 +40,15 @@ impl DispatchToken {
 pub struct ToolDescriptor {
     pub id: String,
     pub version: String,
+    /// What the tool does, as grants name it (security.md §5.1), for example `send`.
+    pub operation: String,
     pub class: SideEffectClass,
-    /// JSON Schema of the arguments.
+    /// The request itself leaves the machine (security.md §4.3).
+    pub egress: bool,
+    /// The argument that holds the destination (address, URL, path), if any; grants and
+    /// approvals show and bound it.
+    pub destination_argument: Option<String>,
+    /// JSON Schema of the arguments, in the subset `delego-tools` validates.
     pub schema: Value,
     /// Repeating a call with the same idempotency key has no second effect.
     pub idempotent: bool,
@@ -56,6 +62,9 @@ pub struct ToolInvocation<'a> {
     pub arguments: &'a Value,
     /// Stable for the operation across attempts (`delego-op-<uuid>`).
     pub idempotency_key: &'a str,
+    /// The credential of the run's connection for this tool, resolved by the dispatcher right
+    /// before the call; never in model context.
+    pub credential: Option<&'a Secret>,
 }
 
 /// A tool call that completed.
@@ -67,12 +76,13 @@ pub enum ToolOutcome {
 /// A tool call that did not complete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolFailure {
-    /// The effect certainly did not happen.
+    /// The effect certainly did not happen, and the same call will not succeed.
     Definite(String),
-    /// The effect may or may not have happened (the operation becomes `UNKNOWN`).
+    /// The effect certainly did not happen; the same call may succeed later (busy, rate limited).
+    Transient(String),
+    /// The effect may or may not have happened (the operation becomes `UNKNOWN`). A call that
+    /// does not answer in time is treated the same way by the dispatcher.
     Ambiguous(String),
-    /// No answer in time; treated like `Ambiguous` for side-effecting tools.
-    Timeout,
 }
 
 /// The answer to a reconciliation query.
