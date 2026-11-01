@@ -140,19 +140,28 @@ Done when: Q9 and Q17 pass on Windows, the happy path from T1.8 can be driven en
 
 Write the gate tests in `tests/recovery/` and `tests/security/` named after their gate ids (including `q21_*` for the chain). Run the recovery suite 20 times in a loop locally; it must pass every time (flaky recovery tests hide real bugs).
 
+**Status (1 Nov 2026).** Done.
+
+- `tests/recovery/main.rs` (Q1, Q2), with real processes: Core, its supervised worker and `ctl`. For Q1 the worker is killed once at each boundary of `architecture.md` §8.5 by an `abort-once` failpoint (new: aborts only the first process that gets there, marked by a file, so the worker Core restarts passes the same point): before intent commit, after intent commit, just before the tool call, just after it (and inside the tool right after its effect), after the receipt commit, and around a model call; each for a tool that honours idempotency keys and one that can be asked. Each case checks that the worker was really killed there, that no effect happened twice, that every operation ended in a defined state, the run's end state and the event chain. Q2: a pending approval survives restarting Core and the worker and works once (a second use is refused); an expired one is refused and the operation closes as denied; an edited proposal gets its own approval and digest, and the first approval cannot be revived.
+- For Q2 the approval lifetime is now pinned per run (`approval_ttl_ms`, default 24 h), and Core's scheduler requeues a run whose approval expired undecided, so the dispatcher closes it instead of the run waiting forever.
+- `tests/security/main.rs` (Q9, Q17 with real processes), moved from `apps/engine/tests/ipc.rs`. The lower-level parts stay next to their code; Q3, Q10, Q11 and Q21 stay with the crates they test. `docs/quality-gates.md` now names the exact place of every M1 gate test.
+- `ci/recovery-suite.sh [runs]` runs the recovery suite (Q1, Q2, plus the `q03_`, `q10_` and `q11_` tests) N times and stops at the first failure. **It passed 20 consecutive runs on 1 Nov 2026.** `ci/check-all.sh` and CI run the recovery tests once on every change.
+
 ## T1.11 — Review walkthrough for Silviu
 
 Write `docs/review/M1-policy-and-dispatch.md`: a plain-language walkthrough of `decide`, the dispatcher flow and the recovery rules, with links to the exact functions and the tests that prove each rule. This is the input for the ADR-005 review checkpoint.
+
+**Status (1 Nov 2026).** Written: [`docs/review/M1-policy-and-dispatch.md`](../review/M1-policy-and-dispatch.md). Every test it names was checked to exist. Waiting for Silviu's reading (exit gate below).
 
 ---
 
 ## M1 exit gate
 
 - [ ] Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain) pass on Windows CI
-- [ ] Recovery suite passes 20 consecutive local runs
-- [ ] Happy path driven end to end through `ctl` (dev build); release `ctl` cannot decide approvals
-- [ ] No network access anywhere in the codebase yet (architecture test and clippy socket ban)
-- [ ] `docs/review/M1-policy-and-dispatch.md` written
+- [x] Recovery suite passes 20 consecutive local runs (1 Nov 2026)
+- [x] Happy path driven end to end through `ctl` (dev build); release `ctl` cannot decide approvals (`apps/engine/tests/e2e.rs`, `a_build_without_dev_approvals_has_no_approval_decide`)
+- [x] No network access anywhere in the codebase yet (architecture test and clippy socket ban; the ban was checked to reject a `tokio::net::TcpStream` once `tokio/net` was enabled for the pipe)
+- [x] `docs/review/M1-policy-and-dispatch.md` written
 - [ ] Silviu has read the walkthrough and the policy crate and confirms he can follow them; if not, simplify before M2
 
 Then the M2 task list is written, using what M1 taught us.
