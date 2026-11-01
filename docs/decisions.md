@@ -1,0 +1,235 @@
+# Delego — Architecture Decision Records
+
+Version: 0.3.1 · 1 November 2026
+
+This register replaces the numbering in v0.2 and in the arc42 draft. Numbers here are canonical.
+
+How to change a decision: edit the ADR in place, set its status, and add a dated line under **History**. A new decision gets the next free number. Code that contradicts an accepted ADR is a bug in either the code or the ADR; resolve which before merging.
+
+Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that will decide it) · **Open** · **Superseded**.
+
+| # | Title | Status |
+| --- | --- | --- |
+| 001 | Product form: installed desktop application | Accepted |
+| 002 | Process model: Desktop + engine with core and worker roles | Accepted |
+| 003 | State ownership: Delego ledger is authoritative | Accepted |
+| 004 | Host OS: Windows 11 x64 | Accepted |
+| 005 | Core language: Rust | Accepted |
+| 006 | Execution engine: Delego-owned | Accepted |
+| 007 | Desktop framework: Tauri 2.x + React/TypeScript | Accepted |
+| 008 | Frontend holds no authority | Accepted |
+| 009 | IPC: hardened Windows named pipes | Accepted |
+| 010 | Storage: SQLite WAL + content-addressed files | Accepted |
+| 011 | Policy: one decision contract, enforced at every boundary | Accepted |
+| 012 | Approvals: digest-bound, expiring, consumed once | Accepted |
+| 013 | Skills: Agent Skills content + Delego manifest | Accepted |
+| 014 | MCP: one connector mechanism, via rmcp | Accepted |
+| 015 | Model gateway: protocol families + qualification | Accepted |
+| 016 | Local models first-class; workspace data residency | Accepted |
+| 017 | Memory: curated only | Accepted |
+| 018 | Sandbox: no host code execution in the pilot | Accepted |
+| 019 | Routines create ordinary tasks | Accepted |
+| 020 | Relationship graph is a projection | Accepted |
+| 021 | Credential storage backend | Proposed |
+| 022 | OAuth redirect for native app | Proposed |
+| 023 | `unsafe` confinement and dependency policy | Accepted |
+| 024 | Threat boundary: same-user malware out of scope | Accepted |
+| 025 | Distribution licence | Open |
+| 026 | Product name: Delego | Accepted (trademark check pending) |
+| 027 | Vendor independence: no single model vendor or AI coding tool | Accepted |
+| 028 | Containment of local MCP servers | Proposed |
+| 029 | Licence exceptions for transitive dependencies | Proposed |
+| 030 | Update mechanism | Open |
+
+---
+
+## ADR-001 — Product form
+
+**Decision.** Delego is an installed Windows desktop application. There is no browser-based product surface and no localhost web API.
+**Why.** Removes the whole class of attacks from websites against a local HTTP port (CSRF, DNS rebinding, CORS mistakes) and gives access to OS credential storage, notifications and process control.
+**Consequences.** Packaging, signing and updates are our problem. Remote access to Delego is not possible in the pilot.
+**Alternatives.** Browser UI on loopback (rejected: attack surface); Electron (rejected in ADR-007).
+
+## ADR-002 — Process model
+
+**Decision.** Two binaries: `Delego.exe` (Tauri shell + UI) and `delego-engine.exe` with roles `core`, `worker` and `ctl`. Core and worker always run as separate processes.
+**Why.** The worker survives UI closure; a crashing worker cannot take Core down; one engine binary is simpler to sign and update than two.
+**Consequences.** Core supervises the worker. The desktop starts Core if needed. `ctl` gives tests and diagnostics a client without the UI.
+**Alternatives.** One process (rejected: UI crash stops runs); three binaries (v0.2; rejected: more packaging for no isolation gain).
+
+## ADR-003 — State ownership
+
+**Decision.** The SQLite ledger and relational state are the only source of truth for runs, operations, approvals and outcomes. No framework checkpoint is authoritative.
+**Consequences.** UI and logs are projections. Recovery logic reads only the ledger. Events are hash-chained per run (`prev_hash`, `architecture.md` §15.1): the record is tamper-evident and exportable for verification, not tamper-proof (ADR-024).
+**History.** 1 Nov 2026: hash chain added so that the "verifiable record" promised in the README has a mechanism.
+
+## ADR-004 — Host OS
+
+**Decision.** Windows 11 x64. Windows-specific mechanisms (named pipes, DPAPI or Credential Manager, process identity) are allowed behind interfaces.
+**Consequences.** CI runs on Windows. Portability is a later milestone and must not weaken the Windows implementation.
+
+## ADR-005 — Core language
+
+**Decision.** Rust for everything that holds authority: Core, worker, policy, ledger, dispatcher, gateway. TypeScript only for presentation.
+**Why (owner's choice, 31 Oct 2026).** Strict compiler, memory safety, native binaries, strong crate boundaries that make dependency rules enforceable, and a stack not shaped around any one AI vendor.
+**Known costs.** Delego writes its own HTTP adapters; ADR-015 and ADR-027 require that anyway, so the lack of official vendor SDKs for Rust costs nothing extra. Async Rust is harder to review; mitigated by small crates and simple ownership.
+**Review checkpoint.** At the end of M1 the owner reads `delego-policy` and the dispatcher. If they cannot be followed, simplify the code before M2; the language stays.
+**Alternatives.** C#/.NET (strong on Windows, official SDKs); Python; TypeScript.
+**History.** 31 Oct 2026: accepted by Silviu. 1 Nov 2026: known costs restated under ADR-027.
+
+## ADR-006 — Execution engine
+
+**Decision.** Delego owns its run engine. No LangGraph, Mastra or agent SDK controls durability, tools or approvals.
+**Why.** Recovery and authority are the product. Rust has no framework whose recovery semantics we could adopt without the same testing effort.
+**Consequences.** Recovery tests (Q1–Q3) are written before the engine is considered correct.
+
+## ADR-007 — Desktop framework
+
+**Decision.** Tauri 2.x (pin an exact stable release at M0), React + TypeScript, WebView2.
+**Why.** Rust shell matches the core; small surface; capability system to restrict the WebView; a web UI suits dashboards and graphs.
+**Alternatives considered.** Electron (bundles Chromium and Node.js; a second privileged runtime in JavaScript); native Rust GUIs such as egui, Slint or Iced (weaker for dense dashboards and graph views); Dioxus desktop (also renders in a webview, smaller ecosystem).
+**Consequences.** Any Tauri major upgrade needs its own ADR.
+
+## ADR-008 — Frontend holds no authority
+
+**Decision.** The WebView renders and requests; it never decides. It gets no secrets, no file system, no shell, no network beyond its own commands.
+**Consequences.** Every command is validated in Core as if it came from an attacker (Q8).
+
+## ADR-009 — IPC
+
+**Decision.** Tauri commands between WebView and shell; Windows named pipes between shell or `ctl` and Core; SQLite plus wake-up messages between Core and worker. Pipes use an explicit DACL, reject remote clients and set the first-instance flag. The pipe name has a random per-user component, so other users cannot guess or squat it. The client verifies that the server process runs as the current user (token user SID) before anything else, then its executable (`security.md` §6).
+**Why.** No TCP port, no CORS/CSRF layer, OS-enforced access control.
+**Consequences.** `delego-win` contains the `unsafe` calls needed for security attributes, process identity and token queries.
+**History.** 1 Nov 2026: random pipe-name component (another user could pre-create a name derived only from the SID, which is not secret, and block Core); server identity checked by user SID first, because another user can run the same signed `delego-engine.exe`.
+
+## ADR-010 — Storage
+
+**Decision.** One SQLite database in WAL mode on local disk; managed content-addressed files for artifacts, sources and skills. One writer thread.
+**Revisit when.** Multiple hosts, remote workers or measured write contention.
+
+## ADR-011 — Policy
+
+**Decision.** A pure `delego-policy` crate returns Allow / RequireApproval / Deny for a fully resolved action. Enforcement happens at discovery, retrieval, inference, dispatch (twice) and artifact access.
+
+## ADR-012 — Approvals
+
+**Decision.** Approvals bind to the action digest, policy version and expiry, and are consumed atomically with the dispatch transition. Edits create new proposals.
+**Confirmation outside the WebView.** The WebView is untrusted (ADR-008), and an "approve" command is a legitimate request, so Core-side validation alone cannot stop a compromised WebView from approving. In release builds an approval decision therefore takes effect only after a native confirmation shown by the Rust shell. Its text comes from Core over the pipe, never from the WebView: action, account, destination, payload or artifact summary, digest prefix and expiry. Windows Hello user-presence verification is an optional addition. The WebView can request a decision; it cannot complete one.
+**`ctl`.** `ctl approval decide` exists only in builds with the `dev-approvals` cargo feature, which release builds never enable (same rule as failpoints). Otherwise any process of the user could approve by running the real, signed `ctl`.
+**History.** 1 Nov 2026: native confirmation and `dev-approvals` added.
+
+## ADR-013 — Skills
+
+**Decision.** Agent Skills `SKILL.md` for portable content; `delego.yaml` for enforceable requirements. Risk is derived from requested tools. `allowed-tools` is never a grant. Packages pinned by digest. No script execution in the pilot.
+
+## ADR-014 — MCP
+
+**Decision.** MCP is one connector mechanism, implemented with the official Rust SDK `rmcp` (1.x, exact version pinned). MCP tools go through the dispatcher like every other tool. MCP is not Delego's internal bus, and MCP types never leave `delego-mcp` (ADR-027).
+**Introduced.** M5. Containment of local MCP server processes: ADR-028.
+
+## ADR-015 — Model gateway
+
+**Decision.** Three protocol-family adapters (`anthropic-messages`, `openai-responses`, `openai-chat`) written directly over HTTP behind one `ProtocolAdapter` interface; providers are configuration; capability profiles plus a qualification suite gate model assignment; no automatic routing; no silent fallback. A capability claim needs the number of qualification runs in `model-gateway.md` §5.2 and is bound to the model's identity, so a changed model behind the same name is requalified.
+**Why.** Covers Anthropic, OpenAI, DeepSeek, Qwen, OpenAI-compatible services and local servers with three adapters. OpenAI requires Responses for tool calling on its newest models.
+**Details.** `model-gateway.md`.
+
+## ADR-016 — Local models and data residency
+
+**Decision.** Local model servers are first-class providers. Every workspace has a data policy mapping data classes to allowed provider localities. Locality is computed from the resolved endpoint address, on every connection, with system proxies disabled (`security.md` §9, §11).
+**Why.** "Use a local model" must be enforceable for confidential work, not a convention.
+
+## ADR-017 — Memory
+
+**Decision.** No automatic permanent memory. Models propose candidates; the user approves. Provenance, supersession and expiry are mandatory.
+
+## ADR-018 — Sandbox
+
+**Decision.** No execution of model-written code on the host in the pilot. A future sandbox is a separate isolated environment chosen by its own ADR.
+
+## ADR-019 — Routines
+
+**Decision.** A routine firing creates an ordinary task with a unique `(routine_version, scheduled_instant)` key. One execution engine for manual and scheduled work.
+
+## ADR-020 — Relationship graph
+
+**Decision.** The Second Brain view is a projection over relational records. No graph database unless measured traversals fail an agreed target.
+
+## ADR-021 — Credential storage backend
+
+**Status.** Proposed. Decided at the M2 spike.
+**Options.** (a) Windows Credential Manager via the `keyring` crate's Windows backend; (b) a DPAPI-protected file per credential via `CryptProtectData`.
+**Criteria.** Size limits for long tokens, behaviour under concurrent access (the `keyring` docs warn that Windows does not guarantee call ordering across threads), backup and restore behaviour, auditability, simplicity of the `unsafe` surface.
+**Fixed regardless.** Both resolve to the user account (ADR-024). Secrets never reach SQLite, logs, the WebView or models.
+
+## ADR-022 — OAuth redirect for native app
+
+**Status.** Proposed. Decided when the first OAuth connector is chosen (M4).
+**Options.** Loopback listener on `127.0.0.1` with an ephemeral port, open only during the flow; or a private-use URI scheme via the Tauri deep-link plugin. Both with PKCE `S256` and `state` (RFC 8252, RFC 7636).
+**Fixed regardless.** OAuth code lives with the connector adapters in `delego-tools`, one of the three crates allowed to use the network; the network rule covers listening sockets as well as outbound requests. The flow runs in Core.
+
+## ADR-023 — `unsafe` confinement and dependency policy
+
+**Decision.** `unsafe_code = "forbid"` in the workspace lints for every crate except `delego-win`, which keeps each `unsafe` block small and commented with its safety argument. Every dependency is listed in `docs/dependencies.md`; `cargo-deny` and `cargo-audit` run in CI; lockfiles are committed.
+
+## ADR-024 — Threat boundary
+
+**Decision.** The pilot protects against remote content, malicious package *content* (skill text, MCP metadata and output), careless packages, model error, a compromised WebView, other Windows users and network attackers. It does not claim protection against malware running as the same user, administrators or kernel compromise.
+**Why.** Windows does not isolate same-user processes; DPAPI and pipe ACLs resolve to the user. Claiming more would make tests pass for the wrong reason.
+**Consequence.** A malicious local MCP server *process* runs as the user and is therefore same-user code: out of scope until ADR-028 gives it real containment.
+**History.** 1 Nov 2026: clarified; v0.3 listed "malicious packages" as in scope, which contradicted this ADR for local MCP server processes.
+
+## ADR-025 — Distribution licence
+
+**Status.** Open. Needed before any public release or code publication.
+
+## ADR-026 — Product name
+
+**Decision.** Delego (Latin: "I delegate").
+**Pending.** BOIP (Benelux) and EUIPO searches in classes 9 and 42; domain and GitHub organisation availability. A web search on 31 Oct 2026 found no AI agent product with this name; a field-service dispatch app with the same name exists in a different category. Avoid the English spelling "Delegate" in marketing because of Yutori's Delegate.
+**History.** 31 Oct 2026: chosen by Silviu over Achates.
+
+## ADR-027 — Vendor independence
+
+**Decision.** Delego depends on no single model vendor and no single AI coding tool.
+
+Product:
+
+1. Models are reached only through protocol-family adapters written over HTTP (ADR-015). No vendor SDK crate or package is a dependency; `deny.toml` bans known vendor SDK crates.
+2. Vendor-specific behaviour lives only in `delego-models` (adapter modules and namespaced provider options). Domain, policy, ledger, runtime, context, tools, storage and the UI know protocol families and capabilities, never vendors.
+3. Workloads, skills and agent definitions declare required **capabilities**, never a vendor or a model name. A workload that can run on only one vendor's models is a defect.
+4. A new protocol family is one new module behind the `ProtocolAdapter` interface, plus a fake server and fixtures. Nothing outside `delego-models` changes.
+5. Vendor-specific features (prompt caching, server-side state, native citations, …) are optional capabilities: used when the profile says NATIVE, otherwise a vendor-neutral path or an explicit `Unsupported` error. Never a hidden requirement.
+6. Open standards Delego uses (MCP, Agent Skills, JSON Schema, RFC 8785) are import or connector formats behind Delego's own types. Replacing one does not touch the core.
+7. User data stays in open formats (SQLite, JSON, Markdown, content-addressed files) and can be read and exported without Delego.
+
+Development:
+
+1. `AGENTS.md` is the only source of instructions for AI coding assistants. Tool-specific files (`CLAUDE.md` and any others) only point to it.
+2. Every rule is enforced by tool-neutral checks: tests, lints, `cargo deny`, CI. Hooks of one AI tool may help but never replace a check.
+3. Code is reviewed by the same standard whichever tool or person wrote it.
+
+**Why.** Owner's requirement (1 Nov 2026): Delego must stay usable, buildable and adaptable if any vendor or tool changes pricing, terms, models or APIs, or disappears.
+**Consequences.** Q20 checks the product rules. Delego writes and maintains its own adapters. The M2 gate requires W1 on at least two providers that speak different protocol families.
+**History.** 1 Nov 2026: accepted by Silviu.
+
+## ADR-028 — Containment of local MCP servers
+
+**Status.** Proposed. Decided in M5 before the first local MCP server is enabled.
+**Problem.** A local MCP server runs as a child process of the user. Without containment it can read Delego's database and files, use the user's DPAPI keys and run the real `delego-engine.exe`. A malicious one is same-user malware (ADR-024).
+**Options.** (a) Run each local MCP server in an **AppContainer**, the Windows mechanism that isolates processes of the same user and needs no administrator rights, granting only the capabilities and paths the server needs; (b) treat local MCP servers as trusted-as-user code and allow only reviewed, digest-pinned ones; (c) remote MCP servers only in the pilot.
+**Until decided.** Local MCP server processes are out of scope for protection claims; their *output and metadata* are untrusted data and in scope.
+**Also watch.** Windows 11's own agent features (agent workspace, separate agent accounts, on-device MCP registry) as possible containment mechanisms; verify their status at M5.
+
+## ADR-029 — Licence exceptions for transitive dependencies
+
+**Status.** Proposed. Decide before T0.2, after the first `cargo deny check` on the real dependency graph.
+**Expected.** The allow-list will very likely meet MPL-2.0 (`option-ext`, through `dirs`, pulled in by Tauri) and CDLA-Permissive-2.0 (`webpki-roots`, if bundled TLS roots are used). Verify with `cargo deny check`; do not trust this list.
+**Recommendation.** Allow such licences only as per-crate exceptions in `deny.toml`, each with a reason, never by widening the global allow-list. Prefer `rustls-platform-verifier` (Windows certificate store, which also works with corporate TLS inspection) over bundled roots.
+**Depends on.** ADR-025 (distribution licence).
+
+## ADR-030 — Update mechanism
+
+**Status.** Open. Decided in M6.
+**Constraint.** The desktop shell has no network access, so the Tauri updater plugin running in the shell would break the network rule.
+**Options.** Updates fetched by the engine through a reviewed adapter; a separate signed updater executable; manual updates only.
+**Fixed regardless.** Signed packages verified before install; no update that breaks the Q16 guarantees for active runs and approvals.

@@ -1,0 +1,69 @@
+# Sources
+
+Facts in the design documents that describe third-party behaviour come from these sources. "Checked" is the date the page was read. Documentation changes; re-check before relying on a fact in code, and update this file.
+
+## Model providers and local runtimes (checked 31 Oct 2026)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| OpenAI Responses vs Chat Completions; GPT-5.4+ tool calling with reasoning only in Responses; GPT-6 Astra / 6.1 Sol need Responses for tools; `store: false` with encrypted reasoning items | [OpenAI — Migrate to the Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses) | `model-gateway.md` §2, §7 |
+| Ollama Anthropic compatibility and its unsupported fields | [Ollama — Anthropic compatibility](https://docs.ollama.com/api/anthropic-compatibility) | §2.1 |
+| Ollama OpenAI compatibility, endpoints and limits | [Ollama — OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility) (read via a compatibility summary; re-read the original before M2) | §2.1 |
+| LM Studio OpenAI- and Anthropic-compatible endpoints; structured output limits for small models | [LM Studio developer docs](https://lmstudio.ai/docs/developer) · [Structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output) | §2.1, §11 |
+| DeepSeek OpenAI and Anthropic base URLs; model-name changes | [DeepSeek API docs](https://api-docs.deepseek.com/) | §2.1, providers example |
+| DeepSeek Anthropic-compatible field gaps | [DeepSeek — Anthropic API guide](https://api-docs.deepseek.com/guides/anthropic_api) (read via a compatibility summary; re-read before M2) | §2.1 |
+| Qwen through Alibaba Cloud Model Studio, OpenAI-compatible mode, regional base URLs | [Model Studio OpenAI compatibility](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) (regional URLs read from secondary guides; confirm in the console) | §2.1, providers example |
+| No official Anthropic SDK for Rust | [Anthropic client SDKs overview](https://platform.claude.com/docs/en/cli-sdks-libraries/overview) (as reported by a secondary listing; re-check) | ADR-005 (background only: ADR-027 rules out vendor SDKs anyway) |
+
+## Windows and Rust platform (checked 31 Oct 2026)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| Default named-pipe security grants Everyone read access; remote reachability | [Microsoft — Named Pipe Security and Access Rights](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights) · [Named Pipes](https://learn.microsoft.com/windows/win32/ipc/named-pipes) | `security.md` §6 |
+| `GetNamedPipeClientProcessId`, `GetNamedPipeServerProcessId` | [Microsoft — Pipe Functions](https://learn.microsoft.com/windows/win32/ipc/pipe-functions) | `security.md` §6 |
+| DPAPI scope (same user, same machine) | [Microsoft — CryptProtectData](https://learn.microsoft.com/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) | ADR-021, ADR-024 |
+| Tokio `ServerOptions`: `first_pipe_instance`, `reject_remote_clients`, `create_with_security_attributes_raw` (unsafe) — tokio 1.54.1 | [docs.rs — tokio ServerOptions](https://docs.rs/tokio/latest/tokio/net/windows/named_pipe/struct.ServerOptions.html) | `security.md` §6 |
+| Tauri 2 sidecars (`bundle.externalBin`) and capabilities | [Tauri — Embedding External Binaries](https://v2.tauri.app/develop/sidecar) | ADR-002, ADR-007 |
+| Tauri release line (2.11.x observed; no Tauri 3 release found) | [Tauri releases](https://tauri.app/release/) | ADR-007 |
+| Official Rust MCP SDK `rmcp` (1.x) | [modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk) | ADR-014 |
+| `keyring` crate Windows backend; thread-ordering warning | [docs.rs — keyring](https://docs.rs/crate/keyring/=3.6.3) · [windows-native-keyring-store](https://docs.rs/windows-native-keyring-store) | ADR-021 |
+
+## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
+
+These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.
+
+| Topic | Where to check | Needed by |
+| --- | --- | --- |
+| `reqwest` uses system proxies by default (environment; possibly Windows settings); `ClientBuilder::no_proxy()`; custom DNS resolver hook | docs.rs — reqwest `ClientBuilder`, `Proxy` | `security.md` §11, M2 |
+| WAL mode: deferred transaction upgraded to write can return `SQLITE_BUSY` without the busy handler; `BEGIN IMMEDIATE` | sqlite.org — `wal.html`, `lang_transaction.html`, `rescode.html` | `architecture.md` §11.1, T1.1 |
+| `PRAGMA data_version` changes when another connection commits | sqlite.org — `pragma.html#pragma_data_version` | §10.4, T1.2 |
+| How clippy locates `clippy.toml` per crate; `disallowed-types` configuration | Clippy documentation (lint configuration) | T0.3 |
+| `tokio::net::windows::named_pipe` requires the `net` feature | docs.rs — tokio feature flags | §6 network rule |
+| cargo-deny per-crate licence exceptions and `[bans]` syntax | cargo-deny book | T0.2, ADR-029 |
+| Licences of `option-ext`, `webpki-roots`, `rustls-platform-verifier` | crates.io / repositories | ADR-029 |
+| Token user SID of another process (`OpenProcess`, `OpenProcessToken`, `GetTokenInformation(TokenUser)`) and access rules | learn.microsoft.com — Win32 security | `security.md` §6, T1.9 |
+| Job objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; whether Tauri/WebView2 put children in a job | learn.microsoft.com — Job Objects; Tauri docs/issues | §5.1, §5.2, T0.8 |
+| AppContainer process isolation without administrator rights | learn.microsoft.com — AppContainer isolation | ADR-028 |
+| Windows Hello user-presence verification from a Win32 app (`UserConsentVerifier` and its interop interface) | learn.microsoft.com | ADR-012 |
+| Windows 11 agent features (agent workspace, agent accounts, on-device MCP registry): status | Microsoft documentation and announcements | ADR-028 |
+| Model identity fields: local server model digests (for example Ollama), provider-reported fingerprints or versions | each provider's API reference | `model-gateway.md` §5.1 |
+| `AGENTS.md` convention; Claude Code `@path` imports in `CLAUDE.md` | agents.md; Claude Code memory documentation | ADR-027 |
+| CaMeL ("Defeating Prompt Injections by Design", Google DeepMind, 2025) | arXiv | `ideas.md` |
+
+## Standards
+
+| Topic | Source |
+| --- | --- |
+| OAuth 2.0 for Native Apps | [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252) |
+| PKCE | [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636) |
+| JSON Canonicalization Scheme | [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) |
+| Agent Skills | [agentskills.io specification](https://agentskills.io/specification) |
+| MCP security best practices | [modelcontextprotocol.io](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices) |
+| OWASP Top 10 for Agentic Applications 2026 | [genai.owasp.org](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) |
+| Meta "Agents Rule of Two" | [Simon Willison's summary](https://simonw.substack.com/p/new-prompt-injection-papers-agents) |
+
+## Earlier design inputs
+
+- Project X brief and Helpdesk brief (31 Oct 2026)
+- Project X architecture review (Codex) and Claude review
+- Delego Architecture Specification v0.2

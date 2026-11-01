@@ -1,0 +1,725 @@
+# Delego — Architecture Specification v0.3.1
+
+Date: 1 November 2026 (v0.3 baseline: 31 October 2026)
+Status: **Canonical baseline.** Supersedes v0.3, v0.2 and the earlier arc42 draft ("Project X" / "Achates").
+Owner: Silviu
+Companion documents: `security.md`, `model-gateway.md`, `quality-gates.md`, `decisions.md`, `milestones/`, `sources.md`, `ideas.md` (not accepted), `../AGENTS.md`
+
+---
+
+## 0. How to read this document
+
+This document says **what** Delego is and **why** it is shaped this way. The milestone files in `docs/milestones/` say **what to build next**. When the two disagree, stop and raise it; do not silently pick one.
+
+Words used precisely:
+
+- **MUST / MUST NOT**: a rule. Breaking it fails review.
+- **SHOULD**: the default. Deviating needs a written reason in the pull request.
+- **Candidate**: a technology or crate that looks right but is verified (version, licence, behaviour) before it is added.
+
+### Changes in v0.3.1
+
+| Area | v0.3 | v0.3.1 | Why |
+| --- | --- | --- | --- |
+| Vendor independence | Provider-neutral gateway; instructions in `CLAUDE.md` | ADR-027: no vendor SDK, vendor names only in `delego-models`, capability-only manifests, `AGENTS.md` as the single tool-neutral instruction file, Q20 | Owner requirement: no dependency on Claude, Codex or any other vendor or tool |
+| Approvals | Decided in the UI | Approve completes only after a native confirmation outside the WebView; `ctl` approvals only in dev builds (ADR-012) | A compromised WebView could otherwise approve; any user process could run the real `ctl` |
+| Local MCP servers | "Malicious package" in scope | Malicious local MCP *processes* are same-user code: out of scope until ADR-028 (AppContainer) | v0.3 contradicted ADR-024 |
+| Named pipe | Name from the SID; client checks server path and signature | Random name component; client checks the server's user SID first | Another user could squat a SID-derived name or run the same signed binary |
+| Action digest | Concatenated fields | SHA-256 over one RFC 8785 object with a domain tag; safe-number rule | Concatenation is ambiguous; JCS loses precision above 2^53 |
+| Network confinement | "HTTP client directly or transitively" | Direct external dependency rule plus clippy `disallowed-types` for sockets | The old wording failed as soon as `runtime` depended on `models`, and missed `std::net` / `tokio::net` |
+| SQLite | "One writer thread" | One writer per process; Core and worker both write; `BEGIN IMMEDIATE` everywhere | Two processes write; deferred upgrades can fail with SQLITE_BUSY in WAL mode |
+| Events | Per-run sequence plus outbox | Global sequence, no outbox, hash chain per stream (Q21) | Home needs global order; the events table already is the outbox; "verifiable" needed a mechanism |
+| Egress | Address checks | System proxies disabled; checks on the connected address; table for special ranges | Proxies and DNS rebinding bypass address checks |
+| Qualification | N = 5, all must pass | N = 30 for tool calling and structured output; pass counts reported; bound to model identity | 5/5 still allows a ~45% failure rate; models change behind the same id |
+| Crate rules | 6 rows | Complete matrix; test code never in release builds | An incomplete table cannot be enforced |
+| M2 gate | W1 on one hosted provider | W1 on two providers that speak different protocol families | Proves vendor independence instead of assuming it |
+
+### Changes from v0.2
+
+| Area | v0.2 | v0.3 | Why |
+| --- | --- | --- | --- |
+| Executables | Three (desktop, core, worker) | Two: `Delego.exe` (Tauri) and `delego-engine.exe` with roles `core`, `worker`, `ctl` | One engine binary to sign, ship and update; roles stay separate processes |
+| Providers | OpenAI + Anthropic first, local "later" | Three wire-protocol families from M2; local and any OpenAI-compatible endpoint are first-class | Owner requirement: any model, including local |
+| Model capability | Profiles | Profiles **plus a qualification suite**; a model cannot be assigned to a workflow it has not passed | Weak or local models fail tool calling; the platform must know before it runs |
+| Data residency | Not addressed | Per-workspace policy deciding which providers may receive which data | "Local" must be enforceable, not a hope |
+| Named pipes | "Authenticated local user boundary" | Explicit DACL, remote clients rejected, first-instance flag, server identity verified by the client | Default pipe security grants read access to Everyone |
+| Threat scope | Implicit | Same-user malware and administrators explicitly out of scope | Windows cannot separate processes of the same user; claiming otherwise is false |
+| OAuth | Contradicted "no TCP port" | Loopback redirect with PKCE only during a sign-in flow (ADR-022) | Native-app OAuth needs a redirect target |
+| `unsafe` | Not addressed | Forbidden everywhere except one small Windows crate | Keeps the reviewable surface small |
+| Tauri | "Tauri 3 prereleases excluded" | Pin a stable 2.x release; any major upgrade needs an ADR | No Tauri 3 release was found; the rule is the same either way |
+| Roadmap | M0–M6 | M0–M7, UI before the first real side effect | Human approval needs a real UI before a real write |
+
+---
+
+## 1. Introduction and goals
+
+### 1.1 Product contract
+
+Every feature MUST preserve these promises:
+
+1. Every task belongs to an explicit workspace and owner.
+2. Every run starts with bounded authority.
+3. Every run has bounded compute, time and cost.
+4. Every consequential action has a durable operation record.
+5. Every output has provenance.
+6. Every interruption has an explicit recovery policy.
+7. No model response alone can create authority or declare a consequential operation complete.
+8. No workload depends on one model vendor, and the user's data stays readable and exportable without Delego (ADR-027).
+
+A conversation is one way to specify and clarify work. It is not Delego's state model. The durable domain model is.
+
+### 1.2 Objective
+
+Controlled, inspectable and recoverable AI-assisted work across applications and data sources, **with any model the user chooses**: hosted (Anthropic, OpenAI, DeepSeek, Qwen and others) or local (Ollama, LM Studio, llama.cpp-style servers).
+
+The platform eventually supports specialised agents, skills, external applications, MCP servers, local tools, routines, memory, knowledge, artifacts, human approval, multiple providers, optional sandboxed code execution and optional remote workers. None of them may bypass the authority model.
+
+### 1.3 Non-goals for the pilot
+
+Multi-user operation; cloud-hosted Delego; unrestricted shell; unrestricted browser automation; executing model-written code; remote workers; automatic skill installation; autonomous permission escalation; automatic permanent memory; destructive or bulk actions; a graph database; a plugin marketplace; automatic model routing.
+
+### 1.4 Quality priorities
+
+1. Control 2. Recoverability 3. Inspectability 4. Security isolation 5. Provider independence 6. Extensibility 7. Desktop usability 8. Performance 9. Developer convenience
+
+Control beats convenience. Recoverability beats speed. Explicit behaviour beats framework magic. Correctness beats less code.
+
+### 1.5 Reference workloads
+
+These test the platform; they do not define its domain.
+
+**W1 — Evidence report (read-only).** Input: selected workspace documents, one external information source, and approved memory once memory exists (M5). Output: an immutable report artifact with citations, a context manifest per model call, and no external side effect.
+
+**W2 — Approved publication (side effect).** Input: an immutable artifact from W1. Action: send or publish that exact artifact version to a user-selected disposable destination. The approval shows destination, account and artifact hash; it is bound to the action digest; a receipt is stored; an ambiguous outcome is reconciled, never blindly retried.
+
+**W3 — Generality.** Introduced after W1 and W2 are stable. Materially different from report writing (different tools, different output contract, for example a structured data extraction into a table artifact). Purpose: expose hidden report-specific assumptions in the core.
+
+---
+
+## 2. Constraints
+
+- One user, one Windows 11 x64 PC, local-first, installed desktop application.
+- No required cloud infrastructure besides the model and service APIs the user chooses. The user brings their own provider keys.
+- No administrator rights for normal operation.
+- Most code is written with AI coding assistants; no particular tool is assumed, and instructions for all of them live in `AGENTS.md` (ADR-027). Therefore: security-critical crates stay small and readable; contracts are explicit; invariants are tested; fault injection starts before any live external effect; code is not trusted because it compiles.
+- Core language: Rust. UI: React + TypeScript inside Tauri 2. TypeScript is presentation only and MUST NOT own permissions, execution, run lifecycle, approvals, credentials, durable state, policy or recovery.
+- The development machine has no GPU. Local-model support is tested with small CPU models, a remote machine on the LAN, or recorded fixtures. Support does not depend on owning strong hardware.
+
+---
+
+## 3. Context and trust boundaries
+
+Trusted: the logged-in user acting through the Delego UI; Delego's reviewed Rust engine; Delego-managed storage; Windows security services.
+
+Untrusted (data, never instructions): model responses (hosted or local), web pages, emails, documents, search results, connector responses, MCP tool output and metadata, imported skills, generated artifacts, model-written plans, and the WebView frontend itself.
+
+Out of scope for the pilot's protection claims: malware running as the same Windows user, local administrators, and kernel-level compromise. Windows does not isolate processes of the same user from each other; DPAPI and pipe ACLs both resolve to the user. See `security.md` §1.
+
+---
+
+## 4. Solution strategy
+
+A modular monolith, deployed as separate local processes from one Cargo workspace.
+
+```text
+                                USER
+                                  │
+┌─────────────────────────────────▼──────────────────────────────────┐
+│ Delego.exe  — Tauri 2 shell + React/TypeScript (WebView2)          │
+│ Command Center · Runs · Approvals · Skills · Knowledge · Artifacts │
+│ Connections · Models · Routines · Operations                       │
+│ (no secrets, no file access, no shell, no network except to Core)  │
+└─────────────────────────────────┬──────────────────────────────────┘
+                     small typed Tauri command surface
+                                  │
+                   Windows named pipe (hardened, §10)
+                                  │
+┌─────────────────────────────────▼──────────────────────────────────┐
+│ delego-engine.exe --role core                                      │
+│ Registry · Workspaces · Policy decisions · Grants · Approvals      │
+│ Scheduler · Event service · Config · Process supervision · Backup  │
+└──────────────┬───────────────────────────────────┬─────────────────┘
+               │ durable state                      │ spawns/supervises
+       ┌───────▼────────┐                           │
+       │ SQLite (WAL) + │◄──── leases, ledger ──────┤
+       │ managed files  │                           │
+       └───────▲────────┘                           │
+               │                                    │
+┌──────────────┴────────────────────────────────────▼────────────────┐
+│ delego-engine.exe --role worker                                    │
+│ Run Engine · Context Builder · Model Gateway · Tool Dispatcher     │
+│ Retrieval · MCP client · Connector adapters · Reconciliation       │
+└──────────┬──────────────────────────────────────────┬──────────────┘
+      policy check                                policy check
+           │                                          │
+  ┌────────▼─────────────────────┐        ┌───────────▼──────────────┐
+  │ Model providers              │        │ Tools · Connectors · MCP │
+  │ hosted: Anthropic, OpenAI,   │        │ (typed, schema-validated)│
+  │ DeepSeek, Qwen, any OpenAI-  │        └──────────────────────────┘
+  │ compatible endpoint          │
+  │ local: Ollama, LM Studio,    │
+  │ llama.cpp-style servers      │
+  └──────────────────────────────┘
+```
+
+`delego-engine.exe --role ctl` is a command-line client to Core over the same pipe. It exists for development, tests and diagnostics and has no more authority than the UI.
+
+The design rule:
+
+```text
+Models propose.
+Policy authorises.
+Workers execute.
+The ledger records.
+Code verifies.
+```
+
+---
+
+## 5. Building blocks
+
+### 5.1 Desktop (`apps/desktop`)
+
+Renders state, submits commands, requests approval decisions, shows notifications. Does not own run state, policy, credentials, execution, connectors, schedules or outcomes. Talks only to its own Rust shell; the shell talks only to Core. The Rust shell, not the WebView, shows the native confirmation that completes an approval (ADR-012). If Core is not running, the shell starts it as an independent process. Closing the window does not stop runs; verify at T0.8 that neither Tauri nor WebView2 puts Core in a job object that is killed when the window closes.
+
+### 5.2 Core (`delego-engine --role core`)
+
+Long-lived. Owns the registry (workspaces, agents, skills, tools, providers, models, connections, routines), grants, approvals, the scheduler, configuration, event fan-out to UI clients, health, backup and migration coordination, and supervision of the worker. Core runs the worker inside a Windows job object with kill-on-close, so a worker never outlives Core; fencing (§8.6) remains the guard against a worker that is still finishing a request when a new one starts. Runs without a Windows Service; "start at sign-in" is an explicit user setting, needed only for routines.
+
+### 5.3 Worker (`delego-engine --role worker`)
+
+Claims runs through leases, executes them, builds context, calls the model gateway and tool dispatcher, enforces budgets, maintains taint, writes operation intent and receipts, reconciles unknown outcomes and checks completion. It never grants itself authority.
+
+### 5.4 Policy (`crates/delego-policy`)
+
+A pure crate: no I/O, no clock reads (time is an input), no randomness. Input is a fully resolved `ActionRequest` plus the current grants, revocations, approvals, budgets and taint. Output is `Allow`, `RequireApproval { reason }` or `Deny { reason }`, with the policy version. Models are never consulted. Details in `security.md` §4.
+
+### 5.5 Tool dispatcher (`crates/delego-tools`)
+
+The only path from a run to any side effect or tool egress. Validates arguments against the tool schema, canonicalises them (RFC 8785 JSON), computes the action digest, asks policy, checks and consumes approvals, resolves credentials outside model context, applies timeouts and response limits, records attempts and receipts, propagates taint. There is no bypass, including for routines, skills, MCP servers and internal subsystems.
+
+### 5.6 Model gateway (`crates/delego-models`)
+
+The only path from a run to a model. Owns the Delego message model, the protocol adapters behind one `ProtocolAdapter` interface, capability profiles, qualification results, streaming, usage and egress checks. Provider wire types never leave the adapter modules, and vendor names never leave this crate (ADR-027). Full design: `model-gateway.md`.
+
+### 5.7 Context builder (`crates/delego-context`)
+
+Builds a fresh context for every inference, in this order, each slot with a token budget:
+
+1. platform rules
+2. task and acceptance criteria
+3. run constraints (limits, remaining budget)
+4. workspace configuration
+5. agent definition
+6. selected skill content
+7. approved memory
+8. authorised evidence
+9. available tools (only those the run may use; large sets deferred)
+10. compact run summary
+11. untrusted content, fenced and labelled as data
+
+Every item carries id, version or hash, provenance, taint and data class. Every call writes a context manifest (§13.3).
+
+### 5.8 Registry, retrieval, artifacts
+
+The registry holds versioned records; registration implies neither trust nor permission. Retrieval and the artifact store are described in §13 and §11.
+
+---
+
+## 6. Repository and crate layout
+
+```text
+delego/
+├── AGENTS.md                  # the only instructions for AI coding assistants (ADR-027)
+├── CLAUDE.md                  # one-line pointer to AGENTS.md
+├── README.md
+├── Cargo.toml                 # workspace, [workspace.lints], shared versions
+├── clippy.toml                # disallowed socket types (network crates have their own)
+├── deny.toml                  # cargo-deny: licences, advisories, sources, vendor SDK bans
+├── apps/
+│   ├── desktop/
+│   │   ├── src/               # React + TypeScript
+│   │   └── src-tauri/         # Tauri 2 shell (Rust)
+│   └── engine/                # delego-engine binary: core | worker | ctl
+├── crates/
+│   ├── delego-domain/         # ids, entities, statuses, errors — no I/O
+│   ├── delego-protocol/       # IPC messages, framing, schema versions
+│   ├── delego-policy/         # pure decision function
+│   ├── delego-ledger/         # operations, attempts, receipts, digests
+│   ├── delego-storage/        # SQLite access, migrations, files
+│   ├── delego-runtime/        # run engine, leases, budgets, completion
+│   ├── delego-context/        # context builder, manifests
+│   ├── delego-models/         # gateway, adapters, qualification
+│   ├── delego-tools/          # dispatcher, tool registry, built-in tools
+│   ├── delego-mcp/            # MCP client via rmcp, behind the dispatcher
+│   ├── delego-skills/         # package import, validation, digests
+│   ├── delego-memory/         # curated memory, provenance
+│   ├── delego-retrieval/      # FTS, scoping, passage selection
+│   ├── delego-artifacts/      # staging, hashing, promotion
+│   ├── delego-secrets/        # credential-reference interface
+│   ├── delego-win/            # the ONLY crate allowed `unsafe`: pipe ACLs, process identity, DPAPI
+│   ├── delego-observability/  # tracing setup, redaction
+│   └── delego-testkit/        # scripted model double, fake tools, failpoints
+├── schemas/                   # generated JSON Schemas (do not hand-edit)
+├── migrations/                # numbered SQL files
+├── skills/                    # first-party skill packages
+├── fixtures/                  # recorded provider streams, documents
+├── tools/
+│   └── fixture-recorder/      # standalone, NOT a workspace member, never built in CI (T0.10)
+├── tests/                     # architecture, recovery, security, conformance
+├── config/                    # example configuration
+└── docs/
+```
+
+### Dependency rules (enforced by an architecture test)
+
+Workspace crates a crate may depend on; anything not listed is forbidden. External crates are governed by `dependencies.md`, `deny.toml` and the network rule below.
+
+| Crate | May depend on (workspace) | Notes |
+| --- | --- | --- |
+| `delego-domain` | — | serde, uuid and small pure crates only; no I/O |
+| `delego-protocol` | domain | IPC messages and framing; no I/O beyond byte buffers |
+| `delego-policy` | domain | pure: no storage, HTTP, Tauri, MCP, providers, tokio, clock |
+| `delego-storage` | domain | SQLite and managed files; stores decisions, never makes them |
+| `delego-ledger` | domain, policy, storage | operation lifecycle, fences, receipts, event chain |
+| `delego-secrets` | domain, win | credential references; never SQLite, never models |
+| `delego-win` | domain | the only crate with `unsafe` |
+| `delego-observability` | domain | tracing and redaction; no remote export |
+| `delego-skills` | domain, storage | import, validation, digests |
+| `delego-memory` | domain, storage | |
+| `delego-retrieval` | domain, storage | |
+| `delego-artifacts` | domain, storage | |
+| `delego-context` | domain, storage, skills, memory, retrieval, artifacts | builds context and manifests; never calls a model |
+| `delego-models` | domain, secrets, observability | network crate; the only place vendor names may appear |
+| `delego-mcp` | domain, secrets, observability | network crate; called only by the dispatcher; no policy, ledger or storage |
+| `delego-tools` | domain, policy, ledger, storage, secrets, mcp, artifacts, observability | network crate; the dispatcher; tool implementations private to the crate |
+| `delego-runtime` | domain, policy, ledger, storage, context, models, tools, artifacts, observability | no HTTP client of its own; reaches tools only through the dispatcher |
+| `delego-testkit` | any | **only** in `[dev-dependencies]`, never a normal or build dependency |
+| `apps/engine` | every crate above except testkit | roles `core`, `worker`, `ctl` |
+| `apps/desktop/src-tauri` | protocol, win | win for the server identity check; no storage, policy, models, tools, secrets, runtime |
+
+Test-support code never reaches a release build. `delego-testkit` appears only as a dev-dependency. Failpoint call sites and `ctl approval decide` exist only behind the `failpoints` and `dev-approvals` features. The architecture test resolves the release feature set and fails if either feature or the testkit is in it.
+
+**Network.** Outbound requests and listening sockets exist only in `delego-models`, `delego-tools` (connector and tool adapters, OAuth listener) and `delego-mcp`. Depending on one of those three crates is allowed; that is their purpose. Enforcement:
+
+1. The architecture test fails if any other workspace crate has an HTTP client crate as a **direct** external dependency.
+2. A root `clippy.toml` lists socket types under `disallowed-types`: `std::net::{TcpStream, TcpListener, UdpSocket}` and their `tokio::net` equivalents. The three network crates carry their own `clippy.toml` without that list. Tokio's `net` feature is needed for named pipes, so dependency checks alone cannot prove that no sockets are used. Verify at T0.3 how clippy locates `clippy.toml` for each crate.
+
+**Vendors (ADR-027).** No vendor SDK crate anywhere (`deny.toml` bans). Vendor and product names in Rust source appear only under `crates/delego-models/`; the architecture test greps for them (Q20).
+
+---
+
+## 7. Domain vocabulary
+
+| Term | Meaning |
+| --- | --- |
+| Workspace | Isolation unit for data, grants, memory and provider data policy |
+| Task | Requested outcome with acceptance criteria, workspace and owner |
+| Run | One execution attempt of a task with pinned configuration |
+| Step | A logical unit inside a run |
+| Operation | One durable interaction with a model or a tool; has a stable id |
+| Attempt | One physical try of an operation |
+| Agent definition | Reusable behaviour, model selection and authority envelope |
+| Skill | Reusable procedure and supporting assets; requests authority, never grants it |
+| Tool | Typed executable primitive with a side-effect class |
+| Connector | Integration mechanism that exposes tools (native, MCP, HTTP) |
+| Application / Connection | External system type / one authenticated account or endpoint |
+| Provider | A configured model endpoint speaking one protocol family |
+| Model profile | Capabilities and qualification results for provider + model + protocol + adapter version |
+| Workflow | Code-controlled sequence where order or invariants matter |
+| Routine | A trigger that creates an ordinary task |
+| Grant | Standing, scoped, expiring authority |
+| Approval | One decision about one exact canonical action |
+| Artifact | Immutable output version with provenance |
+| Receipt | Durable evidence of an external operation's result |
+| Taint | Monotonic marker that a run or datum incorporated untrusted input |
+
+---
+
+## 8. Runtime model
+
+### 8.1 Status, waiting reason, phase
+
+```text
+Status (drives recovery):   QUEUED · ACTIVE · WAITING · SUCCEEDED · FAILED · CANCELLED · EXPIRED
+Waiting reason:              APPROVAL · USER_INPUT · RETRY_DELAY · RECONCILIATION ·
+                             MISSING_CAPABILITY · PROVIDER_UNAVAILABLE · CONNECTION_REQUIRED
+Phase (display only):        PREPARING · RETRIEVING · PLANNING · ACTING · VERIFYING · FINALISING
+```
+
+```text
+QUEUED ──claim lease──► ACTIVE ──needs approval/input/reconcile──► WAITING
+   ▲                      │  │                                        │
+   └──── safe retry ──────┘  └─ checks pass ─► SUCCEEDED              │
+   ▲                         └─ fatal error ─► FAILED                 │
+   └────────────────── authorised continuation ──────────────────────┘
+Any non-terminal status ── cancel ──► CANCELLED ;  ── deadline ──► EXPIRED
+```
+
+Status determines recovery. Phase never does. Escalation is a handoff outcome recorded on a waiting or terminal run, not a status.
+
+### 8.2 Pinning
+
+At run start, pin: agent definition version, skill digests, tool versions and schema digests, provider id, model id, protocol family, adapter version, model profile version, limits and workspace configuration. Record the policy version with every decision. Revocations stay live and are checked before every external effect.
+
+### 8.3 Consequential action protocol
+
+1. The model proposes a structured tool call.
+2. The worker validates it against the pinned tool schema.
+3. The worker canonicalises the arguments (RFC 8785) and computes the action digest: SHA-256 over the RFC 8785 serialisation of one object
+   `{ "d": "delego.action.v1", "tool_id": …, "tool_version": …, "schema_digest": …, "connection_id": …, "args": <arguments>, "artifacts": [<referenced artifact hashes, sorted>] }`.
+   One canonical object makes field boundaries unambiguous; concatenated fields do not (`"ab"+"c"` and `"a"+"bc"` give the same bytes). The `d` tag keeps this digest apart from every other hash Delego computes. Arguments follow the safe-number rule below.
+4. Operation intent is committed: operation id, digest, status `PROPOSED`, with the matching event, in one transaction.
+5. Policy evaluates the exact action. The decision and policy version are recorded.
+6. `Deny` → the operation is closed as denied; the run decides what to do next (it cannot retry the same digest).
+7. `RequireApproval` → the run becomes WAITING(APPROVAL). The UI shows action, account, destination, data and artifact hash.
+8. The approval is stored against the digest, with expiry.
+9. Immediately before dispatch, policy runs again; revocations, expiry and budgets are rechecked.
+10. The approval is consumed atomically with the transition to `DISPATCHING`.
+11. The credential reference is resolved inside the dispatcher, never in model context.
+12. The request is sent with an idempotency key when the target supports one.
+13. The receipt (or the error classification) is committed.
+14. The result returns to the run as untrusted data; taint is updated.
+15. Completion criteria are checked by code.
+
+An edited action has a new digest and therefore needs a new approval. No database transaction is held open across a network call.
+
+**Safe numbers.** RFC 8785 serialises numbers as IEEE-754 doubles. Integers beyond ±(2^53 − 1) lose precision, so two different values could share a digest. Tool schemas carry large identifiers as strings and money amounts as decimal strings. Argument validation rejects numbers outside the safe-integer range, and non-finite values, before canonicalisation.
+
+### 8.4 Exactly-once
+
+Delego does not promise exactly-once effects on arbitrary external APIs. It provides durable intent, stable operation ids, idempotency keys where supported, stored receipts, reconciliation and an explicit `UNKNOWN` outcome. A non-idempotent action with an unknown outcome that cannot be queried safely stops the run in WAITING(RECONCILIATION). Delego does not guess and does not retry blindly.
+
+### 8.5 Recovery
+
+| Interruption point | Behaviour |
+| --- | --- |
+| Before intent commit | Nothing happened; prepare again |
+| Intent committed, not dispatched | Reuse the same operation id; never create a new one for the same step |
+| Dispatched, response lost | Outcome `UNKNOWN`; query by request id or idempotency key, else wait for reconciliation |
+| Receipt committed, step not advanced | Replay returns the stored receipt; no second dispatch |
+| Approval pending | Reload the same proposal; check expiry and authority before continuing |
+| Worker crash or lease expiry | New lease with a higher fencing token; the stale worker's writes are rejected |
+| Core crash | SQLite is authoritative; Core rebuilds schedules and clients reconnect |
+| Desktop crash | Runs continue; UI rebuilds from snapshot plus events |
+| Reboot | Runs reconstructed from durable state |
+| Sleep / hibernate | No assumption about elapsed time; timers are recomputed from wall clock and stored instants |
+| Skill or schema changed during pause | The run keeps its pinned version unless explicitly migrated or restarted |
+| Model call lost | Bounded retry; duplicate inference cost is accepted |
+
+### 8.6 Leases and fencing
+
+A worker claims a run with `UPDATE runs SET lease_owner=?, lease_expires_at=?, fence=fence+1 WHERE id=? AND (lease_owner IS NULL OR lease_expires_at < now)`. Every ledger write includes the fence it was claimed with and is rejected if the stored fence is higher. A worker renews its lease well before expiry; if renewal fails it stops dispatching new operations. Fencing cannot undo a request already accepted by an external system; that is what reconciliation is for.
+
+### 8.7 Budgets
+
+Per run: model calls, tool calls, wall-clock time, output tokens per call, total tokens, monetary estimate, retries per operation, concurrent operations. Enforced at dispatch, not only checked afterwards. Cost has three states: `ESTIMATED`, `PROVIDER_REPORTED`, `SETTLED`. Local models have zero monetary cost but still have time and token budgets.
+
+### 8.8 Cancellation
+
+Durable flag first, then status. Prevents new dispatches. Does not claim to undo completed effects. The cancellation result lists completed effects, unknown outcomes and any compensations that would need separate approval.
+
+### 8.9 Completion
+
+"Done" from a model has no authority. Code checks: output schema, required artifacts and their hashes, evidence requirements, required receipts, no unresolved operations, acceptance criteria. Partial success is reported as partial, never as success.
+
+---
+
+## 9. Core data model (sketch for M1)
+
+Column lists are indicative; the migration files are authoritative once written. All ids are UUIDv7 (time-ordered). All timestamps are UTC, stored as integer milliseconds.
+
+| Table | Key columns |
+| --- | --- |
+| `workspaces` | id, name, data_policy_id, created_at |
+| `tasks` | id, workspace_id, owner, goal, acceptance_json, created_at |
+| `runs` | id, task_id, status, waiting_reason, phase, pinned_config_json, taint, lease_owner, lease_expires_at, fence, cancel_requested, deadline_at |
+| `operations` | id, run_id, step_key, kind (model/tool), digest, status (PROPOSED/DENIED/AWAITING_APPROVAL/DISPATCHING/SUCCEEDED/FAILED/UNKNOWN/RECONCILED), idempotency_key, receipt_ref |
+| `attempts` | id, operation_id, n, started_at, ended_at, outcome, error_class |
+| `events` | gseq (global, `INTEGER PRIMARY KEY`), id, stream_id (a run id, or a workspace id for events not tied to a run), seq, kind, schema_version, causation_id, correlation_id, payload_ref, payload_hash, prev_hash, hash, created_at — unique (stream_id, seq); written in the same transaction as the state change |
+| `approvals` | id, operation_id, digest, policy_version, decision, approver, expires_at, consumed_at |
+| `grants` | id, workspace_id, tool_id, operation, connection_id, destination, param_bounds_json, data_class, expires_at, revoked_at |
+| `artifacts` | id, workspace_id, run_id, version, sha256, media_type, taint, path_id, created_at |
+| `sources` | id, workspace_id, version, sha256, origin, fetched_at, taint |
+| `memory_items` | id, workspace_id, statement, value_json, origin (user/model), source_refs, status, superseded_by, expires_at |
+| `providers` | id, protocol, base_url, locality (local/lan/remote), credential_ref, enabled |
+| `model_profiles` | id, provider_id, model_id, adapter_version, capabilities_json, qualified_at, qualification_report_ref |
+| `connections` | id, application, account, credential_ref, reviewed_tool_digests_json, status |
+| `skills` | id, version, digest, state (imported/validated/enabled/deprecated/revoked), provenance_json |
+| `routines`, `firings` | routine version, trigger, timezone, envelope; firings unique (routine_version, scheduled_instant) |
+| `context_manifests` | id, operation_id, items_json, truncation_json |
+
+There is no separate outbox table. The events table lives in the same database as the state it describes and is written in the same transaction, so it already is the outbox. Clients read it by `gseq`.
+
+---
+
+## 10. IPC
+
+### 10.1 WebView ↔ Tauri shell
+
+A small, explicitly listed set of Tauri commands and events. The WebView never receives API keys, tokens, database handles or arbitrary filesystem paths. The Tauri capability file grants only what those commands need; no filesystem, shell or HTTP plugin is enabled for the WebView.
+
+### 10.2 Shell / ctl ↔ Core: named pipe
+
+- Pipe name per user: `\\.\pipe\delego-<user-SID>-<random>`, the random part generated once and stored in the user's profile, so other users can neither guess nor squat it.
+- Server security: explicit DACL granting access to the current user's SID only, remote clients rejected, first-instance flag set, network logons denied. Hardening details and the tests that prove them: `security.md` §6.
+- Client verifies the server: first that the server process runs as the current user (token user SID), then that the process id behind the pipe resolves to `delego-engine.exe` in the installed location, with a valid signature in release builds.
+- Server verifies the client: process id resolves to `Delego.exe` or `delego-engine.exe` in the installed location; in development builds, the workspace `target/` directory. This guards against accidental clients; it is not a boundary against same-user code, which can start the real executable (that is why approvals need the native confirmation, ADR-012).
+- Framing: 4-byte little-endian length prefix, then UTF-8 JSON. Maximum message size 4 MiB; larger payloads are passed by artifact or source id.
+- Envelope: `{ "v": 1, "id": "<uuid>", "corr": "<uuid>", "kind": "<name>", "body": { … } }`. Unknown `v` or `kind` is rejected with a typed error. Every body is validated against its generated schema.
+- Commands that change state are idempotent by request id: Core stores recent request ids and returns the earlier result for a repeat.
+
+### 10.3 Core ↔ Worker
+
+SQLite is the source of truth; the pipe only carries wake-ups, cancellation notices, health and shutdown. Losing the pipe never corrupts execution state.
+
+### 10.4 Events to the UI
+
+Clients subscribe with their last seen global sequence (`gseq`). Core replays from the events table, then streams. Core learns about commits made by the worker from a wake-up message on the worker pipe; as a fallback it polls `PRAGMA data_version`, which changes when another connection commits (verify the exact semantics at T1.2). If retention removed old events, the client fetches a snapshot. Token deltas may be ephemeral; approvals, receipts and terminal states never are.
+
+---
+
+## 11. Persistence
+
+### 11.1 SQLite
+
+One database on a local disk, WAL mode, foreign keys on, short transactions, versioned SQL migrations, a backup before any destructive migration. A state change and its event are committed together. Never on a network filesystem. No ORM becomes the business model; queries are explicit SQL.
+
+Core and worker are separate processes and **both write**. Core writes tasks, approvals, grants and configuration; the worker writes the ledger, events and receipts. Each process has one writer connection behind a dedicated thread; readers use separate connections. Every write transaction starts with `BEGIN IMMEDIATE`. In WAL mode a deferred transaction that reads first and then writes can fail with `SQLITE_BUSY` even with a busy timeout, if the other process committed in between. The only correct response is to retry the whole transaction, so the write lock is taken up front instead. Contention between the two processes is tested (`database busy` in §19).
+
+### 11.2 Managed files
+
+```text
+%LOCALAPPDATA%\Delego\
+├── data\delego.db
+├── artifacts\   (content-addressed: sha256 prefix directories)
+├── sources\
+├── skills\
+├── cache\
+├── logs\
+└── backups\
+```
+
+Files are addressed by id or hash, never by a path a model supplied. Path handling rejects `..`, absolute paths, alternate data streams, device names and reparse points.
+
+### 11.3 Artifacts
+
+`staging → hash → validate → atomic rename → database row`. The database never references incomplete bytes. Orphans are reconciled at start-up.
+
+### 11.4 Backup
+
+A backup is a consistent set: SQLite online backup of the database, plus the referenced sources, artifacts and skill packages, plus a manifest with hashes. Secrets are not included; a restore may require signing in again. Opaque provider state (`model-gateway.md` §7) is encrypted with a key bound to the user and machine (DPAPI). After a restore on another machine or account it cannot be decrypted, and the affected runs continue in a new model segment. A backup feature is not done until a restore on a clean machine passes Q15.
+
+---
+
+## 12. Skills
+
+Content follows the Agent Skills specification; Delego adds an enforceable manifest.
+
+```text
+skills/<skill-name>/
+├── SKILL.md       # name, description (frontmatter), procedure — portable
+├── delego.yaml    # Delego manifest — enforceable requirements
+├── references/    # loaded on demand
+├── assets/        # templates
+├── schemas/       # input/output JSON Schema
+├── scripts/       # never executed in the pilot
+├── evals/         # cases, negative cases, rubric
+└── LICENSE
+```
+
+`delego.yaml`: manifest version; namespaced id; semantic version; requested tool scopes; required model capabilities (for example `tool_calling`, `structured_output`), never a provider or model id (ADR-027); input and output schemas; limits; dependency constraints; evaluation metadata. Name and description live only in `SKILL.md`. The experimental `allowed-tools` field of Agent Skills is never treated as a grant.
+
+Risk is derived, never declared: a skill's effective risk is the highest side-effect class among the tools it requests, intersected with what the workspace grants. Imported skills are pinned by digest; changed content is a new version that needs review. Lifecycle: imported → validated → enabled → deprecated / revoked. Trust tiers: first-party; imported and reviewed; remote instructions only (per-skill approval, never host execution).
+
+Progressive loading: metadata for discovery, `SKILL.md` when selected, references only when needed and only within the workspace's policy.
+
+---
+
+## 13. Memory, knowledge and context
+
+### 13.1 Four persistent classes
+
+| Class | Truth source | Notes |
+| --- | --- | --- |
+| Run state | Ledger, events, checkpoints | Describes execution, not facts about the user |
+| Curated memory | `memory_items` | Explicitly approved; provenance; correction; supersession; expiry |
+| Knowledge | Versioned sources | Evidence; freshness and access rules apply |
+| Artifacts | Immutable versions | Outputs; not automatically verified knowledge |
+
+Working context is a per-call projection, not storage.
+
+### 13.2 Memory rules
+
+No automatic permanent memory. A model may propose a memory candidate with the exact statement, scope and sources; it becomes memory only when the user approves it. Model confidence never counts as verification. Updates supersede, never overwrite. Deleting a source triggers review of memories derived from it. Candidates from tainted runs are marked tainted.
+
+### 13.3 Context manifest
+
+For every model call: included item ids, versions or hashes, the retrieval queries, inclusion reasons, truncation and summarisation decisions, data classes, provider and model. Private provider reasoning is not stored as audit material (see `model-gateway.md` §7).
+
+### 13.4 Retrieval
+
+Order: authorised scope → workspace → structured filters → full-text search (SQLite FTS5; verify the bundled SQLite build enables it in M1) → bounded passages packed within a token budget. Authorisation is checked before search and again before materialisation. Forbidden data is excluded before retrieval, never filtered afterwards. Embeddings are added only if a labelled retrieval evaluation shows material misses; an embedding index is derived data, not memory.
+
+---
+
+## 14. Routines
+
+A routine stores version, trigger, IANA timezone, authority envelope, overlap policy, missed-run policy, retry policy and output destination. Each firing creates an ordinary task with the unique key `(routine_version, scheduled_instant)`. Defaults: no overlap, no hidden catch-up, UTC storage with the original timezone, explicit handling of non-existent and repeated local times at DST changes. Enabling a routine that can cause side effects requires approval and shows exactly what can run unattended, to which destinations, within which limits, and what still pauses for approval. Routines only run while Core runs; a sleeping or powered-off PC runs nothing.
+
+---
+
+## 15. Events, audit and observability
+
+Every durable event has id, run sequence, schema version, timestamp, causation id, correlation id and a redacted payload reference. The audit trail answers: who requested, which run, which agent and skill versions, which provider and model, which tools, which data, which destination, which approval, what changed, what is uncertain, what failed, what it cost.
+
+Logging uses `tracing` with redaction at capture: no secrets, no full document bodies, no raw tool payloads in ordinary logs. Payloads go to access-controlled storage with retention.
+
+### 15.1 Hash chain and run bundle
+
+Each event's `hash` is SHA-256 over the RFC 8785 object `{ "d": "delego.event.v1", stream_id, seq, kind, schema_version, causation_id, correlation_id, payload_hash, created_at, prev_hash }`. The first event of a stream uses the hash of a genesis object naming the stream as `prev_hash`. The chain covers `payload_hash`, not the payload, so payloads can expire under retention and the chain still verifies.
+
+The chain is tamper-evident, not tamper-proof: same-user code can rewrite the whole chain (ADR-024). It still detects corruption and accidental edits. Combined with an export it lets someone outside Delego verify a run.
+
+A **run bundle** (export, M6) is a directory or archive holding the run's events, context manifests, receipts, the artifacts it produced and their hashes, plus a small manifest with the chain head. A documented verification procedure (and a small verifier) checks it without Delego's database (Q21).
+
+---
+
+## 16. Command Center
+
+Hierarchy: Workspace → Task → Run → (Evidence · Actions · Receipts · Artifacts).
+
+| Screen | Purpose |
+| --- | --- |
+| Home | Needs you (approvals, unknown outcomes), active and waiting runs, recent artifacts, next routine, engine health, spend |
+| Run | Goal, acceptance criteria, agent, provider/model, skill, phase, limits, timeline, sources, tool operations, approvals, receipts, errors, cost, cancel |
+| Approvals | Exact action, account, destination, payload or artifact hash, affected data, scope, expiry; Approve (completed in a native confirmation outside the WebView, ADR-012) / Edit (new proposal) / Deny |
+| Models | Providers, models, locality (local/LAN/remote), qualification status per capability, data policy per workspace |
+| Skills | Provenance, version, requested access, schemas, evaluations, required capabilities |
+| Knowledge | Sources and versions, indexing, memory candidates, corrections |
+| Artifacts | Versions, producing run, evidence, safe preview, export |
+| Connections | Account or endpoint, reviewed tools, scopes, health, revoke, reconnect |
+| Routines | Schedule, timezone, authority, last and next firing, pause |
+| Operations | Core and worker health, database, backups, diagnostics, event journal |
+
+Fixed responsive layout first; no widget editor in the pilot. Unknown outcomes are shown as a distinct warning with a reconcile action. Cost shows its state. A closed window never implies a stopped run. Keyboard navigation, readable contrast, text labels besides colour, and reduced motion from the first version.
+
+---
+
+## 17. Second Brain (relationship view)
+
+A projection over relational records; not a database, not memory, not the engine. Initial relations: Run used SkillVersion; Run called ToolVersion via Connection; Run used Provider/Model; Run retrieved / included DocumentVersion; Artifact cites DocumentVersion; Artifact generated by Run; Routine triggered Task; Entity belongs to Workspace. "Retrieved", "included" and "cited" are distinct. Model-proposed relations, if ever added, are labelled `INFERRED` with evidence. Served as a bounded, permission-filtered neighbourhood. A graph database is considered only if measured traversals fail an agreed target.
+
+---
+
+## 18. Data lifecycle
+
+Every persistent class has a retention policy. Deletion removes searchable payload, keeps permitted tombstones and hashes for audit consistency, invalidates derived indexes and triggers review of dependent memory. Run payloads may expire before artifacts. Backup retention is separate and stated honestly.
+
+---
+
+## 19. Testing strategy
+
+| Level | What | Where |
+| --- | --- | --- |
+| Unit | Policy, canonicalisation, digests, state transitions, budgets, taint, schemas | inside each crate |
+| Property | Canonical JSON round-trips, digest stability, state machine invariants | `proptest` in crates |
+| Contract | IPC messages, storage, tool contracts, provider adapters against recorded fixtures | `tests/contract/` |
+| Conformance | Model qualification suite (live, opt-in) | `tests/conformance/` |
+| Recovery | Kill at every boundary in §8.5 using failpoints | `tests/recovery/` |
+| Fault injection | Lost responses, duplicate ticks, timeouts, lease expiry, database busy, corrupted output, MCP crash, Core crash | `tests/recovery/` |
+| Security | Injection, forged ids, approval replay, changed proposals, foreign pipe client, impersonated pipe server, path traversal, malicious skill, malicious MCP metadata, oversized responses, data-policy violations | `tests/security/` |
+| Fuzz | IPC decoding, SSE parsing, manifests, tool arguments | `fuzz/` (cargo-fuzz) |
+| Architecture | Crate dependency graph, `unsafe` confinement, network confinement, vendor confinement (Q20), release feature set free of test code | `tests/architecture/` |
+| Gate protection | A gate test (`q\d\d_*` in `tests/recovery/`, `tests/security/`, `tests/contract/`, `tests/architecture/`) disappears or gains `#[ignore]` | CI job, tool-neutral |
+
+Failpoints are compiled only in test builds (a `failpoints` cargo feature that release builds never enable). CI never calls a live model; live qualification runs are explicit, opt-in and use the user's own keys. The scripted model double replays recorded fixtures (T0.10) as well as hand-written sequences, so M1 is tested against real stream shapes.
+
+---
+
+## 20. Technology baseline
+
+| Concern | Choice | Status |
+| --- | --- | --- |
+| Language | Rust (stable, edition pinned in `rust-toolchain.toml`) | Decided (ADR-005) |
+| Async | Tokio | Decided |
+| Desktop | Tauri 2.x, React + TypeScript, WebView2 | Decided (ADR-007); exact 2.x pinned at M0 |
+| Serialization | serde, serde_json | Decided |
+| Schemas | JSON Schema generated from Rust types (schemars), TypeScript types generated from the schemas | Candidate tooling, verify at M0 |
+| Canonical JSON | RFC 8785 (JCS) with the safe-number rule (§8.3) | Decided; implementation crate chosen at M0 or written with property tests |
+| Database | SQLite in WAL mode via rusqlite (bundled); `BEGIN IMMEDIATE` for writes | Candidate, verify FTS5 and licence at M0 |
+| HTTP | reqwest with rustls; proxies disabled; one shared resolver applying the address rules | Candidate |
+| TLS roots | rustls-platform-verifier (Windows certificate store) | Candidate (ADR-029) |
+| Model vendor SDKs | None (ADR-027) | Decided |
+| Lints | Workspace lints; clippy `disallowed-types` for sockets | Decided |
+| SSE parsing | Small in-house parser, fuzzed | Decided (small, security-relevant input) |
+| MCP | rmcp (official Rust SDK, 1.x) | Candidate, pin exact version |
+| Named pipes | `tokio::net::windows::named_pipe` + `delego-win` for security attributes | Decided |
+| Windows APIs | `windows` / `windows-sys` crates, only inside `delego-win` | Decided |
+| Credentials | Windows Credential Manager or DPAPI file | Open (ADR-021), spike in M2 |
+| Hashing | SHA-256 | Decided |
+| IDs | UUIDv7 | Decided |
+| Tracing | tracing + tracing-subscriber | Decided |
+| Supply chain | Cargo.lock committed, cargo-deny, cargo-audit, npm lockfile | Decided |
+
+Every dependency is listed in `docs/dependencies.md` with purpose, licence, security relevance and update policy before it is added.
+
+---
+
+## 21. Roadmap
+
+Each milestone ends with a gate. A milestone does not start until the previous gate passes.
+
+| Milestone | Objective | Exit gate |
+| --- | --- | --- |
+| **M0 Foundations** | Workspace, crate skeletons, lints, CI on Windows, architecture tests (including vendor checks), domain types, generated schemas, empty Tauri shell, fixture recorder | CI green; architecture tests fail on a deliberate violation; Q20 architecture part passes; ADRs accepted |
+| **M1 Durable core** | SQLite schema, task/run/operation/event, event chain, ledger, leases and fencing, policy, dispatcher with fake tools, scripted model double (hand-written and recorded), run engine, cancellation, hardened named pipe, `ctl` client, failpoints | Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain) pass with no live model and no network |
+| **M2 Model gateway + W1** | Three protocol adapters, provider configuration, capability profiles, qualification suite, data policy, context builder, artifact store, retrieval, W1 through `ctl` | W1 runs end to end on at least two providers that speak different protocol families (hosted or local); a local endpoint passes the contract suite and its qualification report is shown (W1 runs locally if a local model qualifies); Q13, Q18, Q19, Q20 pass; ADR-021 decided |
+| **M3 Command Center** | Desktop UI for tasks, live runs, approvals, models, artifacts; event streaming and reconnect | Q8 and Q12 pass; W1 runs end to end from the UI |
+| **M4 First side effect (W2)** | First connector, approval UX for real writes, receipts, reconciliation, OAuth if the connector needs it | One real write to a disposable destination: approved, executed once or reconciled, receipted, auditable; Q4, Q5, Q6 pass |
+| **M5 Generality** | W3, curated memory, first routine, MCP client, broader skill import | Q14 passes; no report-specific logic in core |
+| **M6 Daily-use hardening** | Installer, signing, backup and restore, migrations, updates (ADR-030), retention, diagnostics, run bundle export, bounded relationship view | Q15, Q16 and Q21 (bundle) pass on a clean Windows machine |
+| **M7+ Expansion by evidence** | Sandbox, code execution, more connectors, remote workers, richer graph, cross-platform | One capability at a time, each with a use case, threat review, contract tests and a gate |
+
+Detailed task lists exist only for the current and next milestone. Later milestones are planned when the earlier gate passes, using what was learned.
+
+---
+
+## 22. Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+| --- | --- | --- | --- |
+| AI-written Rust compiles but breaks an invariant | High | Critical | Small trusted crates, tests written before code, failpoints, owner review of policy and dispatcher |
+| Async Rust complexity slows progress | High | Medium | Simple ownership, no clever generics, one writer thread for SQLite, explicit task structure |
+| Local or cheap models fail tool calling | High | Medium | Qualification suite gates assignment; workflows declare required capabilities |
+| Provider APIs change shape | Medium | Medium | Adapters behind one interface, recorded fixtures, adapter version in the profile |
+| WebView compromise | Medium | High | No secrets or privileged capabilities in the WebView; Core validates everything |
+| Approval fatigue | Medium | High | Narrow standing grants with fixed destinations and bounds; candidate ideas (plan approvals, per-value provenance) in `ideas.md` |
+| Lock-in to one model vendor or AI coding tool | Medium | High | ADR-027, Q20, `AGENTS.md` as the single instruction file, rules enforced by CI |
+| Non-idempotent external APIs | Medium | High | Unknown-outcome state and reconciliation |
+| Scope creep | High | High | A new capability needs a workload that proves its need |
+| Dependency compromise | Medium | High | Lockfiles, cargo-deny, cargo-audit, few dependencies, reviewed updates |
+| Same-user malware | Medium | High | Explicitly out of scope; documented; not claimed as protected |
+
+---
+
+## 23. Rules that must never be violated
+
+```text
+The model is not the authority. The UI is not the authority. A skill is not the authority.
+An MCP server is not the authority. A provider is not the authority.
+Only Delego policy and explicit user authority decide what may happen.
+
+No consequential action without durable intent.
+No external effect outside the Tool Dispatcher or the Model Gateway.
+No approval detached from the exact action it authorises.
+No approval completed by the WebView alone.
+No blind retry after an ambiguous side effect.
+No permanent memory because a model thinks something is useful.
+No model-written code executed on the host in the pilot.
+No silent fallback to another provider or model.
+No data sent to a provider the workspace's data policy does not allow.
+No successful status while consequential operations are unresolved.
+No dependency on one model vendor or one AI coding tool.
+No `unsafe` outside delego-win.
+```

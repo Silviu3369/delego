@@ -1,0 +1,84 @@
+# AGENTS.md — Delego
+
+Instructions for any AI coding assistant working in this repository: Claude Code, Codex, Cursor, Gemini CLI, Aider or any other tool. This file is the **only** source of agent instructions. Tool-specific files such as `CLAUDE.md` only point here and never add rules of their own (ADR-027).
+
+You are helping build **Delego**, a local-first Windows desktop platform where AI agents do work under authority the user grants, with any model the user chooses (hosted or local). The product is the control: authority, durable execution, recovery, provenance and inspectability. Models, providers, the UI framework, MCP and the AI tools used to write the code are replaceable parts.
+
+## Read first
+
+1. `docs/architecture.md` — what Delego is and why (canonical)
+2. `docs/security.md` — threat model and rules
+3. `docs/model-gateway.md` — providers and models
+4. `docs/decisions.md` — accepted decisions (ADRs)
+5. `docs/quality-gates.md` — the tests that decide when a milestone is done
+6. **The current milestone file** in `docs/milestones/` — this is your work list
+
+`docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
+
+**Current milestone: M0 — `docs/milestones/M0-foundations.md`.**
+Update this line when a milestone gate passes.
+
+## How to work
+
+- Work only on tasks in the current milestone, in order. If something outside it seems necessary, say so and ask; do not start it.
+- For any invariant (state transition, policy rule, recovery rule): write the test first, then the code.
+- One task at a time. Small commits with clear messages that name the task id (for example `T1.3: policy table tests for standing grants`).
+- Before saying a task is done, run all checks under **Commands** and report the actual output, not a summary of what you expect.
+- Never weaken, skip, `#[ignore]` or delete a test to make a build pass. If a test seems wrong, explain why and ask. CI enforces this for gate tests (T0.2).
+- Never invent API shapes, crate APIs, CLI flags or provider fields. Check the crate's docs.rs page, the provider's official documentation or the recorded fixtures. If you cannot verify something, say so.
+- Keep security-critical code (`delego-policy`, `delego-tools` dispatcher, `delego-ledger`, `delego-win`) simple and readable: small functions, explicit types, no clever generics or macros, comments that state the invariant being protected. Silviu reviews these crates himself.
+- When behaviour or a decision changes, update the relevant doc in the same change.
+- Rules are enforced by tests, lints, `cargo deny` and CI, never only by the goodwill of the tool writing the code. If a rule can only be followed voluntarily, propose a check that enforces it.
+
+## Rules that must never be broken
+
+- No `unsafe` outside `crates/delego-win`. Each `unsafe` block there has a `// SAFETY:` comment.
+- No network access (outbound requests or listening sockets) outside `delego-models`, `delego-tools` (adapters) and `delego-mcp`.
+- No external effect outside the Tool Dispatcher or the Model Gateway. No convenience shortcuts, including in tests of production code paths.
+- No consequential action without a durable operation intent committed first.
+- No approval used for anything except the exact digest it was given for, and only once.
+- No approval decision completed by the WebView alone; release builds confirm it outside the WebView (ADR-012).
+- No blind retry after an ambiguous side effect: mark it `UNKNOWN` and reconcile.
+- No provider wire types outside adapter modules in `delego-models`.
+- No dependency on a model vendor's SDK, and no feature that works with only one vendor's models (ADR-027). Vendor and product names (Anthropic, OpenAI, DeepSeek, Qwen, Ollama, LM Studio, …) appear only in `crates/delego-models`, configuration examples, fixtures and documentation.
+- No code, test or build step that requires a particular AI coding tool.
+- No secrets in model context, logs, SQLite, the WebView or test fixtures.
+- No hard-coded model names; they come from configuration.
+- No silent fallback to another provider or model.
+- No new dependency without an entry in `docs/dependencies.md` (purpose, licence, security relevance, update policy) and a passing `cargo deny check`.
+- No test-support code (`delego-testkit`, failpoints, `dev-approvals`) in a release build.
+- The WebView gets no filesystem, shell, HTTP or opener plugin permissions.
+- Never hold a database transaction open across a network call.
+
+## Stop and ask Silviu when
+
+- a task would change an accepted ADR or a rule above;
+- a security rule seems to block the task;
+- documentation and observed behaviour of a crate or provider disagree;
+- a test is flaky (especially recovery tests);
+- you would need to add a dependency with a licence outside the allow-list in `deny.toml` (exceptions: ADR-029);
+- you are unsure. Asking is cheaper than rework.
+
+## Commands
+
+Fill in exact commands during M0 (T0.9) and keep them current.
+
+```text
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+cargo audit
+# desktop (exact commands recorded at T0.8):
+# npm ci
+# npm run <typecheck>
+# npm run tauri build
+```
+
+Windows-only tests (named pipes, process identity) use `#[cfg(windows)]`. CI runs on `windows-latest`.
+
+## Communication
+
+- Code, comments, commit messages and docs: English.
+- Explanations and questions to Silviu: Romanian by default, unless he writes in another language.
+- Explain why before how. Report problems plainly; do not hide failures behind partial success.

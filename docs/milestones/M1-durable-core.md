@@ -1,0 +1,133 @@
+# M1 — Durable Core
+
+Status: next (starts after the M0 exit gate; task list revised for v0.3.1, 1 November 2026)
+Objective: prove the execution and authority contract with **no live model and no network**. Everything external is a scripted double or a fake tool.
+
+Gates to pass: Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain part) (see `quality-gates.md`).
+
+Rule for this milestone: write the test for an invariant before the code that satisfies it. If a test needs to be weakened to pass, stop and ask.
+
+---
+
+## T1.1 — Storage (`delego-storage`)
+
+- SQLite via the bundled build of the chosen crate (record it in `dependencies.md`; confirm FTS5 is compiled in, it is needed in M2).
+- One writer per process: a dedicated thread owning the write connection, receiving commands over a channel. Readers use separate connections. Core and worker are separate processes and both write (`architecture.md` §11.1).
+- Every write transaction starts with `BEGIN IMMEDIATE`. A write path that uses a deferred transaction is a bug.
+- Pragmas on open: WAL, foreign keys on, a busy timeout, synchronous level chosen and justified in a comment.
+- Migration runner: numbered SQL files in `migrations/`, applied in a transaction, recorded in a `schema_migrations` table, refusing to start on an unknown newer version.
+- Migration `0001`: tables from `architecture.md` §9 needed now: `workspaces`, `tasks`, `runs`, `operations`, `attempts`, `events` (with `gseq`, `stream_id`, `payload_hash`, `prev_hash`, `hash`), `approvals`, `grants`, `artifacts` (minimal), `request_log` (for idempotent IPC commands). No `outbox` table.
+- Timestamps in UTC milliseconds; the clock is injected, never read inside storage functions.
+
+Done when: migration tests (fresh, re-run, unknown newer version), concurrent read-while-write tests, and a two-process write contention test (both processes writing in a loop, no lost or failed transaction) pass.
+
+## T1.2 — Events and hash chain
+
+- `append_event` writes the state change and the event in one transaction, assigning the per-stream `seq`, the global `gseq` and the chain fields (`architecture.md` §15.1).
+- Unique `(stream_id, seq)`; a duplicate is an error, never a silent overwrite.
+- `verify_chain(stream_id)` recomputes the chain and reports the first broken link.
+- Subscribers read by `gseq` after a given value. Core learns about worker commits from a wake-up message, with `PRAGMA data_version` polling as fallback (verify its semantics in the SQLite documentation first).
+
+Done when: a state change without its event is impossible through the public API (test it); replay from any `gseq` returns the same events in order; modifying, deleting, inserting or reordering an event row directly in SQLite is detected by `verify_chain` (Q21 chain part).
+
+## T1.3 — Policy (`delego-policy`)
+
+Pure function: `decide(&PolicyInput) -> Decision`.
+
+- Implements `security.md` §3 (the four refinements), §4 (classes and inputs) and §5 (grants, approvals).
+- Table-driven tests: at least one case per rule and per refinement, including
+  - R0/R1/R2 allowed in scope; R3 needs approval; R4 denied
+  - R3 allowed by a matching standing grant; denied when destination, account, parameter bounds, data class or expiry do not match
+  - tainted run + standing grant with fixed destination → allowed; tainted run trying a destination not fixed by a grant → approval required
+  - revoked grant → deny even with a matching approval
+  - approval for a different digest → not accepted
+  - expired or consumed approval → not accepted
+  - exhausted budget → deny
+- No I/O, no clock, no async. The architecture test already forbids the dependencies.
+
+Done when: tests pass and every branch in `decide` is covered (measure coverage once and record the number in the PR).
+
+## T1.4 — Ledger (`delego-ledger`)
+
+- Operation lifecycle from `architecture.md` §8.3 with the transition function from M0 and the digest from T0.5.
+- Operation id is created once per `(run_id, step_key)`; asking again returns the same id (this is what prevents duplicate operations on replay).
+- Idempotency key derived from the operation id.
+- Every write carries the run's fence (T1.5) and is rejected if stale.
+
+Done when: replaying a step returns the existing operation; stale-fence writes are rejected.
+
+## T1.5 — Leases and fencing
+
+- Claim, renew and release as in `architecture.md` §8.6.
+- The worker stops dispatching new operations if renewal fails.
+
+Done when: two workers racing for one run produce exactly one owner; an expired lease is taken over with a higher fence; the old worker's writes fail.
+
+## T1.6 — Test kit (`delego-testkit`)
+
+- **Scripted model double**: returns a configured sequence of `StreamEvent`s per call (text, tool calls with arguments, "I'm done" text, errors). Lets a test say "on the 2nd call, propose `fake.write` with these arguments".
+  - Besides hand-written sequences, include sequences that mirror the fixtures recorded in T0.10: tool-call arguments arriving in fragments, text and tool calls interleaved, usage at the end, a stream that ends without a terminal event. Each such sequence names the fixture it mirrors. In M2, golden tests decode that fixture and must produce the same sequence, which closes the loop.
+- **Fake tools**, each counting real effects per idempotency key in a file the test can inspect after a crash:
+  - `fake.read` — R1
+  - `fake.write_idempotent` — R3, honours idempotency keys
+  - `fake.write_nonidempotent` — R3, no idempotency; exposes `fake.write_query(request_id)` for reconciliation
+  - `fake.slow` — sleeps, for cancellation tests
+- **Failpoints**: a `failpoints` cargo feature, off in release builds. A failpoint named by environment variable can `abort` the process, return an error, or drop a response. Place failpoints at every boundary listed in `architecture.md` §8.5.
+- `delego-testkit` is used only as a dev-dependency (architecture test from T0.3).
+
+Done when: a test can start the worker as a child process, crash it at a named failpoint and inspect the effect counters.
+
+## T1.7 — Tool dispatcher (`delego-tools`)
+
+Implements steps 2–15 of `architecture.md` §8.3 for the fake tools:
+
+- Schema validation of arguments (including the safe-number rule), canonicalisation, digest.
+- Intent commit before policy; policy decision recorded.
+- Approval check and atomic consumption with the `DISPATCHING` transition.
+- Credential resolution through a `CredentialRef` stub (real backend in M2).
+- Timeouts, response size limit, attempts, receipts, `UNKNOWN` outcome on lost responses.
+- Reconciliation: for tools that offer a query, resolve `UNKNOWN` by query; otherwise the run waits.
+- The dispatcher is the only type that can invoke a tool: tool implementations are not public outside the crate.
+
+Done when: unit and integration tests cover every step, and Q3 passes.
+
+## T1.8 — Run engine (`delego-runtime`)
+
+- Loop: claim lease → build context (stub that records a manifest) → call model double → handle tool calls through the dispatcher → check completion → next step or terminal state.
+- Waiting states and resume (approval, user input, retry delay, reconciliation).
+- Budgets from `architecture.md` §8.7 enforced before each dispatch.
+- Cancellation from §8.8.
+- Completion checks from §8.9: a "done" message without required artifacts or receipts does not succeed.
+
+Done when: Q10 and Q11 pass and a scripted happy path (read → write with approval → done) succeeds.
+
+## T1.9 — Core, named pipe and `ctl`
+
+- `delego-win`: create the pipe with the security descriptor from `security.md` §6; get client and server process ids; read a process's token user SID; resolve process image paths. Each `unsafe` block has a `// SAFETY:` comment.
+- Pipe name with the random per-user component stored in `%LOCALAPPDATA%\Delego\run\pipe-name` (path injected in tests).
+- Core: pipe server, request validation, idempotent commands by request id, worker supervision inside a job object with kill-on-close (start, restart with backoff, stop), wake-up messages, event subscriptions.
+- `ctl` commands: `task submit <file.json>`, `run show <id>`, `run watch <id>`, `approval list`, `run cancel <id>`, `health`, `events verify <stream>`. `approval decide <id> approve|deny` exists only with the `dev-approvals` feature (ADR-012); the native confirmation that replaces it in release builds comes with the UI in M3.
+- Client side verifies the server before sending: token user SID first, then executable (`security.md` §6).
+
+Done when: Q9 and Q17 pass on Windows, the happy path from T1.8 can be driven entirely through `ctl` built with `dev-approvals`, and a release-profile build of `ctl` has no `approval decide` command (test it).
+
+## T1.10 — Gate tests
+
+Write the gate tests in `tests/recovery/` and `tests/security/` named after their gate ids (including `q21_*` for the chain). Run the recovery suite 20 times in a loop locally; it must pass every time (flaky recovery tests hide real bugs).
+
+## T1.11 — Review walkthrough for Silviu
+
+Write `docs/review/M1-policy-and-dispatch.md`: a plain-language walkthrough of `decide`, the dispatcher flow and the recovery rules, with links to the exact functions and the tests that prove each rule. This is the input for the ADR-005 review checkpoint.
+
+---
+
+## M1 exit gate
+
+- [ ] Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain) pass on Windows CI
+- [ ] Recovery suite passes 20 consecutive local runs
+- [ ] Happy path driven end to end through `ctl` (dev build); release `ctl` cannot decide approvals
+- [ ] No network access anywhere in the codebase yet (architecture test and clippy socket ban)
+- [ ] `docs/review/M1-policy-and-dispatch.md` written
+- [ ] Silviu has read the walkthrough and the policy crate and confirms he can follow them; if not, simplify before M2
+
+Then the M2 task list is written, using what M1 taught us.

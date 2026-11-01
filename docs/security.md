@@ -1,0 +1,252 @@
+# Delego — Security Architecture
+
+Version: 0.3.1 · 1 November 2026 · Companion to `architecture.md`
+
+Premise: prompt injection will eventually influence model reasoning. Detecting injection is not the security boundary. Enforcing authority in code is.
+
+---
+
+## 1. Scope of protection
+
+### In scope
+
+| Attacker or failure | Example |
+| --- | --- |
+| Remote content author | A web page, email, document or search result containing instructions |
+| Careless package; malicious package *content* | A skill or MCP server that asks for or sends more than it should; skill text, MCP tool descriptions, schemas or output written to steer the model |
+| Model error | A model proposes a wrong destination or wrong arguments without any attacker |
+| Compromised WebView | A rendering bug or injected script in the UI tries to call privileged commands or to complete an approval |
+| Other Windows users on the same PC | Try to connect to Delego's pipe or read its files |
+| Network attackers | Try to reach the pipe remotely or exploit egress (SSRF, redirects) |
+| Local model server | Returns hostile output like any other model |
+| Websites in the user's browser | Try to reach a local Delego endpoint (there is none outside the OAuth window, §8) |
+
+### Out of scope for the pilot
+
+| Not protected against | Why |
+| --- | --- |
+| Malware running as the same Windows user | It can read the same files, call the same DPAPI keys and pass the same pipe ACL. Windows does not isolate same-user processes. |
+| A malicious local MCP server process | It runs as the user, so it *is* same-user code: it can read Delego's database, use DPAPI and run the real `delego-engine.exe`. Out of scope until ADR-028 gives it real containment (for example an AppContainer). Its output and metadata stay in scope as untrusted data. |
+| Local administrators and SYSTEM | They can read any memory and file. |
+| Kernel or firmware compromise | Below the application. |
+| A model provider misusing data it legitimately received | Controlled by the data policy (§9) and by choosing providers, not by code. |
+
+Tests MUST NOT claim more than this. For example, the pipe test proves that *other users* and *remote clients* are rejected, not that malware running as the user is.
+
+---
+
+## 2. Assets
+
+Connected-account credentials and provider keys; workspace documents and sources; curated memory integrity; artifacts; the ledger and audit trail; local files outside Delego's directories; compute and API budget; the user's trust in what the UI shows.
+
+---
+
+## 3. Taint and the Rule of Two
+
+Meta's *Agents Rule of Two* says a session should combine at most two of: (A) untrusted input, (B) access to private data, (C) changing state or communicating externally. Delego applies it with four refinements:
+
+1. **Private access is the default.** Almost every run touches workspace data, so (B) is nearly always true. In practice the gate becomes: *a tainted run (A) that wants a side effect or egress (C) needs fresh human approval unless a narrow standing grant covers it.*
+2. **Taint is monotonic and travels.** Reading untrusted content taints the run. Taint survives compaction and summaries, propagates to child runs, artifacts, memory candidates and anything derived from them. Reading a tainted artifact taints the consumer. Taint is cleared only by starting a new run from untainted inputs.
+3. **Untrusted input never chooses the destination.** A tainted run may use a standing grant only if the grant fixes the destination, account and parameter bounds, so the injected text cannot pick where data goes.
+4. **Inference is egress.** Sending context to a model provider is external communication. A tainted context may go only to providers the workspace data policy allows for that data class (§9). A local provider on loopback counts as local; a provider on the LAN or internet counts as remote.
+
+---
+
+## 4. Policy
+
+### 4.1 Inputs
+
+Principal; workspace; run id and taint; agent; tool id and version; operation; resource selector; destination (resolved); account / connection; data class of every referenced item; side-effect class; reversibility; amount or count; current grants; current revocations; pending or consumed approvals; budget remaining; provider locality (for model calls).
+
+### 4.2 Effective authority
+
+Effective authority = platform limits ∩ workspace policy ∩ user grants ∩ agent envelope ∩ run envelope ∩ connection scopes ∩ the current action rule. Skills and MCP servers can only narrow it or *request* more. Deny and revocation win. An approval cannot override a platform prohibition.
+
+### 4.3 Side-effect classes (explanatory; policy is authoritative)
+
+| Class | Meaning | Default |
+| --- | --- | --- |
+| R0 | Pure computation, no data access, no side effect | Allow |
+| R1 | Scoped read of authorised data or network resources (includes the egress of the request itself) | Allow within scope |
+| R2 | New Delego-managed artifact or equivalent controlled state | Allow |
+| R3 | External side effect: message, publication, overwrite, remote change, permission or credential change | Approval unless an exact standing grant covers it |
+| R4 | Destructive, privilege-changing or bulk irreversible | Deny in the pilot |
+
+### 4.4 Where policy is enforced
+
+Before tool discovery results are shown to the model; before retrieval; before materialising passages; before every model call (data policy); before every tool dispatch (twice: at proposal and immediately before sending); before artifact reads and exports. One decision contract, many enforcement points, each with its own test.
+
+---
+
+## 5. Grants and approvals
+
+### 5.1 Standing grants
+
+A grant fixes: tool; operation; connection/account; destination; parameter bounds; data class; expiry. It is shown in the UI with revoke. Enabling a routine that uses grants shows exactly what can run unattended.
+
+### 5.2 Approval record
+
+Action digest; operation id; tool and version; schema digest; account; destination; canonical arguments or protected payload reference; referenced artifact hashes; policy version; requester (run); approver; created, expires, decided and consumed timestamps; decision.
+
+Rules: one approval authorises one digest once. Editing creates a new proposal with a new digest. An expired, consumed or mismatched approval is rejected. A retry of the same operation stays part of the same approval; a new operation does not.
+
+### 5.3 Completing a decision (ADR-012)
+
+The WebView is untrusted, and "approve" is a command it legitimately has, so Core-side validation cannot tell a real click from an injected script. Therefore:
+
+1. The WebView sends only "decide approval `<id>`: approve | deny". It never sends the text the user is shown.
+2. For **approve** in release builds, the Rust shell fetches the approval from Core over the pipe and shows a native confirmation window. The window shows action, account, destination, payload or artifact summary, the first characters of the digest and expiry, all rendered by Rust from Core's canonical record.
+3. Core accepts the decision only together with the shell's confirmation for that approval id and digest. Optional: Windows Hello user-presence verification before the confirmation counts.
+4. **Deny** needs no native confirmation; denying is always safe.
+5. `ctl approval decide` is compiled only with the `dev-approvals` feature, never in release builds.
+
+This stops a compromised WebView, not same-user malware (§1).
+
+What the user approves must be what is digested: the summary is rendered from the canonical arguments, never from a description written by the model, a skill or an MCP server.
+
+---
+
+## 6. Named-pipe hardening
+
+Microsoft's documentation states that a named pipe created with a NULL security descriptor gets a default descriptor that grants **read access to Everyone and the anonymous account**, and that named pipes are reachable remotely when the Server service runs. Delego therefore never uses the default.
+
+Pipe name: `\\.\pipe\delego-<user-SID>-<random>`, where `<random>` is 128 bits generated on the first start of Core and stored in `%LOCALAPPDATA%\Delego\run\pipe-name` (readable only by the user, like the rest of the profile). Named pipes share one machine-wide namespace and a SID is not secret, so a name derived from the SID alone could be created first by another user and would block Core permanently.
+
+Server side (Core), implemented in `delego-win`:
+
+1. Create the pipe with an explicit security descriptor: full access for the current user's SID only; an explicit deny for the NETWORK SID.
+2. Set the first-instance flag (`FILE_FLAG_FIRST_PIPE_INSTANCE`; in Tokio `ServerOptions::first_pipe_instance(true)`) so no other process can own the name first. If creation fails because the name exists, Core refuses to start, reports a possible squatter and offers to generate a new random name.
+3. Reject remote clients (`PIPE_REJECT_REMOTE_CLIENTS`; in Tokio `ServerOptions::reject_remote_clients(true)`).
+4. On each connection, get the client process id (`GetNamedPipeClientProcessId`) and check that its executable is `Delego.exe` or `delego-engine.exe` from the install directory (development builds: the workspace `target` directory). This guards against accidental clients. It is **not** a boundary against same-user code, which can start the real executable.
+5. Limit message size, rate and concurrent connections.
+
+Client side (Desktop shell and `ctl`):
+
+1. Before sending anything, get the server process id (`GetNamedPipeServerProcessId`) and check, in this order: (a) the server process's token user SID is the current user's SID (another user can run the same signed `delego-engine.exe`, so path and signature alone prove nothing about who runs it); (b) the executable is `delego-engine.exe` from the install directory; (c) in release builds, the Authenticode signature. A server whose token cannot be read is refused.
+2. Never send secrets over the pipe. Credential entry flows go to Core, which stores them; they never return.
+
+Tests: Q9 (foreign client rejected), Q17 (impersonating server detected, including the genuine executable run by another user; squatted name refused).
+
+Note: the Tokio method for custom security attributes (`create_with_security_attributes_raw`) is `unsafe`. That call lives only in `delego-win`.
+
+---
+
+## 7. WebView and Tauri
+
+- No remote application code, no CDN scripts, no `eval`, strict Content Security Policy.
+- The Tauri capability file for the main window allows only Delego's own commands. No filesystem, shell, HTTP or opener plugin permissions for the WebView.
+- The WebView never receives secrets, database handles or raw paths.
+- Core validates every command as if it came from an attacker.
+- Approval decisions are completed outside the WebView (§5.3).
+- Untrusted HTML (artifacts, web content) is never rendered in the main WebView. If previews are added later: a separate isolated window with no Tauri capabilities, scripts disabled where possible, network blocked.
+- Markdown is rendered with HTML disabled; links open only after the user confirms the full URL.
+
+---
+
+## 8. Secrets and OAuth
+
+### 8.1 Secrets
+
+Credentials sit behind a `CredentialRef` interface in `delego-secrets`. Tokens never enter model context, ordinary logs, SQLite in plaintext, backups or the WebView. Model output cannot create or select credential references. The Windows backend is decided in ADR-021 (Credential Manager vs a DPAPI-protected file) after an M2 spike. Both resolve to the user's account, consistent with §1.
+
+### 8.2 OAuth for connectors
+
+Only when a connector needs it (M4 at the earliest). Follow the native-app pattern (RFC 8252) with PKCE (RFC 7636):
+
+- Core opens the system browser for the authorisation URL. The WebView never handles the flow.
+- Redirect target: a listener on `127.0.0.1` on an ephemeral port, opened only for the duration of one sign-in, accepting exactly one request with the expected `state`, then closed. Alternatively a custom URI scheme via the Tauri deep-link plugin. Decided in ADR-022 when the first OAuth connector is chosen.
+- PKCE `S256`; `state` checked; exact redirect URI; tokens stored via `delego-secrets`; refresh handled by Core.
+
+This is the only time Delego listens on a TCP port.
+
+---
+
+## 9. Model providers and data residency
+
+Every workspace has a data policy that maps data classes to allowed provider localities:
+
+| Data class | Example | Default allowed providers |
+| --- | --- | --- |
+| `public` | Public web pages | local, LAN, remote |
+| `internal` | Workspace documents | local, LAN, remote (configurable) |
+| `confidential` | Marked sensitive by the user | local only (configurable to named providers) |
+| `secret` | Credentials | never sent to any model |
+
+Locality is determined from the resolved address of the provider endpoint, not from its name, and on the address actually connected to (§11), not on a lookup made earlier. A provider configured as "local" whose address resolves elsewhere is treated as remote.
+
+| Address (IPv4-mapped IPv6 such as `::ffff:127.0.0.1` is normalised to IPv4 first) | Locality |
+| --- | --- |
+| `127.0.0.0/8`, `::1` | local |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | LAN |
+| `100.64.0.0/10` (shared address space: carrier-grade NAT and overlay VPNs such as Tailscale) | remote: Delego cannot tell the user's own machine from the provider's |
+| Link-local `169.254.0.0/16`, `fe80::/10` (includes cloud metadata addresses), unspecified `0.0.0.0` / `::`, multicast, broadcast | refused |
+| Anything else | remote |
+
+Local model servers on loopback usually have no authentication; any local process can talk to them. Delego treats their output as untrusted, never sends secrets to them, and does not assume a local server is the one the user installed.
+
+Switching provider never widens authority. There is no automatic fallback to another provider.
+
+---
+
+## 10. MCP
+
+MCP is a connector mechanism, not an authority system.
+
+- Each connection records a Delego-assigned identity, endpoint or package digest, protocol version, authenticated account, reviewed tool schemas (by digest), granted resources, provenance and health. A server's self-reported name is not its identity.
+- Tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) are hints, never authority.
+- A changed tool list or schema is not authorised until reviewed.
+- Installing a local MCP server is a user action in the UI; model output can never install one.
+- Local servers run as child processes over stdio, with a minimal environment, no inherited secrets, an explicit working directory and resource limits where possible. A process boundary is not a sandbox; real containment (AppContainer or equivalent) is decided in ADR-028 before the first local server is enabled.
+- Do not pass Delego tokens through to MCP servers; each server gets only the credential scoped to it.
+- Remote skill content delivered over MCP is untrusted instruction text and never causes host execution.
+
+---
+
+## 11. Network egress
+
+All outbound requests go through reviewed adapter crates (`delego-models`, `delego-tools`, `delego-mcp`). Each checks scheme (HTTPS, or HTTP only to loopback model servers explicitly configured), destination against the allowed list for the operation, redirects (re-checked on every hop, cross-host redirects need the same authority), resolved IP addresses (block link-local, cloud metadata addresses and private ranges unless explicitly allowed), payload size, and response size and time limits.
+
+Two rules make the address check mean something:
+
+1. **No system proxy.** HTTP clients honour proxy settings from the environment (and possibly from Windows) by default; a proxy would carry a "local" request off the machine and make every address check apply to the proxy instead of the target. Every client is built with proxies disabled explicitly (in `reqwest`: `ClientBuilder::no_proxy()`; verify on docs.rs for the pinned version). An explicit, user-configured proxy may come later through its own ADR.
+2. **Check at connect time.** One shared DNS resolver inside the adapter crates applies the address rules to every resolved address, and the connection goes only to an address that passed. Checking a name once at configuration time and connecting later allows DNS rebinding.
+
+Listening sockets are network access too: the only one is the OAuth redirect listener (§8.2, ADR-022), and it lives in `delego-tools`.
+
+---
+
+## 12. Supply chain
+
+`Cargo.lock` and the npm lockfile are committed. `cargo-deny` checks licences (with per-crate exceptions only, ADR-029), advisories, duplicate versions, allowed sources and banned crates, including model vendor SDKs (ADR-027). `cargo-audit` runs in CI. Every dependency is listed in `docs/dependencies.md`. New dependencies need a reason. Release builds are reproducible from a tag and signed.
+
+---
+
+## 13. Logging and redaction
+
+Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings and error classes, not document bodies, prompts, tool payloads or tokens. Payloads, where needed for audit, go to access-controlled storage with retention. Remote trace export is off and would be opt-in.
+
+---
+
+## 14. Threat → control → test
+
+| Threat | Control | Gate |
+| --- | --- | --- |
+| Injected text asks to upload files | Taint, data policy, destination policy, approval | Q5, Q6 |
+| Read tool leaks data in query parameters | Egress counts as R1 with destination checks; tainted runs cannot choose destinations | Q6 |
+| Forged workspace or file id | Core derives scope; every query checks it | Q4 |
+| Skill or MCP metadata claims to be safe | Platform-owned identity, digests, explicit grants | Q5 |
+| Approval reused for edited arguments | Digest binding, single consumption | Q2 |
+| Crash causes duplicate write | Ledger, idempotency keys, receipts, reconciliation | Q1, Q3 |
+| Foreign process connects to the pipe | DACL, remote rejection, client identity check | Q9 |
+| Process impersonates Core | First-instance flag, server user SID and executable checked by client | Q17 |
+| Another user squats the pipe name | Random per-user name component | Q17 |
+| Compromised WebView calls privileged actions | Minimal capabilities, Core-side validation | Q8 |
+| Compromised WebView approves a pending action | Native confirmation outside the WebView; `ctl` approvals only in dev builds | Q8 |
+| Confidential data sent to a remote model | Workspace data policy, locality by connected address | Q19 |
+| System proxy or DNS rebinding moves a request elsewhere | Proxies disabled; address check at connect time | Q19 |
+| Vendor lock-in through a hidden dependency | Vendor SDK bans, name confinement, capability-only manifests | Q20 |
+| Ledger edited after the fact | Hash-chained events (tamper-evident, not tamper-proof) | Q21 |
+| Unqualified model drives a tool workflow | Qualification gate | Q18 |
+| Runaway agent | Budgets, cancellation, concurrency caps | Q11 |
+| Path traversal or reparse point | File ids, canonical checks | Q4 |
+| Malicious dependency | Lockfiles, cargo-deny, cargo-audit, review | CI |

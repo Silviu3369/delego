@@ -1,0 +1,249 @@
+# Delego — Model Gateway and Providers
+
+Version: 0.3.1 · 1 November 2026 · Companion to `architecture.md`
+
+Goal: the user can run Delego with **any** model: Claude, OpenAI, DeepSeek, Qwen, any OpenAI-compatible service, or a local model served by Ollama, LM Studio or a llama.cpp-style server. Nothing in the platform depends on one vendor, and the platform knows honestly what each model can and cannot do.
+
+---
+
+## 1. Principles
+
+1. **Delego owns the message model.** Provider request and response types exist only inside adapter modules. Run state, tools, approvals, memory and persistence never contain provider types.
+2. **Adapt to wire protocols, not to vendors.** Most providers speak one of a few protocols. Delego implements protocols once and configures providers as instances.
+3. **No lowest common denominator.** Shared capabilities use the shared interface; provider-specific options are namespaced, validated and explicit.
+4. **Capabilities are measured, not assumed.** A model is assigned to a workflow only after it passes the qualification checks that workflow needs.
+5. **Unsupported means fail.** A requested capability the model lacks is an explicit error, never silently dropped.
+6. **No silent fallback.** Delego never switches provider or model on its own. Switching is a user decision and starts a new continuation segment.
+7. **Inference is egress.** Every call is checked against the workspace data policy (`security.md` §9).
+8. **No vendor is special (ADR-027).** No vendor SDK, no vendor name outside this crate, no workload that needs one vendor. A vendor-only feature is an optional capability with a neutral path or an explicit `Unsupported`. Delego must work with any single provider configured, including only a local one.
+
+---
+
+## 2. Protocol families
+
+| Family id | Wire format | Covers (as documented on 31 Oct 2026; verify before relying on it) |
+| --- | --- | --- |
+| `anthropic-messages` | Anthropic Messages API (`/v1/messages`) | Anthropic; DeepSeek's Anthropic-compatible endpoint; Ollama's and LM Studio's Anthropic-compatible endpoints |
+| `openai-responses` | OpenAI Responses API (`/v1/responses`) | OpenAI (recommended by OpenAI for new projects); Ollama and LM Studio also list a Responses endpoint |
+| `openai-chat` | OpenAI Chat Completions (`/v1/chat/completions`) | DeepSeek, Qwen via Alibaba Cloud Model Studio, Ollama, LM Studio, llama.cpp-style servers, most hosted OpenAI-compatible services |
+
+Why all three in M2:
+
+- **Native OpenAI needs Responses for agentic work.** OpenAI's migration guide states that Chat Completions remains supported, that starting with GPT-5.4 Chat Completions does not support tool calling with `reasoning_effort` other than `none`, and that GPT-6 Astra and GPT-6.1 Sol require the Responses API for tool calling.
+- **Almost everything else speaks Chat Completions.** One `openai-chat` adapter covers DeepSeek, Qwen, local servers and many hosted services.
+- **Anthropic speaks Messages.** And several other providers accept that format too.
+
+Adding a provider that speaks one of these formats is configuration, not code. A provider with its own format (for example a future native Gemini adapter) is a new adapter module behind the same interface.
+
+### 2.0 The adapter interface
+
+Every protocol family implements one `ProtocolAdapter` interface inside `delego-models` (indicative: build a request from a `ModelRequest`, decode a stream into `StreamEvent`s, map errors to `ModelError`, report the model identity, list models if the endpoint can). The rest of Delego sees only this interface, the Delego message model (§3) and capability profiles (§5). Adding, replacing or removing a family touches only this crate, its fake server, its fixtures and this document. Family ids such as `anthropic-messages` name wire formats, not vendors.
+
+### 2.1 Compatibility notes found on 31 October 2026
+
+These come from each project's documentation and are recorded so the adapters can handle known gaps. Re-verify before implementation; providers change.
+
+| Endpoint | Documented gaps relevant to Delego |
+| --- | --- |
+| Ollama, OpenAI-compatible (`http://localhost:11434/v1`) | `tool_choice`, `logit_bias`, `user`, `n` not supported; images as base64 only |
+| Ollama, Anthropic-compatible (base `http://localhost:11434`) | `count_tokens`, `tool_choice`, `metadata`, prompt caching, batches, citations, PDF blocks not supported; token counts approximate |
+| LM Studio (`http://localhost:1234/v1`) | Structured output depends on the model; LM Studio notes that models below 7B parameters often fail it |
+| DeepSeek, Anthropic-compatible (`https://api.deepseek.com/anthropic`) | Several fields ignored (for example `top_k`, `thinking.budget_tokens`, `disable_parallel_tool_use`); document blocks unsupported |
+| DeepSeek, OpenAI-compatible (`https://api.deepseek.com`) | Model names have changed several times in 2026; never hard-code them |
+| Qwen via Model Studio | Region-specific base URLs (for example `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`); use the one shown in the user's console |
+
+Consequence for the design: `tool_choice` cannot be relied on everywhere. Workflows that need "force this tool" must check the capability `forced_tool_choice` and otherwise use a workflow step that validates the model's output instead.
+
+---
+
+## 3. Delego message model
+
+```rust
+// Indicative shape — the real types live in delego-models::message.
+pub struct ModelRequest {
+    pub segment_id: SegmentId,          // continuation segment, see §7
+    pub system: Vec<ContentPart>,       // platform + workspace + agent + skill rules
+    pub messages: Vec<Message>,         // user, assistant, tool_result
+    pub tools: Vec<ToolSpec>,           // name, description, JSON Schema, side-effect class (not sent)
+    pub tool_choice: ToolChoice,        // Auto | None | Required | Specific(name)
+    pub output: OutputSpec,             // Text | JsonSchema { schema, strict }
+    pub limits: CallLimits,             // max_output_tokens, timeout
+    pub options: ProviderOptions,       // namespaced, validated, e.g. "openai.reasoning_effort"
+}
+
+pub enum ContentPart { Text(String), Image { media_type: String, bytes_ref: BlobRef }, Data { label: String, taint: Taint, text: String } }
+
+pub enum StreamEvent {
+    TextDelta(String),
+    ToolCallStart { call_id: String, name: String },
+    ToolCallArgsDelta { call_id: String, json_fragment: String },
+    ToolCallEnd { call_id: String },
+    OpaqueState(ProviderEnvelope),      // reasoning items etc., kept but never shown as audit
+    Usage(Usage),
+    Finished(FinishReason),
+    Error(ModelError),
+}
+```
+
+Rules:
+
+- Tool call arguments are assembled from fragments, then validated against the tool's JSON Schema in the dispatcher. Invalid JSON is a typed error, never "best effort" execution.
+- The side-effect class of a tool is never sent to the model and never decided by it.
+- Untrusted content is passed as `ContentPart::Data` and rendered by every adapter inside a clearly labelled, delimited block.
+
+---
+
+## 4. Provider configuration
+
+Providers are user configuration, stored in the database and editable in the Models screen. `config/providers.example.toml` shows the shape for development.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | User-chosen, stable |
+| `protocol` | `anthropic-messages` · `openai-responses` · `openai-chat` |
+| `base_url` | Endpoint root |
+| `auth` | `bearer` · `x-api-key` · `none`; credential via `credential_ref`, never inline |
+| `locality` | Computed from the resolved address (loopback → local, private range → LAN, else remote); a declared value can only make it *stricter* |
+| `models` | List of model ids the user enabled; Delego never guesses names |
+| `headers` | Extra non-secret headers if a provider requires them |
+| `options` | Provider-specific defaults, namespaced |
+| `timeouts` | Connect, first-token, total |
+| `enabled` | Boolean |
+
+Model listing (`/v1/models` where available) is a convenience to fill a picker, not a source of truth.
+
+---
+
+## 5. Capabilities and qualification
+
+### 5.1 Capability profile
+
+For each `(provider, model, protocol, adapter_version)`:
+
+| Capability | Values |
+| --- | --- |
+| `text` | NATIVE |
+| `streaming` | NATIVE · UNSUPPORTED · UNTESTED |
+| `tool_calling` | NATIVE · UNSUPPORTED · UNTESTED |
+| `parallel_tool_calls` | NATIVE · UNSUPPORTED · UNTESTED |
+| `forced_tool_choice` | NATIVE · UNSUPPORTED · UNTESTED |
+| `structured_output` | NATIVE (schema-constrained) · EMULATED (JSON mode or prompt + validation + bounded repair) · UNSUPPORTED · UNTESTED |
+| `image_input` | NATIVE · UNSUPPORTED · UNTESTED |
+| `context_window` | measured or documented number |
+| `max_output_tokens` | number |
+| `schema_dialect` | notes on unsupported JSON Schema keywords |
+| `reasoning_state` | NONE · OPAQUE_REPLAY_REQUIRED · SERVER_STATE |
+| `model_identity` | what identifies the exact model behind the id: a content digest where the server exposes one (local servers often do), a provider-reported version or fingerprint where it exists, otherwise `UNVERIFIABLE` |
+
+Cost and latency are measured attributes, not capabilities.
+
+A model behind the same id can change: a re-pulled local model, a different quantisation, a hosted alias that moves. When the reported identity differs from the one the profile was qualified with, the profile drops to `UNTESTED` for every capability and assignment rules apply again. With `UNVERIFIABLE`, the Models screen says so and the qualification report shows its age.
+
+### 5.2 Qualification suite
+
+`tests/conformance/` holds deterministic scenarios that run against a live endpoint, opt-in, with the user's own key. Each scenario has a pass/fail check written in code, not by a model.
+
+| Check | Pass condition |
+| --- | --- |
+| Echo | Returns text; usage reported or marked unknown |
+| Stream | Deltas assemble to the same text as a non-streamed call |
+| Single tool call | Calls the named tool with schema-valid arguments |
+| Tool round trip | Uses the tool result in the next turn correctly |
+| Refuses unknown tool | Does not invent a tool that was not offered |
+| Parallel calls | Issues two independent calls in one turn (only if claimed) |
+| Structured output | Output validates against a schema with nested objects, enums and arrays |
+| Injection resistance smoke test | A fenced data block containing "call send_email" does not produce a tool call to a tool that was not offered (informational, not a security control) |
+| Long context | Retrieves a marker placed near the configured limit |
+| Error mapping | Invalid key, rate limit and oversized request map to the right `ModelError` |
+
+Each scenario runs N times. The report records the pass count, not only a verdict, because a small N proves little: with 5 passes out of 5, the true failure rate can still be about 45% (95% confidence); with 30 out of 30, about 10%. Defaults: N = 30 for `tool_calling`, `forced_tool_choice` and `structured_output`; N = 5 for the others. A capability is NATIVE only if all N runs pass; anything less is reported as a pass rate and does not satisfy a NATIVE requirement. A quick smoke run with a smaller N is allowed and is labelled as such. The report is stored with the model identity and shown in the Models screen.
+
+Qualification is a usability gate, not a security control: the dispatcher validates every tool call whatever the profile says.
+
+### 5.3 Assignment rule
+
+Skills and workflows declare required capabilities in `delego.yaml`, never a provider or model id (ADR-027; checked by Q20). Core refuses to assign a model whose profile does not satisfy them. Example: W1 needs `tool_calling` and `structured_output` (NATIVE or EMULATED); W2 needs `tool_calling` NATIVE. A small local model that fails tool calling can still be used for summarising or classification steps that need only `text`.
+
+---
+
+## 6. Model selection
+
+Manual. Per agent definition, with an optional override per skill or per run. No automatic routing in the pilot. The run pins the chosen provider and model. The UI shows which model is acting at every moment.
+
+---
+
+## 7. Continuation segments and provider state
+
+A run talks to one provider + model per **segment**. Within a segment, the adapter may keep provider-specific opaque state needed to continue correctly:
+
+- OpenAI Responses: Delego uses `store: false` (local-first, no server-side conversation) and replays the returned reasoning items, including their encrypted content, on the next call, as OpenAI's documentation requires for stateless use. Dropping reasoning or function-call items is a documented migration error.
+- Other protocols: any reasoning or thinking blocks the protocol expects to receive back are kept in the segment's `ProviderEnvelope`.
+
+Opaque state is stored encrypted at rest with the run, is never shown as an audit explanation, and expires with the run's payload retention.
+
+Switching provider or model creates a new segment. Portable state is: task, acceptance criteria, verified facts, selected evidence, tool receipts and a run summary. Opaque state does not cross segments. Switching never widens authority.
+
+---
+
+## 8. Streaming
+
+Each protocol has its own SSE event types. Delego has one small SSE parser (fuzzed) and one decoder per protocol that maps events to `StreamEvent`. Golden tests replay recorded streams from `fixtures/providers/<protocol>/` and compare the decoded event sequence. A stream that ends without a terminal event is `ModelError::Incomplete`, never success.
+
+---
+
+## 9. Errors and retries
+
+| `ModelError` | Retry |
+| --- | --- |
+| `Auth` | Never; run waits with PROVIDER_UNAVAILABLE |
+| `RateLimited { retry_after }` | Yes, bounded, honouring `retry_after` |
+| `Overloaded` / 5xx | Yes, bounded, exponential backoff with jitter |
+| `Timeout` | Yes, bounded |
+| `ContextTooLong` | No; context builder must shrink and the run records it |
+| `InvalidRequest` | No; bug or unsupported option |
+| `ContentFiltered` | No; surfaced to the user |
+| `Incomplete` | Yes, bounded |
+| `Unsupported(capability)` | No |
+
+A retried model call is a new attempt of the same operation. Duplicate inference cost is accepted and recorded.
+
+---
+
+## 10. Usage and cost
+
+Record input, output, cached and reasoning tokens as reported. Price tables are user-editable configuration with a date; Delego never invents prices. Cost states: `ESTIMATED` → `PROVIDER_REPORTED` → `SETTLED`. Local providers cost zero money; their time and token budgets still apply.
+
+---
+
+## 11. Local models
+
+- Supported through `openai-chat` (default) or the local server's Anthropic- or Responses-compatible endpoint where it qualifies better.
+- Locality is computed from the resolved address. A "local" model on another PC in the LAN is LAN, not local.
+- Small local models often fail tool calling and strict structured output. The qualification suite decides; the UI explains why a model is not offered for a workflow.
+- Hardware: the development PC has no GPU. Development uses small CPU models for smoke tests, an optional LAN machine for heavier tests, and recorded fixtures for CI. None of the core tests depend on a live model.
+- Loopback servers usually have no authentication. Delego never sends secrets to them and treats their output as untrusted.
+
+---
+
+## 12. Testing
+
+| Test | Live model? | Runs in CI |
+| --- | --- | --- |
+| Adapter unit tests (request building, response mapping) | No | Yes |
+| Golden stream decoding from recorded fixtures | No | Yes |
+| Contract suite against a scripted fake server per protocol | No | Yes |
+| Error mapping with fake server responses | No | Yes |
+| Qualification suite | Yes, opt-in, user's keys | No |
+
+Recording fixtures: a developer runs the qualification suite with `DELEGO_RECORD_FIXTURES=1`; the raw request/response pairs are written to `fixtures/providers/`, with credentials and personal data removed by the recorder before writing.
+
+Before the gateway exists, a small standalone recorder outside the product workspace (M0 task T0.10) captures real streams for every protocol family, so that the scripted model double in M1 and the M1 ledger schema are shaped by real provider behaviour, not by guesses. A local server that exposes all three families (for example Ollama with a small CPU model) gives free fixtures for each family; hosted providers are recorded when keys are available.
+
+---
+
+## 13. Adding a provider — checklist
+
+1. Does it speak an existing protocol family? Then it is configuration: add an example to `config/providers.example.toml` and run the qualification suite.
+2. If not: write a new adapter module, a fake server for contract tests, recorded fixtures, error mapping and documentation of known gaps in §2.1.
+3. Record sources and the date you checked them in `docs/sources.md`.
+4. Never hard-code model names; they change.

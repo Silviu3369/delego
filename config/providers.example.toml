@@ -1,0 +1,83 @@
+# Delego — example model provider configuration
+#
+# Shape only. In the product, providers are stored in the database and edited in the Models screen.
+# No provider is privileged (ADR-027): Delego must work with any ONE of these configured alone,
+# including only a local server. The order below means nothing.
+#
+# Rules:
+#   - Never put keys here. `credential_ref` names an entry in the OS credential store.
+#   - Never hard-code model ids in code. List the ones you enabled; look them up in the provider's docs.
+#   - `locality` is computed from the resolved address of `base_url`. A declared value may only be stricter.
+#   - Base URLs were checked on 31 Oct 2026 (see docs/sources.md). Re-check before use.
+
+[[provider]]
+id = "anthropic"
+protocol = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+auth = "x-api-key"
+credential_ref = "delego/provider/anthropic"
+models = ["<model-id from Anthropic docs>"]
+
+[[provider]]
+id = "openai"
+protocol = "openai-responses"          # OpenAI requires Responses for tool calling on its newest models
+base_url = "https://api.openai.com/v1"
+auth = "bearer"
+credential_ref = "delego/provider/openai"
+models = ["<model-id from OpenAI docs>"]
+options = { "openai.store" = false }    # local-first: no server-side conversation state
+
+[[provider]]
+id = "deepseek"
+protocol = "openai-chat"               # DeepSeek also offers an Anthropic-compatible endpoint at /anthropic
+base_url = "https://api.deepseek.com"
+auth = "bearer"
+credential_ref = "delego/provider/deepseek"
+models = ["<model-id from DeepSeek docs — names changed several times in 2026>"]
+
+[[provider]]
+id = "qwen"
+protocol = "openai-chat"
+base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"   # region-specific; use the one in your Model Studio console
+auth = "bearer"
+credential_ref = "delego/provider/qwen"
+models = ["<model-id from Model Studio>"]
+
+[[provider]]
+id = "ollama-local"
+protocol = "openai-chat"               # Ollama also exposes Responses- and Anthropic-compatible endpoints
+base_url = "http://localhost:11434/v1"
+auth = "none"
+models = ["<model you pulled with ollama>"]
+# Loopback server: usually unauthenticated. Delego never sends secrets here and treats output as untrusted.
+
+[[provider]]
+id = "lmstudio-local"
+protocol = "openai-chat"
+base_url = "http://localhost:1234/v1"
+auth = "none"                          # LM Studio can require an API token; then use "bearer" + credential_ref
+models = ["<model loaded in LM Studio>"]
+
+[[provider]]
+id = "lan-gpu-box"
+protocol = "openai-chat"
+base_url = "http://192.168.1.50:11434/v1"   # example: a stronger machine on your LAN
+auth = "none"
+models = ["<model id>"]
+# Resolves to a private address → locality = LAN, not local. Data policy decides what may go there.
+# A machine reached through an overlay VPN in 100.64.0.0/10 (for example Tailscale) counts as remote (security.md §9).
+
+[[provider]]
+id = "any-compatible"
+protocol = "openai-chat"
+base_url = "https://<host>/v1"
+auth = "bearer"
+credential_ref = "delego/provider/any-compatible"
+models = ["<model id>"]
+
+# Workspace data policy example (security.md §9)
+[[workspace_data_policy]]
+workspace = "confidential-research"
+public = ["local", "lan", "remote"]
+internal = ["local", "lan"]
+confidential = ["local"]
