@@ -30,3 +30,6 @@ dist-ssr/
 *.swp
 Thumbs.db
 desktop.ini
+
+# Local shortcut to the release build (machine-specific path)
+/Delego.lnk
