@@ -1,6 +1,6 @@
 //! Events and the hash chain (M1 T1.2, gate Q21 chain part).
 
-use delego_domain::{Clock, EventId, IdSource, RunId, SystemIds, Timestamp, WorkspaceId};
+use delego_domain::{Clock, EventId, RunId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::events::{event_document, event_hash, genesis_hash};
 use delego_ledger::{Ledger, LedgerError, NewEvent, StreamId, events_after, verify_chain};
 use delego_storage::rusqlite::{Connection, params};

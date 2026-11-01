@@ -74,10 +74,10 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-Before every commit, all of these must pass:
+Before every commit, every check must pass. One script runs them all (the same as CI) and stops at the first failure:
 
 ```bash
-cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo deny check && cargo audit && bash ci/test-check-gate-tests.sh
+bash ci/check-all.sh
 ```
 
 After changing an IPC message type, regenerate the committed schemas and review the diff:

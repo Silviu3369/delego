@@ -23,7 +23,7 @@ Update this line when a milestone gate passes.
 - Work only on tasks in the current milestone, in order. If something outside it seems necessary, say so and ask; do not start it.
 - For any invariant (state transition, policy rule, recovery rule): write the test first, then the code.
 - One task at a time. Small commits with clear messages that name the task id (for example `T1.3: policy table tests for standing grants`).
-- Before saying a task is done, run all checks under **Commands** and report the actual output, not a summary of what you expect.
+- Before saying a task is done, and before every commit, run `bash ci/check-all.sh` (every check, stops at the first failure) and report the actual output, not a summary of what you expect. Never chain checks with `&&` inside a script that commits: a failing check must stop the commit.
 - Never weaken, skip, `#[ignore]` or delete a test to make a build pass. If a test seems wrong, explain why and ask. CI enforces this for gate tests (T0.2).
 - Never invent API shapes, crate APIs, CLI flags or provider fields. Check the crate's docs.rs page, the provider's official documentation or the recorded fixtures. If you cannot verify something, say so.
 - Keep security-critical code (`delego-policy`, `delego-tools` dispatcher, `delego-ledger`, `delego-win`) simple and readable: small functions, explicit types, no clever generics or macros, comments that state the invariant being protected. Silviu reviews these crates himself.
