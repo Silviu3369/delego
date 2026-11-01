@@ -28,9 +28,10 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | --- | --- | --- | --- | --- |
 | tokio | Async runtime, Windows named pipes (`tokio::net::windows::named_pipe`) | engine, runtime | High (IPC) | candidate |
 | serde_json 1.0.154 (MIT OR Apache-2.0), feature `float_roundtrip` | JSON parsing and serialization; first used to read `cargo metadata` in the architecture tests. `float_roundtrip` is required: without it floats parse best-effort and digests can differ (T0.5) | tests/architecture (T0.3); domain `canonical` (T0.5); later protocol | Medium (parses untrusted input) | added (T0.3) |
-| serde | Serialization derive | all | Medium (parsing untrusted input) | candidate |
-| schemars | JSON Schema from Rust types | protocol, skills | Low | candidate |
-| uuid 1.29.0 (Apache-2.0 OR MIT), features `v7` (+ default `std`) | UUIDv7 ids behind `IdSource` (`Uuid::now_v7`, `Builder::from_unix_timestamp_millis`, checked on docs.rs) | domain | Low (randomness and clock only inside `SystemIds`) | added (T0.4) |
+| serde 1.0.229 (MIT OR Apache-2.0), feature `derive` | Serialization derive for protocol messages | protocol; later all | Medium (parsing untrusted input) | added (T0.6) |
+| schemars 1.2.3 (MIT), feature `uuid1` | JSON Schema from Rust types (`#[derive(JsonSchema)]`, `schema_for!`, checked on docs.rs) | protocol; later skills | Low | added (T0.6) |
+| libfuzzer-sys 0.4.13 ((MIT OR Apache-2.0) AND NCSA) | cargo-fuzz target for the frame decoder | `fuzz/` only: a standalone crate outside the product workspace, never shipped and not seen by `cargo deny` | Low (development tool) | added (T0.6); **NCSA is outside the allow-list: listed for the ADR-029 decision** |
+| uuid 1.29.0 (Apache-2.0 OR MIT), features `v7`, `serde` (+ default `std`) | UUIDv7 ids behind `IdSource` (`Uuid::now_v7`, `Builder::from_unix_timestamp_millis`, checked on docs.rs) | domain | Low (randomness and clock only inside `SystemIds`) | added (T0.4) |
 | sha2 0.11.1 (MIT OR Apache-2.0) | SHA-256 for action digests (`Sha256::digest`, checked on docs.rs) | ledger; later artifacts | High | added (T0.5) |
 | RFC 8785 implementation | Canonical JSON for action digests | domain (`canonical`), used by ledger | High | **in-house** (T0.5): ~200 lines over `serde_json::Value`, tested with the RFC 8785 vectors (sections 3.2.2–3.2.4, Appendix B) and property tests; no third-party JCS crate |
 | rusqlite (bundled) | SQLite access | storage | High | candidate (confirm FTS5 enabled) |

@@ -1,0 +1,50 @@
+{
+  "$defs": {
+    "Kind": {
+      "description": "Message kinds of version 1.",
+      "enum": [
+        "error",
+        "health.get",
+        "health.status"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The envelope, for the schema only. Decoding uses an internal type with `kind` as free text so\nthat an unknown kind gets its own typed error.",
+  "properties": {
+    "body": {
+      "description": "The body for `kind`; see the schema file of that kind."
+    },
+    "corr": {
+      "description": "The id of the request this message answers, or its own id.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "id": {
+      "description": "Unique message id.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/Kind"
+    },
+    "v": {
+      "description": "Protocol version; always 1.",
+      "format": "uint64",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "v",
+    "id",
+    "corr",
+    "kind",
+    "body"
+  ],
+  "title": "Envelope",
+  "type": "object"
+}

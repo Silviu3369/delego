@@ -22,8 +22,9 @@ members = [
     "crates/delego-testkit",
     "tests/architecture",
 ]
-# Standalone manual tool, never part of the product build (M0 T0.10).
-exclude = ["tools/fixture-recorder"]
+# Standalone crates, never part of the product build: the fixture recorder (M0 T0.10) and the
+# cargo-fuzz targets (M0 T0.6, need nightly).
+exclude = ["tools/fixture-recorder", "fuzz"]
 
 [workspace.package]
 version = "0.0.0"
@@ -35,11 +36,13 @@ publish = false
 # Shared third-party versions. Each entry is listed in docs/dependencies.md first.
 [workspace.dependencies]
 proptest = "1.12.0"
+schemars = { version = "1.2.3", features = ["uuid1"] }
+serde = { version = "1.0.229", features = ["derive"] }
 # float_roundtrip: parse floats with correct rounding. The default parser is best-effort and can
 # be one ULP off, which changes canonical JSON and therefore digests (found by T0.5 tests).
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
-uuid = { version = "1.29.0", features = ["v7"] }
+uuid = { version = "1.29.0", features = ["v7", "serde"] }
 
 # Every crate opts in with `[lints] workspace = true`, except `crates/delego-win`, which cannot:
 # Cargo rejects overriding inherited lints, and an inherited `forbid` cannot be relaxed by an

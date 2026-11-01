@@ -1,1 +1,24 @@
-//! IPC messages, framing and schema versions between the desktop shell, `ctl` and Core.
+//! IPC messages, framing and schema versions between the desktop shell, `ctl` and Core
+//! (architecture.md §10.2).
+//!
+//! On the wire: a 4-byte little-endian length, then exactly that many bytes of UTF-8 JSON
+//! holding one envelope `{ "v": 1, "id": "<uuid>", "corr": "<uuid>", "kind": "<name>",
+//! "body": { … } }`.
+//!
+//! Every frame is treated as hostile input. The length is checked before anything is
+//! allocated, then UTF-8, JSON, the version, the envelope fields, the kind and the body are
+//! checked in that order, each with its own typed error.
+
+mod error;
+mod frame;
+mod message;
+pub mod schema;
+
+pub use error::ProtocolError;
+pub use frame::{
+    HEADER_BYTES, MAX_PAYLOAD_BYTES, decode_frame, decode_payload, encode_frame, payload_len,
+    read_frame,
+};
+pub use message::{
+    Envelope, ErrorBody, ErrorCode, HealthGet, HealthStatus, Message, PROTOCOL_VERSION,
+};

@@ -1,0 +1,373 @@
+//! Framing and validation tests (M0 T0.6): empty, exact limit, over limit, truncated,
+//! invalid UTF-8, unknown kind, unknown version, plus envelope and body checks.
+
+use delego_protocol::{
+    Envelope, ErrorBody, ErrorCode, HEADER_BYTES, HealthGet, HealthStatus, MAX_PAYLOAD_BYTES,
+    Message, ProtocolError, decode_frame, decode_payload, encode_frame, payload_len, read_frame,
+};
+use proptest::prelude::*;
+use std::io::{Cursor, Read};
+use uuid::Uuid;
+
+const ID: Uuid = Uuid::from_u128(0x0190a2b3_c4d5_7e6f_8a9b_0c1d2e3f4001);
+const CORR: Uuid = Uuid::from_u128(0x0190a2b3_c4d5_7e6f_8a9b_0c1d2e3f4002);
+
+fn frame_of(payload: &[u8]) -> Vec<u8> {
+    let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn health_get() -> Envelope {
+    Envelope {
+        id: ID,
+        corr: ID,
+        message: Message::HealthGet(HealthGet {}),
+    }
+}
+
+fn payload(json: &str) -> Vec<u8> {
+    json.as_bytes().to_vec()
+}
+
+const GOOD: &str = r#"{"v":1,"id":"0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001","corr":"0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001","kind":"health.get","body":{}}"#;
+
+/// A reader that panics if asked for more than `allowed` bytes in total: proves that a frame
+/// is rejected from its prefix alone.
+struct Budgeted<'a> {
+    inner: &'a [u8],
+    allowed: usize,
+}
+
+impl Read for Budgeted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.inner.len());
+        assert!(
+            n <= self.allowed,
+            "reader asked for payload bytes after the prefix"
+        );
+        self.allowed -= n;
+        buf[..n].copy_from_slice(&self.inner[..n]);
+        self.inner = &self.inner[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn round_trip_of_every_message_kind() {
+    let messages = [
+        Message::Error(ErrorBody {
+            code: ErrorCode::UnknownKind,
+            message: "unknown message kind `x`".to_string(),
+        }),
+        Message::HealthGet(HealthGet {}),
+        Message::HealthStatus(HealthStatus {
+            version: "0.0.0".to_string(),
+        }),
+    ];
+    let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
+    assert_eq!(kinds, Message::KINDS);
+    for message in messages {
+        let envelope = Envelope {
+            id: ID,
+            corr: CORR,
+            message,
+        };
+        let frame = encode_frame(&envelope).expect("encodes");
+        let (decoded, used) = decode_frame(&frame).expect("decodes");
+        assert_eq!(decoded, envelope);
+        assert_eq!(used, frame.len());
+        assert_eq!(
+            read_frame(&mut Cursor::new(&frame)).expect("reads"),
+            envelope
+        );
+    }
+}
+
+#[test]
+fn encoded_frame_has_little_endian_length_and_the_documented_envelope() {
+    let frame = encode_frame(&health_get()).expect("encodes");
+    let len = u32::from_le_bytes(frame[..4].try_into().expect("4 bytes")) as usize;
+    assert_eq!(len, frame.len() - HEADER_BYTES);
+    let value: serde_json::Value = serde_json::from_slice(&frame[4..]).expect("JSON");
+    assert_eq!(
+        value,
+        serde_json::from_str::<serde_json::Value>(GOOD).expect("JSON")
+    );
+}
+
+#[test]
+fn empty_frame_is_rejected() {
+    assert!(matches!(
+        payload_len([0; 4]),
+        Err(ProtocolError::EmptyFrame)
+    ));
+    assert!(matches!(
+        decode_frame(&[0, 0, 0, 0]),
+        Err(ProtocolError::EmptyFrame)
+    ));
+    assert!(matches!(
+        read_frame(&mut Cursor::new([0u8, 0, 0, 0])),
+        Err(ProtocolError::EmptyFrame)
+    ));
+}
+
+#[test]
+fn payload_of_exactly_the_limit_is_accepted() {
+    let mut body = payload(GOOD);
+    body.resize(MAX_PAYLOAD_BYTES, b' '); // JSON allows trailing whitespace
+    assert_eq!(body.len(), MAX_PAYLOAD_BYTES);
+    let frame = frame_of(&body);
+    assert_eq!(
+        payload_len(frame[..4].try_into().expect("4 bytes")).expect("ok"),
+        MAX_PAYLOAD_BYTES
+    );
+    assert_eq!(
+        read_frame(&mut Cursor::new(&frame)).expect("accepted"),
+        health_get()
+    );
+}
+
+#[test]
+fn payload_over_the_limit_is_rejected_from_the_prefix_alone() {
+    let header = ((MAX_PAYLOAD_BYTES + 1) as u32).to_le_bytes();
+    assert!(matches!(
+        payload_len(header),
+        Err(ProtocolError::FrameTooLarge { len }) if len == MAX_PAYLOAD_BYTES + 1
+    ));
+    let huge = u32::MAX.to_le_bytes();
+    assert!(matches!(
+        payload_len(huge),
+        Err(ProtocolError::FrameTooLarge { .. })
+    ));
+    // The reader may hand out the 4 prefix bytes and nothing more.
+    let stream = [header.as_slice(), &[b' '; 64]].concat();
+    let mut reader = Budgeted {
+        inner: &stream,
+        allowed: HEADER_BYTES,
+    };
+    assert!(matches!(
+        read_frame(&mut reader),
+        Err(ProtocolError::FrameTooLarge { .. })
+    ));
+}
+
+#[test]
+fn encoding_refuses_a_message_over_the_limit() {
+    let envelope = Envelope {
+        id: ID,
+        corr: ID,
+        message: Message::HealthStatus(HealthStatus {
+            version: "x".repeat(MAX_PAYLOAD_BYTES),
+        }),
+    };
+    assert!(matches!(
+        encode_frame(&envelope),
+        Err(ProtocolError::FrameTooLarge { .. })
+    ));
+}
+
+#[test]
+fn truncated_frames_are_rejected() {
+    let frame = encode_frame(&health_get()).expect("encodes");
+    for cut in [1, 2, 3, 4, 5, frame.len() - 1] {
+        assert!(
+            matches!(decode_frame(&frame[..cut]), Err(ProtocolError::Truncated)),
+            "cut at {cut}"
+        );
+        assert!(
+            matches!(
+                read_frame(&mut Cursor::new(&frame[..cut])),
+                Err(ProtocolError::Truncated)
+            ),
+            "cut at {cut}"
+        );
+    }
+    assert!(matches!(
+        read_frame(&mut Cursor::new(Vec::<u8>::new())),
+        Err(ProtocolError::Closed)
+    ));
+}
+
+#[test]
+fn invalid_utf8_is_rejected() {
+    let mut bytes = payload(GOOD);
+    bytes[30] = 0xff;
+    assert!(matches!(
+        decode_payload(&bytes),
+        Err(ProtocolError::InvalidUtf8)
+    ));
+    assert!(matches!(
+        decode_frame(&frame_of(&[0xc3, 0x28])),
+        Err(ProtocolError::InvalidUtf8)
+    ));
+}
+
+#[test]
+fn invalid_json_is_rejected() {
+    for text in ["{", "nope", "{\"v\":1,}", "[1,2"] {
+        assert!(
+            matches!(
+                decode_payload(text.as_bytes()),
+                Err(ProtocolError::InvalidJson(_))
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn unknown_version_is_rejected_before_anything_else() {
+    // Version 2 may have another shape; the envelope fields are not even looked at.
+    let text = r#"{"v":2,"anything":"else"}"#;
+    assert!(matches!(
+        decode_payload(text.as_bytes()),
+        Err(ProtocolError::UnsupportedVersion { v: 2 })
+    ));
+    let zero = GOOD.replace(r#""v":1"#, r#""v":0"#);
+    assert!(matches!(
+        decode_payload(zero.as_bytes()),
+        Err(ProtocolError::UnsupportedVersion { v: 0 })
+    ));
+    for bad in [r#""v":"1""#, r#""v":-1"#, r#""v":1.5"#] {
+        let text = GOOD.replace(r#""v":1"#, bad);
+        assert!(
+            matches!(
+                decode_payload(text.as_bytes()),
+                Err(ProtocolError::InvalidEnvelope(_))
+            ),
+            "{bad}"
+        );
+    }
+    let missing = r#"{"id":"0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001"}"#;
+    assert!(matches!(
+        decode_payload(missing.as_bytes()),
+        Err(ProtocolError::InvalidEnvelope(_))
+    ));
+}
+
+#[test]
+fn unknown_kind_is_rejected() {
+    let text = GOOD.replace("health.get", "approval.decide");
+    match decode_payload(text.as_bytes()) {
+        Err(ProtocolError::UnknownKind { kind }) => assert_eq!(kind, "approval.decide"),
+        other => panic!("expected UnknownKind, got {other:?}"),
+    }
+}
+
+#[test]
+fn envelope_with_extra_missing_or_mistyped_fields_is_rejected() {
+    let cases = [
+        GOOD.replace(r#""body":{}"#, r#""body":{},"extra":true"#),
+        GOOD.replace(r#","corr":"0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001""#, ""),
+        GOOD.replace(
+            r#""id":"0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001""#,
+            r#""id":"not-a-uuid""#,
+        ),
+        GOOD.replace(r#""kind":"health.get""#, r#""kind":7"#),
+    ];
+    for text in cases {
+        assert!(
+            matches!(
+                decode_payload(text.as_bytes()),
+                Err(ProtocolError::InvalidEnvelope(_))
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn body_with_unknown_or_missing_fields_is_rejected() {
+    let extra = GOOD.replace(r#""body":{}"#, r#""body":{"admin":true}"#);
+    assert!(matches!(
+        decode_payload(extra.as_bytes()),
+        Err(ProtocolError::InvalidBody {
+            kind: "health.get",
+            ..
+        })
+    ));
+    let status = GOOD
+        .replace("health.get", "health.status")
+        .replace(r#""body":{}"#, r#""body":{"version":1}"#);
+    assert!(matches!(
+        decode_payload(status.as_bytes()),
+        Err(ProtocolError::InvalidBody {
+            kind: "health.status",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn every_rejection_maps_to_a_typed_error_body() {
+    let cases: Vec<(ProtocolError, ErrorCode)> = vec![
+        (ProtocolError::EmptyFrame, ErrorCode::EmptyFrame),
+        (
+            ProtocolError::FrameTooLarge { len: 9 },
+            ErrorCode::FrameTooLarge,
+        ),
+        (ProtocolError::Truncated, ErrorCode::Truncated),
+        (ProtocolError::InvalidUtf8, ErrorCode::InvalidUtf8),
+        (
+            ProtocolError::InvalidJson("x".into()),
+            ErrorCode::InvalidJson,
+        ),
+        (
+            ProtocolError::InvalidEnvelope("x".into()),
+            ErrorCode::InvalidEnvelope,
+        ),
+        (
+            ProtocolError::UnsupportedVersion { v: 9 },
+            ErrorCode::UnsupportedVersion,
+        ),
+        (
+            ProtocolError::UnknownKind { kind: "x".into() },
+            ErrorCode::UnknownKind,
+        ),
+        (
+            ProtocolError::InvalidBody {
+                kind: "error",
+                reason: "x".into(),
+            },
+            ErrorCode::InvalidBody,
+        ),
+        (ProtocolError::Encode("x".into()), ErrorCode::Internal),
+    ];
+    for (error, code) in cases {
+        let body = error.to_error_body().expect("answerable");
+        assert_eq!(body.code, code);
+        assert_eq!(body.message, error.to_string());
+    }
+    assert!(ProtocolError::Closed.to_error_body().is_none());
+}
+
+#[test]
+fn echoed_client_input_is_truncated() {
+    let kind = "k".repeat(10_000);
+    let message = ProtocolError::UnknownKind { kind }.to_string();
+    assert!(message.len() < 200, "{} bytes", message.len());
+}
+
+proptest! {
+    /// A cheap fuzz run in CI: arbitrary bytes never panic the decoder.
+    #[test]
+    fn arbitrary_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
+        let _ = decode_frame(&bytes);
+        let _ = read_frame(&mut Cursor::new(&bytes));
+    }
+
+    /// Arbitrary bytes after a valid prefix never panic either.
+    #[test]
+    fn arbitrary_payloads_never_panic(bytes in prop::collection::vec(any::<u8>(), 1..512)) {
+        let _ = decode_frame(&frame_of(&bytes));
+    }
+
+    /// Any status text survives a round trip.
+    #[test]
+    fn health_status_round_trips(version in any::<String>()) {
+        let envelope = Envelope { id: ID, corr: CORR, message: Message::HealthStatus(HealthStatus { version }) };
+        let frame = encode_frame(&envelope).expect("encodes");
+        prop_assert_eq!(decode_frame(&frame).expect("decodes").0, envelope);
+    }
+}

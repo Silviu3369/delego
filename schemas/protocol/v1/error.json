@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "Stable error codes of protocol version 1.",
+      "enum": [
+        "empty_frame",
+        "frame_too_large",
+        "truncated",
+        "invalid_utf8",
+        "invalid_json",
+        "invalid_envelope",
+        "unsupported_version",
+        "unknown_kind",
+        "invalid_body",
+        "internal"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `error`: what went wrong with a request, as a stable code plus a short text.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "message": {
+      "description": "Human-readable detail. Never contains secrets; echoed input is truncated.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "ErrorBody",
+  "type": "object"
+}

@@ -260,7 +260,8 @@ delego/
 │   ├── delego-win/            # the ONLY crate allowed `unsafe`: pipe ACLs, process identity, DPAPI
 │   ├── delego-observability/  # tracing setup, redaction
 │   └── delego-testkit/        # scripted model double, fake tools, failpoints
-├── schemas/                   # generated JSON Schemas (do not hand-edit)
+├── schemas/                   # generated JSON Schemas (do not hand-edit; protocol: schemas/protocol/v1/)
+├── fuzz/                      # cargo-fuzz targets, standalone, NOT a workspace member (needs nightly)
 ├── migrations/                # numbered SQL files
 ├── skills/                    # first-party skill packages
 ├── fixtures/                  # recorded provider streams, documents

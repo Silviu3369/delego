@@ -1,0 +1,25 @@
+# cargo-fuzz targets (M0 T0.6). Standalone: not a member of the product workspace, never
+# shipped, not checked by cargo deny (libfuzzer-sys carries NCSA; see docs/dependencies.md).
+# Run with a nightly toolchain:  cargo +nightly fuzz run frame_decoder
+[package]
+name = "delego-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+delego-protocol = { path = "../crates/delego-protocol" }
+
+[[bin]]
+name = "frame_decoder"
+path = "fuzz_targets/frame_decoder.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace root, so the product workspace never picks it up.
+[workspace]

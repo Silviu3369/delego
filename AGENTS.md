@@ -71,6 +71,8 @@ cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh
 bash ci/check-gate-tests.sh <base-commit> HEAD   # gate tests not removed or ignored
+DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas   # only after changing a message type
+cargo +nightly fuzz run frame_decoder   # in fuzz/; optional, needs nightly and cargo-fuzz
 # desktop (exact commands recorded at T0.8):
 # npm ci
 # npm run <typecheck>
