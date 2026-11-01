@@ -86,6 +86,9 @@ pub enum LedgerError {
         presented: i64,
         current: i64,
     },
+    InvalidLease(String),
+    /// The lease expired or was taken over; the worker must stop dispatching.
+    LeaseLost,
 }
 
 impl From<StorageError> for LedgerError {
@@ -119,6 +122,8 @@ impl fmt::Display for LedgerError {
                 f,
                 "stale fence {presented}: the run's lease has fence {current}"
             ),
+            LedgerError::InvalidLease(reason) => write!(f, "invalid lease: {reason}"),
+            LedgerError::LeaseLost => write!(f, "the lease expired or was taken over"),
         }
     }
 }
