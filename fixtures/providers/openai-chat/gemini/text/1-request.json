@@ -1,0 +1,1 @@
+{"model":"gemini-3.8-flash","messages":[{"role":"system","content":"You are a terse assistant."},{"role":"user","content":"Reply with exactly the word: pong"}],"max_tokens":1024,"stream":false}

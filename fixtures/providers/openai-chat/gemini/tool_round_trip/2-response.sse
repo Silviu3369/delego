@@ -1,0 +1,6 @@
+data: {"choices":[{"delta":{"content":"Order C-3003 has shipped and is estimated to arrive in two days.","role":"assistant"},"index":0}],"created":1793544558,"id":"2lDnasjTNqGm3boP9vedWQ","model":"gemini-3.8-flash","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"extra_content":{"google":{"thought_signature":"EsEDCr4DAWkUfRM6MvmxogKIIJz6Lyb8iXXWQUe1YzAreIB9Ah9O79bhDWDMZw7IH5WN6axZPtZQOUBiNi0YvTDAGAujxJ5p3VmwaplGsJpyNSvPIx9IobRUP4i+O0kXrUIJom0rCrFMreoxweTlsy2qiw9n2QyKhsO6WyYJeDHAuiiwFAGmv/FrHJtTLAEMB6+1KsPkL5lmU22v2aahQTPYSP1FqqZNysWPCK8IUbRGJWji3EXDZF0ya/zOrqnGY/1IIjDYUL6UMs/vX9vyZyW12/FyU8kxz4BeCHxep+MWlqacdlv606t8gQcTwuIZ0rHMOmLmSC9BOeXo9yjmYNq24dM0YciQjrKHcg7nQwFixLHdS53a8hxYucGbzZApo5vYff46ydYgQlFyE7H1QPgPKGU/bTjzMxBRbEthSLgumM3VVs7+IlS2jOeFiVgFf2v/opmArUphCjnhHkHZfAVJ6rgpjH26FQbmRatXVI9od07ab8y5MEQ2BZ67iu/fe0hT8qEV3Q9PiF/G0KLXeSVHMLVyhRVrzZpWYtU+nlr0SQtrMywCFN6yZHcehW89GEleNdCnGlqrI9+KMixy05o8Rb0="}},"role":"assistant"},"finish_reason":"stop","index":0}],"created":1793544558,"id":"2lDnasjTNqGm3boP9vedWQ","model":"gemini-3.8-flash","object":"chat.completion.chunk"}
+
+data: [DONE]
+

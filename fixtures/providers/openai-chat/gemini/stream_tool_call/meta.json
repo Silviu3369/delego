@@ -1,0 +1,11 @@
+{
+  "recorder_version": 1,
+  "recorded_at": "2026-11-01T14:45:51.689Z",
+  "protocol": "openai-chat",
+  "provider": "gemini",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "scenario": "stream_tool_call",
+  "description": "A single tool call, streamed: shows how argument fragments arrive.",
+  "node": "v24.20.0"
+}

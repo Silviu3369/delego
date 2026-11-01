@@ -1,0 +1,12 @@
+{
+  "recorder_version": 1,
+  "recorded_at": "2026-11-01T14:35:54.391Z",
+  "protocol": "openai-chat",
+  "provider": "gemini",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "scenario": "error_overloaded_503 (request of stream_text)",
+  "description": "The same answer, streamed as server-sent events.",
+  "node": "v24.20.0",
+  "note": "Kept as an error fixture: a real HTTP 503 (model overloaded) returned for the stream_text scenario on 1 Nov 2026, before the recorder retried. Note the body is a JSON array, not an object."
+}

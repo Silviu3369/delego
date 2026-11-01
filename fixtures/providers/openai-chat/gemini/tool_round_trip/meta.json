@@ -1,0 +1,11 @@
+{
+  "recorder_version": 1,
+  "recorded_at": "2026-11-01T14:46:13.128Z",
+  "protocol": "openai-chat",
+  "provider": "gemini",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "scenario": "tool_round_trip",
+  "description": "Step 1: the model calls the tool (not streamed). Step 2: the assistant message is sent back exactly as received (it may carry opaque state such as thought signatures), with the tool result; the final answer is streamed.",
+  "node": "v24.20.0"
+}

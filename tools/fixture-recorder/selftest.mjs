@@ -14,6 +14,7 @@ const KEY = "selftest-secret-key-0123456789";
 const OPAQUE = { google: { thought_signature: "opaque-state-must-come-back" } };
 
 let secondStepBody = null;
+let textRequests = 0; // the first valid "text" request gets a 503, to exercise retries
 
 function sse(res, events) {
   res.writeHead(200, { "content-type": "text/event-stream" });
@@ -34,6 +35,11 @@ const server = createServer((req, res) => {
       return res.end(JSON.stringify({ error: { message: "API key not valid", code: 401 } }));
     }
     const request = JSON.parse(body);
+    const isText = !request.stream && !request.tools && !request.response_format;
+    if (isText && ++textRequests === 1) {
+      res.writeHead(503, { "content-type": "application/json" });
+      return res.end('[{"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}]');
+    }
     const hasToolResult = request.messages.some((m) => m.role === "tool");
     if (hasToolResult) secondStepBody = request;
 
@@ -76,7 +82,7 @@ const exitCode = await new Promise((resolve) => {
   const child = spawn(process.execPath, [
     join(HERE, "record.mjs"), "--protocol", "openai-chat", "--provider", "fake",
     "--base-url", `http://127.0.0.1:${port}/v1/`, "--model", "fake-model",
-    "--key-env", "SELFTEST_KEY", "--out", out,
+    "--key-env", "SELFTEST_KEY", "--out", out, "--attempts", "2", "--backoff-ms", "10",
   ], { env: { ...process.env, SELFTEST_KEY: KEY }, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   child.stdout.on("data", (d) => (output += d));
@@ -109,6 +115,9 @@ check(JSON.stringify(echoed?.extra_content) === JSON.stringify(OPAQUE), "round t
 check(step2.messages.at(-1).role === "tool" && step2.messages.at(-1).tool_call_id === "call_1", "round trip appends the tool result");
 check(JSON.stringify(step2) === JSON.stringify(secondStepBody), "recorded step-2 request equals what the server received");
 check(JSON.parse(readFileSync(join(base, "text", "meta.json"), "utf8")).model === "fake-model", "metadata names the model");
+const firstTry = JSON.parse(readFileSync(join(base, "text", "1-attempt1-response-meta.json"), "utf8"));
+const finalTry = JSON.parse(readFileSync(join(base, "text", "1-response-meta.json"), "utf8"));
+check(firstTry.status === 503 && finalTry.status === 200 && finalTry.attempt === 2, "a 503 is retried and kept as its own fixture");
 
 rmSync(out, { recursive: true, force: true });
 
@@ -137,6 +146,24 @@ walkLeak(leakOut);
 check(leakCode !== 0, "a response that contains the key stops the recorder");
 check(leakFiles.every((f) => !readFileSync(f, "utf8").includes(KEY)), "the leaked key was not written");
 rmSync(leakOut, { recursive: true, force: true });
+
+// A server that never answers: the per-attempt timeout must end the recording.
+const silent = createServer(() => {});
+await new Promise((r) => silent.listen(0, "127.0.0.1", r));
+const silentOut = mkdtempSync(join(tmpdir(), "fixture-recorder-silent-"));
+const started = Date.now();
+const silentCode = await new Promise((resolve) => {
+  const child = spawn(process.execPath, [
+    join(HERE, "record.mjs"), "--protocol", "openai-chat", "--provider", "fake", "--only", "text",
+    "--base-url", `http://127.0.0.1:${silent.address().port}/v1`, "--model", "fake-model",
+    "--key-env", "SELFTEST_KEY", "--out", silentOut, "--timeout-ms", "300",
+  ], { env: { ...process.env, SELFTEST_KEY: KEY }, stdio: "ignore" });
+  child.on("close", resolve);
+});
+silent.closeAllConnections?.();
+silent.close();
+rmSync(silentOut, { recursive: true, force: true });
+check(silentCode === 1 && Date.now() - started < 10000, "a server that never answers stops the scenario after the timeout");
 
 console.log(failures === 0 ? "fixture-recorder self-test: all checks passed" : `${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

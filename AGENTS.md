@@ -15,7 +15,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M0 — `docs/milestones/M0-foundations.md`.**
+**Current milestone: M1 — `docs/milestones/M1-durable-core.md`.** (M0 gate passed on 1 Nov 2026.)
 Update this line when a milestone gate passes.
 
 ## How to work
@@ -76,8 +76,9 @@ bash ci/test-check-gate-tests.sh
 bash ci/check-gate-tests.sh <base-commit> HEAD   # gate tests not removed or ignored
 bash ci/test-scan-fixtures-for-secrets.sh && bash ci/scan-fixtures-for-secrets.sh fixtures
 node tools/fixture-recorder/selftest.mjs         # recorder self-test against a fake server on 127.0.0.1
-# Recording real fixtures is manual and done by Silviu with his own key (never by an agent):
-# node tools/fixture-recorder/record.mjs --protocol openai-chat --provider <name> --base-url <url> --model <id> --key-env <ENV_VAR>
+# Recording real fixtures: Silviu stores his key once (save-key.ps1 opens a hidden-input window);
+# agents never see, type or log a key. With the key stored, an agent may run the recording:
+# tools\fixture-recorder\record-with-stored-key.ps1 -Target delego/provider/<name> -BaseUrl <url> -Provider <name> -Model <id> -Attempts 4
 DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas   # only after changing a message type
 cargo +nightly fuzz run frame_decoder   # in fuzz/; optional, needs nightly and cargo-fuzz
 # desktop, run in apps/desktop (Node 24.20.0, as in CI):

@@ -1,0 +1,11 @@
+{
+  "recorder_version": 1,
+  "recorded_at": "2026-11-01T14:51:04.686Z",
+  "protocol": "openai-chat",
+  "provider": "gemini",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "scenario": "invalid_key",
+  "description": "The text request with a deliberately invalid key: records the error shape.",
+  "node": "v24.20.0"
+}

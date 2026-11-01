@@ -1,0 +1,11 @@
+{
+  "recorder_version": 1,
+  "recorded_at": "2026-11-01T14:42:24.524Z",
+  "protocol": "openai-chat",
+  "provider": "gemini",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "scenario": "stream_text",
+  "description": "The same answer, streamed as server-sent events.",
+  "node": "v24.20.0"
+}

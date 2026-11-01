@@ -1,0 +1,1 @@
+{"model":"gemini-3.8-flash","messages":[{"role":"system","content":"You are a terse assistant."},{"role":"user","content":"Count from one to five in words, separated by commas."}],"max_tokens":1024,"stream":true}

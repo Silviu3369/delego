@@ -4,7 +4,7 @@
 
 Delego depends on no single model vendor and no single AI coding tool (ADR-027). Any provider that speaks one of its protocol families can be used, including only a local model, and the repository's instructions for AI assistants are tool-neutral (`AGENTS.md`).
 
-**Status:** architecture baseline v0.3.1 (1 November 2026). Milestone M0 (foundations) in progress: workspace, CI, architecture tests, domain types, canonical JSON and digests, IPC protocol, engine and desktop skeletons. No product behaviour yet.
+**Status:** architecture baseline v0.3.1 (1 November 2026). Milestone M0 (foundations) done on 1 November 2026: workspace, CI, architecture tests, domain types, canonical JSON and digests, IPC protocol, engine and desktop skeletons, first recorded provider fixtures. Next: M1 (durable core). No product behaviour yet.
 
 ## Documents
 
@@ -122,17 +122,26 @@ npm run typecheck && npm audit --audit-level=moderate
 
 ### Record provider fixtures (manual)
 
-`tools/fixture-recorder/record.mjs` records real exchanges with a model endpoint into `fixtures/providers/<protocol>/<provider>/<scenario>/` (M0 T0.10). It needs only Node. The key is read from an environment variable you set in your own terminal and is never written to any file; the recorder stops if a response would put it into a fixture. Example for Gemini through Google AI Studio, in PowerShell (paste the key only into your terminal):
+`tools/fixture-recorder/record.mjs` records real exchanges with a model endpoint into `fixtures/providers/<protocol>/<provider>/<scenario>/` (M0 T0.10). It needs only Node. The key is never written to any file, and the recorder stops if a response would put it into a fixture. Retryable errors (429, 5xx) are retried with a pause and kept as fixtures of their own.
+
+The key is stored once in Windows Credential Manager. `save-key.ps1` opens a window that asks for it without showing it:
 
 ```powershell
-$env:DELEGO_RECORD_KEY = "<your key>"
-node tools/fixture-recorder/record.mjs --list-models --base-url https://generativelanguage.googleapis.com/v1beta/openai --key-env DELEGO_RECORD_KEY
-node tools/fixture-recorder/record.mjs --protocol openai-chat --provider gemini --base-url https://generativelanguage.googleapis.com/v1beta/openai --model <a model id from the list> --key-env DELEGO_RECORD_KEY
-Remove-Item Env:DELEGO_RECORD_KEY
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\fixture-recorder\save-key.ps1 -Target delego/provider/gemini
 ```
 
-Then check and commit the result:
+The recording then reads the key from there, for the recorder process only:
+
+```powershell
+tools\fixture-recorder\record-with-stored-key.ps1 -Target delego/provider/gemini -BaseUrl https://generativelanguage.googleapis.com/v1beta/openai -Provider gemini -Model gemini-3.8-flash -DelayMs 8000 -Attempts 4 -BackoffMs 20000 -TimeoutMs 180000
+```
+
+Check the result before committing, and remove the stored key when it is no longer needed:
 
 ```bash
 bash ci/scan-fixtures-for-secrets.sh fixtures
+```
+
+```bash
+cmdkey /delete:delego/provider/gemini
 ```

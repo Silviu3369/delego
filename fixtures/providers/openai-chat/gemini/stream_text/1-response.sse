@@ -1,0 +1,8 @@
+data: {"choices":[{"delta":{"content":"One, two, three, four","role":"assistant"},"index":0}],"created":1793544176,"id":"0E_nasXJMOeK7M8Ph66z2A4","model":"gemini-3.8-flash","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"content":", five.","role":"assistant"},"index":0}],"created":1793544176,"id":"0E_nasXJMOeK7M8Ph66z2A4","model":"gemini-3.8-flash","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"extra_content":{"google":{"thought_signature":"EoAFCv0EAWkUfRPjVr5/vPZuLr/QFG3G6HMmw8a0Zz5XAtqBlcf4AiuKviE1SqrzAbTC6qFARxNieOaxiqgZU6r1JeiQZytmMgEtL5WPddkmEsYL1yuyUpY3OHLYVwpducY1xZkzjzvMIq5vHmFhSzFJwlPslQMI9LbT8MMNY9wVOdVhM139yb0O017Ki9efI4jqcexSToy5linbwoVXAPk68TZOA2LLd+Rhf3IywzystPTRu+XUX9N+0dqVwPFw9m2Re5fEhdNs4IAuPhk/KraJulhrhmLHLnua5Z6bm/sR4AzuCg/jmmwQxy+HgGs+/S05DZZCgIwPBk5HOD4GBJrh3JAWQjtAJfL9xXTjUjRGnclHsqu6yEo7Dy0EkOmUdYEEV1KeyuJ/X7ZJtn3tBQKjhzp99URxLV4SIgMhAU4wPHi9PerpLaGv5YfRFBF4LjcYWKkurRmNUa+QyJXeXPvTMMxUv2Hw2uzCJmkDCFg+gRBc7gyvUTvO/vzJdpF+IWvRoJ0LKAN9CnF8fxMNN+QKr4Pukm59IK5/qFw1CQUoTC/D9/KKYCvVBfzLOIQbM+ILg8UGJgHfBwifS+NAjXBTi9V9JJt1EgxULH2QQpbUVlRmJefu3u6+ya+cVr4ShDJzDxikY6ocTsVYUCmLM4lGIrH4o7wGpdPhPHppY127TVeGQS9drZsf6mdYc34ChsqmWHcVA9TmjujRD2zVogSLhK8Cn70+amgugg/H0mJg7piiSn0SGlCQDBDVVSzdDVXiJ5M7JNCvpD6yugf6E/NT+yHbfSt19HLVTVRJdm9JZcc0zAzT7mN5Jma8N0Ui4wlQuLLh6C2Ye30DcdGLHZMJfg=="}},"role":"assistant"},"finish_reason":"stop","index":0}],"created":1793544176,"id":"0E_nasXJMOeK7M8Ph66z2A4","model":"gemini-3.8-flash","object":"chat.completion.chunk"}
+
+data: [DONE]
+

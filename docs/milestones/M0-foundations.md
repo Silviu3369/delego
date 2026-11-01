@@ -1,6 +1,6 @@
 # M0 — Foundations
 
-Status: **current milestone** (task list revised for v0.3.1, 1 November 2026)
+Status: **done** (exit gate passed on 1 November 2026; task list revised for v0.3.1)
 Objective: a repository where the architecture's rules are enforced by the build before any product behaviour exists.
 
 No live model. No network calls. No product features. These rules apply to the product workspace; the fixture recorder (T0.10) is a manual tool outside it.
@@ -123,7 +123,7 @@ Done when: fixtures exist for all three protocol families and the CI scan passes
 
 **Decision (Silviu, 1 Nov 2026).** No local model server is installed by an agent; Silviu installs one when he decides, and the infrastructure only has to make it possible. The first provider is Gemini through Google AI Studio's free tier, using its OpenAI-compatible endpoint, so the first recordings cover `openai-chat` only. `anthropic-messages` and `openai-responses` are recorded when an endpoint for them is available (a local server Silviu installs, or another key). The recorder is written for that: one request builder per protocol family.
 
-**Status.** `tools/fixture-recorder/record.mjs` (Node, no dependencies) and its self-test against a fake server on 127.0.0.1 (`selftest.mjs`: 15 checks, including that the key is never written and that a response echoing the key stops the recording); `ci/scan-fixtures-for-secrets.sh` with its self-test, both in CI. Waiting for Silviu to run the recorder with his key.
+**Status.** `tools/fixture-recorder/record.mjs` (Node, no dependencies) and its self-test against a fake server on 127.0.0.1 (`selftest.mjs`: 15 checks, including that the key is never written and that a response echoing the key stops the recording); `ci/scan-fixtures-for-secrets.sh` with its self-test, both in CI. Silviu stored his Gemini key in Windows Credential Manager (`save-key.ps1`); the recording ran on 1 Nov 2026 with `gemini-3.8-flash`: all 7 scenarios HTTP 200 except `invalid_key` (HTTP 400), plus a real 503 kept as `error_overloaded_503`. The first run exposed two recorder faults (no timeout, no retry); both were fixed and covered by the self-test (17 checks) before the second run. 44 files, credential scan clean, the stored key in none of them.
 
 ---
 
@@ -138,7 +138,7 @@ Status on 1 Nov 2026 (each ticked item was run and checked locally):
 - [x] Canonical JSON, safe-number and digest tests pass
 - [x] Protocol framing tests pass; schemas generated and checked
 - [x] Engine roles start and stop; desktop window opens; Core-lifetime spike recorded
-- [ ] Fixtures recorded for `openai-chat` (Gemini); the other two families when an endpoint exists (decision of 1 Nov 2026). Recorder and scan ready; Silviu runs the recording later
+- [x] Fixtures recorded for `openai-chat` (Gemini, 1 Nov 2026); the other two families when an endpoint exists (decision of 1 Nov 2026)
 - [x] `dependencies.md` lists every dependency; ADR-029 decided
 - [x] Silviu has read `decisions.md` and confirmed the accepted ADRs (1 Nov 2026)
 

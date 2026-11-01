@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/v1beta/openai/chat/completions",
+  "headers": {
+    "content-type": "application/json",
+    "accept": "text/event-stream"
+  },
+  "note": "authorization header not recorded"
+}

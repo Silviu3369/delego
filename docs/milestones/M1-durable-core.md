@@ -1,6 +1,6 @@
 # M1 — Durable Core
 
-Status: next (starts after the M0 exit gate; task list revised for v0.3.1, 1 November 2026)
+Status: **current milestone** (M0 gate passed on 1 November 2026; task list revised for v0.3.1)
 Objective: prove the execution and authority contract with **no live model and no network**. Everything external is a scripted double or a fake tool.
 
 Gates to pass: Q1, Q2, Q3, Q7, Q9, Q10, Q11, Q17, Q21 (chain part) (see `quality-gates.md`).

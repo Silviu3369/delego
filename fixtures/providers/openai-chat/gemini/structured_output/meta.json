@@ -1,0 +1,11 @@
+{
+  "recorder_version": 1,
+  "recorded_at": "2026-11-01T14:49:26.401Z",
+  "protocol": "openai-chat",
+  "provider": "gemini",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "scenario": "structured_output",
+  "description": "Output constrained by a JSON Schema with nested objects, an enum and an array. Whether the endpoint honours it is part of what is recorded.",
+  "node": "v24.20.0"
+}
