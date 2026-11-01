@@ -129,15 +129,17 @@ Done when: fixtures exist for all three protocol families and the CI scan passes
 
 ## M0 exit gate
 
-- [ ] CI green on Windows: fmt, clippy, test, deny, audit, desktop type check, gate protection
-- [ ] Architecture tests pass and detect each synthetic violation (dependency matrix, network, sockets, testkit, release features, vendors, `unsafe`)
-- [ ] Q20 architecture part passes
-- [ ] Domain transition tests exhaustive
-- [ ] Canonical JSON, safe-number and digest tests pass
-- [ ] Protocol framing tests pass; schemas generated and checked
-- [ ] Engine roles start and stop; desktop window opens; Core-lifetime spike recorded
-- [ ] Fixtures recorded for `openai-chat` (Gemini); the other two families when an endpoint exists (decision of 1 Nov 2026)
-- [ ] `dependencies.md` lists every dependency; ADR-029 decided
-- [ ] Silviu has read `decisions.md` and confirmed the accepted ADRs
+Status on 1 Nov 2026 (each ticked item was run and checked locally):
+
+- [ ] CI green on Windows: fmt, clippy, test, deny, audit, desktop type check, gate protection (repository on GitHub since 1 Nov 2026; first runs in progress)
+- [x] Architecture tests pass and detect each synthetic violation (dependency matrix, network, sockets, testkit, release features, vendors, `unsafe`)
+- [x] Q20 architecture part passes
+- [x] Domain transition tests exhaustive
+- [x] Canonical JSON, safe-number and digest tests pass
+- [x] Protocol framing tests pass; schemas generated and checked
+- [x] Engine roles start and stop; desktop window opens; Core-lifetime spike recorded
+- [ ] Fixtures recorded for `openai-chat` (Gemini); the other two families when an endpoint exists (decision of 1 Nov 2026). Recorder and scan ready; Silviu runs the recording later
+- [x] `dependencies.md` lists every dependency; ADR-029 decided
+- [x] Silviu has read `decisions.md` and confirmed the accepted ADRs (1 Nov 2026)
 
 Then open `M1-durable-core.md`.
