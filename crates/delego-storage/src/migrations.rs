@@ -1,0 +1,92 @@
+//! Versioned SQL migrations from `migrations/` (architecture.md §11.1).
+
+use crate::StorageError;
+use delego_domain::Timestamp;
+use rusqlite::{Connection, TransactionBehavior, params};
+
+/// One numbered migration file, embedded in the binary.
+#[derive(Clone, Copy, Debug)]
+pub struct Migration {
+    pub version: u32,
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+/// Every migration this build knows, in order. A test checks that this list and the files in
+/// `migrations/` are the same.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "0001_initial.sql",
+    sql: include_str!("../../../migrations/0001_initial.sql"),
+}];
+
+const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
+    version     INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    applied_at  INTEGER NOT NULL
+) STRICT;";
+
+/// The highest migration version recorded in the database (0 for a new database). Reads only.
+pub fn schema_version(connection: &Connection) -> Result<u32, StorageError> {
+    let has_history: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_history {
+        return Ok(0);
+    }
+    Ok(connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// Applies every pending migration in one transaction, or none.
+///
+/// Refuses a database whose recorded version is newer than this build knows, and a database
+/// whose recorded history names a different file for a version this build knows.
+pub(crate) fn migrate(connection: &mut Connection, now: Timestamp) -> Result<(), StorageError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch(CREATE_HISTORY)?;
+
+    let known = MIGRATIONS.last().map_or(0, |m| m.version);
+    let current: u32 = transaction.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current > known {
+        return Err(StorageError::NewerSchema {
+            database: current,
+            known,
+        });
+    }
+
+    let mut recorded = transaction.prepare("SELECT version, name FROM schema_migrations")?;
+    let history: Vec<(u32, String)> = recorded
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    drop(recorded);
+    for (version, name) in history {
+        let expected = MIGRATIONS.iter().find(|m| m.version == version);
+        if expected.map(|m| m.name) != Some(name.as_str()) {
+            return Err(StorageError::MigrationMismatch {
+                version,
+                recorded: name,
+                expected: expected.map_or("<none>", |m| m.name).to_string(),
+            });
+        }
+    }
+
+    for migration in MIGRATIONS.iter().filter(|m| m.version > current) {
+        transaction.execute_batch(migration.sql)?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![migration.version, migration.name, now.unix_millis()],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
+}

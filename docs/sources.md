@@ -52,6 +52,14 @@ Facts in the design documents that describe third-party behaviour come from thes
 | Delego's number output equals V8 `JSON.stringify` on 1,016,384 doubles (random bit patterns from a fixed seed plus edge families), 0 mismatches; 4,026 of them kept as a CI regression set | Node v24.20.0, V8 13.6.233.17; `tools/jcs-v8-samples/gen.mjs` | `crates/delego-domain/tests/data/jcs-v8-numbers.txt` |
 | SHA-256 one-shot API and the "hello world" vector | [docs.rs — sha2 0.11.1](https://docs.rs/sha2/0.11.1/sha2/) | `delego_ledger::digest` |
 
+## SQLite (checked 1 Nov 2026, T1.1)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| `SQLITE_BUSY_SNAPSHOT`: in WAL mode, promoting a read transaction to a write fails when another connection wrote in between; `BEGIN IMMEDIATE` starts the write transaction at once | [sqlite.org — result codes](https://www.sqlite.org/rescode.html) · [sqlite.org — transactions](https://www.sqlite.org/lang_transaction.html) | `architecture.md` §11.1, `delego-storage` writer |
+| Bundled SQLite 3.54.1 (rusqlite 0.41.1): `ENABLE_FTS5`, STRICT tables, `THREADSAFE=1` | `PRAGMA compile_options` and a probe program; FTS5 kept as a storage test | T1.1, M2 retrieval |
+| **Verified empirically**: two processes, 150 read-then-write transactions each through `BEGIN IMMEDIATE`, no failure and no lost row | `crates/delego-storage/tests/contention.rs` | T1.1 |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.
@@ -59,7 +67,6 @@ These facts were used in v0.3.1 from general knowledge. Read the source and move
 | Topic | Where to check | Needed by |
 | --- | --- | --- |
 | `reqwest` uses system proxies by default (environment; possibly Windows settings); `ClientBuilder::no_proxy()`; custom DNS resolver hook | docs.rs — reqwest `ClientBuilder`, `Proxy` | `security.md` §11, M2 |
-| WAL mode: deferred transaction upgraded to write can return `SQLITE_BUSY` without the busy handler; `BEGIN IMMEDIATE` | sqlite.org — `wal.html`, `lang_transaction.html`, `rescode.html` | `architecture.md` §11.1, T1.1 |
 | `PRAGMA data_version` changes when another connection commits | sqlite.org — `pragma.html#pragma_data_version` | §10.4, T1.2 |
 | `tokio::net::windows::named_pipe` requires the `net` feature | docs.rs — tokio feature flags | §6 network rule |
 | cargo-deny per-crate licence exceptions and `[bans]` syntax | cargo-deny book | T0.2, ADR-029 |

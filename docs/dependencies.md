@@ -39,7 +39,7 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | uuid 1.29.0 (Apache-2.0 OR MIT), features `v7`, `serde` (+ default `std`) | UUIDv7 ids behind `IdSource` (`Uuid::now_v7`, `Builder::from_unix_timestamp_millis`, checked on docs.rs) | domain | Low (randomness and clock only inside `SystemIds`) | added (T0.4) |
 | sha2 0.11.1 (MIT OR Apache-2.0) | SHA-256 for action digests (`Sha256::digest`, checked on docs.rs) | ledger; later artifacts | High | added (T0.5) |
 | RFC 8785 implementation | Canonical JSON for action digests | domain (`canonical`), used by ledger | High | **in-house** (T0.5): ~200 lines over `serde_json::Value`, tested with the RFC 8785 vectors (sections 3.2.2–3.2.4, Appendix B) and property tests; no third-party JCS crate |
-| rusqlite (bundled) | SQLite access | storage | High | candidate (confirm FTS5 enabled) |
+| rusqlite 0.41.1 (MIT), feature `bundled` (libsqlite3-sys 0.39.1, MIT; SQLite 3.54.1 is public domain) | SQLite access; bundled build checked on 1 Nov 2026: `ENABLE_FTS5`, STRICT tables, `THREADSAFE=1`; API checked on docs.rs (`transaction_with_behavior(Immediate)`, `busy_timeout`, `pragma_update`) | storage | High | added (T1.1) |
 | reqwest (rustls) | HTTP client; built with proxies disabled (`no_proxy`) and the shared address-checking resolver | models, tools | High (egress) | candidate |
 | rustls-platform-verifier | TLS certificate verification through the Windows certificate store, instead of bundled roots | models, tools, mcp | High (TLS) | candidate (ADR-029) |
 | rmcp | Official MCP Rust SDK | mcp (M5) | High | candidate (pin exact 1.x) |

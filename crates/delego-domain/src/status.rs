@@ -30,6 +30,26 @@ impl RunStatus {
         RunStatus::Expired,
     ];
 
+    /// The name stored in the database and shown in the audit trail.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            RunStatus::Queued => "QUEUED",
+            RunStatus::Active => "ACTIVE",
+            RunStatus::Waiting => "WAITING",
+            RunStatus::Succeeded => "SUCCEEDED",
+            RunStatus::Failed => "FAILED",
+            RunStatus::Cancelled => "CANCELLED",
+            RunStatus::Expired => "EXPIRED",
+        }
+    }
+
+    /// The value with this stored name, if any.
+    pub fn parse(name: &str) -> Option<RunStatus> {
+        RunStatus::ALL
+            .into_iter()
+            .find(|value| value.as_str() == name)
+    }
+
     /// A terminal run never changes status again.
     pub const fn is_terminal(self) -> bool {
         matches!(
@@ -82,6 +102,39 @@ pub enum WaitingReason {
     ConnectionRequired,
 }
 
+impl WaitingReason {
+    /// Every value, once.
+    pub const ALL: [WaitingReason; 7] = [
+        WaitingReason::Approval,
+        WaitingReason::UserInput,
+        WaitingReason::RetryDelay,
+        WaitingReason::Reconciliation,
+        WaitingReason::MissingCapability,
+        WaitingReason::ProviderUnavailable,
+        WaitingReason::ConnectionRequired,
+    ];
+
+    /// The name stored in the database and shown in the audit trail.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            WaitingReason::Approval => "APPROVAL",
+            WaitingReason::UserInput => "USER_INPUT",
+            WaitingReason::RetryDelay => "RETRY_DELAY",
+            WaitingReason::Reconciliation => "RECONCILIATION",
+            WaitingReason::MissingCapability => "MISSING_CAPABILITY",
+            WaitingReason::ProviderUnavailable => "PROVIDER_UNAVAILABLE",
+            WaitingReason::ConnectionRequired => "CONNECTION_REQUIRED",
+        }
+    }
+
+    /// The value with this stored name, if any.
+    pub fn parse(name: &str) -> Option<WaitingReason> {
+        WaitingReason::ALL
+            .into_iter()
+            .find(|value| value.as_str() == name)
+    }
+}
+
 /// What a run is doing, for display only. Never drives recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
@@ -91,6 +144,35 @@ pub enum Phase {
     Acting,
     Verifying,
     Finalising,
+}
+
+impl Phase {
+    /// Every value, once.
+    pub const ALL: [Phase; 6] = [
+        Phase::Preparing,
+        Phase::Retrieving,
+        Phase::Planning,
+        Phase::Acting,
+        Phase::Verifying,
+        Phase::Finalising,
+    ];
+
+    /// The name stored in the database and shown in the audit trail.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Phase::Preparing => "PREPARING",
+            Phase::Retrieving => "RETRIEVING",
+            Phase::Planning => "PLANNING",
+            Phase::Acting => "ACTING",
+            Phase::Verifying => "VERIFYING",
+            Phase::Finalising => "FINALISING",
+        }
+    }
+
+    /// The value with this stored name, if any.
+    pub fn parse(name: &str) -> Option<Phase> {
+        Phase::ALL.into_iter().find(|value| value.as_str() == name)
+    }
 }
 
 /// Operation status (architecture.md §8.3).
@@ -121,6 +203,27 @@ impl OperationStatus {
         OperationStatus::Unknown,
         OperationStatus::Cancelled,
     ];
+
+    /// The name stored in the database and shown in the audit trail.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OperationStatus::Proposed => "PROPOSED",
+            OperationStatus::Denied => "DENIED",
+            OperationStatus::AwaitingApproval => "AWAITING_APPROVAL",
+            OperationStatus::Dispatching => "DISPATCHING",
+            OperationStatus::Succeeded => "SUCCEEDED",
+            OperationStatus::Failed => "FAILED",
+            OperationStatus::Unknown => "UNKNOWN",
+            OperationStatus::Cancelled => "CANCELLED",
+        }
+    }
+
+    /// The value with this stored name, if any.
+    pub fn parse(name: &str) -> Option<OperationStatus> {
+        OperationStatus::ALL
+            .into_iter()
+            .find(|value| value.as_str() == name)
+    }
 
     /// A terminal operation never changes status again.
     pub const fn is_terminal(self) -> bool {
@@ -414,6 +517,40 @@ mod tests {
             .filter(|from| from.check_transition(RunStatus::Succeeded).is_ok())
             .collect();
         assert_eq!(sources, vec![RunStatus::Active]);
+    }
+
+    #[test]
+    fn stored_names_round_trip_and_are_unique() {
+        fn check<T: Copy + PartialEq + std::fmt::Debug>(
+            all: &[T],
+            as_str: fn(T) -> &'static str,
+            parse: fn(&str) -> Option<T>,
+        ) {
+            let mut seen = std::collections::BTreeSet::new();
+            for value in all {
+                let name = as_str(*value);
+                assert!(
+                    name.chars().all(|c| c.is_ascii_uppercase() || c == '_'),
+                    "{name}"
+                );
+                assert!(seen.insert(name), "duplicate name {name}");
+                assert_eq!(parse(name), Some(*value));
+            }
+            assert_eq!(parse("queued"), None);
+            assert_eq!(parse(""), None);
+        }
+        check(&RunStatus::ALL, RunStatus::as_str, RunStatus::parse);
+        check(
+            &OperationStatus::ALL,
+            OperationStatus::as_str,
+            OperationStatus::parse,
+        );
+        check(
+            &WaitingReason::ALL,
+            WaitingReason::as_str,
+            WaitingReason::parse,
+        );
+        check(&Phase::ALL, Phase::as_str, Phase::parse);
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod classes;
 mod ids;
 mod status;
 mod taint;
+mod time;
 
 pub use classes::{DataClass, Locality, SideEffectClass};
 pub use ids::{
@@ -18,3 +19,4 @@ pub use ids::{
 };
 pub use status::{OperationStatus, Phase, RunStatus, TransitionError, WaitingReason};
 pub use taint::Taint;
+pub use time::{Clock, Timestamp};

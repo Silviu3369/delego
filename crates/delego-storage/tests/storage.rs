@@ -1,0 +1,450 @@
+//! Storage tests (M1 T1.1): migrations (fresh, re-run, newer version, changed history),
+//! connection settings, schema constraints, the writer, and reads while writing.
+
+use delego_domain::{
+    Clock, IdSource, OperationStatus, Phase, RunStatus, SystemIds, Timestamp, WaitingReason,
+};
+use delego_storage::rusqlite::{Connection, params};
+use delego_storage::{Database, MIGRATIONS, StorageError, schema_version};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct FixedClock(i64);
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_millis(self.0)
+    }
+}
+
+const NOW: FixedClock = FixedClock(1_793_500_000_000);
+
+fn fresh_path(name: &str) -> PathBuf {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "storage-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir.join("delego.db")
+}
+
+fn id() -> String {
+    SystemIds.next_uuid().to_string()
+}
+
+fn table_names(connection: &Connection) -> Vec<String> {
+    let mut statement = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .expect("prepare");
+    statement
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+/// A workspace, a task and a run in the given status, ready for rows that need them.
+fn seed_run(connection: &Connection, status: &str, waiting_reason: Option<&str>) -> String {
+    let workspace = id();
+    let task = id();
+    let run = id();
+    connection
+        .execute(
+            "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', 1)",
+            params![workspace],
+        )
+        .expect("workspace");
+    connection
+        .execute(
+            "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at) VALUES (?1, ?2, 'silviu', 'g', '{}', 1)",
+            params![task, workspace],
+        )
+        .expect("task");
+    connection
+        .execute(
+            "INSERT INTO runs (id, task_id, status, waiting_reason, phase, pinned_config_json, taint, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'PREPARING', '{}', 0, 1)",
+            params![run, task, status, waiting_reason],
+        )
+        .expect("run");
+    run
+}
+
+#[test]
+fn fresh_database_gets_every_migration_and_the_expected_tables() {
+    let path = fresh_path("fresh");
+    let database = Database::open(&path, &NOW).expect("open");
+    let reader = database.reader().expect("reader");
+    assert_eq!(
+        schema_version(&reader).expect("version"),
+        MIGRATIONS.len() as u32
+    );
+    let applied: (String, i64) = reader
+        .query_row(
+            "SELECT name, applied_at FROM schema_migrations WHERE version = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("history row");
+    assert_eq!(applied, ("0001_initial.sql".to_string(), NOW.0));
+    assert_eq!(
+        table_names(&reader),
+        [
+            "approvals",
+            "artifacts",
+            "attempts",
+            "events",
+            "grants",
+            "operations",
+            "request_log",
+            "runs",
+            "schema_migrations",
+            "tasks",
+            "workspaces"
+        ]
+    );
+}
+
+#[test]
+fn connections_use_wal_full_sync_foreign_keys_and_a_busy_timeout() {
+    let path = fresh_path("pragmas");
+    let database = Database::open(&path, &NOW).expect("open");
+    let reader = database.reader().expect("reader");
+    let mode: String = reader
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("mode");
+    let synchronous: i64 = reader
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .expect("sync");
+    let foreign_keys: i64 = reader
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .expect("fk");
+    let timeout: i64 = reader
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .expect("timeout");
+    assert_eq!(mode, "wal");
+    assert_eq!(synchronous, 2, "2 = FULL");
+    assert_eq!(foreign_keys, 1);
+    assert_eq!(timeout, 5_000);
+}
+
+#[test]
+fn opening_again_applies_nothing_twice() {
+    let path = fresh_path("rerun");
+    drop(Database::open(&path, &NOW).expect("first open"));
+    let database = Database::open(&path, &FixedClock(NOW.0 + 1)).expect("second open");
+    let rows: i64 = database
+        .reader()
+        .expect("reader")
+        .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(rows, MIGRATIONS.len() as i64);
+}
+
+#[test]
+fn a_database_from_a_newer_build_is_refused() {
+    let path = fresh_path("newer");
+    drop(Database::open(&path, &NOW).expect("open"));
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (99, '0099_future.sql', 1)",
+            [],
+        )
+        .expect("insert");
+    match Database::open(&path, &NOW) {
+        Err(StorageError::NewerSchema {
+            database: 99,
+            known,
+        }) => {
+            assert_eq!(known, MIGRATIONS.len() as u32)
+        }
+        Err(other) => panic!("expected NewerSchema, got {other}"),
+        Ok(_) => panic!("expected NewerSchema, the database opened"),
+    }
+}
+
+#[test]
+fn a_changed_migration_history_is_refused() {
+    let path = fresh_path("mismatch");
+    drop(Database::open(&path, &NOW).expect("open"));
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "UPDATE schema_migrations SET name = 'other.sql' WHERE version = 1",
+            [],
+        )
+        .expect("update");
+    assert!(matches!(
+        Database::open(&path, &NOW),
+        Err(StorageError::MigrationMismatch { version: 1, .. })
+    ));
+}
+
+#[test]
+fn every_migration_file_is_embedded_in_order() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .expect("migrations dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().to_string())
+        .filter(|name| name.ends_with(".sql"))
+        .collect();
+    files.sort();
+    let embedded: Vec<&str> = MIGRATIONS.iter().map(|m| m.name).collect();
+    assert_eq!(files, embedded);
+    for (index, migration) in MIGRATIONS.iter().enumerate() {
+        assert_eq!(migration.version as usize, index + 1);
+        assert!(
+            migration
+                .name
+                .starts_with(&format!("{:04}_", migration.version))
+        );
+    }
+}
+
+#[test]
+fn the_bundled_sqlite_has_fts5() {
+    let connection = Connection::open_in_memory().expect("memory");
+    connection
+        .execute_batch(
+            "CREATE VIRTUAL TABLE t USING fts5(body); INSERT INTO t VALUES ('durable ledger');",
+        )
+        .expect("fts5 available");
+    let hits: i64 = connection
+        .query_row("SELECT count(*) FROM t WHERE t MATCH 'ledger'", [], |r| {
+            r.get(0)
+        })
+        .expect("match");
+    assert_eq!(hits, 1);
+}
+
+#[test]
+fn status_columns_accept_exactly_the_domain_names() {
+    let path = fresh_path("names");
+    drop(Database::open(&path, &NOW).expect("open"));
+    let connection = Connection::open(&path).expect("raw");
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .expect("fk");
+
+    for status in RunStatus::ALL {
+        let reason = (status == RunStatus::Waiting).then_some(WaitingReason::Approval.as_str());
+        seed_run(&connection, status.as_str(), reason);
+    }
+    for reason in WaitingReason::ALL {
+        seed_run(&connection, "WAITING", Some(reason.as_str()));
+    }
+    let run = seed_run(&connection, "ACTIVE", None);
+    for phase in Phase::ALL {
+        connection
+            .execute(
+                "UPDATE runs SET phase = ?1 WHERE id = ?2",
+                params![phase.as_str(), run],
+            )
+            .expect("phase accepted");
+    }
+    for (n, status) in OperationStatus::ALL.into_iter().enumerate() {
+        connection
+            .execute(
+                "INSERT INTO operations (id, run_id, step_key, kind, digest, status, idempotency_key, created_at)
+                 VALUES (?1, ?2, ?3, 'TOOL', ?4, ?5, 'k', 1)",
+                params![id(), run, format!("step-{n}"), vec![0u8; 32], status.as_str()],
+            )
+            .expect("operation status accepted");
+    }
+    assert!(
+        seed_run_result(&connection, "RUNNING", None).is_err(),
+        "unknown run status"
+    );
+}
+
+fn seed_run_result(
+    connection: &Connection,
+    status: &str,
+    reason: Option<&str>,
+) -> std::thread::Result<String> {
+    let connection: &Connection = connection;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        seed_run(connection, status, reason)
+    }))
+}
+
+#[test]
+fn schema_constraints_reject_inconsistent_rows() {
+    let path = fresh_path("constraints");
+    drop(Database::open(&path, &NOW).expect("open"));
+    let connection = Connection::open(&path).expect("raw");
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .expect("fk");
+    let run = seed_run(&connection, "ACTIVE", None);
+
+    let bad = [
+        // a waiting run without a reason, and a reason on a run that is not waiting
+        format!("UPDATE runs SET status = 'WAITING' WHERE id = '{run}'"),
+        format!("UPDATE runs SET waiting_reason = 'APPROVAL' WHERE id = '{run}'"),
+        // half a lease
+        format!("UPDATE runs SET lease_owner = 'w1' WHERE id = '{run}'"),
+        // wrong type in a STRICT table
+        format!("UPDATE runs SET taint = 'yes' WHERE id = '{run}'"),
+        // a task in a workspace that does not exist
+        "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at) VALUES ('t', 'missing', 'o', 'g', '{}', 1)".to_string(),
+        // a tool operation without a digest, and a digest of the wrong length
+        format!("INSERT INTO operations (id, run_id, step_key, kind, status, idempotency_key, created_at) VALUES ('o1', '{run}', 's1', 'TOOL', 'PROPOSED', 'k', 1)"),
+        format!("INSERT INTO operations (id, run_id, step_key, kind, digest, status, idempotency_key, created_at) VALUES ('o2', '{run}', 's2', 'TOOL', x'00', 'PROPOSED', 'k', 1)"),
+        // an approval consumed without being approved
+        "INSERT INTO approvals (id, operation_id, digest, policy_version, created_at, expires_at, consumed_at) VALUES ('a', 'o', zeroblob(32), 'p1', 1, 2, 3)".to_string(),
+    ];
+    for statement in bad {
+        assert!(
+            connection.execute_batch(&statement).is_err(),
+            "accepted: {statement}"
+        );
+    }
+
+    // The same step of a run cannot get a second operation.
+    let insert = format!(
+        "INSERT INTO operations (id, run_id, step_key, kind, digest, status, idempotency_key, created_at) VALUES (?1, '{run}', 'same-step', 'TOOL', zeroblob(32), 'PROPOSED', 'k', 1)"
+    );
+    connection
+        .execute(&insert, params![id()])
+        .expect("first operation for the step");
+    assert!(
+        connection.execute(&insert, params![id()]).is_err(),
+        "second operation for the same step"
+    );
+}
+
+#[test]
+fn writer_commits_on_ok_and_rolls_back_on_err() {
+    let path = fresh_path("writer");
+    let database = Database::open(&path, &NOW).expect("open");
+    let kept = id();
+    let dropped = id();
+
+    let kept_for_write = kept.clone();
+    database
+        .writer()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'kept', 1)",
+                params![kept_for_write],
+            )?;
+            Ok(())
+        })
+        .expect("commit");
+
+    let dropped_for_write = dropped.clone();
+    let result: Result<(), StorageError> = database.writer().write(move |tx| {
+        tx.execute(
+            "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'dropped', 1)",
+            params![dropped_for_write],
+        )?;
+        Err(StorageError::WriterStopped) // any error: the work fails after its insert
+    });
+    assert!(result.is_err());
+
+    let reader = database.reader().expect("reader");
+    let count = |workspace: &str| -> i64 {
+        reader
+            .query_row(
+                "SELECT count(*) FROM workspaces WHERE id = ?1",
+                params![workspace],
+                |r| r.get(0),
+            )
+            .expect("count")
+    };
+    assert_eq!(count(&kept), 1);
+    assert_eq!(count(&dropped), 0, "rolled back");
+}
+
+#[test]
+fn readers_cannot_write() {
+    let path = fresh_path("readonly");
+    let database = Database::open(&path, &NOW).expect("open");
+    let reader = database.reader().expect("reader");
+    assert!(
+        reader
+            .execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES ('x', 'x', 1)",
+                []
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn a_reader_keeps_its_snapshot_while_the_writer_commits() {
+    let path = fresh_path("snapshot");
+    let database = Database::open(&path, &NOW).expect("open");
+    let reader = database.reader().expect("reader");
+    reader.execute_batch("BEGIN").expect("begin read");
+    let before: i64 = reader
+        .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+        .expect("count");
+
+    database
+        .writer()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES ('w-new', 'n', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("write while a read transaction is open");
+
+    let during: i64 = reader
+        .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+        .expect("count");
+    reader.execute_batch("COMMIT").expect("end read");
+    let after: i64 = reader
+        .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!((before, during, after), (0, 0, 1));
+}
+
+#[test]
+fn readers_read_continuously_while_the_writer_writes() {
+    let path = fresh_path("concurrent");
+    let database = Database::open(&path, &NOW).expect("open");
+    const WRITES: i64 = 200;
+
+    let reader_path = path.clone();
+    let reading = std::thread::spawn(move || {
+        let reader = Connection::open(&reader_path).expect("reader");
+        reader
+            .busy_timeout(delego_storage::BUSY_TIMEOUT)
+            .expect("timeout");
+        let mut last = 0;
+        let mut reads = 0;
+        while last < WRITES {
+            let count: i64 = reader
+                .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+                .expect("read never fails");
+            assert!(count >= last, "count went backwards: {count} < {last}");
+            last = count;
+            reads += 1;
+        }
+        reads
+    });
+
+    for n in 0..WRITES {
+        let workspace = id();
+        database
+            .writer()
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'c', ?2)",
+                    params![workspace, n],
+                )?;
+                Ok(())
+            })
+            .expect("write");
+    }
+    let reads = reading.join().expect("reader thread");
+    assert!(reads > 0);
+}
