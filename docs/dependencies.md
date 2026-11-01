@@ -40,8 +40,9 @@ Every name below was confirmed to exist on crates.io on 1 Nov 2026 (search API a
 | rmcp | Official MCP Rust SDK | mcp (M5) | High | candidate (pin exact 1.x) |
 | windows / windows-sys | Win32 APIs: pipe security, process identity, DPAPI | delego-win | Critical (`unsafe`) | candidate |
 | keyring (+ Windows backend) | Credential Manager access | secrets | Critical | candidate (ADR-021 spike) |
-| tracing, tracing-subscriber | Structured logging | all | Medium (redaction) | candidate |
-| clap | Argument parsing for `delego-engine` | engine | Low | candidate |
+| tracing 0.1.44 (MIT) | Structured logging macros | engine; later all | Medium (redaction) | added (T0.7) |
+| tracing-subscriber 0.3.23 (MIT), `default-features = false`, features `fmt`, `json`, `std` | JSON log lines to a file whose path the binary passes in (`fmt().json().with_writer(File)`, checked on docs.rs) | observability | Medium (redaction) | added (T0.7) |
+| clap 4.6.7 (MIT OR Apache-2.0), feature `derive` | Argument parsing for `delego-engine` (`--role`, `--log-dir`) | engine | Low | added (T0.7) |
 | thiserror | Error types | all | Low | candidate |
 | proptest 1.12.0 (MIT OR Apache-2.0) | Property tests | dev-dependency of domain, ledger | Low | added (T0.5) |
 | cargo-fuzz (tool) | Fuzzing | dev | Low | candidate |

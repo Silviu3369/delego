@@ -35,6 +35,7 @@ publish = false
 
 # Shared third-party versions. Each entry is listed in docs/dependencies.md first.
 [workspace.dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
 proptest = "1.12.0"
 schemars = { version = "1.2.3", features = ["uuid1"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -42,6 +43,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 # be one ULP off, which changes canonical JSON and therefore digests (found by T0.5 tests).
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
 uuid = { version = "1.29.0", features = ["v7", "serde"] }
 
 # Every crate opts in with `[lints] workspace = true`, except `crates/delego-win`, which cannot:
