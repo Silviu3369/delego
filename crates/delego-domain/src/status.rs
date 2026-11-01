@@ -102,8 +102,11 @@ pub enum OperationStatus {
     Dispatching,
     Succeeded,
     Failed,
+    /// The outcome of a dispatched operation is ambiguous; only reconciliation resolves it.
     Unknown,
-    Reconciled,
+    /// Closed before dispatch because its run was cancelled. Distinct from `Denied`, so the
+    /// audit trail never shows a cancellation as a refusal.
+    Cancelled,
 }
 
 impl OperationStatus {
@@ -116,7 +119,7 @@ impl OperationStatus {
         OperationStatus::Succeeded,
         OperationStatus::Failed,
         OperationStatus::Unknown,
-        OperationStatus::Reconciled,
+        OperationStatus::Cancelled,
     ];
 
     /// A terminal operation never changes status again.
@@ -126,7 +129,7 @@ impl OperationStatus {
             OperationStatus::Denied
                 | OperationStatus::Succeeded
                 | OperationStatus::Failed
-                | OperationStatus::Reconciled
+                | OperationStatus::Cancelled
         )
     }
 
@@ -134,7 +137,9 @@ impl OperationStatus {
     ///
     /// Invariants: nothing reaches `Dispatching` except from `Proposed` (policy allowed it) or
     /// `AwaitingApproval` (an approval was consumed); `Unknown` never goes back to
-    /// `Dispatching` (no blind retry after an ambiguous side effect, only reconciliation).
+    /// `Dispatching` (no blind retry after an ambiguous side effect: re-sending with the same
+    /// idempotency key is a reconciliation step that stays in `Unknown` until the outcome is
+    /// established); only operations that were never dispatched can be cancelled.
     pub const fn check_transition(self, to: OperationStatus) -> Result<(), TransitionError> {
         use OperationStatus::*;
         let allowed = match (self, to) {
@@ -151,8 +156,13 @@ impl OperationStatus {
             (Dispatching, Succeeded) => true,
             (Dispatching, Failed) => true,
             (Dispatching, Unknown) => true,
-            // Reconciliation established the outcome; it is recorded with the receipt.
-            (Unknown, Reconciled) => true,
+            // Reconciliation established the outcome; how it was established stays in the
+            // events and attempts.
+            (Unknown, Succeeded) => true,
+            (Unknown, Failed) => true,
+            // The run was cancelled before this operation was dispatched.
+            (Proposed, Cancelled) => true,
+            (AwaitingApproval, Cancelled) => true,
             _ => false,
         };
         if allowed {
@@ -228,7 +238,12 @@ mod tests {
             (Dispatching, Succeeded),
             (Dispatching, Failed),
             (Dispatching, Unknown),
-            (Unknown, Reconciled),
+            // Decided 1 Nov 2026: reconciliation ends in the established outcome.
+            (Unknown, Succeeded),
+            (Unknown, Failed),
+            // Decided 1 Nov 2026: cancelling a run closes undispatched operations.
+            (Proposed, Cancelled),
+            (AwaitingApproval, Cancelled),
         ]
     };
 
@@ -255,7 +270,7 @@ mod tests {
             OperationStatus::Succeeded => 4,
             OperationStatus::Failed => 5,
             OperationStatus::Unknown => 6,
-            OperationStatus::Reconciled => 7,
+            OperationStatus::Cancelled => 7,
         }
     }
 
@@ -377,7 +392,19 @@ mod tests {
             .into_iter()
             .filter(|to| Unknown.check_transition(*to).is_ok())
             .collect();
-        assert_eq!(targets, vec![Reconciled]);
+        // Never back to Dispatching: re-sending with the same idempotency key is a
+        // reconciliation step, not a new dispatch (decided 1 Nov 2026).
+        assert_eq!(targets, vec![Succeeded, Failed]);
+    }
+
+    #[test]
+    fn only_undispatched_operations_can_be_cancelled() {
+        use OperationStatus::*;
+        let sources: Vec<OperationStatus> = OperationStatus::ALL
+            .into_iter()
+            .filter(|from| from.check_transition(Cancelled).is_ok())
+            .collect();
+        assert_eq!(sources, vec![Proposed, AwaitingApproval]);
     }
 
     #[test]

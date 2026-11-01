@@ -403,19 +403,19 @@ Implemented in `delego-domain` (`RunStatus::check_transition`, `OperationStatus:
 
 | Operation | Allowed next status |
 | --- | --- |
-| PROPOSED | DENIED, AWAITING_APPROVAL, DISPATCHING (policy allowed) |
-| AWAITING_APPROVAL | DISPATCHING (approval consumed in the same transaction), DENIED (denied, expired or revoked) |
+| PROPOSED | DENIED, AWAITING_APPROVAL, DISPATCHING (policy allowed), CANCELLED (run cancelled) |
+| AWAITING_APPROVAL | DISPATCHING (approval consumed in the same transaction), DENIED (denied, expired or revoked), CANCELLED (run cancelled) |
 | DISPATCHING | SUCCEEDED (receipt), FAILED (definite failure), UNKNOWN (ambiguous outcome) |
-| UNKNOWN | RECONCILED (outcome established and recorded with the receipt) |
-| DENIED, SUCCEEDED, FAILED, RECONCILED | none (terminal) |
+| UNKNOWN | SUCCEEDED, FAILED (outcome established by reconciliation) |
+| DENIED, CANCELLED, SUCCEEDED, FAILED | none (terminal) |
 
 Retries of a dispatching operation are new attempts of the same operation; the operation stays DISPATCHING. UNKNOWN never returns to DISPATCHING.
 
-Open questions for Silviu (T0.4; the code follows the conservative reading until decided):
+Decided by Silviu on 1 Nov 2026 (the open questions of T0.4):
 
-1. When a run is cancelled while an operation is PROPOSED or AWAITING_APPROVAL, the operation closes as DENIED with reason "cancelled". Or should OPERATION get its own CANCELLED status?
-2. RECONCILED does not say whether the effect happened. The outcome (happened / did not happen) lives in the receipt. Or should reconciliation end in SUCCEEDED / FAILED instead?
-3. For an idempotent tool, re-sending with the same idempotency key is safe. The table treats that as part of reconciliation (UNKNOWN → RECONCILED after the re-send returns), not as UNKNOWN → DISPATCHING. Is that the intended model?
+1. **Cancellation.** An operation that was never dispatched closes as CANCELLED when its run is cancelled, never as DENIED, so the audit trail does not show a cancellation as a refusal. Dispatched operations are not cancelled; their outcome is still recorded (§8.8).
+2. **Reconciliation outcome.** Reconciliation ends in SUCCEEDED or FAILED directly. That the outcome was once uncertain stays visible in the events (DISPATCHING → UNKNOWN → …) and in the attempts.
+3. **Re-sending.** For a tool that honours idempotency keys, re-sending with the same key is a reconciliation step: the operation stays UNKNOWN until the response establishes the outcome. UNKNOWN → DISPATCHING never exists, so "no blind retry" has no exception.
 
 ### 8.4 Exactly-once
 
@@ -448,7 +448,7 @@ Per run: model calls, tool calls, wall-clock time, output tokens per call, total
 
 ### 8.8 Cancellation
 
-Durable flag first, then status. Prevents new dispatches. Does not claim to undo completed effects. The cancellation result lists completed effects, unknown outcomes and any compensations that would need separate approval.
+Durable flag first, then status. Prevents new dispatches. Operations that were never dispatched (PROPOSED, AWAITING_APPROVAL) close as CANCELLED (§8.3.1). Does not claim to undo completed effects. The cancellation result lists completed effects, unknown outcomes and any compensations that would need separate approval.
 
 ### 8.9 Completion
 
@@ -465,7 +465,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `workspaces` | id, name, data_policy_id, created_at |
 | `tasks` | id, workspace_id, owner, goal, acceptance_json, created_at |
 | `runs` | id, task_id, status, waiting_reason, phase, pinned_config_json, taint, lease_owner, lease_expires_at, fence, cancel_requested, deadline_at |
-| `operations` | id, run_id, step_key, kind (model/tool), digest, status (PROPOSED/DENIED/AWAITING_APPROVAL/DISPATCHING/SUCCEEDED/FAILED/UNKNOWN/RECONCILED), idempotency_key, receipt_ref |
+| `operations` | id, run_id, step_key, kind (model/tool), digest, status (PROPOSED/DENIED/AWAITING_APPROVAL/DISPATCHING/SUCCEEDED/FAILED/UNKNOWN/CANCELLED), idempotency_key, receipt_ref |
 | `attempts` | id, operation_id, n, started_at, ended_at, outcome, error_class |
 | `events` | gseq (global, `INTEGER PRIMARY KEY`), id, stream_id (a run id, or a workspace id for events not tied to a run), seq, kind, schema_version, causation_id, correlation_id, payload_ref, payload_hash, prev_hash, hash, created_at — unique (stream_id, seq); written in the same transaction as the state change |
 | `approvals` | id, operation_id, digest, policy_version, decision, approver, expires_at, consumed_at |
