@@ -98,6 +98,13 @@ Read from each provider's current documentation. Rows here replace the 31 Oct ro
 | --- | --- | --- |
 | **Verified empirically**: the token user SID of another process through `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `OpenProcessToken(TOKEN_QUERY)`, `GetTokenInformation(TokenUser)`; the image path through `QueryFullProcessImageNameW`; `tokio::net::windows::named_pipe` needs tokio's `net` feature; a kill-on-close job stops its processes when the last handle closes (exit code 0); `CREATE_BREAKAWAY_FROM_JOB` fails with access denied in a job without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, and with nested jobs a process leaves only up to the first job that forbids it; Windows writes the local administrator's SID as `LA` in SDDL | `crates/delego-win` and its tests, windows-sys 0.61.2 source | `security.md` §6, `architecture.md` §5.1 |
 
+## Server-sent events and fuzzing (checked 2 Nov 2026, T2.3)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| Event stream grammar (`bom`, `comment`, `field`, `end-of-line` = CRLF / CR / LF) and interpretation: blank line dispatches, `:` starts a comment, the first colon splits name and value, one leading space removed, `event` / `data` / `id` (ignored if it contains NULL) / `retry` (ASCII digits only), other names ignored, an empty data buffer dispatches nothing, the trailing LF is removed, the type defaults to `message`, the last id carries over, an event not closed by a blank line at the end is discarded; four example streams | [WHATWG HTML — Server-sent events §9.2.5–9.2.6](https://html.spec.whatwg.org/multipage/server-sent-events.html) | `delego_models::sse` and its tests |
+| **Verified empirically**: cargo-fuzz 0.13.2 on Windows with MSVC needs the AddressSanitizer runtime (`clang_rt.asan_dynamic-x86_64.dll`, in Visual Studio Build Tools) on PATH, or the target exits with `STATUS_DLL_NOT_FOUND`; `--sanitizer none` fails to link (unresolved `__sancov_pcs`) | Local runs, nightly-2026-11-01 | `AGENTS.md` commands |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.

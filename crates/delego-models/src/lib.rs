@@ -9,6 +9,7 @@ pub mod dev_fakes;
 pub mod egress;
 mod message;
 mod sealing;
+pub mod sse;
 
 pub use message::{
     AssembledResponse, FinishReason, Message, ModelError, ModelGateway, ModelRequest,

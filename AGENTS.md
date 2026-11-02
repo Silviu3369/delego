@@ -83,7 +83,9 @@ node tools/fixture-recorder/selftest.mjs         # recorder self-test against a 
 # agents never see, type or log a key. With the key stored, an agent may run the recording:
 # tools\fixture-recorder\record-with-stored-key.ps1 -Target delego/provider/<name> -BaseUrl <url> -Provider <name> -Model <id> -Attempts 4
 DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas   # only after changing a message type
-cargo +nightly fuzz run frame_decoder   # in fuzz/; optional, needs nightly and cargo-fuzz
+cargo +nightly-2026-11-01 fuzz run sse_parser -- -max_total_time=120   # in fuzz/ (also frame_decoder); optional, needs that nightly and cargo-fuzz 0.13.2.
+#   On Windows the ASan runtime must be on PATH, e.g. <VS BuildTools>\VC\Tools\MSVC\<version>\bin\Hostx64\x64 (clang_rt.asan_dynamic-x86_64.dll);
+#   `--sanitizer none` does not link with MSVC (unresolved __sancov_pcs).
 # desktop, run in apps/desktop (Node 24.20.0, as in CI):
 npm ci
 npm run typecheck
