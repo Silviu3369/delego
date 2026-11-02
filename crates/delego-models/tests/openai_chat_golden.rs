@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{Step, delego_request, options_of, scenarios, step};
+use common::{CHAT, Step, delego_request, options_of, scenarios, step};
 use delego_models::adapters::openai_chat::OpenAiChat;
 use delego_models::adapters::{ProtocolAdapter, WireRequest};
 use delego_models::{FinishReason, Message, ModelError, StreamEvent, Usage, assemble};
@@ -120,7 +120,7 @@ fn expected(scenario: &str, n: u32, text: &str) -> Result<Vec<StreamEvent>, Mode
 
 #[test]
 fn every_recording_is_built_and_decoded_as_recorded() {
-    let scenarios = scenarios();
+    let scenarios = scenarios(CHAT);
     assert!(
         scenarios.len() >= 8,
         "recordings missing: {}",
@@ -133,7 +133,7 @@ fn every_recording_is_built_and_decoded_as_recorded() {
         let mut n = 1;
         while let Some(step) = step(&dir, n) {
             let model = step.request["model"].as_str().expect("model");
-            let delego = delego_request(&step.request, &turns);
+            let delego = delego_request(CHAT, &step.request, &turns);
             let built = OpenAiChat
                 .build_request(model, &delego, &options_of(&step.request))
                 .unwrap_or_else(|error| panic!("{scenario} {n}: {error:?}"));
@@ -184,7 +184,7 @@ fn every_recording_is_built_and_decoded_as_recorded() {
 
 #[test]
 fn a_recorded_stream_cut_short_is_incomplete() {
-    for dir in scenarios() {
+    for dir in scenarios(CHAT) {
         let mut n = 1;
         while let Some(step) = step(&dir, n) {
             n += 1;
@@ -195,6 +195,7 @@ fn a_recorded_stream_cut_short_is_incomplete() {
             let model = recorded["model"].as_str().expect("model");
             // A request with no assistant turns is enough to get a stream decoder.
             let delego = delego_request(
+                CHAT,
                 &serde_json::json!({"messages": [], "max_tokens": 1, "stream": true}),
                 &[],
             );

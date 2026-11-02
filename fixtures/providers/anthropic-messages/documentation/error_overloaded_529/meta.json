@@ -1,0 +1,12 @@
+{
+  "source": "documentation",
+  "protocol": "anthropic-messages",
+  "written": "2026-11-02",
+  "scenario": "error_overloaded_529",
+  "description": "HTTP 529 overloaded_error.",
+  "pages": [
+    "https://platform.claude.com/docs/en/api/errors"
+  ],
+  "changes": "Composed from the documented error shape, status and type; the message is the one of the documented stream error event.",
+  "note": "Written from the official documentation, not recorded. Replace with a recording when an endpoint is available (M2 T2.5)."
+}

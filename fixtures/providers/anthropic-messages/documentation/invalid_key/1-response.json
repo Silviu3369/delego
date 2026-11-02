@@ -1,0 +1,7 @@
+{
+  "type": "error",
+  "error": {
+    "type": "authentication_error",
+    "message": "placeholder: the documentation shows no message for this error"
+  }
+}

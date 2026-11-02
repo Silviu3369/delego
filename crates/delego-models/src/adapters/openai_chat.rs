@@ -92,6 +92,7 @@ impl ProtocolAdapter for OpenAiChat {
         }
         Ok(WireRequest {
             path: PATH,
+            headers: Vec::new(),
             body: Value::Object(body),
             stream,
             names,

@@ -2,6 +2,7 @@
 //! only [`ProtocolAdapter`], the Delego message model and capability profiles. Provider wire
 //! types never leave the adapter modules.
 
+pub mod anthropic_messages;
 pub mod openai_chat;
 
 /// The adapter for a protocol family id as configuration names it (`model-gateway.md` §4), so
@@ -9,6 +10,7 @@ pub mod openai_chat;
 pub fn adapter_for(family: &str) -> Option<Box<dyn ProtocolAdapter>> {
     match family {
         openai_chat::FAMILY => Some(Box::new(openai_chat::OpenAiChat)),
+        anthropic_messages::FAMILY => Some(Box::new(anthropic_messages::AnthropicMessages)),
         _ => None,
     }
 }
@@ -132,6 +134,9 @@ pub fn render_data(label: &str, text: &str) -> String {
 pub struct WireRequest {
     /// Appended to the provider's base URL, for example `/chat/completions`.
     pub path: &'static str,
+    /// Headers the wire format needs besides content type, accept and credential (never a
+    /// secret).
+    pub headers: Vec<(String, String)>,
     pub body: Value,
     pub stream: bool,
     pub names: ToolNames,
@@ -186,6 +191,12 @@ mod tests {
     fn adapters_are_found_by_their_family_id_only() {
         let adapter = adapter_for("openai-chat").expect("implemented");
         assert_eq!(adapter.family(), "openai-chat");
+        assert_eq!(
+            adapter_for("anthropic-messages")
+                .expect("implemented")
+                .family(),
+            "anthropic-messages"
+        );
         assert!(
             adapter_for("openai-responses").is_none(),
             "not implemented yet"

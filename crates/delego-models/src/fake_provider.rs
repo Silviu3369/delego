@@ -73,6 +73,39 @@ impl FakeReply {
     }
 }
 
+/// Points the first tool call of a whole response (`<n>-response.json`) of `family` at another
+/// tool, keeping everything else as it came (ids, opaque provider state). Tests use it to drive
+/// fake tools with a provider turn from the fixtures; it knows each family's response shape so
+/// that code outside this crate does not have to.
+pub fn retarget_tool_call(
+    family: &str,
+    response: &mut Value,
+    wire_name: &str,
+    arguments: &Value,
+) -> Result<(), String> {
+    let call = match family {
+        crate::adapters::openai_chat::FAMILY => {
+            let call = response
+                .pointer_mut("/choices/0/message/tool_calls/0/function")
+                .ok_or("no tool call in the response")?;
+            call["arguments"] = Value::String(arguments.to_string());
+            call
+        }
+        crate::adapters::anthropic_messages::FAMILY => {
+            let call = response
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .and_then(|blocks| blocks.iter_mut().find(|block| block["type"] == "tool_use"))
+                .ok_or("no tool_use block in the response")?;
+            call["input"] = arguments.clone();
+            call
+        }
+        other => return Err(format!("unknown family `{other}`")),
+    };
+    call["name"] = Value::String(wire_name.to_string());
+    Ok(())
+}
+
 /// A request as the fake received it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceivedRequest {

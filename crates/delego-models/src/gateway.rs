@@ -18,6 +18,8 @@ pub enum Auth {
     None,
     /// `Authorization: Bearer <credential>`.
     Bearer(CredentialRef),
+    /// `x-api-key: <credential>`.
+    XApiKey(CredentialRef),
 }
 
 /// One provider endpoint and model, as configured by the user (T2.8); never a guessed name.
@@ -110,15 +112,18 @@ impl HttpGateway {
             ("content-type".to_string(), "application/json".to_string()),
             ("accept".to_string(), accept.to_string()),
         ];
-        if let Auth::Bearer(reference) = &self.endpoint.auth {
+        headers.extend(wire.headers.iter().cloned());
+        let credential = match &self.endpoint.auth {
+            Auth::None => None,
+            Auth::Bearer(reference) => Some(("authorization", reference, "Bearer ")),
+            Auth::XApiKey(reference) => Some(("x-api-key", reference, "")),
+        };
+        if let Some((header, reference, prefix)) = credential {
             let secret = self
                 .credentials
                 .resolve(reference)
                 .map_err(|_| ModelError::Auth)?;
-            headers.push((
-                "authorization".to_string(),
-                format!("Bearer {}", secret.expose()),
-            ));
+            headers.push((header.to_string(), format!("{prefix}{}", secret.expose())));
         }
         let url = format!(
             "{}{}",

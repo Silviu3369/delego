@@ -1,0 +1,12 @@
+{
+  "source": "documentation",
+  "protocol": "anthropic-messages",
+  "written": "2026-11-02",
+  "scenario": "stream_tool_call",
+  "description": "Streamed tool use: text, then a tool_use block whose input arrives as partial JSON, stop_reason tool_use.",
+  "pages": [
+    "https://platform.claude.com/docs/en/build-with-claude/streaming#streaming-request-with-tool-use"
+  ],
+  "changes": "Request: `tool_choice: {\"type\": \"any\"}` removed, because Delego sends no tool_choice (auto is the default). Response as in the documentation.",
+  "note": "Written from the official documentation, not recorded. Replace with a recording when an endpoint is available (M2 T2.5)."
+}

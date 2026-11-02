@@ -1,0 +1,13 @@
+{
+  "source": "documentation",
+  "protocol": "anthropic-messages",
+  "written": "2026-11-02",
+  "scenario": "error_in_stream",
+  "description": "An overloaded_error event after message_start, with HTTP 200.",
+  "pages": [
+    "https://platform.claude.com/docs/en/build-with-claude/streaming#error-events",
+    "https://platform.claude.com/docs/en/api/errors"
+  ],
+  "changes": "Composed: the documentation's message_start followed by its example error event.",
+  "note": "Written from the official documentation, not recorded. Replace with a recording when an endpoint is available (M2 T2.5)."
+}

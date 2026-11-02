@@ -1,0 +1,12 @@
+{
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {
+      "type": "text",
+      "text": "Currently in Paris, the temperature is 88°F (31°C)"
+    }
+  ],
+  "stop_reason": "end_turn"
+}

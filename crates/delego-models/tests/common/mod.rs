@@ -1,4 +1,5 @@
-//! The recordings in `fixtures/providers/openai-chat/`, read for the tests of this crate.
+//! The fixtures in `fixtures/providers/<family>/`, read for the tests of this crate: recordings
+//! (T0.10) and, for families not recorded yet, examples from the documentation (T2.5).
 #![allow(dead_code)] // each test file uses part of it
 
 use delego_models::adapters::AdapterOptions;
@@ -6,8 +7,13 @@ use delego_models::{Message, ModelRequest, ToolSpec};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/providers/openai-chat")
+pub const CHAT: &str = "openai-chat";
+pub const MESSAGES: &str = "anthropic-messages";
+
+pub fn root(family: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/providers")
+        .join(family)
 }
 
 pub fn read_json(path: &Path) -> Value {
@@ -15,10 +21,10 @@ pub fn read_json(path: &Path) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|_| panic!("{}", path.display()))
 }
 
-/// Every recorded scenario directory, across providers.
-pub fn scenarios() -> Vec<PathBuf> {
+/// Every scenario directory of a family, across providers.
+pub fn scenarios(family: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for provider in std::fs::read_dir(root()).expect("fixtures").flatten() {
+    for provider in std::fs::read_dir(root(family)).expect("fixtures").flatten() {
         for scenario in std::fs::read_dir(provider.path())
             .expect("provider")
             .flatten()
@@ -60,42 +66,79 @@ pub fn options_of(recorded: &Value) -> AdapterOptions {
     }
 }
 
-/// The Delego request a recorded request stands for. Assistant turns are not read from the
-/// recording: they come from decoding the previous response.
-pub fn delego_request(recorded: &Value, previous_turns: &[Message]) -> ModelRequest {
-    let mut system = Vec::new();
-    let mut messages = Vec::new();
-    let mut assistants = previous_turns.iter();
-    for message in recorded["messages"].as_array().expect("messages") {
-        let text = || message["content"].as_str().expect("content").to_string();
-        match message["role"].as_str().expect("role") {
-            "system" => system.push(text()),
-            "user" => messages.push(Message::User(text())),
-            "assistant" => messages.push(assistants.next().expect("decoded turn").clone()),
-            "tool" => messages.push(Message::ToolResult {
-                call_id: message["tool_call_id"].as_str().expect("id").to_string(),
-                content: text(),
-            }),
-            other => panic!("role {other}"),
-        }
-    }
-    let tools = recorded
+fn tool_specs(
+    recorded: &Value,
+    read: impl Fn(&Value) -> (&Value, &Value, &Value),
+) -> Vec<ToolSpec> {
+    recorded
         .get("tools")
         .and_then(Value::as_array)
         .map(|tools| {
             tools
                 .iter()
-                .map(|tool| ToolSpec {
-                    name: tool["function"]["name"].as_str().expect("name").to_string(),
-                    description: tool["function"]["description"]
-                        .as_str()
-                        .expect("description")
-                        .to_string(),
-                    parameters: tool["function"]["parameters"].clone(),
+                .map(|tool| {
+                    let (name, description, parameters) = read(tool);
+                    ToolSpec {
+                        name: name.as_str().expect("name").to_string(),
+                        description: description.as_str().expect("description").to_string(),
+                        parameters: parameters.clone(),
+                    }
                 })
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The Delego request a fixture request stands for. Assistant turns are not read from the
+/// fixture: they come from decoding the previous response.
+pub fn delego_request(family: &str, recorded: &Value, previous_turns: &[Message]) -> ModelRequest {
+    let mut system = Vec::new();
+    let mut messages = Vec::new();
+    let mut assistants = previous_turns.iter();
+    if let Some(text) = recorded.get("system").and_then(Value::as_str) {
+        system.push(text.to_string());
+    }
+    for message in recorded["messages"].as_array().expect("messages") {
+        let content = &message["content"];
+        match (message["role"].as_str().expect("role"), content) {
+            ("assistant", _) => messages.push(assistants.next().expect("decoded turn").clone()),
+            ("system", Value::String(text)) => system.push(text.clone()),
+            ("user", Value::String(text)) => messages.push(Message::User(text.clone())),
+            ("tool", Value::String(text)) => messages.push(Message::ToolResult {
+                call_id: message["tool_call_id"].as_str().expect("id").to_string(),
+                content: text.clone(),
+            }),
+            ("user", Value::Array(blocks)) => {
+                for block in blocks {
+                    match block["type"].as_str().expect("block type") {
+                        "tool_result" => messages.push(Message::ToolResult {
+                            call_id: block["tool_use_id"].as_str().expect("id").to_string(),
+                            content: block["content"].as_str().expect("content").to_string(),
+                        }),
+                        "text" => messages.push(Message::User(
+                            block["text"].as_str().expect("text").to_string(),
+                        )),
+                        other => panic!("block {other}"),
+                    }
+                }
+            }
+            (role, _) => panic!("role {role}"),
+        }
+    }
+    let tools = match family {
+        CHAT => tool_specs(recorded, |tool| {
+            let function = &tool["function"];
+            (
+                &function["name"],
+                &function["description"],
+                &function["parameters"],
+            )
+        }),
+        MESSAGES => tool_specs(recorded, |tool| {
+            (&tool["name"], &tool["description"], &tool["input_schema"])
+        }),
+        other => panic!("family {other}"),
+    };
     ModelRequest {
         system,
         messages,

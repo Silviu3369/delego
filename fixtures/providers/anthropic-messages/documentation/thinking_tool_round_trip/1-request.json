@@ -1,0 +1,1 @@
+{"model": "claude-opus-5-5", "max_tokens": 16000, "tools": [{"name": "get_weather", "description": "Get current weather for a location", "input_schema": {"type": "object", "properties": {"location": {"type": "string", "description": "City name"}}, "required": ["location"]}}], "messages": [{"role": "user", "content": "What's the weather in Paris?"}], "stream": false}

@@ -13,6 +13,6 @@ cargo build -q -p delego-runtime --tests
 for i in $(seq 1 "$runs"); do
   echo "== network suite run $i/$runs"
   cargo test -q -p delego-models --test egress --test gateway --test tls
-  cargo test -q -p delego-runtime --test engine -- a_recorded_round_trip_over_http
+  cargo test -q -p delego-runtime --test engine -- a_fixture_round_trip_over_http
 done
 echo "network suite: $runs consecutive runs passed"

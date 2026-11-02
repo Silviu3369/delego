@@ -1,13 +1,13 @@
-//! The HTTP gateway (M2 T2.4) against the loopback fake provider: every recording replayed over
-//! real HTTP, the credential resolved and sent only in its header, and each failure before or
-//! during a response mapped to its `ModelError`.
+//! The HTTP gateway (M2 T2.4, T2.5) against the loopback fake provider: every fixture of every
+//! family replayed over real HTTP, the credential resolved and sent only in its header, and each
+//! failure before or during a response mapped to its `ModelError`.
 
 mod common;
 
-use common::{delego_request, options_of, scenarios, step};
+use common::{CHAT, MESSAGES, delego_request, options_of, scenarios, step};
 use delego_domain::Locality;
 use delego_models::adapters::openai_chat::OpenAiChat;
-use delego_models::adapters::{AdapterOptions, ProtocolAdapter};
+use delego_models::adapters::{AdapterOptions, adapter_for};
 use delego_models::egress::{EgressLimits, EgressRules, HttpClient, SystemLookup};
 use delego_models::fake_provider::{FakeProvider, FakeReply};
 use delego_models::gateway::{Auth, CredentialRef, Endpoint, HttpGateway};
@@ -20,7 +20,9 @@ const CREDENTIAL: &str = "delego/provider/fake";
 const KEY: &str = "fake-key-for-the-loopback-provider";
 const PREFIX: &str = "/v1beta/openai";
 
-fn gateway(
+fn gateway_for(
+    family: &str,
+    auth: Auth,
     base_url: String,
     model: &str,
     options: AdapterOptions,
@@ -30,15 +32,25 @@ fn gateway(
         HttpClient::new(rules, EgressLimits::default(), Arc::new(SystemLookup)).expect("client");
     HttpGateway::new(
         client,
-        Box::new(OpenAiChat),
+        adapter_for(family).expect("adapter"),
         Endpoint {
             base_url,
             model: model.to_string(),
-            auth: Auth::Bearer(CredentialRef::new(CREDENTIAL)),
+            auth,
             options,
         },
         Arc::new(MemoryCredentials::new(&[(CREDENTIAL, KEY)])),
     )
+}
+
+fn gateway(
+    base_url: String,
+    model: &str,
+    options: AdapterOptions,
+    rules: EgressRules,
+) -> HttpGateway {
+    let auth = Auth::Bearer(CredentialRef::new(CREDENTIAL));
+    gateway_for(CHAT, auth, base_url, model, options, rules)
 }
 
 fn hello() -> ModelRequest {
@@ -50,71 +62,115 @@ fn hello() -> ModelRequest {
     }
 }
 
+/// How each family is reached in its fixtures: the base URL's path, the path the adapter
+/// appends, how the key is sent, and the header that carries it.
+fn reached(family: &str) -> (&'static str, &'static str, Auth, &'static str, String) {
+    let reference = CredentialRef::new(CREDENTIAL);
+    match family {
+        CHAT => (
+            PREFIX,
+            "/chat/completions",
+            Auth::Bearer(reference),
+            "authorization",
+            format!("Bearer {KEY}"),
+        ),
+        MESSAGES => (
+            "",
+            "/v1/messages",
+            Auth::XApiKey(reference),
+            "x-api-key",
+            KEY.to_string(),
+        ),
+        other => panic!("family {other}"),
+    }
+}
+
 #[tokio::test]
-async fn every_recording_replays_through_the_gateway_over_http() {
-    for dir in scenarios() {
-        let scenario = dir.file_name().expect("name").to_string_lossy().to_string();
-        let mut turns: Vec<Message> = Vec::new();
-        let mut n = 1;
-        while let Some(recorded) = step(&dir, n) {
-            let provider = FakeProvider::start(vec![FakeReply::recorded(&dir, n).expect("reply")])
-                .await
-                .expect("fake provider");
-            let model = recorded.request["model"].as_str().expect("model");
-            let gateway = gateway(
-                provider.base_url(PREFIX),
-                model,
-                options_of(&recorded.request),
-                EgressRules::loopback(),
-            );
-            let request = delego_request(&recorded.request, &turns);
-            let result = gateway.complete(&request).await;
+async fn every_fixture_replays_through_the_gateway_over_http() {
+    for family in [CHAT, MESSAGES] {
+        let adapter = adapter_for(family).expect("adapter");
+        let (prefix, path, auth, key_header, key_value) = reached(family);
+        for dir in scenarios(family) {
+            let scenario = dir.file_name().expect("name").to_string_lossy().to_string();
+            let mut turns: Vec<Message> = Vec::new();
+            let mut n = 1;
+            while let Some(recorded) = step(&dir, n) {
+                let provider =
+                    FakeProvider::start(vec![FakeReply::recorded(&dir, n).expect("reply")])
+                        .await
+                        .expect("fake provider");
+                let model = recorded.request["model"].as_str().expect("model");
+                let gateway = gateway_for(
+                    family,
+                    auth.clone(),
+                    provider.base_url(prefix),
+                    model,
+                    options_of(&recorded.request),
+                    EgressRules::loopback(),
+                );
+                let request = delego_request(family, &recorded.request, &turns);
+                let result = gateway.complete(&request).await;
 
-            let received = provider.received();
-            assert_eq!(received.len(), 1, "{scenario} {n}");
-            let sent = &received[0];
-            assert_eq!(sent.method, "POST");
-            assert_eq!(sent.path, format!("{PREFIX}/chat/completions"));
-            assert_eq!(
-                sent.header("authorization"),
-                Some(format!("Bearer {KEY}").as_str())
-            );
-            if recorded.request.get("response_format").is_none() {
-                assert_eq!(sent.json(), recorded.request, "{scenario} request {n}");
-            }
-
-            // The same events as the adapter decoding the recording directly.
-            let wire = OpenAiChat
-                .build_request(model, &request, &options_of(&recorded.request))
-                .expect("wire");
-            let direct = if (200..300).contains(&recorded.status) {
-                let mut decoder = OpenAiChat.decoder(&wire);
-                let mut events = decoder.feed(&recorded.body).expect("feed");
-                events.extend(decoder.finish().expect("finish"));
-                Ok(events)
-            } else {
-                Err(OpenAiChat.map_error(recorded.status, &[], &recorded.body))
-            };
-            match (&result, &direct) {
-                (Ok(reply), Ok(events)) => {
-                    assert_eq!(&reply.events, events, "{scenario} response {n}");
-                    assert_eq!(reply.streamed, wire.stream, "{scenario} {n}");
-                    assert_eq!(reply.reported_model.as_deref(), Some(model));
-                    assert!(reply.connected.ip().is_loopback());
-                    assert_eq!(reply.locality, Locality::Local);
+                let received = provider.received();
+                assert_eq!(received.len(), 1, "{scenario} {n}");
+                let sent = &received[0];
+                assert_eq!(sent.method, "POST");
+                assert_eq!(sent.path, format!("{prefix}{path}"));
+                assert_eq!(sent.header(key_header), Some(key_value.as_str()));
+                let other_header = if key_header == "x-api-key" {
+                    "authorization"
+                } else {
+                    "x-api-key"
+                };
+                assert_eq!(
+                    sent.header(other_header),
+                    None,
+                    "the key goes in one header only"
+                );
+                if family == MESSAGES {
+                    assert_eq!(sent.header("anthropic-version"), Some("2023-06-01"));
                 }
-                (Err(error), Err(expected)) => assert_eq!(error, expected, "{scenario} {n}"),
-                other => panic!("{scenario} {n}: {other:?}"),
+                if recorded.request.get("response_format").is_none() {
+                    assert_eq!(sent.json(), recorded.request, "{scenario} request {n}");
+                }
+
+                // The same events as the adapter decoding the fixture directly.
+                let wire = adapter
+                    .build_request(model, &request, &options_of(&recorded.request))
+                    .expect("wire");
+                let direct = if (200..300).contains(&recorded.status) {
+                    let mut decoder = adapter.decoder(&wire);
+                    decoder.feed(&recorded.body).and_then(|mut events| {
+                        events.extend(decoder.finish()?);
+                        Ok(events)
+                    })
+                } else {
+                    Err(adapter.map_error(recorded.status, &[], &recorded.body))
+                };
+                match (&result, &direct) {
+                    (Ok(reply), Ok(events)) => {
+                        assert_eq!(&reply.events, events, "{scenario} response {n}");
+                        assert_eq!(reply.streamed, wire.stream, "{scenario} {n}");
+                        if family == CHAT {
+                            assert_eq!(reply.reported_model.as_deref(), Some(model));
+                        }
+                        assert!(reply.reported_model.as_deref().is_none_or(|m| m == model));
+                        assert!(reply.connected.ip().is_loopback());
+                        assert_eq!(reply.locality, Locality::Local);
+                    }
+                    (Err(error), Err(expected)) => assert_eq!(error, expected, "{scenario} {n}"),
+                    other => panic!("{scenario} {n}: {other:?}"),
+                }
+                if let Ok(reply) = result {
+                    let response = assemble(&reply.events).expect("assembled");
+                    turns.push(Message::Assistant {
+                        text: response.text,
+                        tool_calls: response.tool_calls,
+                        opaque: response.opaque,
+                    });
+                }
+                n += 1;
             }
-            if let Ok(reply) = result {
-                let response = assemble(&reply.events).expect("assembled");
-                turns.push(Message::Assistant {
-                    text: response.text,
-                    tool_calls: response.tool_calls,
-                    opaque: response.opaque,
-                });
-            }
-            n += 1;
         }
     }
 }
