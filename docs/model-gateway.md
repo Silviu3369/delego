@@ -39,6 +39,16 @@ Adding a provider that speaks one of these formats is configuration, not code. A
 
 Every protocol family implements one `ProtocolAdapter` interface inside `delego-models` (indicative: build a request from a `ModelRequest`, decode a stream into `StreamEvent`s, map errors to `ModelError`, report the model identity, list models if the endpoint can). The rest of Delego sees only this interface, the Delego message model (§3) and capability profiles (§5). Adding, replacing or removing a family touches only this crate, its fake server, its fixtures and this document. Family ids such as `anthropic-messages` name wire formats, not vendors.
 
+As built (T2.4, `delego_models::adapters`):
+
+- `build_request(model, request, options)` returns the path, the JSON body, whether it streams, and the request's **tool names**: Delego ids (`fake.read`) are mapped to wire names (letters, digits, `_`, `-`, at most 64) and back, per request; two ids that would share a wire name are refused. `AdapterOptions` says whether to stream, whether the provider accepts tools with streaming, and whether to ask for usage in a stream (off until a recording shows it honoured).
+- `decoder(request)` returns a `ResponseDecoder`: `feed(bytes)` returns the events those bytes complete, `finish()` the last ones, `reported_model()` the identity the provider gave (compared, never trusted, §5). `Finished` is emitted at the end of the response, after any usage; a response without a finish reason, or cut off inside an event, has none and assembles as `Incomplete`.
+- `map_error(status, headers, body)` maps a failed response (§9).
+- Untrusted `Data` is rendered by `render_data`, the same in every family: a one-line label and a fence longer than any run of backticks in the text, so the text cannot close it.
+- Model listing arrives with `ctl provider` (T2.8), from a recorded `/models` response.
+
+`openai-chat` keeps opaque state in envelopes `{"family": "openai-chat", "extra_content": …}`, with `"tool_call_id"` when it came on a tool call, and sends each back in the place it came from; an envelope of another family is refused (state never crosses segments, §7). Content members it does not know (`reasoning_content`, a second choice, an unknown finish reason) are `Unsupported`; members sent empty (`null`, `[]`) are ignored.
+
 ### 2.1 Compatibility notes (31 October 2026, re-checked 1 November 2026 for M2)
 
 These come from each project's documentation and are recorded so the adapters can handle known gaps. Sources and dates: `sources.md`. Re-verify before implementing an adapter; providers change.
