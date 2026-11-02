@@ -4,6 +4,15 @@
 
 pub mod openai_chat;
 
+/// The adapter for a protocol family id as configuration names it (`model-gateway.md` §4), so
+/// code outside this crate never names a family; `None` for a family not implemented.
+pub fn adapter_for(family: &str) -> Option<Box<dyn ProtocolAdapter>> {
+    match family {
+        openai_chat::FAMILY => Some(Box::new(openai_chat::OpenAiChat)),
+        _ => None,
+    }
+}
+
 use crate::message::{ModelError, ModelRequest, StreamEvent};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -171,6 +180,17 @@ mod tests {
             "invented_tool",
             "unknown names pass through"
         );
+    }
+
+    #[test]
+    fn adapters_are_found_by_their_family_id_only() {
+        let adapter = adapter_for("openai-chat").expect("implemented");
+        assert_eq!(adapter.family(), "openai-chat");
+        assert!(
+            adapter_for("openai-responses").is_none(),
+            "not implemented yet"
+        );
+        assert!(adapter_for("OpenAI-Chat").is_none(), "ids are exact");
     }
 
     #[test]

@@ -196,6 +196,8 @@ fn model_error_class(error: &ModelError) -> &'static str {
         ModelError::ContentFiltered => "content_filtered",
         ModelError::Incomplete => "incomplete",
         ModelError::Unsupported(_) => "unsupported",
+        ModelError::Unreachable(_) => "unreachable",
+        ModelError::Refused(_) => "egress_refused",
     }
 }
 

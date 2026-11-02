@@ -210,7 +210,16 @@ fn map_error(error: reqwest::Error, phase: &'static str) -> EgressError {
     } else if error.is_timeout() {
         EgressError::Timeout(phase)
     } else {
-        EgressError::Transport(error.to_string())
+        // reqwest's own message names only the URL; the cause (a refused connection, an
+        // untrusted certificate) is in the chain. Neither ever holds a header value.
+        let mut reason = error.to_string();
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            reason.push_str(": ");
+            reason.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        EgressError::Transport(reason)
     }
 }
 

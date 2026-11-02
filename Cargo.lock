@@ -804,6 +804,7 @@ name = "delego-models"
 version = "0.0.0"
 dependencies = [
  "delego-domain",
+ "delego-secrets",
  "delego-testkit",
  "reqwest",
  "rustls",

@@ -223,6 +223,8 @@ Each protocol has its own SSE event types. Delego has one small SSE parser (fuzz
 | `ContentFiltered` | No; surfaced to the user |
 | `Incomplete` | Yes, bounded |
 | `Unsupported(capability)` | No |
+| `Unreachable` (no response: connection refused or reset, TLS handshake failed) | Yes, bounded |
+| `Refused` (the egress rules refused the destination; nothing was sent) | Never |
 
 A retried model call is a new attempt of the same operation. Duplicate inference cost is accepted and recorded.
 
@@ -250,6 +252,9 @@ Record input, output, cached and reasoning tokens as reported. Price tables are 
 | --- | --- | --- |
 | Adapter unit tests (request building, response mapping) | No | Yes |
 | Golden stream decoding from recorded fixtures | No | Yes |
+| Recordings replayed over loopback HTTP by the fake provider (`delego_models::fake_provider`, `dev-fakes`), through the gateway and the run engine | No | Yes |
+| TLS: an untrusted certificate is refused before any request (loopback, self-signed) | No | Yes |
+| Live check of one endpoint (`cargo run -p delego-models --example live_check`) | Yes, opt-in, user's key | No |
 | Contract suite against a scripted fake server per protocol | No | Yes |
 | Error mapping with fake server responses | No | Yes |
 | Qualification suite | Yes, opt-in, user's keys | No |

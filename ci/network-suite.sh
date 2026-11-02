@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Tests with real sockets, N times in a row (default 20; M2 lesson 5), stopping at the first
+# failure: loopback fake servers, the egress client, TLS, and the run engine over HTTP.
+#   - crates/delego-models/tests/{egress,gateway,tls}.rs
+#   - crates/delego-runtime/tests/engine.rs: the recorded round trip over HTTP
+# Usage: bash ci/network-suite.sh [runs]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+runs="${1:-20}"
+cargo build -q -p delego-models --tests
+cargo build -q -p delego-runtime --tests
+for i in $(seq 1 "$runs"); do
+  echo "== network suite run $i/$runs"
+  cargo test -q -p delego-models --test egress --test gateway --test tls
+  cargo test -q -p delego-runtime --test engine -- a_recorded_round_trip_over_http
+done
+echo "network suite: $runs consecutive runs passed"

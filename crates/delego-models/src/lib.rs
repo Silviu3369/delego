@@ -1,13 +1,16 @@
 //! Model gateway: message model, protocol-family adapters, capability profiles, qualification.
 //!
-//! M1 (T1.6): only the Delego message model, the [`ModelGateway`] interface the run engine calls,
-//! and [`assemble`], which turns a stream of events into one response. No adapter, no network:
-//! the protocol adapters arrive in M2 (model-gateway.md).
+//! The Delego message model and the [`ModelGateway`] interface the run engine calls (M1 T1.6);
+//! the egress client (T2.2), the SSE parser (T2.3), the protocol adapters and the HTTP gateway
+//! (T2.4). Capability profiles and qualification arrive later in M2 (model-gateway.md).
 
 pub mod adapters;
 #[cfg(feature = "dev-fakes")]
 pub mod dev_fakes;
 pub mod egress;
+#[cfg(feature = "dev-fakes")]
+pub mod fake_provider;
+pub mod gateway;
 mod message;
 mod sealing;
 pub mod sse;

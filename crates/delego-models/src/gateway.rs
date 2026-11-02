@@ -1,0 +1,176 @@
+//! The model gateway over HTTP (architecture.md §5.6): one protocol adapter, one endpoint, the
+//! egress client of `egress`. The credential is resolved right before the request and goes only
+//! into its header; it is never kept, logged or returned.
+
+use crate::adapters::{AdapterOptions, ProtocolAdapter};
+use crate::egress::{EgressError, HttpClient, HttpRequest, Method};
+use crate::message::{ModelError, ModelGateway, ModelRequest, StreamEvent};
+use delego_domain::Locality;
+pub use delego_secrets::CredentialRef;
+use delego_secrets::CredentialStore;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+/// How the endpoint authenticates a request (model-gateway.md §4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Auth {
+    /// Loopback servers usually need none; Delego never sends a secret to them unasked.
+    None,
+    /// `Authorization: Bearer <credential>`.
+    Bearer(CredentialRef),
+}
+
+/// One provider endpoint and model, as configured by the user (T2.8); never a guessed name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    /// The endpoint root; the adapter's path is appended (`<base_url>/chat/completions`).
+    pub base_url: String,
+    pub model: String,
+    pub auth: Auth,
+    pub options: AdapterOptions,
+}
+
+/// A model call's events, with what the call reported about itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelReply {
+    pub events: Vec<StreamEvent>,
+    /// The model the provider says answered (§5: compared, not trusted).
+    pub reported_model: Option<String>,
+    /// Whether the answer came as a stream. A provider may answer a streamed request whole
+    /// (§2.1: parameters can be ignored silently); qualification checks this, not the request.
+    pub streamed: bool,
+    /// The address actually connected to, and its locality.
+    pub connected: SocketAddr,
+    pub locality: Locality,
+}
+
+pub struct HttpGateway {
+    client: HttpClient,
+    adapter: Box<dyn ProtocolAdapter>,
+    endpoint: Endpoint,
+    credentials: Arc<dyn CredentialStore>,
+}
+
+/// An egress failure before any response arrived.
+fn before_response(error: EgressError) -> ModelError {
+    match error {
+        EgressError::Refused(reason) => ModelError::Refused(reason),
+        EgressError::Timeout(_) => ModelError::Timeout,
+        // Only the request body can be too large before a response.
+        EgressError::TooLarge(_) => ModelError::ContextTooLong,
+        EgressError::Transport(reason) => ModelError::Unreachable(reason),
+        EgressError::Config(reason) => ModelError::InvalidRequest(format!("endpoint: {reason}")),
+    }
+}
+
+/// An egress failure while the body arrived: what came is not a whole answer.
+fn during_body(error: EgressError) -> ModelError {
+    match error {
+        EgressError::Timeout(_) => ModelError::Timeout,
+        EgressError::TooLarge(_) => {
+            ModelError::InvalidRequest("the response is larger than the limit".to_string())
+        }
+        EgressError::Refused(reason) => ModelError::Refused(reason),
+        EgressError::Transport(_) | EgressError::Config(_) => ModelError::Incomplete,
+    }
+}
+
+impl HttpGateway {
+    pub fn new(
+        client: HttpClient,
+        adapter: Box<dyn ProtocolAdapter>,
+        endpoint: Endpoint,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Self {
+        HttpGateway {
+            client,
+            adapter,
+            endpoint,
+            credentials,
+        }
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// One model call: build, send, decode. A missing credential fails before anything is sent.
+    pub async fn complete(&self, request: &ModelRequest) -> Result<ModelReply, ModelError> {
+        let wire =
+            self.adapter
+                .build_request(&self.endpoint.model, request, &self.endpoint.options)?;
+        let body = serde_json::to_vec(&wire.body)
+            .map_err(|error| ModelError::InvalidRequest(format!("request body: {error}")))?;
+        let accept = if wire.stream {
+            "text/event-stream"
+        } else {
+            "application/json"
+        };
+        let mut headers = vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            ("accept".to_string(), accept.to_string()),
+        ];
+        if let Auth::Bearer(reference) = &self.endpoint.auth {
+            let secret = self
+                .credentials
+                .resolve(reference)
+                .map_err(|_| ModelError::Auth)?;
+            headers.push((
+                "authorization".to_string(),
+                format!("Bearer {}", secret.expose()),
+            ));
+        }
+        let url = format!(
+            "{}{}",
+            self.endpoint.base_url.trim_end_matches('/'),
+            wire.path
+        );
+        let mut response = self
+            .client
+            .send(HttpRequest {
+                method: Method::Post,
+                url,
+                headers,
+                body,
+            })
+            .await
+            .map_err(before_response)?;
+        if !(200..300).contains(&response.status) {
+            let status = response.status;
+            let headers = response.headers.clone();
+            let body = response.body().await.unwrap_or_default();
+            return Err(self.adapter.map_error(status, &headers, &body));
+        }
+        let connected = response.connected;
+        let locality = response.locality;
+        // Decoded as what arrived, whatever was asked for.
+        let streamed = response.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-type")
+                && value
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("text/event-stream")
+        });
+        let mut wire = wire;
+        wire.stream = streamed;
+        let mut decoder = self.adapter.decoder(&wire);
+        let mut events = Vec::new();
+        while let Some(chunk) = response.next_chunk().await.map_err(during_body)? {
+            events.extend(decoder.feed(&chunk)?);
+        }
+        events.extend(decoder.finish()?);
+        Ok(ModelReply {
+            events,
+            reported_model: decoder.reported_model(),
+            streamed,
+            connected,
+            locality,
+        })
+    }
+}
+
+impl ModelGateway for HttpGateway {
+    async fn call(&self, request: ModelRequest) -> Result<Vec<StreamEvent>, ModelError> {
+        self.complete(&request).await.map(|reply| reply.events)
+    }
+}

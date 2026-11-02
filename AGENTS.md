@@ -73,6 +73,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints   # e2e through ctl and the recovery gates (development build; also clippy with these features)
 bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate)
+bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP) 20 times in a row
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh
@@ -82,6 +83,8 @@ node tools/fixture-recorder/selftest.mjs         # recorder self-test against a 
 # Recording real fixtures: Silviu stores his key once (save-key.ps1 opens a hidden-input window);
 # agents never see, type or log a key. With the key stored, an agent may run the recording:
 # tools\fixture-recorder\record-with-stored-key.ps1 -Target delego/provider/<name> -BaseUrl <url> -Provider <name> -Model <id> -Attempts 4
+# Live check of one endpoint (opt-in, never in CI; key from Credential Manager, never printed):
+cargo run -p delego-models --example live_check -- <family> <base-url> <model> <credential> [stream-usage]
 DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas   # only after changing a message type
 cargo +nightly-2026-11-01 fuzz run sse_parser -- -max_total_time=120   # in fuzz/ (also frame_decoder); optional, needs that nightly and cargo-fuzz 0.13.2.
 #   On Windows the ASan runtime must be on PATH, e.g. <VS BuildTools>\VC\Tools\MSVC\<version>\bin\Hostx64\x64 (clang_rt.asan_dynamic-x86_64.dll);

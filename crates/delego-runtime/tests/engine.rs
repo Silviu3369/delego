@@ -1,11 +1,16 @@
 //! The run engine (M1 T1.8) with the scripted model and the fake tools: the happy path,
-//! waiting states, budgets, cancellation (Q11), completion checks (Q10) and resuming.
+//! waiting states, budgets, cancellation (Q11), completion checks (Q10) and resuming. Since
+//! M2 T2.4 also with the HTTP gateway and the fake provider replaying a recording.
 
 use delego_domain::{
     Clock, ConnectionId, EventId, RunId, RunStatus, SideEffectClass, SystemIds, Timestamp,
     WaitingReason, WorkspaceId,
 };
 use delego_ledger::{self as ledger, StreamId, verify_chain};
+use delego_models::adapters::{AdapterOptions, adapter_for};
+use delego_models::egress::{EgressLimits, EgressRules, HttpClient, SystemLookup};
+use delego_models::fake_provider::{FakeProvider, FakeReply};
+use delego_models::gateway::{Auth, CredentialRef, Endpoint, HttpGateway};
 use delego_models::{
     FinishReason, Message, ModelError, ModelGateway, ModelRequest, StreamEvent, Usage,
 };
@@ -1011,4 +1016,122 @@ async fn a_changed_sealed_state_stops_the_run_instead_of_losing_it() {
         0,
         "nothing was dispatched on a broken conversation"
     );
+}
+
+/// A recorded scenario: `fixtures/providers/<family>/<provider>/<scenario>`, with its family.
+fn recording(scenario: &str) -> (String, PathBuf) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/providers");
+    for family in std::fs::read_dir(&root).expect("fixtures").flatten() {
+        for provider in std::fs::read_dir(family.path()).expect("family").flatten() {
+            let dir = provider.path().join(scenario);
+            if dir.is_dir() {
+                let name = family.file_name().to_string_lossy().to_string();
+                return (name, dir);
+            }
+        }
+    }
+    panic!("no recording of {scenario}");
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).expect("read")).expect("json")
+}
+
+/// M2 T2.4: the recorded tool round trip, replayed by the fake provider over loopback HTTP,
+/// drives a run with a fake tool to success. The tool call is renamed to a fake tool; its
+/// opaque provider state is kept, sealed in the ledger, and sent back on the second call.
+#[tokio::test]
+async fn a_recorded_round_trip_over_http_drives_a_run_with_fake_tools() {
+    const PROVIDER_CREDENTIAL: &str = "delego/provider/fake";
+    const KEY: &str = "fake-provider-key-for-the-engine-test";
+    let (family, dir) = recording("tool_round_trip");
+    let model = read_json(&dir.join("1-request.json"))["model"]
+        .as_str()
+        .expect("model")
+        .to_string();
+    let mut first = read_json(&dir.join("1-response.json"));
+    let call = &mut first["choices"][0]["message"]["tool_calls"][0];
+    call["function"]["name"] = json!("fake_read");
+    call["function"]["arguments"] = json!(r#"{"path":"q3.txt"}"#);
+    let call_id = call["id"].clone();
+    let opaque = call["extra_content"].clone();
+    assert!(opaque.is_object(), "the recording carries opaque state");
+    let provider = FakeProvider::start(vec![
+        FakeReply::json(200, &first),
+        FakeReply::recorded(&dir, 2).expect("second reply"),
+    ])
+    .await
+    .expect("fake provider");
+    let base_url = provider.base_url("/v1");
+
+    let w = world(
+        "http-provider",
+        receipts(&["fake.read"]),
+        |_, _| {},
+        |_, _| {
+            let client = HttpClient::new(
+                EgressRules::loopback(),
+                EgressLimits::default(),
+                Arc::new(SystemLookup),
+            )
+            .expect("client");
+            HttpGateway::new(
+                client,
+                adapter_for(&family).expect("adapter"),
+                Endpoint {
+                    base_url,
+                    model,
+                    auth: Auth::Bearer(CredentialRef::new(PROVIDER_CREDENTIAL)),
+                    options: AdapterOptions::default(),
+                },
+                Arc::new(MemoryCredentials::new(&[(PROVIDER_CREDENTIAL, KEY)])),
+            )
+        },
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(w.status(), RunStatus::Succeeded);
+    assert_eq!(w.effects(FakeRead::ID), 1);
+
+    let received = provider.received();
+    assert_eq!(received.len(), 2, "two model calls");
+    for request in &received {
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {KEY}").as_str())
+        );
+    }
+    let messages = received[1].json()["messages"].clone();
+    let messages = messages.as_array().expect("messages");
+    assert_eq!(
+        messages[0],
+        json!({"role": "system", "content": "You are a careful assistant."})
+    );
+    let assistant = messages
+        .iter()
+        .find(|message| message["role"] == "assistant")
+        .expect("the first answer sent back");
+    assert_eq!(assistant["tool_calls"][0]["id"], call_id);
+    assert_eq!(assistant["tool_calls"][0]["function"]["name"], "fake_read");
+    assert_eq!(
+        assistant["tool_calls"][0]["extra_content"], opaque,
+        "opaque state survived the ledger unchanged"
+    );
+    let result = messages
+        .iter()
+        .find(|message| message["role"] == "tool")
+        .expect("the tool result");
+    assert_eq!(result["tool_call_id"], call_id);
+
+    // The key went only into the request header: not into the database or its log.
+    for file in [w.path.clone(), w.path.with_extension("db-wal")] {
+        if let Ok(bytes) = std::fs::read(&file) {
+            assert!(
+                !bytes
+                    .windows(KEY.len())
+                    .any(|window| window == KEY.as_bytes()),
+                "{}",
+                file.display()
+            );
+        }
+    }
 }

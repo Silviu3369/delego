@@ -105,6 +105,14 @@ Read from each provider's current documentation. Rows here replace the 31 Oct ro
 | Event stream grammar (`bom`, `comment`, `field`, `end-of-line` = CRLF / CR / LF) and interpretation: blank line dispatches, `:` starts a comment, the first colon splits name and value, one leading space removed, `event` / `data` / `id` (ignored if it contains NULL) / `retry` (ASCII digits only), other names ignored, an empty data buffer dispatches nothing, the trailing LF is removed, the type defaults to `message`, the last id carries over, an event not closed by a blank line at the end is discarded; four example streams | [WHATWG HTML — Server-sent events §9.2.5–9.2.6](https://html.spec.whatwg.org/multipage/server-sent-events.html) | `delego_models::sse` and its tests |
 | **Verified empirically**: cargo-fuzz 0.13.2 on Windows with MSVC needs the AddressSanitizer runtime (`clang_rt.asan_dynamic-x86_64.dll`, in Visual Studio Build Tools) on PATH, or the target exits with `STATUS_DLL_NOT_FOUND`; `--sanitizer none` fails to link (unresolved `__sancov_pcs`) | Local runs, nightly-2026-11-01 | `AGENTS.md` commands |
 
+## Model gateway, verified by implementation (2 Nov 2026, T2.4)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| reqwest with `rustls-no-provider` and the ring provider verifies server certificates through the platform verifier: a loopback HTTPS server with a self-signed certificate fails the connection with an unknown-issuer certificate error before any request byte; with `danger_accept_invalid_certs(true)` the same test fails, so it tests the check | `crates/delego-models/tests/tls.rs` | `security.md` §11 |
+| A streamed call to `https://generativelanguage.googleapis.com/v1beta/openai` (`openai-chat`, the recorded model) through `HttpGateway` succeeded over IPv6 with the Windows certificate store: text, one opaque state on the final delta, the model identity, finish `stop`, no usage (not asked for) | Live check, `examples/live_check.rs`, 2 Nov 2026 | T2.4 |
+| The same endpoint with `stream_options.include_usage`: two attempts timed out at 120 s, after which every call (with or without it) got HTTP 503 "high demand" within 2 s. Undecided whether the option or the load caused the timeouts | Live check, 2 Nov 2026 | `AdapterOptions::stream_usage` stays off by default |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.

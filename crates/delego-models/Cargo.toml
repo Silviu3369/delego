@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 delego-domain = { path = "../delego-domain" }
+delego-secrets = { path = "../delego-secrets" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json.workspace = true
@@ -19,7 +20,7 @@ tokio = { workspace = true, features = ["net", "io-util", "process"] }
 
 [features]
 # Test and development builds only; release builds never enable it (gate Q7 architecture test).
-dev-fakes = []
+dev-fakes = ["tokio/io-util"]
 
 [lints]
 workspace = true

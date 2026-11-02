@@ -106,6 +106,11 @@ pub enum ModelError {
     /// The stream ended without a terminal event, or a tool call was left open.
     Incomplete,
     Unsupported(String),
+    /// No response: the connection failed or broke before the response began (refused,
+    /// reset, TLS handshake). The reason never contains a credential.
+    Unreachable(String),
+    /// The egress rules refused the destination (security.md §9); nothing was sent there.
+    Refused(String),
 }
 
 impl ModelError {
@@ -117,6 +122,7 @@ impl ModelError {
                 | ModelError::Overloaded
                 | ModelError::Timeout
                 | ModelError::Incomplete
+                | ModelError::Unreachable(_)
         )
     }
 }
@@ -371,7 +377,9 @@ mod tests {
         );
         assert!(ModelError::Timeout.is_retryable());
         assert!(ModelError::Incomplete.is_retryable());
+        assert!(ModelError::Unreachable("reset".into()).is_retryable());
         for error in [
+            ModelError::Refused("x".into()),
             ModelError::Auth,
             ModelError::ContextTooLong,
             ModelError::ContentFiltered,

@@ -1,0 +1,236 @@
+//! A fake provider for tests and development builds (`dev-fakes`, never in a release build): a
+//! loopback HTTP/1.1 server that answers each request with the next scripted reply, usually a
+//! recorded response from `fixtures/providers`, and keeps every request it received.
+
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+
+/// The largest request head the fake reads.
+const MAX_HEAD: usize = 64 * 1024;
+/// Replies are written in pieces this small, so decoders see bodies split at odd places.
+const WRITE_PIECE: usize = 61;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeReply {
+    pub status: u16,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl FakeReply {
+    pub fn json(status: u16, body: &Value) -> Self {
+        FakeReply {
+            status,
+            content_type: "application/json".to_string(),
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        }
+    }
+
+    pub fn sse(body: impl Into<Vec<u8>>) -> Self {
+        FakeReply {
+            status: 200,
+            content_type: "text/event-stream".to_string(),
+            headers: Vec::new(),
+            body: body.into(),
+        }
+    }
+
+    /// Step `n` of a recorded scenario: `<n>-response.json` or `.sse`, with the status and
+    /// content type of `<n>-response-meta.json`.
+    pub fn recorded(scenario: &Path, n: u32) -> io::Result<Self> {
+        let meta: Value = serde_json::from_slice(&std::fs::read(
+            scenario.join(format!("{n}-response-meta.json")),
+        )?)
+        .map_err(io::Error::other)?;
+        let json = scenario.join(format!("{n}-response.json"));
+        let body = if json.exists() {
+            std::fs::read(json)?
+        } else {
+            std::fs::read(scenario.join(format!("{n}-response.sse")))?
+        };
+        let status = meta["status"]
+            .as_u64()
+            .and_then(|status| u16::try_from(status).ok())
+            .ok_or_else(|| io::Error::other("recorded status missing"))?;
+        Ok(FakeReply {
+            status,
+            content_type: meta["content_type"]
+                .as_str()
+                .unwrap_or("application/json")
+                .to_string(),
+            headers: Vec::new(),
+            body,
+        })
+    }
+}
+
+/// A request as the fake received it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl ReceivedRequest {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+type Shared<T> = Arc<Mutex<T>>;
+
+pub struct FakeProvider {
+    address: SocketAddr,
+    received: Shared<Vec<ReceivedRequest>>,
+    task: JoinHandle<()>,
+}
+
+impl FakeProvider {
+    /// Listens on 127.0.0.1. When the script runs out, every request gets HTTP 500.
+    pub async fn start(replies: Vec<FakeReply>) -> io::Result<FakeProvider> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = listener.local_addr()?;
+        let received: Shared<Vec<ReceivedRequest>> = Arc::default();
+        let replies: Shared<VecDeque<FakeReply>> = Arc::new(Mutex::new(replies.into()));
+        let log = received.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                // One connection at a time: requests are answered in script order.
+                let _ = serve(stream, &log, &replies).await;
+            }
+        });
+        Ok(FakeProvider {
+            address,
+            received,
+            task,
+        })
+    }
+
+    /// `http://127.0.0.1:<port><prefix>`, for example with prefix `/v1`.
+    pub fn base_url(&self, prefix: &str) -> String {
+        format!("http://{}{prefix}", self.address)
+    }
+
+    pub fn received(&self) -> Vec<ReceivedRequest> {
+        self.received
+            .lock()
+            .map(|log| log.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for FakeProvider {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "Status",
+    }
+}
+
+async fn serve(
+    mut stream: TcpStream,
+    log: &Shared<Vec<ReceivedRequest>>,
+    replies: &Shared<VecDeque<FakeReply>>,
+) -> io::Result<()> {
+    let mut buffer = Vec::new();
+    let head_end = loop {
+        if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end;
+        }
+        if buffer.len() > MAX_HEAD {
+            return Err(io::Error::other("request head too large"));
+        }
+        let mut piece = [0u8; 4096];
+        let read = stream.read(&mut piece).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        buffer.extend_from_slice(&piece[..read]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next().unwrap_or("").split(' ');
+    let method = request_line.next().unwrap_or("").to_string();
+    let path = request_line.next().unwrap_or("").to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+        .collect();
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buffer[head_end + 4..].to_vec();
+    while body.len() < length {
+        let mut piece = [0u8; 4096];
+        let read = stream.read(&mut piece).await?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&piece[..read]);
+    }
+    if let Ok(mut log) = log.lock() {
+        log.push(ReceivedRequest {
+            method,
+            path,
+            headers,
+            body,
+        });
+    }
+    let reply = replies
+        .lock()
+        .ok()
+        .and_then(|mut replies| replies.pop_front())
+        .unwrap_or_else(|| {
+            FakeReply::json(
+                500,
+                &serde_json::json!({"error": {"message": "the fake provider's script ran out"}}),
+            )
+        });
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n",
+        reply.status,
+        reason(reply.status),
+        reply.content_type,
+        reply.body.len()
+    );
+    for (name, value) in &reply.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    for piece in reply.body.chunks(WRITE_PIECE) {
+        stream.write_all(piece).await?;
+        stream.flush().await?;
+    }
+    stream.shutdown().await
+}

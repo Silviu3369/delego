@@ -1,0 +1,286 @@
+//! The HTTP gateway (M2 T2.4) against the loopback fake provider: every recording replayed over
+//! real HTTP, the credential resolved and sent only in its header, and each failure before or
+//! during a response mapped to its `ModelError`.
+
+mod common;
+
+use common::{delego_request, options_of, scenarios, step};
+use delego_domain::Locality;
+use delego_models::adapters::openai_chat::OpenAiChat;
+use delego_models::adapters::{AdapterOptions, ProtocolAdapter};
+use delego_models::egress::{EgressLimits, EgressRules, HttpClient, SystemLookup};
+use delego_models::fake_provider::{FakeProvider, FakeReply};
+use delego_models::gateway::{Auth, CredentialRef, Endpoint, HttpGateway};
+use delego_models::{Message, ModelError, ModelRequest, assemble};
+use delego_testkit::MemoryCredentials;
+use serde_json::json;
+use std::sync::Arc;
+
+const CREDENTIAL: &str = "delego/provider/fake";
+const KEY: &str = "fake-key-for-the-loopback-provider";
+const PREFIX: &str = "/v1beta/openai";
+
+fn gateway(
+    base_url: String,
+    model: &str,
+    options: AdapterOptions,
+    rules: EgressRules,
+) -> HttpGateway {
+    let client =
+        HttpClient::new(rules, EgressLimits::default(), Arc::new(SystemLookup)).expect("client");
+    HttpGateway::new(
+        client,
+        Box::new(OpenAiChat),
+        Endpoint {
+            base_url,
+            model: model.to_string(),
+            auth: Auth::Bearer(CredentialRef::new(CREDENTIAL)),
+            options,
+        },
+        Arc::new(MemoryCredentials::new(&[(CREDENTIAL, KEY)])),
+    )
+}
+
+fn hello() -> ModelRequest {
+    ModelRequest {
+        system: Vec::new(),
+        messages: vec![Message::User("hello".into())],
+        tools: Vec::new(),
+        max_output_tokens: 16,
+    }
+}
+
+#[tokio::test]
+async fn every_recording_replays_through_the_gateway_over_http() {
+    for dir in scenarios() {
+        let scenario = dir.file_name().expect("name").to_string_lossy().to_string();
+        let mut turns: Vec<Message> = Vec::new();
+        let mut n = 1;
+        while let Some(recorded) = step(&dir, n) {
+            let provider = FakeProvider::start(vec![FakeReply::recorded(&dir, n).expect("reply")])
+                .await
+                .expect("fake provider");
+            let model = recorded.request["model"].as_str().expect("model");
+            let gateway = gateway(
+                provider.base_url(PREFIX),
+                model,
+                options_of(&recorded.request),
+                EgressRules::loopback(),
+            );
+            let request = delego_request(&recorded.request, &turns);
+            let result = gateway.complete(&request).await;
+
+            let received = provider.received();
+            assert_eq!(received.len(), 1, "{scenario} {n}");
+            let sent = &received[0];
+            assert_eq!(sent.method, "POST");
+            assert_eq!(sent.path, format!("{PREFIX}/chat/completions"));
+            assert_eq!(
+                sent.header("authorization"),
+                Some(format!("Bearer {KEY}").as_str())
+            );
+            if recorded.request.get("response_format").is_none() {
+                assert_eq!(sent.json(), recorded.request, "{scenario} request {n}");
+            }
+
+            // The same events as the adapter decoding the recording directly.
+            let wire = OpenAiChat
+                .build_request(model, &request, &options_of(&recorded.request))
+                .expect("wire");
+            let direct = if (200..300).contains(&recorded.status) {
+                let mut decoder = OpenAiChat.decoder(&wire);
+                let mut events = decoder.feed(&recorded.body).expect("feed");
+                events.extend(decoder.finish().expect("finish"));
+                Ok(events)
+            } else {
+                Err(OpenAiChat.map_error(recorded.status, &[], &recorded.body))
+            };
+            match (&result, &direct) {
+                (Ok(reply), Ok(events)) => {
+                    assert_eq!(&reply.events, events, "{scenario} response {n}");
+                    assert_eq!(reply.streamed, wire.stream, "{scenario} {n}");
+                    assert_eq!(reply.reported_model.as_deref(), Some(model));
+                    assert!(reply.connected.ip().is_loopback());
+                    assert_eq!(reply.locality, Locality::Local);
+                }
+                (Err(error), Err(expected)) => assert_eq!(error, expected, "{scenario} {n}"),
+                other => panic!("{scenario} {n}: {other:?}"),
+            }
+            if let Ok(reply) = result {
+                let response = assemble(&reply.events).expect("assembled");
+                turns.push(Message::Assistant {
+                    text: response.text,
+                    tool_calls: response.tool_calls,
+                    opaque: response.opaque,
+                });
+            }
+            n += 1;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_missing_credential_fails_before_anything_is_sent() {
+    let provider = FakeProvider::start(Vec::new())
+        .await
+        .expect("fake provider");
+    let client = HttpClient::new(
+        EgressRules::loopback(),
+        EgressLimits::default(),
+        Arc::new(SystemLookup),
+    )
+    .expect("client");
+    let gateway = HttpGateway::new(
+        client,
+        Box::new(OpenAiChat),
+        Endpoint {
+            base_url: provider.base_url(PREFIX),
+            model: "m".to_string(),
+            auth: Auth::Bearer(CredentialRef::new("delego/provider/absent")),
+            options: AdapterOptions::default(),
+        },
+        Arc::new(MemoryCredentials::new(&[])),
+    );
+    assert_eq!(gateway.complete(&hello()).await, Err(ModelError::Auth));
+    assert!(provider.received().is_empty());
+}
+
+#[tokio::test]
+async fn no_credential_is_sent_when_none_is_configured() {
+    let reply = json!({"choices": [{"index": 0, "finish_reason": "stop",
+        "message": {"role": "assistant", "content": "hi"}}], "model": "m"});
+    let provider = FakeProvider::start(vec![FakeReply::json(200, &reply)])
+        .await
+        .expect("fake provider");
+    let client = HttpClient::new(
+        EgressRules::loopback(),
+        EgressLimits::default(),
+        Arc::new(SystemLookup),
+    )
+    .expect("client");
+    let gateway = HttpGateway::new(
+        client,
+        Box::new(OpenAiChat),
+        Endpoint {
+            base_url: provider.base_url("/v1"),
+            model: "m".to_string(),
+            auth: Auth::None,
+            options: AdapterOptions::default(),
+        },
+        Arc::new(MemoryCredentials::new(&[(CREDENTIAL, KEY)])),
+    );
+    let reply = gateway.complete(&hello()).await.expect("reply");
+    assert_eq!(assemble(&reply.events).expect("assembled").text, "hi");
+    assert_eq!(provider.received()[0].header("authorization"), None);
+}
+
+#[tokio::test]
+async fn a_streamed_request_answered_whole_is_decoded_whole_and_reported() {
+    let reply = json!({"choices": [{"index": 0, "finish_reason": "stop",
+        "message": {"role": "assistant", "content": "whole"}}], "model": "m"});
+    let provider = FakeProvider::start(vec![FakeReply::json(200, &reply)])
+        .await
+        .expect("fake provider");
+    let gateway = gateway(
+        provider.base_url("/v1"),
+        "m",
+        AdapterOptions::default(),
+        EgressRules::loopback(),
+    );
+    let reply = gateway.complete(&hello()).await.expect("reply");
+    assert_eq!(provider.received()[0].json()["stream"], json!(true));
+    assert!(!reply.streamed, "the provider ignored `stream`");
+    assert_eq!(assemble(&reply.events).expect("assembled").text, "whole");
+}
+
+#[tokio::test]
+async fn failures_before_a_response_are_unreachable_or_refused() {
+    // A port nothing listens on: the provider just stopped.
+    let closed = {
+        let provider = FakeProvider::start(Vec::new())
+            .await
+            .expect("fake provider");
+        provider.base_url("/v1")
+    };
+    let gateway_down = gateway(
+        closed,
+        "m",
+        AdapterOptions::default(),
+        EgressRules::loopback(),
+    );
+    assert!(matches!(
+        gateway_down.complete(&hello()).await,
+        Err(ModelError::Unreachable(_))
+    ));
+
+    // The egress rules allow only remote addresses: loopback is refused before connecting.
+    let provider = FakeProvider::start(Vec::new())
+        .await
+        .expect("fake provider");
+    let address = provider.base_url("/v1").replace("http://", "https://");
+    let remote_only = gateway(
+        address,
+        "m",
+        AdapterOptions::default(),
+        EgressRules::https(&[Locality::Remote]),
+    );
+    assert!(matches!(
+        remote_only.complete(&hello()).await,
+        Err(ModelError::Refused(_))
+    ));
+    assert!(
+        provider.received().is_empty(),
+        "nothing reached a refused host"
+    );
+}
+
+#[tokio::test]
+async fn provider_errors_keep_their_meaning_over_http() {
+    let mut limited = FakeReply::json(429, &json!({"error": {"message": "slow down"}}));
+    limited
+        .headers
+        .push(("retry-after".to_string(), "3".to_string()));
+    let provider = FakeProvider::start(vec![
+        limited,
+        FakeReply::json(500, &json!({"error": {"message": "oops"}})),
+    ])
+    .await
+    .expect("fake provider");
+    let gateway = gateway(
+        provider.base_url("/v1"),
+        "m",
+        AdapterOptions::default(),
+        EgressRules::loopback(),
+    );
+    assert_eq!(
+        gateway.complete(&hello()).await,
+        Err(ModelError::RateLimited {
+            retry_after_ms: Some(3000)
+        })
+    );
+    assert_eq!(
+        gateway.complete(&hello()).await,
+        Err(ModelError::Overloaded)
+    );
+    // The script ran out: the fake answers 500, which is still a mapped error.
+    assert_eq!(
+        gateway.complete(&hello()).await,
+        Err(ModelError::Overloaded)
+    );
+}
+
+#[tokio::test]
+async fn a_stream_cut_short_over_http_is_incomplete() {
+    let chunk = json!({"choices": [{"index": 0, "delta": {"content": "par"}}]});
+    let provider = FakeProvider::start(vec![FakeReply::sse(format!("data: {chunk}\n\ndata: {{"))])
+        .await
+        .expect("fake provider");
+    let gateway = gateway(
+        provider.base_url("/v1"),
+        "m",
+        AdapterOptions::default(),
+        EgressRules::loopback(),
+    );
+    let reply = gateway.complete(&hello()).await.expect("events so far");
+    assert_eq!(assemble(&reply.events), Err(ModelError::Incomplete));
+}
