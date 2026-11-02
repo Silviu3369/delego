@@ -3,8 +3,8 @@
 //! bytes, and start-up reconciliation removes exactly what the crash left behind.
 
 use delego_artifacts::store::{
-    ContentStore, NewArtifact, NewSource, Step, StoreError, artifact, create_artifact, ingest_file,
-    ingest_source, reconcile,
+    ContentStore, DocumentFile, NewArtifact, NewSource, Step, StoreError, artifact,
+    create_artifact, ingest_file, ingest_source, reconcile,
 };
 use delego_domain::{ArtifactId, Clock, SystemIds, Timestamp, WorkspaceId};
 use delego_storage::Database;
@@ -67,6 +67,7 @@ fn source(workspace: WorkspaceId, media_type: &str) -> NewSource {
         origin: r"file:C:\docs\q3.md".to_string(),
         media_type: media_type.to_string(),
         taint: false,
+        data_class: delego_domain::DataClass::Internal,
     }
 }
 
@@ -301,30 +302,21 @@ fn documents_are_read_only_through_the_path_rules() {
     let folder = root.join("documents");
     std::fs::create_dir_all(folder.join("q3")).expect("folder");
     std::fs::write(folder.join("q3").join("notes.md"), b"notes").expect("file");
-    let source = ingest_file(
-        &store,
-        &database,
+    let file = |name| DocumentFile {
         workspace,
-        &folder,
-        "q3/notes.md",
-        "text/markdown",
-        NOW,
-    )
-    .expect("ingested");
+        folder: &folder,
+        name,
+        media_type: "text/markdown",
+        data_class: delego_domain::DataClass::Confidential,
+    };
+    let source = ingest_file(&store, &database, file("q3/notes.md"), NOW).expect("ingested");
     assert!(source.origin.starts_with("file:") && source.origin.ends_with("notes.md"));
     assert!(!source.taint);
+    assert_eq!(source.data_class, delego_domain::DataClass::Confidential);
     for bad in ["../delego.db", "q3/../../delego.db", "C:\\Windows\\win.ini"] {
         assert!(
             matches!(
-                ingest_file(
-                    &store,
-                    &database,
-                    workspace,
-                    &folder,
-                    bad,
-                    "text/plain",
-                    NOW
-                ),
+                ingest_file(&store, &database, file(bad), NOW),
                 Err(StoreError::Path(_))
             ),
             "{bad}"

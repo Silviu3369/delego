@@ -158,6 +158,8 @@ Done when: crash tests at each step of the artifact pipeline leave no reference 
 
 Done when: tests show a document outside the run's scope is never returned, even when it matches best; passages respect the budget.
 
+**Status (2 Nov 2026).** Done. Migration `0006_retrieval.sql`: sources get a data class (ingestion takes it; earlier rows are `INTERNAL`), passages and an FTS5 external-content index. `delego-retrieval`: `index_source` (once per source version), `Scope` (workspace, highest class, never `SECRET`, optional source list), `find` with the scope inside the query, `materialise` re-checking the scope per hit and packing within a token budget, `search` for both. Tests: the best-matching documents in another workspace, of a higher class, secret, an older version, or not in the allowed list are never returned, and do not take places in the limit; a source replaced or no longer allowed between search and reading is dropped; passages in rank order within the budget (one that does not fit is skipped, a later smaller one still fits); search syntax in a query (quotes, `NEAR`, `-`, column filters, SQL) is read as words; indexing twice changes nothing and the FTS5 integrity check passes. Not done: the workspace search tool (T2.14) and evidence in the context builder (T2.15).
+
 ## T2.14 — Built-in tools for W1
 
 - Read tools through the dispatcher, each with a descriptor and schema inside the subset: workspace search (R1, local), source read (R1, local), one external information source (R1 with egress, destination checked by the egress rules; a tainted run needs authority, as policy rule 9 already says), and `artifact.write` (R2, creates a Delego-managed artifact).

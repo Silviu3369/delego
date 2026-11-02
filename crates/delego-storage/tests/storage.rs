@@ -101,6 +101,13 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "grants",
             "model_profiles",
             "operations",
+            "passages",
+            // FTS5: the index and its shadow tables (T2.13).
+            "passages_fts",
+            "passages_fts_config",
+            "passages_fts_data",
+            "passages_fts_docsize",
+            "passages_fts_idx",
             "payloads",
             "providers",
             "request_log",

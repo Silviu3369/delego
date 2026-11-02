@@ -9,7 +9,7 @@
 //! at start-up, before anything else writes.
 
 use crate::paths::{LogicalPath, PathError, check_logical_path, resolve_under};
-use delego_domain::{ArtifactId, RunId, SourceId, Timestamp, WorkspaceId};
+use delego_domain::{ArtifactId, DataClass, RunId, SourceId, Timestamp, WorkspaceId};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use delego_storage::{Database, StorageError};
 use sha2::{Digest, Sha256};
@@ -338,6 +338,8 @@ pub struct SourceRecord {
     pub media_type: String,
     pub size: u64,
     pub taint: bool,
+    /// What it holds, so retrieval keeps it from runs that may not read it (T2.13).
+    pub data_class: DataClass,
 }
 
 /// A source as it is read: a workspace document or another input.
@@ -348,6 +350,7 @@ pub struct NewSource {
     pub origin: String,
     pub media_type: String,
     pub taint: bool,
+    pub data_class: DataClass,
 }
 
 /// Stores the bytes of a source; a new version only if they differ from the latest one of its
@@ -364,12 +367,13 @@ pub fn ingest_source(
         origin,
         media_type,
         taint,
+        data_class,
     } = new;
     let content = store.put(Kind::Source, bytes, &media_type)?;
     let record = database.writer().transact(move |tx| {
         let latest = tx
             .query_row(
-                "SELECT id, version, sha256, media_type, size, taint FROM sources
+                "SELECT id, version, sha256, media_type, size, taint, data_class FROM sources
                  WHERE workspace_id = ?1 AND origin = ?2 ORDER BY version DESC LIMIT 1",
                 params![workspace.to_string(), origin],
                 |row| {
@@ -380,13 +384,16 @@ pub fn ingest_source(
                         row.get::<_, String>(3)?,
                         row.get::<_, i64>(4)?,
                         row.get::<_, i64>(5)?,
+                        row.get::<_, String>(6)?,
                     ))
                 },
             )
             .optional()?;
-        if let Some((id, version, sha, media, size, tainted)) = &latest
+        if let Some((id, version, sha, media, size, tainted, class)) = &latest
             && sha.as_slice() == content.sha256
         {
+            let data_class = DataClass::parse(class)
+                .ok_or_else(|| StoreError::Corrupt(format!("data class `{class}`")))?;
             return Ok::<_, StoreError>(SourceRecord {
                 id: id.clone(),
                 origin,
@@ -395,14 +402,15 @@ pub fn ingest_source(
                 media_type: media.clone(),
                 size: u64::try_from(*size).unwrap_or(0),
                 taint: *tainted == 1,
+                data_class,
             });
         }
         let version = latest.map_or(1, |(_, version, ..)| version + 1);
         let id = SourceId::new(&mut delego_domain::SystemIds).to_string();
         tx.execute(
             "INSERT INTO sources (id, workspace_id, origin, version, sha256, media_type, size,
-                                  taint, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                  taint, fetched_at, data_class)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id,
                 workspace.to_string(),
@@ -412,7 +420,8 @@ pub fn ingest_source(
                 media_type,
                 i64::try_from(content.size).unwrap_or(i64::MAX),
                 i64::from(taint),
-                now.unix_millis()
+                now.unix_millis(),
+                data_class.as_str()
             ],
         )?;
         Ok(SourceRecord {
@@ -423,25 +432,34 @@ pub fn ingest_source(
             media_type,
             size: content.size,
             taint,
+            data_class,
         })
     })?;
     store.reached(Step::Recorded);
     Ok(record)
 }
 
-/// Reads a document from a folder the user chose and ingests it (untainted: the user's own
-/// workspace documents). The name passes the path rules and no reparse point may be on the way.
+/// A workspace document in a folder the user chose.
+#[derive(Clone, Copy, Debug)]
+pub struct DocumentFile<'a> {
+    pub workspace: WorkspaceId,
+    pub folder: &'a Path,
+    /// Its name inside the folder, checked by the path rules.
+    pub name: &'a str,
+    pub media_type: &'a str,
+    pub data_class: DataClass,
+}
+
+/// Reads a document and ingests it (untainted: the user's own workspace documents). No reparse
+/// point may be on the way to it.
 pub fn ingest_file(
     store: &ContentStore,
     database: &Database,
-    workspace: WorkspaceId,
-    folder: &Path,
-    name: &str,
-    media_type: &str,
+    file: DocumentFile<'_>,
     now: Timestamp,
 ) -> Result<SourceRecord, StoreError> {
-    let path: LogicalPath = check_logical_path(name).map_err(StoreError::Path)?;
-    let full = resolve_under(folder, &path)?.map_err(StoreError::Path)?;
+    let path: LogicalPath = check_logical_path(file.name).map_err(StoreError::Path)?;
+    let full = resolve_under(file.folder, &path)?.map_err(StoreError::Path)?;
     let metadata = std::fs::metadata(&full)?;
     if !metadata.is_file() {
         return Err(StoreError::Io(std::io::Error::other("not a regular file")));
@@ -451,10 +469,11 @@ pub fn ingest_file(
     }
     let bytes = std::fs::read(&full)?;
     let new = NewSource {
-        workspace,
+        workspace: file.workspace,
         origin: format!("file:{}", full.display()),
-        media_type: media_type.to_string(),
+        media_type: file.media_type.to_string(),
         taint: false,
+        data_class: file.data_class,
     };
     ingest_source(store, database, new, &bytes, now)
 }

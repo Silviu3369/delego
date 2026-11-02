@@ -853,6 +853,10 @@ dependencies = [
 [[package]]
 name = "delego-retrieval"
 version = "0.0.0"
+dependencies = [
+ "delego-domain",
+ "delego-storage",
+]
 
 [[package]]
 name = "delego-runtime"
