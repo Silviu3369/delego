@@ -57,12 +57,14 @@ fn event() -> EventId {
 
 fn ledger_refusal(error: LedgerError) -> Refusal {
     match error {
-        LedgerError::UnknownRun | LedgerError::UnknownApproval | LedgerError::UnknownOperation => {
-            (ErrorCode::NotFound, error.to_string())
-        }
+        LedgerError::UnknownRun
+        | LedgerError::UnknownApproval
+        | LedgerError::UnknownOperation
+        | LedgerError::UnknownProvider => (ErrorCode::NotFound, error.to_string()),
         LedgerError::InvalidOperation(_)
         | LedgerError::ApprovalUnusable(_)
-        | LedgerError::InvalidTransition(_) => (ErrorCode::Conflict, error.to_string()),
+        | LedgerError::InvalidTransition(_)
+        | LedgerError::ProviderExists => (ErrorCode::Conflict, error.to_string()),
         other => (ErrorCode::Internal, other.to_string()),
     }
 }

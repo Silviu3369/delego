@@ -94,6 +94,9 @@ pub enum LedgerError {
     ApprovalUnusable(String),
     /// No open attempt with this id for the operation.
     UnknownAttempt,
+    UnknownProvider,
+    /// A provider with this id exists; its endpoint never changes (add another provider).
+    ProviderExists,
 }
 
 impl From<StorageError> for LedgerError {
@@ -132,6 +135,11 @@ impl fmt::Display for LedgerError {
             LedgerError::UnknownApproval => write!(f, "unknown approval"),
             LedgerError::ApprovalUnusable(reason) => write!(f, "approval unusable: {reason}"),
             LedgerError::UnknownAttempt => write!(f, "no open attempt with this id"),
+            LedgerError::UnknownProvider => write!(f, "unknown provider"),
+            LedgerError::ProviderExists => write!(
+                f,
+                "a provider with this id exists; its endpoint never changes, add another provider"
+            ),
         }
     }
 }

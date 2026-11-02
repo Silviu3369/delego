@@ -5,6 +5,7 @@ pub mod dispatch;
 pub mod events;
 pub mod leases;
 pub mod operations;
+pub mod providers;
 pub mod runs;
 
 pub use dispatch::{
@@ -21,6 +22,10 @@ pub use leases::{Lease, claim, release, renew};
 pub use operations::{
     Fence, NewOperation, OperationKind, OperationRecord, Proposal, idempotency_key, propose,
     transition,
+};
+pub use providers::{
+    ModelProfileRecord, NewProvider, ProviderAuth, ProviderRecord, add_provider, enable_model,
+    model_profile, model_profiles, provider, providers, set_provider_enabled,
 };
 pub use runs::{
     ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, activate, approval_state, close,

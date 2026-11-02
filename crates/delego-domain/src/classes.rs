@@ -39,6 +39,23 @@ pub enum Locality {
     Remote,
 }
 
+impl Locality {
+    /// The stored name: `LOCAL`, `LAN` or `REMOTE`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Locality::Local => "LOCAL",
+            Locality::Lan => "LAN",
+            Locality::Remote => "REMOTE",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Locality> {
+        [Locality::Local, Locality::Lan, Locality::Remote]
+            .into_iter()
+            .find(|locality| locality.as_str() == name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +70,16 @@ mod tests {
     fn data_classes_order_by_sensitivity() {
         use DataClass::*;
         assert!(Public < Internal && Internal < Confidential && Confidential < Secret);
+    }
+
+    #[test]
+    fn locality_names_round_trip_and_nothing_else_parses() {
+        use Locality::*;
+        for locality in [Local, Lan, Remote] {
+            assert_eq!(Locality::parse(locality.as_str()), Some(locality));
+        }
+        assert_eq!(Locality::parse("local"), None);
+        assert_eq!(Locality::parse(""), None);
     }
 
     #[test]

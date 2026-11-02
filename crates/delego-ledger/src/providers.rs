@@ -1,0 +1,328 @@
+//! Model providers and model profiles (M2 T2.8; architecture.md §9, model-gateway.md §4, §5).
+//!
+//! Invariants protected here:
+//! - A provider's endpoint (protocol, base URL, authentication, credential reference) is fixed
+//!   once added; only `enabled` changes. A run pinned to a provider id therefore always means
+//!   the same endpoint, and pointing Delego elsewhere is a new provider the user adds.
+//! - A credential reference is stored exactly when the provider authenticates, and it is only
+//!   the name of an entry in the OS credential store: no column can hold a key.
+//! - Model ids are stored as the user gave them; nothing here invents one.
+//! - Every change is an event on the workspace stream, in the same transaction.
+
+use crate::dispatch::append_with_payload;
+use crate::events::{LedgerError, StreamId};
+use delego_domain::{EventId, Locality, Timestamp, WorkspaceId};
+use delego_storage::Database;
+use delego_storage::rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
+
+/// How a provider authenticates a request (model-gateway.md §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderAuth {
+    None,
+    Bearer,
+    XApiKey,
+}
+
+impl ProviderAuth {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ProviderAuth::None => "none",
+            ProviderAuth::Bearer => "bearer",
+            ProviderAuth::XApiKey => "x-api-key",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<ProviderAuth> {
+        [
+            ProviderAuth::None,
+            ProviderAuth::Bearer,
+            ProviderAuth::XApiKey,
+        ]
+        .into_iter()
+        .find(|auth| auth.as_str() == name)
+    }
+}
+
+/// A provider as the user adds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewProvider {
+    pub id: String,
+    /// A protocol family id; Core checks it names an adapter before adding.
+    pub protocol: String,
+    pub base_url: String,
+    pub auth: ProviderAuth,
+    pub credential_ref: Option<String>,
+    /// Declared by the user: it may only make the computed locality stricter.
+    pub locality: Option<Locality>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderRecord {
+    pub id: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub auth: ProviderAuth,
+    pub credential_ref: Option<String>,
+    pub locality: Option<Locality>,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelProfileRecord {
+    /// The id of the event that enabled the model first.
+    pub id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub adapter_version: String,
+    /// Pinned by runs; qualification raises it (T2.9).
+    pub version: u32,
+    pub capabilities: Value,
+    pub enabled: bool,
+}
+
+const PROVIDER_COLUMNS: &str = "id, protocol, base_url, auth, credential_ref, locality, enabled";
+const PROFILE_COLUMNS: &str =
+    "id, provider_id, model_id, adapter_version, version, capabilities_json, enabled";
+
+fn corrupt(what: &str) -> LedgerError {
+    LedgerError::InvalidOperation(format!("stored {what} is not valid"))
+}
+
+fn read_provider(row: &Row<'_>) -> Result<ProviderRecord, LedgerError> {
+    let auth: String = row.get(3)?;
+    let locality: Option<String> = row.get(5)?;
+    let locality = match locality {
+        None => None,
+        Some(name) => Some(Locality::parse(&name).ok_or_else(|| corrupt("locality"))?),
+    };
+    Ok(ProviderRecord {
+        id: row.get(0)?,
+        protocol: row.get(1)?,
+        base_url: row.get(2)?,
+        auth: ProviderAuth::parse(&auth).ok_or_else(|| corrupt("authentication"))?,
+        credential_ref: row.get(4)?,
+        locality,
+        enabled: row.get::<_, i64>(6)? == 1,
+    })
+}
+
+fn read_profile(row: &Row<'_>) -> Result<ModelProfileRecord, LedgerError> {
+    let capabilities: String = row.get(5)?;
+    Ok(ModelProfileRecord {
+        id: row.get(0)?,
+        provider_id: row.get(1)?,
+        model_id: row.get(2)?,
+        adapter_version: row.get(3)?,
+        version: u32::try_from(row.get::<_, i64>(4)?).map_err(|_| corrupt("profile version"))?,
+        capabilities: serde_json::from_str(&capabilities).map_err(|_| corrupt("capabilities"))?,
+        enabled: row.get::<_, i64>(6)? == 1,
+    })
+}
+
+fn provider_in(tx: &Connection, id: &str) -> Result<Option<ProviderRecord>, LedgerError> {
+    let row = tx
+        .query_row(
+            &format!("SELECT {PROVIDER_COLUMNS} FROM providers WHERE id = ?1"),
+            params![id],
+            |row| Ok(read_provider(row)),
+        )
+        .optional()?;
+    row.transpose()
+}
+
+fn profile_in(
+    tx: &Connection,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<Option<ModelProfileRecord>, LedgerError> {
+    let row = tx
+        .query_row(
+            &format!(
+                "SELECT {PROFILE_COLUMNS} FROM model_profiles WHERE provider_id = ?1 AND model_id = ?2"
+            ),
+            params![provider_id, model_id],
+            |row| Ok(read_profile(row)),
+        )
+        .optional()?;
+    row.transpose()
+}
+
+/// Adds a provider, enabled, with the event `provider.added`.
+pub fn add_provider(
+    database: &Database,
+    workspace: WorkspaceId,
+    new: NewProvider,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    // A key is sent exactly when the provider authenticates (also a CHECK in the table).
+    if (new.auth == ProviderAuth::None) != new.credential_ref.is_none() {
+        return Err(LedgerError::InvalidOperation(
+            "a credential reference is needed exactly when the provider authenticates".into(),
+        ));
+    }
+    database.writer().transact(move |tx| {
+        if provider_in(tx, &new.id)?.is_some() {
+            return Err(LedgerError::ProviderExists);
+        }
+        tx.execute(
+            "INSERT INTO providers (id, workspace_id, protocol, base_url, auth, credential_ref,
+                                    locality, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?8)",
+            params![
+                new.id,
+                workspace.to_string(),
+                new.protocol,
+                new.base_url,
+                new.auth.as_str(),
+                new.credential_ref,
+                new.locality.map(Locality::as_str),
+                now.unix_millis()
+            ],
+        )?;
+        let payload = json!({
+            "provider_id": new.id,
+            "protocol": new.protocol,
+            "base_url": new.base_url,
+            "auth": new.auth.as_str(),
+            "credential_ref": new.credential_ref,
+            "locality": new.locality.map(Locality::as_str),
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "provider.added", &payload, now)?;
+        Ok(())
+    })
+}
+
+/// Enables or disables a provider, with `provider.enabled` or `provider.disabled`. Asking for
+/// the state it already has changes nothing and records nothing.
+pub fn set_provider_enabled(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    enabled: bool,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let current = provider_in(tx, &id)?.ok_or(LedgerError::UnknownProvider)?;
+        if current.enabled == enabled {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE providers SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, i64::from(enabled), now.unix_millis()],
+        )?;
+        let kind = if enabled {
+            "provider.enabled"
+        } else {
+            "provider.disabled"
+        };
+        let payload = json!({ "provider_id": id });
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Workspace(workspace),
+            kind,
+            &payload,
+            now,
+        )?;
+        Ok(())
+    })
+}
+
+/// Enables a model of a provider: a new profile at version 1 with no qualified capabilities
+/// (`model.enabled`), or the existing one switched back on. An enabled model is returned as is.
+pub fn enable_model(
+    database: &Database,
+    workspace: WorkspaceId,
+    provider_id: &str,
+    model_id: &str,
+    adapter_version: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<ModelProfileRecord, LedgerError> {
+    if model_id.is_empty() {
+        return Err(LedgerError::InvalidOperation(
+            "the model id is empty".into(),
+        ));
+    }
+    let (provider_id, model_id, adapter_version) = (
+        provider_id.to_string(),
+        model_id.to_string(),
+        adapter_version.to_string(),
+    );
+    database.writer().transact(move |tx| {
+        provider_in(tx, &provider_id)?.ok_or(LedgerError::UnknownProvider)?;
+        match profile_in(tx, &provider_id, &model_id)? {
+            Some(profile) if profile.enabled => return Ok(profile),
+            Some(_) => {
+                tx.execute(
+                    "UPDATE model_profiles SET enabled = 1, updated_at = ?3
+                     WHERE provider_id = ?1 AND model_id = ?2",
+                    params![provider_id, model_id, now.unix_millis()],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO model_profiles (id, provider_id, model_id, adapter_version,
+                         version, capabilities_json, enabled, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, 1, '{}', 1, ?5, ?5)",
+                    params![
+                        event_id.to_string(),
+                        provider_id,
+                        model_id,
+                        adapter_version,
+                        now.unix_millis()
+                    ],
+                )?;
+            }
+        }
+        let profile =
+            profile_in(tx, &provider_id, &model_id)?.ok_or_else(|| corrupt("model profile"))?;
+        let payload = json!({
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "adapter_version": profile.adapter_version,
+            "profile_version": profile.version,
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "model.enabled", &payload, now)?;
+        Ok(profile)
+    })
+}
+
+/// Every provider, by id.
+pub fn providers(connection: &Connection) -> Result<Vec<ProviderRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PROVIDER_COLUMNS} FROM providers ORDER BY id"
+    ))?;
+    let rows = statement.query_map([], |row| Ok(read_provider(row)))?;
+    rows.map(|row| row?).collect()
+}
+
+pub fn provider(connection: &Connection, id: &str) -> Result<Option<ProviderRecord>, LedgerError> {
+    provider_in(connection, id)
+}
+
+/// The model profiles of a provider, by model id.
+pub fn model_profiles(
+    connection: &Connection,
+    provider_id: &str,
+) -> Result<Vec<ModelProfileRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PROFILE_COLUMNS} FROM model_profiles WHERE provider_id = ?1 ORDER BY model_id"
+    ))?;
+    let rows = statement.query_map(params![provider_id], |row| Ok(read_profile(row)))?;
+    rows.map(|row| row?).collect()
+}
+
+pub fn model_profile(
+    connection: &Connection,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<Option<ModelProfileRecord>, LedgerError> {
+    profile_in(connection, provider_id, model_id)
+}
