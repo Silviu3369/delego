@@ -680,6 +680,29 @@ impl<G: ModelGateway> Engine<G> {
                 json!({ "reason": reason }),
             ));
         }
+        // Inference is egress (security.md §3 rule 4): the data policy's decision is recorded
+        // before every call, and a refusal stops the run before any operation or byte exists.
+        if let Some(egress) = self.gateway.egress() {
+            let tainted = ledger::run(&self.database.reader()?, fence.run)?
+                .map(|run| run.tainted)
+                .unwrap_or(true);
+            let kind = if egress.allowed {
+                "model.egress_allowed"
+            } else {
+                "model.egress_refused"
+            };
+            ledger::record_run_event(
+                &self.database,
+                fence,
+                kind,
+                json!({ "model_step": n, "tainted": tainted, "decision": egress.detail }),
+                event(),
+                self.now(),
+            )?;
+            if !egress.allowed {
+                return Ok(ModelStep::Fail("model_egress_refused".to_string()));
+            }
+        }
         let proposal = ledger::propose(
             &self.database,
             fence,

@@ -19,9 +19,10 @@
 //!    usable standing grant, else by an approval of this exact digest, else it needs approval.
 
 use delego_domain::{
-    ApprovalId, ConnectionId, DataClass, GrantId, SideEffectClass, Taint, Timestamp, WorkspaceId,
+    ApprovalId, ConnectionId, DataClass, GrantId, Locality, SideEffectClass, Taint, Timestamp,
+    WorkspaceId,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Recorded with every decision and every approval. An approval is valid only under the policy
 /// version it was given for.
@@ -316,4 +317,147 @@ fn usable_approvals(input: &PolicyInput) -> impl Iterator<Item = &ApprovalRecord
             && record.consumed_at.is_none()
             && input.now < record.expires_at
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Inference as egress (security.md §3 rule 4, §9; M2 T2.10).
+//
+// Invariants protected here:
+// - Secret data is never sent to any model, whatever a workspace configures.
+// - A model call may connect only to a locality both the workspace data policy (for the run's
+//   data class) and the provider's endpoint permit; with none left, the call is refused before
+//   anything is sent. The address actually connected to is checked against the result at
+//   connect time (security.md §11), never a name or an earlier lookup.
+// - A locality the user declares for a provider only makes things stricter, both ways: the
+//   data goes only if the policy allows the declared place (a loopback tunnel declared REMOTE
+//   gets no confidential data), and the connection may not end up farther than declared (a
+//   provider declared LOCAL that resolves to a public address is refused).
+// ---------------------------------------------------------------------------------------------
+
+/// A workspace data policy: for each data class, the provider localities its data may go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataPolicy {
+    allowed: BTreeMap<DataClass, BTreeSet<Locality>>,
+}
+
+impl Default for DataPolicy {
+    /// The defaults of security.md §9: public and internal data anywhere, confidential data on
+    /// this machine only, secret data never.
+    fn default() -> Self {
+        use Locality::{Lan, Local, Remote};
+        let anywhere: BTreeSet<Locality> = [Local, Lan, Remote].into();
+        DataPolicy {
+            allowed: [
+                (DataClass::Public, anywhere.clone()),
+                (DataClass::Internal, anywhere),
+                (DataClass::Confidential, [Local].into()),
+                (DataClass::Secret, BTreeSet::new()),
+            ]
+            .into(),
+        }
+    }
+}
+
+impl DataPolicy {
+    /// The policy with `class` allowed to go to `localities`. Secret data can be allowed nowhere.
+    pub fn with(
+        mut self,
+        class: DataClass,
+        localities: BTreeSet<Locality>,
+    ) -> Result<DataPolicy, String> {
+        if class == DataClass::Secret && !localities.is_empty() {
+            return Err("secret data is never sent to any model".to_string());
+        }
+        self.allowed.insert(class, localities);
+        Ok(self)
+    }
+
+    pub fn localities(&self, class: DataClass) -> BTreeSet<Locality> {
+        self.allowed.get(&class).cloned().unwrap_or_default()
+    }
+
+    /// The stored form: every class by name, with the names of its localities.
+    pub fn to_names(&self) -> BTreeMap<String, Vec<String>> {
+        DataClass::ALL
+            .iter()
+            .map(|class| {
+                let localities = self
+                    .localities(*class)
+                    .iter()
+                    .map(|locality| locality.as_str().to_string())
+                    .collect();
+                (class.as_str().to_string(), localities)
+            })
+            .collect()
+    }
+
+    /// Reads the stored form; classes not named keep their defaults.
+    pub fn from_names(names: &BTreeMap<String, Vec<String>>) -> Result<DataPolicy, String> {
+        let mut policy = DataPolicy::default();
+        for (class_name, locality_names) in names {
+            let class = DataClass::parse(class_name)
+                .ok_or_else(|| format!("unknown data class `{class_name}`"))?;
+            let mut localities = BTreeSet::new();
+            for name in locality_names {
+                localities.insert(
+                    Locality::parse(name).ok_or_else(|| format!("unknown locality `{name}`"))?,
+                );
+            }
+            policy = policy.with(class, localities)?;
+        }
+        Ok(policy)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InferenceDecision {
+    /// The call may connect to these localities only.
+    Allow {
+        localities: BTreeSet<Locality>,
+    },
+    Deny {
+        reason: InferenceDenial,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InferenceDenial {
+    /// Secret data never goes to a model.
+    SecretData,
+    /// Neither the policy and the endpoint have a locality in common.
+    NoLocalityAllowed,
+}
+
+/// Whether context of `class` may be sent to a provider whose endpoint permits `endpoint`
+/// localities and whose locality the user may have `declared`, and where to.
+pub fn decide_inference(
+    policy: &DataPolicy,
+    class: DataClass,
+    endpoint: &BTreeSet<Locality>,
+    declared: Option<Locality>,
+) -> InferenceDecision {
+    if class == DataClass::Secret {
+        return InferenceDecision::Deny {
+            reason: InferenceDenial::SecretData,
+        };
+    }
+    let allowed = policy.localities(class);
+    let localities: BTreeSet<Locality> = match declared {
+        // The provider is where the user says, or farther away than the data may go: the place
+        // must be allowed, and the connection may not end up farther than that place.
+        Some(place) if allowed.contains(&place) => endpoint
+            .iter()
+            .filter(|locality| **locality <= place)
+            .copied()
+            .collect(),
+        Some(_) => BTreeSet::new(),
+        None => allowed.intersection(endpoint).copied().collect(),
+    };
+    if localities.is_empty() {
+        InferenceDecision::Deny {
+            reason: InferenceDenial::NoLocalityAllowed,
+        }
+    } else {
+        InferenceDecision::Allow { localities }
+    }
 }

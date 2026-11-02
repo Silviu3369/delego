@@ -19,7 +19,7 @@ mod sealing;
 pub mod sse;
 
 pub use message::{
-    AssembledResponse, FinishReason, Message, ModelError, ModelGateway, ModelRequest, OutputSpec,
-    ProviderEnvelope, StreamEvent, ToolCall, ToolSpec, Usage, assemble,
+    AssembledResponse, EgressRecord, FinishReason, Message, ModelError, ModelGateway, ModelRequest,
+    OutputSpec, ProviderEnvelope, StreamEvent, ToolCall, ToolSpec, Usage, assemble,
 };
 pub use sealing::StateSealer;

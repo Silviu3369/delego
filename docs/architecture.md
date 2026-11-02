@@ -475,6 +475,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `sources` | id, workspace_id, version, sha256, origin, fetched_at, taint |
 | `memory_items` | id, workspace_id, statement, value_json, origin (user/model), source_refs, status, superseded_by, expires_at |
 | `providers` | id, protocol, base_url, locality (local/lan/remote), credential_ref, enabled |
+| `data_policies` | workspace_id, policy_json (data class → allowed localities; absent: the defaults of `security.md` §9) |
 | `model_profiles` | id, provider_id, model_id, adapter_version, capabilities_json, qualified_at, qualification_report_ref |
 | `connections` | id, application, account, credential_ref, reviewed_tool_digests_json, status |
 | `skills` | id, version, digest, state (imported/validated/enabled/deprecated/revoked), provenance_json |

@@ -8,6 +8,8 @@ use delego_ledger::{
     model_identity_changed, model_profile, model_profiles, provider, providers,
     record_qualification, set_provider_enabled, verify_chain,
 };
+use delego_ledger::{data_policy, set_data_policy};
+use delego_policy::DataPolicy;
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -315,4 +317,25 @@ fn a_changed_model_identity_drops_every_capability_to_untested() {
             .count(),
         1
     );
+}
+
+#[test]
+fn a_workspace_has_the_default_data_policy_until_it_sets_one() {
+    let (database, path, workspace) = workspace("data-policy");
+    let reader = database.reader().expect("reader");
+    assert_eq!(
+        data_policy(&reader, workspace).expect("read"),
+        DataPolicy::default()
+    );
+    let lan = DataPolicy::default()
+        .with(
+            delego_domain::DataClass::Confidential,
+            [Locality::Local, Locality::Lan].into(),
+        )
+        .expect("policy");
+    set_data_policy(&database, workspace, &lan, event(), NOW).expect("set");
+    set_data_policy(&database, workspace, &lan, event(), NOW).expect("set again");
+    assert_eq!(data_policy(&reader, workspace).expect("read"), lan);
+    let kinds = event_kinds(&path, workspace);
+    assert_eq!(kinds.iter().filter(|k| *k == "data_policy.set").count(), 2);
 }

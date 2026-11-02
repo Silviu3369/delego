@@ -172,7 +172,9 @@ Every workspace has a data policy that maps data classes to allowed provider loc
 | `confidential` | Marked sensitive by the user | local only (configurable to named providers) |
 | `secret` | Credentials | never sent to any model |
 
-Locality is determined from the resolved address of the provider endpoint, not from its name, and on the address actually connected to (§11), not on a lookup made earlier. A provider configured as "local" whose address resolves elsewhere is treated as remote.
+Locality is determined from the resolved address of the provider endpoint, not from its name, and on the address actually connected to (§11), not on a lookup made earlier. A locality the user declares for a provider only makes things stricter, both ways (M2 T2.10): the data goes only if the policy allows the declared place, so a loopback tunnel to a remote machine declared `REMOTE` gets no confidential data; and the connection may not end up farther than declared, so a provider declared local whose address resolves elsewhere is refused (stricter than treating it as remote).
+
+As built (T2.10): the policy is stored per workspace (`data_policies`, migration 0004; a workspace without one has the defaults above) and decided by `delego_policy::decide_inference` before every model call, from the run's data class. The worker builds the call's client with exactly the localities left, so the resolver refuses any other address at connect time, before a byte leaves; secret data is refused before any operation exists. Every decision is a run event (`model.egress_allowed` with the localities, or `model.egress_refused` with the reason), with the data class, the provider and the run's taint. The policy cannot be edited through `ctl` yet.
 
 | Address (IPv4-mapped IPv6 such as `::ffff:127.0.0.1` is normalised to IPv4 first) | Locality |
 | --- | --- |

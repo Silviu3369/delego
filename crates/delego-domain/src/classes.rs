@@ -27,6 +27,31 @@ pub enum DataClass {
     Secret,
 }
 
+impl DataClass {
+    pub const ALL: [DataClass; 4] = [
+        DataClass::Public,
+        DataClass::Internal,
+        DataClass::Confidential,
+        DataClass::Secret,
+    ];
+
+    /// The stored name: `PUBLIC`, `INTERNAL`, `CONFIDENTIAL` or `SECRET`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DataClass::Public => "PUBLIC",
+            DataClass::Internal => "INTERNAL",
+            DataClass::Confidential => "CONFIDENTIAL",
+            DataClass::Secret => "SECRET",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<DataClass> {
+        DataClass::ALL
+            .into_iter()
+            .find(|class| class.as_str() == name)
+    }
+}
+
 /// Where a provider endpoint is, computed from the address actually connected to, never from
 /// its name. Ordered from closest to farthest: `Local < Lan < Remote`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,6 +95,14 @@ mod tests {
     fn data_classes_order_by_sensitivity() {
         use DataClass::*;
         assert!(Public < Internal && Internal < Confidential && Confidential < Secret);
+    }
+
+    #[test]
+    fn data_class_names_round_trip_and_nothing_else_parses() {
+        for class in DataClass::ALL {
+            assert_eq!(DataClass::parse(class.as_str()), Some(class));
+        }
+        assert_eq!(DataClass::parse("Confidential"), None);
     }
 
     #[test]

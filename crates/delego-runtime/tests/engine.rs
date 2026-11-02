@@ -12,7 +12,7 @@ use delego_models::egress::{EgressLimits, EgressRules, HttpClient, SystemLookup}
 use delego_models::fake_provider::{FakeProvider, FakeReply, retarget_tool_call};
 use delego_models::gateway::{Auth, CredentialRef, Endpoint, HttpGateway};
 use delego_models::{
-    FinishReason, Message, ModelError, ModelGateway, ModelRequest, StreamEvent, Usage,
+    EgressRecord, FinishReason, Message, ModelError, ModelGateway, ModelRequest, StreamEvent, Usage,
 };
 use delego_policy::ApprovalDecision;
 use delego_runtime::{
@@ -135,6 +135,25 @@ impl ModelGateway for Switchable {
         } else {
             Err("the provider `p` is disabled".to_string())
         }
+    }
+}
+
+/// A provider endpoint with a data-policy decision (T2.10).
+struct Decided {
+    inner: ScriptedModel,
+    allowed: bool,
+}
+
+impl ModelGateway for Decided {
+    fn call(&self, request: ModelRequest) -> impl Future<Output = Reply> + Send {
+        self.inner.call(request)
+    }
+
+    fn egress(&self) -> Option<EgressRecord> {
+        Some(EgressRecord {
+            allowed: self.allowed,
+            detail: json!({"data_class": "CONFIDENTIAL", "localities": if self.allowed { json!(["LOCAL"]) } else { json!([]) }}),
+        })
     }
 }
 
@@ -1245,4 +1264,57 @@ async fn an_unavailable_provider_makes_the_run_wait_and_never_switch() {
     ledger::requeue(&w.database, w.run, event(), w.clock.now()).expect("requeue");
     assert_eq!(w.drive().await, Drive::Succeeded);
     assert_eq!(w.engine.gateway().inner.requests().len(), 1);
+}
+
+/// M2 T2.10 (Q19): the data policy's decision is recorded before every model call; a refusal
+/// fails the run before any operation exists and the model is never called.
+#[tokio::test]
+async fn inference_is_egress_decided_and_recorded_before_every_call() {
+    let event_payloads = |w: &World<Decided>, kind: &str| -> Vec<Value> {
+        let raw = w.raw();
+        let mut statement = raw
+            .prepare("SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref WHERE e.kind = ?1 ORDER BY e.gseq")
+            .expect("query");
+        statement
+            .query_map([kind], |r| r.get::<_, String>(0))
+            .expect("rows")
+            .map(|text| serde_json::from_str(&text.expect("text")).expect("json"))
+            .collect()
+    };
+    let refused = world(
+        "egress-refused",
+        Acceptance::default(),
+        |_, _| {},
+        |_, _| Decided {
+            inner: ScriptedModel::new(vec![ok(scripts::text("Done."))]),
+            allowed: false,
+        },
+    );
+    let Drive::Failed { reason, .. } = refused.drive().await else {
+        panic!("refused");
+    };
+    assert_eq!(reason, "model_egress_refused");
+    assert_eq!(refused.count("SELECT COUNT(*) FROM operations"), 0);
+    assert!(
+        refused.engine.gateway().inner.requests().is_empty(),
+        "nothing was sent"
+    );
+    let recorded = event_payloads(&refused, "model.egress_refused");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["decision"]["data_class"], "CONFIDENTIAL");
+
+    let allowed = world(
+        "egress-allowed",
+        Acceptance::default(),
+        |_, _| {},
+        |_, _| Decided {
+            inner: ScriptedModel::new(vec![ok(scripts::text("Done."))]),
+            allowed: true,
+        },
+    );
+    assert_eq!(allowed.drive().await, Drive::Succeeded);
+    let recorded = event_payloads(&allowed, "model.egress_allowed");
+    assert_eq!(recorded.len(), 1, "one decision per model call");
+    assert_eq!(recorded[0]["decision"]["localities"], json!(["LOCAL"]));
+    assert_eq!(recorded[0]["tainted"], false);
 }

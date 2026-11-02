@@ -2,7 +2,9 @@
 //! provider on loopback in this process. A provider is added, tested with one call, its model
 //! enabled, and a run pinned to it; a run whose pinned provider is disabled waits with
 //! PROVIDER_UNAVAILABLE and never switches to another provider; a model is assigned only if its
-//! qualification satisfies what the run requires (gate Q18). Development build only
+//! qualification satisfies what the run requires (gate Q18); and a model call is egress, decided
+//! by the workspace data policy on the address actually connected to (gate Q19). Development
+//! build only
 //! (`dev-approvals`, `dev-fakes`). No protocol family is named here (ADR-027): the first one this
 //! build has is used, and the fake provider writes its wire format.
 #![cfg(windows)]
@@ -406,5 +408,130 @@ fn a_model_answering_under_another_identity_drops_to_untested_and_its_runs_wait(
     assert_eq!(
         model["profile_version"], 3,
         "qualified at 2, dropped to untested at 3"
+    );
+}
+
+/// A documentation address (TEST-NET-3): a remote address nothing will ever answer on. Every
+/// refusal below happens before a connection is attempted.
+const PUBLIC_ADDRESS_URL: &str = "https://203.0.113.5/v1";
+
+fn add_endpoint(dir: &Path, id: &str, base_url: &str, locality: Option<&str>) {
+    let mut args = vec![
+        "provider",
+        "add",
+        id,
+        "--protocol",
+        family(),
+        "--base-url",
+        base_url,
+        "--auth",
+        "none",
+    ];
+    if let Some(locality) = locality {
+        args.extend(["--locality", locality]);
+    }
+    let (code, lines, stderr) = ctl(dir, &args);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let (code, lines, stderr) = ctl(dir, &["model", "enable", id, FAKE_MODEL]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+}
+
+fn classed(provider: &str, data_class: &str) -> Value {
+    let mut task = task(provider, &["fake.read"], json!({}));
+    task["config"]["data_class"] = json!(data_class);
+    task
+}
+
+/// The kinds and payloads of a run's events, through `ctl run watch`.
+fn run_events(dir: &Path, run: &str) -> Vec<Value> {
+    let (code, lines, _) = ctl(dir, &["run", "watch", run]);
+    assert_eq!(code, Some(0));
+    lines
+        .iter()
+        .flat_map(|line| {
+            line["body"]["events"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn event_of<'a>(events: &'a [Value], kind: &str) -> Option<&'a Value> {
+    events.iter().find(|event| event["kind"] == kind)
+}
+
+#[test]
+fn q19_a_confidential_run_never_reaches_a_remote_provider() {
+    let dir = fresh_dir("engine-providers", "q19-confidential");
+    let local = fake_provider(replies(&[Script::Text("Done locally.".to_string())]));
+    let _core = Core::start(&dir);
+    add_endpoint(&dir, "hosted", PUBLIC_ADDRESS_URL, None);
+    add_endpoint(&dir, "declared-remote", PUBLIC_ADDRESS_URL, Some("REMOTE"));
+    add(&dir, "local", &local);
+
+    // The endpoint may be anywhere: the client is limited to LOCAL and refuses the remote
+    // address before connecting.
+    let run = submit(&dir, &classed("hosted", "CONFIDENTIAL"));
+    let failed = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    assert_eq!(
+        failed["detail"]["reason"], "model_error_egress_refused",
+        "{failed}"
+    );
+    let events = run_events(&dir, &run);
+    let decided = event_of(&events, "model.egress_allowed").expect("decision recorded");
+    assert_eq!(
+        decided["payload"]["decision"]["localities"],
+        json!(["LOCAL"])
+    );
+    assert_eq!(decided["payload"]["decision"]["data_class"], "CONFIDENTIAL");
+
+    // The endpoint is declared remote: nothing is left, refused before any operation.
+    let run = submit(&dir, &classed("declared-remote", "CONFIDENTIAL"));
+    let failed = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    assert_eq!(
+        failed["detail"]["reason"], "model_egress_refused",
+        "{failed}"
+    );
+    let events = run_events(&dir, &run);
+    let refused = event_of(&events, "model.egress_refused").expect("refusal recorded");
+    assert_eq!(
+        refused["payload"]["decision"]["refused"],
+        "NoLocalityAllowed"
+    );
+    assert!(
+        event_of(&events, "operation.proposed").is_none(),
+        "no model operation"
+    );
+
+    // Secret data goes to no model, not even a local one.
+    let run = submit(&dir, &classed("local", "SECRET"));
+    let failed = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    assert_eq!(failed["detail"]["reason"], "model_egress_refused");
+    assert!(local.received().is_empty());
+
+    // Confidential data may go to the provider on this machine.
+    let run = submit(&dir, &classed("local", "CONFIDENTIAL"));
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(local.received().len(), 1);
+}
+
+#[test]
+fn q19_a_provider_declared_local_that_is_not_is_treated_as_remote() {
+    let dir = fresh_dir("engine-providers", "q19-declared-local");
+    let _core = Core::start(&dir);
+    add_endpoint(&dir, "claims-local", PUBLIC_ADDRESS_URL, Some("LOCAL"));
+    // Internal data may go anywhere, but the declaration narrows the client to LOCAL, and the
+    // address is checked, not the declaration.
+    let run = submit(&dir, &classed("claims-local", "INTERNAL"));
+    let failed = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    assert_eq!(
+        failed["detail"]["reason"], "model_error_egress_refused",
+        "{failed}"
+    );
+    let events = run_events(&dir, &run);
+    assert_eq!(
+        event_of(&events, "model.egress_allowed").expect("decision")["payload"]["decision"]["localities"],
+        json!(["LOCAL"])
     );
 }

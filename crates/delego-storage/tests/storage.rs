@@ -96,6 +96,7 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "approvals",
             "artifacts",
             "attempts",
+            "data_policies",
             "events",
             "grants",
             "model_profiles",

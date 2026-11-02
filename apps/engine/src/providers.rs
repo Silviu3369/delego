@@ -9,7 +9,7 @@
 
 use delego_ledger::{ProviderAuth, ProviderRecord};
 use delego_models::adapters::{AdapterOptions, adapter_for};
-use delego_models::egress::{EgressLimits, HttpClient, SystemLookup};
+use delego_models::egress::{EgressLimits, EgressRules, HttpClient, SystemLookup};
 use delego_models::gateway::{Auth, CredentialRef, Endpoint, HttpGateway, egress_rules_for};
 use delego_models::{Message, ModelRequest};
 use delego_secrets::CredentialStore;
@@ -46,16 +46,26 @@ pub fn check_credential_ref(reference: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The gateway for `model` of `provider`. Fails for an unknown protocol family or an endpoint
-/// the egress rules refuse; never sends anything.
+/// The gateway for `model` of `provider`, under the egress rules of its endpoint. Fails for an
+/// unknown protocol family or an endpoint the egress rules refuse; never sends anything.
 pub fn gateway_for(
     provider: &ProviderRecord,
     model: &str,
     credentials: Arc<dyn CredentialStore>,
 ) -> Result<HttpGateway, String> {
+    let rules = egress_rules_for(&provider.base_url, provider.locality)?;
+    gateway_with_rules(provider, model, credentials, rules)
+}
+
+/// The same under narrower rules: those the data policy leaves for a run (T2.10).
+pub fn gateway_with_rules(
+    provider: &ProviderRecord,
+    model: &str,
+    credentials: Arc<dyn CredentialStore>,
+    rules: EgressRules,
+) -> Result<HttpGateway, String> {
     let adapter = adapter_for(&provider.protocol)
         .ok_or_else(|| format!("unknown protocol family `{}`", provider.protocol))?;
-    let rules = egress_rules_for(&provider.base_url, provider.locality)?;
     let client = HttpClient::new(rules, EgressLimits::default(), Arc::new(SystemLookup))
         .map_err(|error| error.to_string())?;
     let reference = || {

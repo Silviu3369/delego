@@ -160,6 +160,21 @@ pub trait ModelGateway: Send + Sync {
     fn availability(&self) -> Result<(), String> {
         Ok(())
     }
+
+    /// What the data policy decided about sending the run's context to this model (security.md
+    /// §3 rule 4, §9), recorded by the engine before every model call. `None` for a model that
+    /// is not a provider endpoint (scripts in development builds).
+    fn egress(&self) -> Option<EgressRecord> {
+        None
+    }
+}
+
+/// An egress decision as recorded: whether the call may go, and on what it rests (the data
+/// class, the localities policy and endpoint allow, the provider).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EgressRecord {
+    pub allowed: bool,
+    pub detail: Value,
 }
 
 /// A whole model turn, assembled from its stream.

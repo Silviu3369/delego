@@ -15,16 +15,20 @@
 use crate::clock::SystemClock;
 use crate::paths::Paths;
 use crate::wire::{read_envelope, request, write_envelope};
-use delego_domain::{Clock, RunId, WaitingReason};
+use delego_domain::{Clock, RunId, WaitingReason, WorkspaceId};
+use delego_domain::{DataClass, Locality};
 use delego_ledger::{self as ledger, ModelProfileRecord, ProviderRecord};
 use delego_models::adapters::adapter_for;
-use delego_models::gateway::HttpGateway;
-use delego_models::{ModelError, ModelGateway, ModelRequest, StreamEvent};
+use delego_models::egress::EgressRules;
+use delego_models::gateway::{HttpGateway, egress_rules_for};
+use delego_models::{EgressRecord, ModelError, ModelGateway, ModelRequest, StreamEvent};
+use delego_policy::{InferenceDecision, decide_inference};
 use delego_protocol::{Message, WorkerHello};
 use delego_runtime::{Drive, Engine, ModelPin, RunConfig};
 use delego_secrets::WindowsCredentials;
 use delego_storage::Database;
 use delego_tools::{Dispatcher, Limits, Registry};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -42,16 +46,24 @@ enum WorkerModel {
         database: Arc<Database>,
         pin: ModelPin,
         identity: Option<String>,
+        /// The data policy's decision, recorded before every call.
+        egress: EgressRecord,
     },
+    /// The data policy allows the run's context to go nowhere this provider can be reached.
+    EgressDenied(EgressRecord),
     /// The pinned provider or model cannot be used now: the run waits, never switches.
     Unavailable(String),
     Missing(String),
 }
 
 impl WorkerModel {
-    fn for_run(config: &RunConfig, database: &Arc<Database>) -> WorkerModel {
+    fn for_run(
+        config: &RunConfig,
+        database: &Arc<Database>,
+        workspace: WorkspaceId,
+    ) -> WorkerModel {
         if let Some(pin) = &config.model {
-            return WorkerModel::pinned(pin, database);
+            return WorkerModel::pinned(pin, database, workspace, &config.data_class);
         }
         match &config.model_script {
             #[cfg(feature = "dev-fakes")]
@@ -70,22 +82,76 @@ impl WorkerModel {
     }
 
     /// The gateway of a pinned model, if the provider and model are still as pinned.
-    fn pinned(pin: &ModelPin, database: &Arc<Database>) -> WorkerModel {
+    fn pinned(
+        pin: &ModelPin,
+        database: &Arc<Database>,
+        workspace: WorkspaceId,
+        data_class: &str,
+    ) -> WorkerModel {
         let (provider, profile) = match check_pin(pin, database) {
             Ok(found) => found,
             Err(PinProblem::Unavailable(reason)) => return WorkerModel::Unavailable(reason),
             Err(PinProblem::Missing(reason)) => return WorkerModel::Missing(reason),
         };
+        // Inference is egress (security.md §3 rule 4, §9): the run's data class decides where
+        // its context may go, and the client may connect only there.
+        let Some(class) = DataClass::parse(data_class) else {
+            return WorkerModel::Missing(format!("unknown data class `{data_class}`"));
+        };
+        let policy = match database
+            .reader()
+            .map_err(|error| error.to_string())
+            .and_then(|reader| {
+                ledger::data_policy(&reader, workspace).map_err(|error| error.to_string())
+            }) {
+            Ok(policy) => policy,
+            Err(reason) => return WorkerModel::Unavailable(format!("data policy: {reason}")),
+        };
+        let endpoint = match egress_rules_for(&provider.base_url, provider.locality) {
+            Ok(rules) => rules,
+            Err(reason) => return WorkerModel::Missing(reason),
+        };
+        let names = |set: &BTreeSet<Locality>| -> Vec<&'static str> {
+            set.iter().map(|locality| locality.as_str()).collect()
+        };
+        let mut detail = serde_json::json!({
+            "provider": pin.provider,
+            "base_url": provider.base_url,
+            "data_class": class.as_str(),
+            "policy": names(&policy.localities(class)),
+            "endpoint": names(&endpoint.allowed),
+        });
+        let localities =
+            match decide_inference(&policy, class, &endpoint.allowed, provider.locality) {
+                InferenceDecision::Allow { localities } => localities,
+                InferenceDecision::Deny { reason } => {
+                    detail["refused"] = serde_json::json!(format!("{reason:?}"));
+                    return WorkerModel::EgressDenied(EgressRecord {
+                        allowed: false,
+                        detail,
+                    });
+                }
+            };
+        detail["localities"] = serde_json::json!(names(&localities));
+        let rules = EgressRules {
+            allowed: localities,
+            plain_http_to_loopback: endpoint.plain_http_to_loopback,
+        };
         let identity = profile.capabilities["model_identity"]
             .as_str()
             .filter(|identity| *identity != "UNVERIFIABLE")
             .map(String::from);
-        match crate::providers::gateway_for(&provider, &pin.model, Arc::new(WindowsCredentials)) {
+        let credentials = Arc::new(WindowsCredentials);
+        match crate::providers::gateway_with_rules(&provider, &pin.model, credentials, rules) {
             Ok(gateway) => WorkerModel::Provider {
                 gateway: Box::new(gateway),
                 database: database.clone(),
                 pin: pin.clone(),
                 identity,
+                egress: EgressRecord {
+                    allowed: true,
+                    detail,
+                },
             },
             Err(reason) => WorkerModel::Missing(reason),
         }
@@ -161,6 +227,7 @@ impl ModelGateway for WorkerModel {
                 database,
                 pin,
                 identity,
+                ..
             } => {
                 let reply = gateway.complete(&request).await?;
                 // Another model answered than the one qualified (§5.1): the profile drops to
@@ -187,6 +254,13 @@ impl ModelGateway for WorkerModel {
                 let _ = request;
                 Err(ModelError::Unsupported(reason.clone()))
             }
+            // The engine stops the run on the refused decision before it calls.
+            WorkerModel::EgressDenied(_) => {
+                let _ = request;
+                Err(ModelError::Refused(
+                    "refused by the data policy".to_string(),
+                ))
+            }
         }
     }
 
@@ -198,6 +272,15 @@ impl ModelGateway for WorkerModel {
                 Err(PinProblem::Unavailable(reason) | PinProblem::Missing(reason)) => Err(reason),
             },
             _ => Ok(()),
+        }
+    }
+
+    fn egress(&self) -> Option<EgressRecord> {
+        match self {
+            WorkerModel::Provider { egress, .. } | WorkerModel::EgressDenied(egress) => {
+                Some(egress.clone())
+            }
+            _ => None,
         }
     }
 }
@@ -292,10 +375,16 @@ async fn drive(
         .and_then(|reader| ledger::run(&reader, id).map_err(|e| e.to_string()))
         .and_then(|record| record.ok_or_else(|| "no such run".to_string()))
         .and_then(|record| {
-            serde_json::from_value::<RunConfig>(record.pinned_config).map_err(|e| e.to_string())
+            let workspace = record
+                .workspace_id
+                .parse::<WorkspaceId>()
+                .map_err(|_| "workspace id unreadable".to_string())?;
+            let config = serde_json::from_value::<RunConfig>(record.pinned_config)
+                .map_err(|e| e.to_string())?;
+            Ok((config, workspace))
         });
-    let config = match config {
-        Ok(config) => config,
+    let (config, workspace) = match config {
+        Ok(found) => found,
         Err(error) => {
             tracing::error!(%run, %error, "run configuration unreadable");
             return;
@@ -315,7 +404,7 @@ async fn drive(
     let engine = Engine::new(
         database.clone(),
         dispatcher,
-        WorkerModel::for_run(&config, database),
+        WorkerModel::for_run(&config, database, workspace),
         Arc::new(crate::sealer::DpapiSealer),
         clock.clone(),
         worker,

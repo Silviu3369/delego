@@ -12,9 +12,11 @@
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use delego_domain::{EventId, Locality, Timestamp, WorkspaceId};
+use delego_policy::DataPolicy;
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// How a provider authenticates a request (model-gateway.md §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,5 +449,48 @@ pub fn model_identity_changed(
             now,
         )?;
         Ok(profile)
+    })
+}
+
+/// The data policy of a workspace: the stored one, or the defaults of security.md §9.
+pub fn data_policy(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<DataPolicy, LedgerError> {
+    let stored: Option<String> = connection
+        .query_row(
+            "SELECT policy_json FROM data_policies WHERE workspace_id = ?1",
+            params![workspace.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(text) = stored else {
+        return Ok(DataPolicy::default());
+    };
+    let names: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(&text).map_err(|_| corrupt("data policy"))?;
+    DataPolicy::from_names(&names).map_err(|_| corrupt("data policy"))
+}
+
+/// Replaces the data policy of a workspace, with `data_policy.set` (the whole policy as its
+/// payload). `delego-policy` has already refused any policy that sends secret data anywhere.
+pub fn set_data_policy(
+    database: &Database,
+    workspace: WorkspaceId,
+    policy: &DataPolicy,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let names = json!(policy.to_names());
+    database.writer().transact(move |tx| {
+        tx.execute(
+            "INSERT INTO data_policies (workspace_id, policy_json, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (workspace_id) DO UPDATE SET policy_json = ?2, updated_at = ?3",
+            params![workspace.to_string(), names.to_string(), now.unix_millis()],
+        )?;
+        let payload = json!({ "policy": names });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "data_policy.set", &payload, now)?;
+        Ok(())
     })
 }
