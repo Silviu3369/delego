@@ -200,6 +200,7 @@ fn config() -> RunConfig {
         },
         ask_user: true,
         model: None,
+        requires: Vec::new(),
         model_script: None,
         approval_ttl_ms: None,
     }

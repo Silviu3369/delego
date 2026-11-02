@@ -16,7 +16,7 @@ use crate::clock::SystemClock;
 use crate::paths::Paths;
 use crate::wire::{read_envelope, request, write_envelope};
 use delego_domain::{Clock, RunId, WaitingReason};
-use delego_ledger as ledger;
+use delego_ledger::{self as ledger, ModelProfileRecord, ProviderRecord};
 use delego_models::adapters::adapter_for;
 use delego_models::gateway::HttpGateway;
 use delego_models::{ModelError, ModelGateway, ModelRequest, StreamEvent};
@@ -36,15 +36,20 @@ const RECONCILE_EVERY: Duration = Duration::from_secs(5);
 enum WorkerModel {
     #[cfg(feature = "dev-fakes")]
     Script(delego_models::dev_fakes::TurnScript),
-    /// The run's pinned provider model.
-    Provider(Box<HttpGateway>),
+    /// The run's pinned provider model, and the identity it was qualified with.
+    Provider {
+        gateway: Box<HttpGateway>,
+        database: Arc<Database>,
+        pin: ModelPin,
+        identity: Option<String>,
+    },
     /// The pinned provider or model cannot be used now: the run waits, never switches.
     Unavailable(String),
     Missing(String),
 }
 
 impl WorkerModel {
-    fn for_run(config: &RunConfig, database: &Database) -> WorkerModel {
+    fn for_run(config: &RunConfig, database: &Arc<Database>) -> WorkerModel {
         if let Some(pin) = &config.model {
             return WorkerModel::pinned(pin, database);
         }
@@ -65,57 +70,85 @@ impl WorkerModel {
     }
 
     /// The gateway of a pinned model, if the provider and model are still as pinned.
-    fn pinned(pin: &ModelPin, database: &Database) -> WorkerModel {
-        let reader = match database.reader() {
-            Ok(reader) => reader,
-            Err(error) => return WorkerModel::Unavailable(format!("database: {error}")),
+    fn pinned(pin: &ModelPin, database: &Arc<Database>) -> WorkerModel {
+        let (provider, profile) = match check_pin(pin, database) {
+            Ok(found) => found,
+            Err(PinProblem::Unavailable(reason)) => return WorkerModel::Unavailable(reason),
+            Err(PinProblem::Missing(reason)) => return WorkerModel::Missing(reason),
         };
-        let provider = match ledger::provider(&reader, &pin.provider) {
-            Ok(Some(provider)) => provider,
-            Ok(None) => {
-                return WorkerModel::Missing(format!("no provider `{}`", pin.provider));
-            }
-            Err(error) => return WorkerModel::Unavailable(format!("provider: {error}")),
-        };
-        if !provider.enabled {
-            return WorkerModel::Unavailable(format!(
-                "the provider `{}` is disabled",
-                pin.provider
-            ));
-        }
-        let profile = match ledger::model_profile(&reader, &pin.provider, &pin.model) {
-            Ok(Some(profile)) if profile.enabled => profile,
-            Ok(_) => {
-                return WorkerModel::Unavailable(format!(
-                    "the model `{}` is not enabled for `{}`",
-                    pin.model, pin.provider
-                ));
-            }
-            Err(error) => return WorkerModel::Unavailable(format!("model profile: {error}")),
-        };
-        drop(reader);
-        let adapter_version = adapter_for(&provider.protocol).map(|adapter| adapter.version());
-        if pin.protocol.as_deref() != Some(provider.protocol.as_str())
-            || pin.adapter_version.as_deref() != adapter_version
-            || pin.profile_version != Some(profile.version)
-        {
-            return WorkerModel::Unavailable(format!(
-                "the run was pinned to {}/{} protocol {:?}, adapter {:?}, profile {:?}; now                  protocol {}, adapter {:?}, profile {}",
-                pin.provider,
-                pin.model,
-                pin.protocol,
-                pin.adapter_version,
-                pin.profile_version,
-                provider.protocol,
-                adapter_version,
-                profile.version
-            ));
-        }
+        let identity = profile.capabilities["model_identity"]
+            .as_str()
+            .filter(|identity| *identity != "UNVERIFIABLE")
+            .map(String::from);
         match crate::providers::gateway_for(&provider, &pin.model, Arc::new(WindowsCredentials)) {
-            Ok(gateway) => WorkerModel::Provider(Box::new(gateway)),
+            Ok(gateway) => WorkerModel::Provider {
+                gateway: Box::new(gateway),
+                database: database.clone(),
+                pin: pin.clone(),
+                identity,
+            },
             Err(reason) => WorkerModel::Missing(reason),
         }
     }
+}
+
+/// Why a pinned model cannot be used now.
+enum PinProblem {
+    /// The run waits (`PROVIDER_UNAVAILABLE`) until it can be used again.
+    Unavailable(String),
+    /// The run cannot be served by this build at all.
+    Missing(String),
+}
+
+/// The pinned provider and profile, if they are still exactly as pinned (architecture.md §8.2):
+/// both enabled, and the same protocol, adapter version and profile version. Read before every
+/// model call, so a change during a pass of the worker stops the run before its next call.
+fn check_pin(
+    pin: &ModelPin,
+    database: &Database,
+) -> Result<(ProviderRecord, ModelProfileRecord), PinProblem> {
+    let unavailable = |what: &str, error: &dyn std::fmt::Display| {
+        PinProblem::Unavailable(format!("{what}: {error}"))
+    };
+    let reader = database
+        .reader()
+        .map_err(|error| unavailable("database", &error))?;
+    let provider = ledger::provider(&reader, &pin.provider)
+        .map_err(|error| unavailable("provider", &error))?
+        .ok_or_else(|| PinProblem::Missing(format!("no provider `{}`", pin.provider)))?;
+    if !provider.enabled {
+        return Err(PinProblem::Unavailable(format!(
+            "the provider `{}` is disabled",
+            pin.provider
+        )));
+    }
+    let profile = ledger::model_profile(&reader, &pin.provider, &pin.model)
+        .map_err(|error| unavailable("model profile", &error))?
+        .filter(|profile| profile.enabled)
+        .ok_or_else(|| {
+            PinProblem::Unavailable(format!(
+                "the model `{}` is not enabled for `{}`",
+                pin.model, pin.provider
+            ))
+        })?;
+    let adapter_version = adapter_for(&provider.protocol).map(|adapter| adapter.version());
+    if pin.protocol.as_deref() != Some(provider.protocol.as_str())
+        || pin.adapter_version.as_deref() != adapter_version
+        || pin.profile_version != Some(profile.version)
+    {
+        return Err(PinProblem::Unavailable(format!(
+            "the run was pinned to {}/{} with protocol {:?}, adapter {:?}, profile {:?}; now              protocol {}, adapter {:?}, profile {} (qualify the model again, or start a new run)",
+            pin.provider,
+            pin.model,
+            pin.protocol,
+            pin.adapter_version,
+            pin.profile_version,
+            provider.protocol,
+            adapter_version,
+            profile.version
+        )));
+    }
+    Ok((provider, profile))
 }
 
 impl ModelGateway for WorkerModel {
@@ -123,7 +156,33 @@ impl ModelGateway for WorkerModel {
         match self {
             #[cfg(feature = "dev-fakes")]
             WorkerModel::Script(script) => script.call(request).await,
-            WorkerModel::Provider(gateway) => gateway.call(request).await,
+            WorkerModel::Provider {
+                gateway,
+                database,
+                pin,
+                identity,
+            } => {
+                let reply = gateway.complete(&request).await?;
+                // Another model answered than the one qualified (§5.1): the profile drops to
+                // UNTESTED and its version rises, so the run waits before its next model call.
+                if let (Some(expected), Some(reported)) = (identity, &reply.reported_model)
+                    && expected != reported
+                {
+                    let changed = ledger::model_identity_changed(
+                        database,
+                        &pin.provider,
+                        &pin.model,
+                        expected,
+                        reported,
+                        delego_domain::EventId::new(&mut delego_domain::SystemIds),
+                        SystemClock.now(),
+                    );
+                    if let Err(error) = changed {
+                        tracing::warn!(%error, "model identity change not recorded");
+                    }
+                }
+                Ok(reply.events)
+            }
             WorkerModel::Unavailable(reason) | WorkerModel::Missing(reason) => {
                 let _ = request;
                 Err(ModelError::Unsupported(reason.clone()))
@@ -134,6 +193,10 @@ impl ModelGateway for WorkerModel {
     fn availability(&self) -> Result<(), String> {
         match self {
             WorkerModel::Unavailable(reason) => Err(reason.clone()),
+            WorkerModel::Provider { database, pin, .. } => match check_pin(pin, database) {
+                Ok(_) => Ok(()),
+                Err(PinProblem::Unavailable(reason) | PinProblem::Missing(reason)) => Err(reason),
+            },
             _ => Ok(()),
         }
     }

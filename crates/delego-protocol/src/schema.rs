@@ -5,10 +5,10 @@
 
 use crate::message::{
     ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ErrorBody, EventsVerified,
-    EventsVerify, HealthGet, HealthStatus, ModelEnable, ModelEnabled, ProviderAdd, ProviderAdded,
-    ProviderList, ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested,
-    ProviderUpdated, RunCancel, RunCancelRequested, RunEvents, RunGet, RunState, RunWatch,
-    TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
+    EventsVerify, HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify,
+    ProviderAdd, ProviderAdded, ProviderList, ProviderListing, ProviderSetEnabled, ProviderTest,
+    ProviderTested, ProviderUpdated, RunCancel, RunCancelRequested, RunEvents, RunGet, RunState,
+    RunWatch, TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -99,6 +99,10 @@ enum Kind {
     ModelEnable,
     #[serde(rename = "model.enabled")]
     ModelEnabled,
+    #[serde(rename = "model.qualify")]
+    ModelQualify,
+    #[serde(rename = "model.qualified")]
+    ModelQualified,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -143,5 +147,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("provider.tested.json", value(schema_for!(ProviderTested))),
         ("model.enable.json", value(schema_for!(ModelEnable))),
         ("model.enabled.json", value(schema_for!(ModelEnabled))),
+        ("model.qualify.json", value(schema_for!(ModelQualify))),
+        ("model.qualified.json", value(schema_for!(ModelQualified))),
     ]
 }

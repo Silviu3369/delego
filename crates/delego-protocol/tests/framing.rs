@@ -192,6 +192,18 @@ fn round_trip_of_every_message_kind() {
             profile_version: 1,
             adapter_version: "1".to_string(),
         }),
+        Message::ModelQualify(ModelQualify {
+            provider_id: "hosted".to_string(),
+            model_id: "model-x".to_string(),
+            runs: Some(1),
+            pause_ms: Some(4000),
+        }),
+        Message::ModelQualified(ModelQualified {
+            provider_id: "hosted".to_string(),
+            model_id: "model-x".to_string(),
+            profile_version: 2,
+            report: serde_json::json!({"model_identity": "model-x"}),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);

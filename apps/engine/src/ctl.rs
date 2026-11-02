@@ -8,8 +8,8 @@ use crate::verify::check_server;
 use crate::wire::{read_envelope, request, to_json, write_envelope};
 use clap::{Subcommand, ValueEnum};
 use delego_protocol::{
-    ApprovalList, EventsVerify, HealthGet, Message, ModelEnable, ProviderAdd, ProviderList,
-    ProviderSetEnabled, ProviderTest, RunCancel, RunGet, RunWatch, TaskSubmit,
+    ApprovalList, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, ProviderAdd,
+    ProviderList, ProviderSetEnabled, ProviderTest, RunCancel, RunGet, RunWatch, TaskSubmit,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -77,6 +77,17 @@ pub enum ProviderCommand {
 pub enum ModelCommand {
     /// Enables a model by the id you give (from the provider's documentation or listing).
     Enable { provider: String, model: String },
+    /// Runs the qualification scenarios live with the provider's key and stores the report.
+    /// Without --runs: the full numbers (about 90 calls); fewer make a smoke run.
+    Qualify {
+        provider: String,
+        model: String,
+        #[arg(long)]
+        runs: Option<u32>,
+        /// Pause before each call, for providers that limit requests per minute.
+        #[arg(long)]
+        pause_ms: Option<u64>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -230,6 +241,17 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 model_id: model.clone(),
             })
         }
+        CtlCommand::Model(ModelCommand::Qualify {
+            provider,
+            model,
+            runs,
+            pause_ms,
+        }) => Message::ModelQualify(ModelQualify {
+            provider_id: provider.clone(),
+            model_id: model.clone(),
+            runs: *runs,
+            pause_ms: *pause_ms,
+        }),
     };
     let watching = matches!(message, Message::RunWatch(_));
     let mut pipe = connect(&paths).await?;

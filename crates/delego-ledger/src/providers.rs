@@ -326,3 +326,126 @@ pub fn model_profile(
 ) -> Result<Option<ModelProfileRecord>, LedgerError> {
     profile_in(connection, provider_id, model_id)
 }
+
+/// The workspace whose stream records a provider's changes.
+fn provider_workspace(tx: &Connection, provider_id: &str) -> Result<WorkspaceId, LedgerError> {
+    let text: String = tx
+        .query_row(
+            "SELECT workspace_id FROM providers WHERE id = ?1",
+            params![provider_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(LedgerError::UnknownProvider)?;
+    text.parse().map_err(|_| corrupt("workspace id"))
+}
+
+/// Stores a qualification report as the profile's capabilities, with `model.qualified` (the
+/// report as its payload), and raises the profile version: runs pinned to the old version wait
+/// until they are started again on the new one.
+pub fn record_qualification(
+    database: &Database,
+    provider_id: &str,
+    model_id: &str,
+    report: &Value,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<ModelProfileRecord, LedgerError> {
+    let (provider_id, model_id, report) = (
+        provider_id.to_string(),
+        model_id.to_string(),
+        report.clone(),
+    );
+    database.writer().transact(move |tx| {
+        profile_in(tx, &provider_id, &model_id)?
+            .ok_or_else(|| LedgerError::InvalidOperation("no such model profile".into()))?;
+        let workspace = provider_workspace(tx, &provider_id)?;
+        tx.execute(
+            "UPDATE model_profiles SET capabilities_json = ?3, version = version + 1,
+                 qualified_at = ?4, qualification_report_ref = ?5, updated_at = ?4
+             WHERE provider_id = ?1 AND model_id = ?2",
+            params![
+                provider_id,
+                model_id,
+                report.to_string(),
+                now.unix_millis(),
+                event_id.to_string()
+            ],
+        )?;
+        let profile =
+            profile_in(tx, &provider_id, &model_id)?.ok_or_else(|| corrupt("model profile"))?;
+        let payload = json!({
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "profile_version": profile.version,
+            "report": report,
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "model.qualified", &payload, now)?;
+        Ok(profile)
+    })
+}
+
+/// The model answered under another identity than the one it was qualified with (§5.1): every
+/// capability drops to UNTESTED and the profile version rises, with `model.identity_changed`.
+/// Nothing happens if the profile no longer holds `expected` (already recorded, or qualified
+/// again since).
+pub fn model_identity_changed(
+    database: &Database,
+    provider_id: &str,
+    model_id: &str,
+    expected: &str,
+    reported: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<ModelProfileRecord, LedgerError> {
+    let (provider_id, model_id, expected, reported) = (
+        provider_id.to_string(),
+        model_id.to_string(),
+        expected.to_string(),
+        reported.to_string(),
+    );
+    database.writer().transact(move |tx| {
+        let profile = profile_in(tx, &provider_id, &model_id)?
+            .ok_or_else(|| LedgerError::InvalidOperation("no such model profile".into()))?;
+        if profile.capabilities["model_identity"].as_str() != Some(expected.as_str()) {
+            return Ok(profile);
+        }
+        let workspace = provider_workspace(tx, &provider_id)?;
+        let untested = json!({
+            "model_identity": null,
+            "capabilities": {},
+            "identity_changed": { "expected": expected, "reported": reported },
+        });
+        tx.execute(
+            "UPDATE model_profiles SET capabilities_json = ?3, version = version + 1,
+                 updated_at = ?4
+             WHERE provider_id = ?1 AND model_id = ?2",
+            params![
+                provider_id,
+                model_id,
+                untested.to_string(),
+                now.unix_millis()
+            ],
+        )?;
+        let profile =
+            profile_in(tx, &provider_id, &model_id)?.ok_or_else(|| corrupt("model profile"))?;
+        let payload = json!({
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "expected": expected,
+            "reported": reported,
+            "profile_version": profile.version,
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(
+            tx,
+            event_id,
+            stream,
+            "model.identity_changed",
+            &payload,
+            now,
+        )?;
+        Ok(profile)
+    })
+}

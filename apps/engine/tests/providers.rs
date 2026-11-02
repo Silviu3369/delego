@@ -1,7 +1,8 @@
 //! Providers through `ctl` (M2 T2.8), with real processes: Core, its worker and `ctl`, and a fake
 //! provider on loopback in this process. A provider is added, tested with one call, its model
 //! enabled, and a run pinned to it; a run whose pinned provider is disabled waits with
-//! PROVIDER_UNAVAILABLE and never switches to another provider. Development build only
+//! PROVIDER_UNAVAILABLE and never switches to another provider; a model is assigned only if its
+//! qualification satisfies what the run requires (gate Q18). Development build only
 //! (`dev-approvals`, `dev-fakes`). No protocol family is named here (ADR-027): the first one this
 //! build has is used, and the fake provider writes its wire format.
 #![cfg(windows)]
@@ -12,6 +13,7 @@ use common::{Core, ctl, fresh_dir, submit, wait_for_run};
 use delego_models::adapters::{FAMILIES, ToolNames};
 use delego_models::fake_provider::{FakeProvider, FakeReply, ReceivedRequest};
 use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
+use delego_models::qualification::{IdealReply, Plan, Scenario};
 use delego_storage::rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -264,4 +266,145 @@ fn a_run_whose_pinned_provider_is_disabled_waits_and_never_switches() {
     assert_eq!(done["detail"]["checks"], "passed");
     assert_eq!(pinned.received().len(), 2);
     assert!(other.received().is_empty());
+}
+
+/// A model answering every qualification call of `plan` as written, except where `instead`
+/// says otherwise.
+fn qualification_replies(
+    plan: &Plan,
+    instead: impl Fn(Scenario) -> Option<Script>,
+) -> Vec<FakeReply> {
+    plan.calls()
+        .iter()
+        .enumerate()
+        .map(|(n, call)| {
+            let answer = instead(call.scenario).unwrap_or_else(|| match &call.ideal {
+                IdealReply::Text(text) => Script::Text(text.clone()),
+                IdealReply::ToolCall { name, arguments } => Script::ToolCall {
+                    call_id: format!("call_q_{n}"),
+                    wire_name: ToolNames::new([name.as_str()])
+                        .expect("names")
+                        .to_wire(name),
+                    arguments: arguments.clone(),
+                },
+            });
+            render(family(), &answer, call.stream).expect("rendered")
+        })
+        .collect()
+}
+
+fn requiring(provider: &str, requires: &[&str]) -> Value {
+    let mut task = task(
+        provider,
+        &["fake.read"],
+        json!({"required_receipts": ["fake.read"]}),
+    );
+    task["config"]["requires"] = json!(requires);
+    task
+}
+
+fn submit_refused(dir: &Path, name: &str, task: &Value) -> Value {
+    let file = dir.join(format!("{name}.json"));
+    std::fs::write(&file, task.to_string()).expect("file");
+    let (code, lines, _) = ctl(dir, &["task", "submit", file.to_str().expect("path")]);
+    assert_eq!(code, Some(1), "{lines:?}");
+    lines[0]["body"].clone()
+}
+
+#[test]
+fn q18_an_unqualified_or_failing_model_is_refused_and_a_qualified_one_accepted() {
+    let dir = fresh_dir("engine-providers", "q18");
+    let plan = Plan::full();
+    let mut good_replies = qualification_replies(&plan, |_| None);
+    good_replies.extend(replies(&[
+        tool_call("fake.read", json!({"path": "q3.txt"})),
+        Script::Text("Done: read.".to_string()),
+    ]));
+    let good = fake_provider(good_replies);
+    let weak = fake_provider(qualification_replies(&plan, |scenario| {
+        (scenario == Scenario::ToolCall).then(|| Script::Text("It is probably fine.".into()))
+    }));
+    let _core = Core::start(&dir);
+    add(&dir, "good", &good);
+    add(&dir, "weak", &weak);
+
+    let refused = submit_refused(&dir, "unqualified", &requiring("good", &["tool_calling"]));
+    assert_eq!(refused["code"], "refused");
+    let reason = refused["message"].as_str().expect("reason");
+    assert!(reason.contains("UNTESTED (not qualified)"), "{reason}");
+    assert!(reason.contains("ctl model qualify good"), "{reason}");
+    let unknown = submit_refused(&dir, "unknown", &requiring("good", &["telepathy"]));
+    assert_eq!(unknown["code"], "invalid_body");
+
+    let (code, lines, stderr) = ctl(&dir, &["model", "qualify", "good", FAKE_MODEL]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let qualified = &lines[0]["body"];
+    assert_eq!(qualified["profile_version"], 2);
+    assert_eq!(
+        qualified["report"]["capabilities"]["tool_calling"]["level"],
+        "NATIVE"
+    );
+    assert_eq!(qualified["report"]["model_identity"], FAKE_MODEL);
+    let (code, lines, stderr) = ctl(&dir, &["model", "qualify", "weak", FAKE_MODEL]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(
+        lines[0]["body"]["report"]["capabilities"]["tool_calling"]["level"],
+        "PARTIAL"
+    );
+
+    let failing = submit_refused(&dir, "failing", &requiring("weak", &["tool_calling"]));
+    assert_eq!(failing["code"], "refused");
+    let reason = failing["message"].as_str().expect("reason");
+    assert!(
+        reason.contains("PARTIAL") && reason.contains("10 of 40"),
+        "{reason}"
+    );
+
+    let run = submit(
+        &dir,
+        &requiring("good", &["tool_calling", "structured_output"]),
+    );
+    let done = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(done["detail"]["checks"], "passed");
+    assert_eq!(pinned_config(&dir, &run)["model"]["profile_version"], 2);
+}
+
+#[test]
+fn a_model_answering_under_another_identity_drops_to_untested_and_its_runs_wait() {
+    let dir = fresh_dir("engine-providers", "identity");
+    let plan = Plan::each(1);
+    let mut answers = qualification_replies(&plan, |_| None);
+    // After qualification, the endpoint serves another model under the same id.
+    for mut reply in replies(&[
+        tool_call("fake.read", json!({"path": "q3.txt"})),
+        Script::Text("Done: read.".to_string()),
+    ]) {
+        let body = String::from_utf8(reply.body).expect("utf-8");
+        reply.body = body
+            .replace(FAKE_MODEL, "fake-model-retrained")
+            .into_bytes();
+        answers.push(reply);
+    }
+    let drifting = fake_provider(answers);
+    let _core = Core::start(&dir);
+    add(&dir, "drift", &drifting);
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &["model", "qualify", "drift", FAKE_MODEL, "--runs", "1"],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["body"]["report"]["model_identity"], FAKE_MODEL);
+
+    let run = submit(&dir, &task("drift", &["fake.read"], json!({})));
+    let waiting = wait_for_run(&dir, &run, |body| {
+        body["waiting_reason"] == "PROVIDER_UNAVAILABLE"
+    });
+    assert_eq!(waiting["status"], "WAITING");
+    let (code, lines, _) = ctl(&dir, &["provider", "list"]);
+    assert_eq!(code, Some(0));
+    let model = &lines[0]["body"]["providers"][0]["models"][0];
+    assert_eq!(
+        model["profile_version"], 3,
+        "qualified at 2, dropped to untested at 3"
+    );
 }

@@ -24,12 +24,13 @@ use delego_ledger::{self as ledger, LedgerError, NewProvider, NewRun, ProviderAu
 use delego_models::adapters::{FAMILIES, adapter_for};
 use delego_models::assemble;
 use delego_models::gateway::egress_rules_for;
+use delego_models::qualification::{Capability, Plan, QualificationError, qualify, satisfies};
 use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
-    HealthStatus, Message, ModelEnable, ModelEnabled, ModelView, ProviderAdd, ProviderAdded,
-    ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated,
-    ProviderView, RunCancelRequested, RunEvents, RunState, TaskSubmitted, WorkerWake,
-    decode_payload,
+    HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
+    ProviderAdd, ProviderAdded, ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested,
+    ProviderUpdated, ProviderView, RunCancelRequested, RunEvents, RunState, TaskSubmitted,
+    WorkerWake, decode_payload,
 };
 use delego_runtime::{Acceptance, ModelPin, RunConfig};
 use delego_secrets::{CredentialStore, WindowsCredentials};
@@ -303,6 +304,10 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 let answer = reply(&envelope, state.test_provider(test).await);
                 write_envelope(&mut pipe, &answer).await
             }
+            Message::ModelQualify(ask) => {
+                let answer = reply(&envelope, state.qualify_model(ask).await);
+                write_envelope(&mut pipe, &answer).await
+            }
             _ => {
                 let answer = state.handle(&envelope);
                 write_envelope(&mut pipe, &answer).await
@@ -417,7 +422,11 @@ impl CoreState {
                     "a run uses a provider model or a model script, not both",
                 ));
             }
-            config.model = Some(self.pin(choice)?);
+            config.model = Some(self.pin(choice, &config.requires)?);
+        } else if !config.requires.is_empty() {
+            return Err(invalid(
+                "required capabilities need a provider model (`model`)",
+            ));
         }
         let acceptance: Acceptance = if task.acceptance.is_null() {
             Acceptance::default()
@@ -450,8 +459,19 @@ impl CoreState {
         }))
     }
 
-    /// The full pin of a provider model a task names: both must exist and be enabled now.
-    fn pin(&self, choice: &ModelPin) -> Result<ModelPin, Refusal> {
+    /// The full pin of a provider model a task names: both must exist and be enabled now, and
+    /// the model's profile must satisfy the run's required capabilities (§5.3, gate Q18).
+    fn pin(&self, choice: &ModelPin, requires: &[String]) -> Result<ModelPin, Refusal> {
+        let mut required = Vec::new();
+        for name in requires {
+            required.push(Capability::parse(name).ok_or_else(|| {
+                let known: Vec<&str> = Capability::ALL.iter().map(|c| c.as_str()).collect();
+                invalid(format!(
+                    "unknown capability `{name}`; known: {}",
+                    known.join(", ")
+                ))
+            })?);
+        }
         let reader = self.database.reader().map_err(internal)?;
         let provider = ledger::provider(&reader, &choice.provider)
             .map_err(ledger_refusal)?
@@ -479,6 +499,16 @@ impl CoreState {
                     ),
                 )
             })?;
+        satisfies(&profile.capabilities, &required).map_err(|reason| {
+            (
+                ErrorCode::Refused,
+                format!(
+                    "the model `{}` of `{}` cannot be assigned: {reason}; qualify it with \
+                     `ctl model qualify {} {}`",
+                    profile.model_id, provider.id, provider.id, profile.model_id
+                ),
+            )
+        })?;
         let adapter = adapter_for(&provider.protocol)
             .ok_or_else(|| internal(format!("unknown protocol `{}`", provider.protocol)))?;
         Ok(ModelPin {
@@ -684,6 +714,76 @@ impl CoreState {
             Err(error) => tested.error = Some(format!("{error:?}")),
         }
         Message::ProviderTested(tested)
+    }
+
+    /// Runs the qualification scenarios live against an enabled or disabled model with a
+    /// profile, stores the report and raises the profile version. Provider trouble stops it
+    /// and records nothing. The database is not touched while the calls run.
+    async fn qualify_model(&self, ask: &ModelQualify) -> Message {
+        let refuse = |code, message: String| Message::Error(ErrorBody { code, message });
+        let plan = match ask.runs {
+            None => Plan::full(),
+            Some(runs @ 1..=100) => Plan::each(runs),
+            Some(_) => return refuse(ErrorCode::InvalidBody, "runs: 1 to 100".to_string()),
+        };
+        let found = self.database.reader().map_err(internal).and_then(|reader| {
+            let provider = ledger::provider(&reader, &ask.provider_id).map_err(ledger_refusal)?;
+            let profile = ledger::model_profile(&reader, &ask.provider_id, &ask.model_id)
+                .map_err(ledger_refusal)?;
+            Ok((provider, profile))
+        });
+        let provider = match found {
+            Ok((Some(provider), Some(_))) => provider,
+            Ok(_) => {
+                return refuse(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no model `{}` of `{}`: enable it first",
+                        ask.model_id, ask.provider_id
+                    ),
+                );
+            }
+            Err((code, message)) => return refuse(code, message),
+        };
+        let gateway = match gateway_for(&provider, &ask.model_id, self.credentials.clone()) {
+            Ok(gateway) => gateway,
+            Err(reason) => return refuse(ErrorCode::Conflict, reason),
+        };
+        let pause = Duration::from_millis(ask.pause_ms.unwrap_or(0).min(60_000));
+        let mut report = match qualify(&gateway, &plan, pause).await {
+            Ok(report) => report.to_json(),
+            Err(QualificationError::Unavailable(reason)) => {
+                return refuse(
+                    ErrorCode::Conflict,
+                    format!("qualification stopped, nothing recorded: {reason}"),
+                );
+            }
+        };
+        report["protocol"] = Value::from(provider.protocol.clone());
+        report["adapter_version"] = Value::from(
+            adapter_for(&provider.protocol)
+                .map(|adapter| adapter.version())
+                .unwrap_or(""),
+        );
+        match ledger::record_qualification(
+            &self.database,
+            &ask.provider_id,
+            &ask.model_id,
+            &report,
+            event(),
+            self.now(),
+        ) {
+            Ok(profile) => Message::ModelQualified(ModelQualified {
+                provider_id: profile.provider_id,
+                model_id: profile.model_id,
+                profile_version: profile.version,
+                report,
+            }),
+            Err(error) => {
+                let (code, message) = ledger_refusal(error);
+                refuse(code, message)
+            }
+        }
     }
 
     fn run_state(&self, text: &str) -> Result<Message, Refusal> {

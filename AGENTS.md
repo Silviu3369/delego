@@ -69,7 +69,8 @@ cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
 cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit <file>, run show|watch|cancel <id>, approval list, events verify <run>
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
-#   provider list | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>
+#   provider list | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>;
+#   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, about 90 calls without --runs)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -77,6 +78,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints   # e2
 bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate)
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
+cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

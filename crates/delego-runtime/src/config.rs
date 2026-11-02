@@ -25,6 +25,11 @@ pub struct RunConfig {
     /// The provider and model the run uses (M2 T2.8). The task names them; Core pins the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelPin>,
+    /// Capabilities the run's model must have qualified NATIVE (model-gateway.md §5.3), by
+    /// name (`tool_calling`, `structured_output`, ...). Core refuses a model that does not; a
+    /// skill declares them from T2.15 on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
     /// A model script (`delego_models::dev_fakes::TurnScript`), honoured only by development
     /// workers built with `dev-fakes`; any other worker refuses the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]

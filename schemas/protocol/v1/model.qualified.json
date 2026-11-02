@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `model.qualified`.",
+  "properties": {
+    "model_id": {
+      "type": "string"
+    },
+    "profile_version": {
+      "description": "The profile's new version: runs pinned to an older one wait.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "provider_id": {
+      "type": "string"
+    },
+    "report": {
+      "description": "Pass counts per capability and scenario, failure reasons and the model identity."
+    }
+  },
+  "required": [
+    "provider_id",
+    "model_id",
+    "profile_version",
+    "report"
+  ],
+  "title": "ModelQualified",
+  "type": "object"
+}

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `model.qualify`.",
+  "properties": {
+    "model_id": {
+      "type": "string"
+    },
+    "pause_ms": {
+      "default": null,
+      "description": "Pause before each call, in milliseconds, for providers that limit requests per minute.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "provider_id": {
+      "type": "string"
+    },
+    "runs": {
+      "default": null,
+      "description": "Runs per scenario. Omitted: the full numbers (30 for tool calling and structured output,\n5 for the rest); fewer make a smoke run that satisfies no requirement.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "provider_id",
+    "model_id"
+  ],
+  "title": "ModelQualify",
+  "type": "object"
+}

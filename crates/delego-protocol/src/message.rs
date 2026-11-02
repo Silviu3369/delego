@@ -81,11 +81,15 @@ pub enum Message {
     ModelEnable(ModelEnable),
     /// The model's profile.
     ModelEnabled(ModelEnabled),
+    /// Runs the qualification scenarios live against one model. Long-running.
+    ModelQualify(ModelQualify),
+    /// The stored report and the profile's new version.
+    ModelQualified(ModelQualified),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 29] = [
+    pub const KINDS: [&'static str; 31] = [
         "error",
         "health.get",
         "health.status",
@@ -115,6 +119,8 @@ impl Message {
         "provider.tested",
         "model.enable",
         "model.enabled",
+        "model.qualify",
+        "model.qualified",
     ];
 
     /// The `kind` field for this message.
@@ -149,6 +155,8 @@ impl Message {
             Message::ProviderTested(_) => "provider.tested",
             Message::ModelEnable(_) => "model.enable",
             Message::ModelEnabled(_) => "model.enabled",
+            Message::ModelQualify(_) => "model.qualify",
+            Message::ModelQualified(_) => "model.qualified",
         }
     }
 
@@ -183,6 +191,8 @@ impl Message {
             Message::ProviderTested(body) => serde_json::to_value(body),
             Message::ModelEnable(body) => serde_json::to_value(body),
             Message::ModelEnabled(body) => serde_json::to_value(body),
+            Message::ModelQualify(body) => serde_json::to_value(body),
+            Message::ModelQualified(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -232,6 +242,8 @@ impl Message {
             "provider.tested" => parse("provider.tested", body).map(Message::ProviderTested),
             "model.enable" => parse("model.enable", body).map(Message::ModelEnable),
             "model.enabled" => parse("model.enabled", body).map(Message::ModelEnabled),
+            "model.qualify" => parse("model.qualify", body).map(Message::ModelQualify),
+            "model.qualified" => parse("model.qualified", body).map(Message::ModelQualified),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -588,4 +600,31 @@ pub struct ModelEnabled {
     pub model_id: String,
     pub profile_version: u32,
     pub adapter_version: String,
+}
+
+/// Body of `model.qualify`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelQualify {
+    pub provider_id: String,
+    pub model_id: String,
+    /// Runs per scenario. Omitted: the full numbers (30 for tool calling and structured output,
+    /// 5 for the rest); fewer make a smoke run that satisfies no requirement.
+    #[serde(default)]
+    pub runs: Option<u32>,
+    /// Pause before each call, in milliseconds, for providers that limit requests per minute.
+    #[serde(default)]
+    pub pause_ms: Option<u64>,
+}
+
+/// Body of `model.qualified`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelQualified {
+    pub provider_id: String,
+    pub model_id: String,
+    /// The profile's new version: runs pinned to an older one wait.
+    pub profile_version: u32,
+    /// Pass counts per capability and scenario, failure reasons and the model identity.
+    pub report: Value,
 }

@@ -1,10 +1,12 @@
-//! Providers and model profiles (M2 T2.8): user configuration written by Core, every change an
-//! event on the workspace stream, endpoints fixed once added, model ids only as given.
+//! Providers and model profiles (M2 T2.8, T2.9): user configuration written by Core, every change
+//! an event on the workspace stream, endpoints fixed once added, model ids only as given;
+//! qualifications and identity changes raise the profile version.
 
 use delego_domain::{Clock, EventId, Locality, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::{
     LedgerError, NewProvider, ProviderAuth, StreamId, add_provider, create_workspace, enable_model,
-    model_profile, model_profiles, provider, providers, set_provider_enabled, verify_chain,
+    model_identity_changed, model_profile, model_profiles, provider, providers,
+    record_qualification, set_provider_enabled, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -250,5 +252,67 @@ fn no_secret_or_credential_value_is_ever_stored() {
             "created_at",
             "updated_at"
         ]
+    );
+}
+
+#[test]
+fn a_qualification_raises_the_profile_version_and_keeps_its_report() {
+    let (database, path, workspace) = workspace("qualified");
+    add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
+    enable_model(&database, workspace, "p", "m", "1", event(), NOW).expect("enable");
+    let report = serde_json::json!({"model_identity": "m-2026",
+        "capabilities": {"tool_calling": {"level": "NATIVE", "passed": 40, "runs": 40}}});
+    let profile =
+        record_qualification(&database, "p", "m", &report, event(), NOW).expect("recorded");
+    assert_eq!(profile.version, 2, "runs pinned to version 1 now wait");
+    assert_eq!(profile.capabilities, report);
+    assert!(matches!(
+        record_qualification(&database, "p", "absent", &report, event(), NOW),
+        Err(LedgerError::InvalidOperation(_))
+    ));
+    let kinds = event_kinds(&path, workspace);
+    assert_eq!(kinds.last().map(String::as_str), Some("model.qualified"));
+    let raw = Connection::open(&path).expect("raw");
+    let stored: String = raw
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref              WHERE e.kind = 'model.qualified'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("payload");
+    assert!(
+        stored.contains("m-2026"),
+        "the report is the event's payload"
+    );
+}
+
+#[test]
+fn a_changed_model_identity_drops_every_capability_to_untested() {
+    let (database, path, workspace) = workspace("identity");
+    add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
+    enable_model(&database, workspace, "p", "m", "1", event(), NOW).expect("enable");
+    let report = serde_json::json!({"model_identity": "m-2026",
+        "capabilities": {"tool_calling": {"level": "NATIVE", "passed": 40, "runs": 40}}});
+    record_qualification(&database, "p", "m", &report, event(), NOW).expect("recorded");
+
+    let changed = model_identity_changed(&database, "p", "m", "m-2026", "m-2027", event(), NOW)
+        .expect("changed");
+    assert_eq!(changed.version, 3);
+    assert_eq!(changed.capabilities["capabilities"], serde_json::json!({}));
+    assert_eq!(
+        changed.capabilities["identity_changed"]["reported"],
+        "m-2027"
+    );
+    // Reported again by another call of the same run: nothing more changes.
+    let again = model_identity_changed(&database, "p", "m", "m-2026", "m-2027", event(), NOW)
+        .expect("again");
+    assert_eq!(again.version, 3);
+    let kinds = event_kinds(&path, workspace);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| *k == "model.identity_changed")
+            .count(),
+        1
     );
 }

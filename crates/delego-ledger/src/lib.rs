@@ -25,7 +25,8 @@ pub use operations::{
 };
 pub use providers::{
     ModelProfileRecord, NewProvider, ProviderAuth, ProviderRecord, add_provider, enable_model,
-    model_profile, model_profiles, provider, providers, set_provider_enabled,
+    model_identity_changed, model_profile, model_profiles, provider, providers,
+    record_qualification, set_provider_enabled,
 };
 pub use runs::{
     ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, activate, approval_state, close,

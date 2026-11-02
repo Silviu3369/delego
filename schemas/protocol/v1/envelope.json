@@ -31,7 +31,9 @@
         "provider.test",
         "provider.tested",
         "model.enable",
-        "model.enabled"
+        "model.enabled",
+        "model.qualify",
+        "model.qualified"
       ],
       "type": "string"
     }
