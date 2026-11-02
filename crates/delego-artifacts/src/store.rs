@@ -1,0 +1,520 @@
+//! The content store (architecture.md §11.3, M2 T2.12): artifacts (outputs) and sources (inputs)
+//! are kept by SHA-256 under `artifacts\<aa>\<hash>` and `sources\<aa>\<hash>`.
+//!
+//! Invariant: the database never refers to incomplete bytes. Every write goes
+//! `staging → hash → validate → atomic rename → database row`: the bytes are written and flushed
+//! in `staging\`, hashed as they are written, checked, moved into place with one rename (which
+//! replaces nothing but an identical file), and only then is the row written. A crash before the
+//! row leaves at most a staging file or an unreferenced content file; [`reconcile`] removes both
+//! at start-up, before anything else writes.
+
+use crate::paths::{LogicalPath, PathError, check_logical_path, resolve_under};
+use delego_domain::{ArtifactId, RunId, SourceId, Timestamp, WorkspaceId};
+use delego_storage::rusqlite::{Connection, OptionalExtension, params};
+use delego_storage::{Database, StorageError};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The largest artifact or source the store takes.
+pub const MAX_CONTENT_BYTES: usize = 64 * 1024 * 1024;
+
+/// What the store keeps, each in its own folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Artifact,
+    Source,
+}
+
+impl Kind {
+    const fn folder(self) -> &'static str {
+        match self {
+            Kind::Artifact => "artifacts",
+            Kind::Source => "sources",
+        }
+    }
+
+    const fn table(self) -> &'static str {
+        match self {
+            Kind::Artifact => "artifacts",
+            Kind::Source => "sources",
+        }
+    }
+}
+
+/// The steps of a write, for crash tests: the hook runs after each one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Staged,
+    Hashed,
+    Validated,
+    Renamed,
+    Recorded,
+}
+
+type Hook = Arc<dyn Fn(Step) + Send + Sync>;
+
+#[derive(Debug)]
+pub enum StoreError {
+    Io(std::io::Error),
+    Storage(StorageError),
+    Path(PathError),
+    TooLarge,
+    InvalidMediaType(String),
+    /// A stored value is not what the schema promises.
+    Corrupt(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StoreError::Io(error) => write!(f, "{error}"),
+            StoreError::Storage(error) => write!(f, "{error}"),
+            StoreError::Path(error) => write!(f, "path: {error}"),
+            StoreError::TooLarge => write!(f, "larger than {MAX_CONTENT_BYTES} bytes"),
+            StoreError::InvalidMediaType(media) => write!(f, "media type `{media}`"),
+            StoreError::Corrupt(what) => write!(f, "corrupt: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> Self {
+        StoreError::Io(error)
+    }
+}
+
+impl From<StorageError> for StoreError {
+    fn from(error: StorageError) -> Self {
+        StoreError::Storage(error)
+    }
+}
+
+impl From<delego_storage::rusqlite::Error> for StoreError {
+    fn from(error: delego_storage::rusqlite::Error) -> Self {
+        StoreError::Storage(StorageError::Sqlite(error))
+    }
+}
+
+/// Bytes in place, by their hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Content {
+    pub sha256: [u8; 32],
+    pub size: u64,
+}
+
+impl Content {
+    pub fn hex(&self) -> String {
+        hex(&self.sha256)
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `type/subtype`, letters, digits and `+-.` only, at most 127 characters.
+fn check_media_type(media: &str) -> Result<(), StoreError> {
+    let valid = media.len() <= 127
+        && media.split_once('/').is_some_and(|(kind, sub)| {
+            let part = |text: &str| {
+                !text.is_empty()
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            };
+            part(kind) && part(sub)
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(StoreError::InvalidMediaType(media.to_string()))
+    }
+}
+
+pub struct ContentStore {
+    root: PathBuf,
+    hook: Option<Hook>,
+}
+
+impl ContentStore {
+    /// The store under the data directory `root`.
+    pub fn new(root: impl Into<PathBuf>) -> ContentStore {
+        ContentStore {
+            root: root.into(),
+            hook: None,
+        }
+    }
+
+    /// For crash tests: `hook` runs after every step of every write.
+    pub fn with_hook(mut self, hook: impl Fn(Step) + Send + Sync + 'static) -> ContentStore {
+        self.hook = Some(Arc::new(hook));
+        self
+    }
+
+    fn reached(&self, step: Step) {
+        if let Some(hook) = &self.hook {
+            hook(step);
+        }
+    }
+
+    fn staging(&self) -> PathBuf {
+        self.root.join("staging")
+    }
+
+    /// Where the bytes with this hash are kept.
+    pub fn path_of(&self, kind: Kind, sha256: &[u8; 32]) -> PathBuf {
+        let name = hex(sha256);
+        self.root.join(kind.folder()).join(&name[..2]).join(name)
+    }
+
+    /// `staging → hash → validate → atomic rename`, without the row: the caller writes it.
+    fn put(&self, kind: Kind, bytes: &[u8], media_type: &str) -> Result<Content, StoreError> {
+        if bytes.len() > MAX_CONTENT_BYTES {
+            return Err(StoreError::TooLarge);
+        }
+        std::fs::create_dir_all(self.staging())?;
+        let staged = self
+            .staging()
+            .join(format!("{}.part", uuid::Uuid::now_v7()));
+        let mut file = std::fs::File::create_new(&staged)?;
+        let mut hasher = Sha256::new();
+        for chunk in bytes.chunks(64 * 1024) {
+            file.write_all(chunk)?;
+            hasher.update(chunk);
+        }
+        file.sync_all()?;
+        drop(file);
+        self.reached(Step::Staged);
+        let sha256: [u8; 32] = hasher.finalize().into();
+        self.reached(Step::Hashed);
+        if let Err(error) = check_media_type(media_type) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error);
+        }
+        self.reached(Step::Validated);
+        let target = self.path_of(kind, &sha256);
+        std::fs::create_dir_all(target.parent().expect("a hash directory"))?;
+        if target.exists() {
+            // The same bytes are already in place: nothing to move.
+            std::fs::remove_file(&staged)?;
+        } else {
+            std::fs::rename(&staged, &target)?;
+        }
+        self.reached(Step::Renamed);
+        Ok(Content {
+            sha256,
+            size: bytes.len() as u64,
+        })
+    }
+}
+
+/// A new artifact version, as a tool or the engine produces it.
+#[derive(Clone, Debug)]
+pub struct NewArtifact {
+    pub id: ArtifactId,
+    pub workspace: WorkspaceId,
+    pub run: Option<RunId>,
+    /// Its logical name, checked by the path rules.
+    pub path_id: String,
+    pub media_type: String,
+    pub taint: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactRecord {
+    pub id: String,
+    pub workspace_id: String,
+    pub run_id: Option<String>,
+    pub version: u32,
+    pub sha256: [u8; 32],
+    pub media_type: String,
+    pub taint: bool,
+    pub path_id: String,
+}
+
+fn sha256_of(blob: Vec<u8>) -> Result<[u8; 32], StoreError> {
+    blob.try_into()
+        .map_err(|_| StoreError::Corrupt("sha256 is not 32 bytes".into()))
+}
+
+/// Stores the bytes, then writes the artifact row with the next version of its `path_id`.
+pub fn create_artifact(
+    store: &ContentStore,
+    database: &Database,
+    new: NewArtifact,
+    bytes: &[u8],
+    now: Timestamp,
+) -> Result<ArtifactRecord, StoreError> {
+    let path = check_logical_path(&new.path_id).map_err(StoreError::Path)?;
+    let content = store.put(Kind::Artifact, bytes, &new.media_type)?;
+    let (id, path_id) = (new.id.to_string(), path.as_str().to_string());
+    let record = database.writer().transact(move |tx| {
+        let version: u32 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM artifacts WHERE workspace_id = ?1 AND path_id = ?2",
+            params![new.workspace.to_string(), path_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO artifacts (id, workspace_id, run_id, version, sha256, media_type, taint,
+                                    path_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                new.workspace.to_string(),
+                new.run.map(|run| run.to_string()),
+                version,
+                content.sha256.to_vec(),
+                new.media_type,
+                i64::from(new.taint),
+                path_id,
+                now.unix_millis()
+            ],
+        )?;
+        Ok::<_, StoreError>(ArtifactRecord {
+            id,
+            workspace_id: new.workspace.to_string(),
+            run_id: new.run.map(|run| run.to_string()),
+            version,
+            sha256: content.sha256,
+            media_type: new.media_type,
+            taint: new.taint,
+            path_id,
+        })
+    })?;
+    store.reached(Step::Recorded);
+    Ok(record)
+}
+
+pub fn artifact(connection: &Connection, id: &str) -> Result<Option<ArtifactRecord>, StoreError> {
+    let row = connection
+        .query_row(
+            "SELECT id, workspace_id, run_id, version, sha256, media_type, taint, path_id
+             FROM artifacts WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, u32>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(
+        |(id, workspace_id, run_id, version, sha, media_type, taint, path_id)| {
+            Ok(ArtifactRecord {
+                id,
+                workspace_id,
+                run_id,
+                version,
+                sha256: sha256_of(sha)?,
+                media_type,
+                taint: taint == 1,
+                path_id,
+            })
+        },
+    )
+    .transpose()
+}
+
+/// A source version: a workspace document or another input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceRecord {
+    pub id: String,
+    pub origin: String,
+    pub version: u32,
+    pub sha256: [u8; 32],
+    pub media_type: String,
+    pub size: u64,
+    pub taint: bool,
+}
+
+/// A source as it is read: a workspace document or another input.
+#[derive(Clone, Debug)]
+pub struct NewSource {
+    pub workspace: WorkspaceId,
+    /// Where it came from: `file:<path the user chose>`, later `url:<address>`.
+    pub origin: String,
+    pub media_type: String,
+    pub taint: bool,
+}
+
+/// Stores the bytes of a source; a new version only if they differ from the latest one of its
+/// origin.
+pub fn ingest_source(
+    store: &ContentStore,
+    database: &Database,
+    new: NewSource,
+    bytes: &[u8],
+    now: Timestamp,
+) -> Result<SourceRecord, StoreError> {
+    let NewSource {
+        workspace,
+        origin,
+        media_type,
+        taint,
+    } = new;
+    let content = store.put(Kind::Source, bytes, &media_type)?;
+    let record = database.writer().transact(move |tx| {
+        let latest = tx
+            .query_row(
+                "SELECT id, version, sha256, media_type, size, taint FROM sources
+                 WHERE workspace_id = ?1 AND origin = ?2 ORDER BY version DESC LIMIT 1",
+                params![workspace.to_string(), origin],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, u32>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((id, version, sha, media, size, tainted)) = &latest
+            && sha.as_slice() == content.sha256
+        {
+            return Ok::<_, StoreError>(SourceRecord {
+                id: id.clone(),
+                origin,
+                version: *version,
+                sha256: content.sha256,
+                media_type: media.clone(),
+                size: u64::try_from(*size).unwrap_or(0),
+                taint: *tainted == 1,
+            });
+        }
+        let version = latest.map_or(1, |(_, version, ..)| version + 1);
+        let id = SourceId::new(&mut delego_domain::SystemIds).to_string();
+        tx.execute(
+            "INSERT INTO sources (id, workspace_id, origin, version, sha256, media_type, size,
+                                  taint, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                workspace.to_string(),
+                origin,
+                version,
+                content.sha256.to_vec(),
+                media_type,
+                i64::try_from(content.size).unwrap_or(i64::MAX),
+                i64::from(taint),
+                now.unix_millis()
+            ],
+        )?;
+        Ok(SourceRecord {
+            id,
+            origin,
+            version,
+            sha256: content.sha256,
+            media_type,
+            size: content.size,
+            taint,
+        })
+    })?;
+    store.reached(Step::Recorded);
+    Ok(record)
+}
+
+/// Reads a document from a folder the user chose and ingests it (untainted: the user's own
+/// workspace documents). The name passes the path rules and no reparse point may be on the way.
+pub fn ingest_file(
+    store: &ContentStore,
+    database: &Database,
+    workspace: WorkspaceId,
+    folder: &Path,
+    name: &str,
+    media_type: &str,
+    now: Timestamp,
+) -> Result<SourceRecord, StoreError> {
+    let path: LogicalPath = check_logical_path(name).map_err(StoreError::Path)?;
+    let full = resolve_under(folder, &path)?.map_err(StoreError::Path)?;
+    let metadata = std::fs::metadata(&full)?;
+    if !metadata.is_file() {
+        return Err(StoreError::Io(std::io::Error::other("not a regular file")));
+    }
+    if metadata.len() > MAX_CONTENT_BYTES as u64 {
+        return Err(StoreError::TooLarge);
+    }
+    let bytes = std::fs::read(&full)?;
+    let new = NewSource {
+        workspace,
+        origin: format!("file:{}", full.display()),
+        media_type: media_type.to_string(),
+        taint: false,
+    };
+    ingest_source(store, database, new, &bytes, now)
+}
+
+/// What [`reconcile`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    /// Staging files of writes that never finished.
+    pub staging_removed: usize,
+    /// Content files no row refers to (a write stopped between the rename and the row).
+    pub orphans_removed: usize,
+    /// Rows whose bytes are missing or changed: reported, never repaired silently.
+    pub damaged: Vec<String>,
+}
+
+fn referenced(connection: &Connection, kind: Kind) -> Result<BTreeSet<String>, StoreError> {
+    let mut statement =
+        connection.prepare(&format!("SELECT DISTINCT sha256 FROM {}", kind.table()))?;
+    let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+    let mut hashes = BTreeSet::new();
+    for row in rows {
+        hashes.insert(hex(&row?));
+    }
+    Ok(hashes)
+}
+
+/// At start-up, before anything writes: removes unfinished staging files and content no row
+/// refers to, and checks that every row's bytes are in place and unchanged.
+pub fn reconcile(store: &ContentStore, database: &Database) -> Result<Reconciled, StoreError> {
+    let mut found = Reconciled::default();
+    if let Ok(entries) = std::fs::read_dir(store.staging()) {
+        for entry in entries.flatten() {
+            std::fs::remove_file(entry.path())?;
+            found.staging_removed += 1;
+        }
+    }
+    let reader = database.reader()?;
+    for kind in [Kind::Artifact, Kind::Source] {
+        let wanted = referenced(&reader, kind)?;
+        let folder = store.root.join(kind.folder());
+        let mut present = BTreeSet::new();
+        for prefix in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            for file in std::fs::read_dir(prefix.path())?.flatten() {
+                let name = file.file_name().to_string_lossy().to_string();
+                if wanted.contains(&name) {
+                    present.insert(name);
+                } else {
+                    std::fs::remove_file(file.path())?;
+                    found.orphans_removed += 1;
+                }
+            }
+        }
+        for hash in wanted {
+            let path = store.root.join(kind.folder()).join(&hash[..2]).join(&hash);
+            let intact = present.contains(&hash)
+                && std::fs::read(&path).is_ok_and(|bytes| hex(&Sha256::digest(&bytes)) == hash);
+            if !intact {
+                found.damaged.push(format!("{}/{hash}", kind.folder()));
+            }
+        }
+    }
+    Ok(found)
+}

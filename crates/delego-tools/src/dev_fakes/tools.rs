@@ -116,6 +116,7 @@ fn descriptor(id: &str, operation: &str, class: SideEffectClass, schema: Value) 
         schema,
         idempotent: true,
         queryable: false,
+        artifact_arguments: Vec::new(),
     }
 }
 

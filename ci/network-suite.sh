@@ -5,6 +5,7 @@
 #   - tests/contract: the provider contract suite (Q13), every family
 #   - tests/conformance: the qualification scenarios against fake servers (T2.9)
 #   - apps/engine/tests/providers.rs: providers through ctl with real processes (T2.8)
+#   - crates/delego-artifacts/tests/store.rs: the content store killed at every step (T2.12)
 #   - crates/delego-runtime/tests/engine.rs: the recorded round trip over HTTP
 # Usage: bash ci/network-suite.sh [runs]
 set -euo pipefail
@@ -19,5 +20,6 @@ for i in $(seq 1 "$runs"); do
   cargo test -q -p delego-models --test egress --test gateway --test tls --test contract --test conformance
   cargo test -q -p delego-runtime --test engine -- a_fixture_round_trip_over_http
   cargo test -q -p delego-engine --features dev-approvals,dev-fakes --test providers
+  cargo test -q -p delego-artifacts --test store
 done
 echo "network suite: $runs consecutive runs passed"

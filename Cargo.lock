@@ -735,6 +735,12 @@ dependencies = [
 [[package]]
 name = "delego-artifacts"
 version = "0.0.0"
+dependencies = [
+ "delego-domain",
+ "delego-storage",
+ "sha2 0.11.1",
+ "uuid",
+]
 
 [[package]]
 name = "delego-context"
@@ -766,6 +772,7 @@ name = "delego-engine"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "delego-artifacts",
  "delego-domain",
  "delego-ledger",
  "delego-models",
@@ -901,6 +908,7 @@ dependencies = [
 name = "delego-tools"
 version = "0.0.0"
 dependencies = [
+ "delego-artifacts",
  "delego-domain",
  "delego-ledger",
  "delego-observability",

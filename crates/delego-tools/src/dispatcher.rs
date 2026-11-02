@@ -23,7 +23,10 @@
 
 use crate::json::parse_strict;
 use crate::registry::{Registered, Registry};
-use crate::tool::{DispatchToken, QueryOutcome, ToolFailure, ToolInvocation, ToolOutcome};
+use crate::tool::{
+    DispatchToken, QueryOutcome, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
+};
+use delego_artifacts::store::{ArtifactRecord, artifact};
 use delego_domain::canonical::CanonicalArgs;
 use delego_domain::{
     ApprovalId, AttemptId, Clock, ConnectionId, DataClass, EventId, OperationId, OperationStatus,
@@ -122,6 +125,8 @@ pub enum CallError {
     InvalidArguments(Vec<String>),
     /// A number outside ±(2^53 − 1) or not finite: large ids and amounts are text.
     UnsafeNumber(String),
+    /// An argument names an artifact that does not exist in the run's workspace.
+    UnknownArtifact(String),
 }
 
 /// Where the step's operation stands after this call.
@@ -193,6 +198,8 @@ struct Checked<'r> {
     arguments: CanonicalArgs,
     digest: ActionDigest,
     connection: Option<ConnectionBinding>,
+    /// The artifacts the arguments name, resolved in the run's workspace.
+    artifacts: Vec<ArtifactRecord>,
 }
 
 fn event_id() -> EventId {
@@ -235,8 +242,30 @@ fn subject(checked: &Checked<'_>) -> Value {
         "destination": destination(checked),
         "connection": checked.connection.as_ref().map(|binding| binding.id.to_string()),
         "arguments": checked.arguments.value(),
+        "artifacts": checked.artifacts.iter().map(|artifact| json!({
+            "id": artifact.id,
+            "path_id": artifact.path_id,
+            "version": artifact.version,
+            "media_type": artifact.media_type,
+            "sha256": hex(&artifact.sha256),
+        })).collect::<Vec<_>>(),
         "digest": checked.digest.to_hex(),
     })
+}
+
+/// The artifact ids the arguments name, from the descriptor's artifact arguments.
+fn artifact_ids(descriptor: &ToolDescriptor, arguments: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    for name in &descriptor.artifact_arguments {
+        match arguments.get(name) {
+            Some(Value::String(id)) => ids.push(id.clone()),
+            Some(Value::Array(items)) => {
+                ids.extend(items.iter().filter_map(Value::as_str).map(str::to_string))
+            }
+            _ => {}
+        }
+    }
+    ids
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -290,19 +319,38 @@ impl Dispatcher {
         let arguments = CanonicalArgs::new(value)
             .map_err(|error| CallError::UnsafeNumber(error.to_string()))?;
         let connection = run.connections.get(call.tool).cloned();
+        // Artifacts are resolved in the run's own workspace only; their hashes bind the
+        // digest, so an approval covers these exact bytes (M2 lesson 7).
+        let mut artifacts = Vec::new();
+        for id in artifact_ids(&entry.descriptor, arguments.value()) {
+            let found = self
+                .database
+                .reader()
+                .map_err(|error| error.to_string())
+                .and_then(|reader| artifact(&reader, &id).map_err(|error| error.to_string()));
+            match found {
+                Ok(Some(record)) if record.workspace_id == run.workspace.to_string() => {
+                    artifacts.push(record)
+                }
+                Ok(_) => return Err(CallError::UnknownArtifact(id)),
+                Err(reason) => return Err(CallError::UnknownArtifact(format!("{id}: {reason}"))),
+            }
+        }
+        let hashes: Vec<[u8; 32]> = artifacts.iter().map(|artifact| artifact.sha256).collect();
         let digest = action_digest(
             &entry.descriptor.id,
             &entry.descriptor.version,
             &entry.schema_digest,
             connection.as_ref().map(|binding| binding.id),
             &arguments,
-            &[],
+            &hashes,
         );
         Ok(Checked {
             entry,
             arguments,
             digest,
             connection,
+            artifacts,
         })
     }
 

@@ -1,0 +1,352 @@
+//! The content store (M2 T2.12): `staging → hash → validate → atomic rename → database row`.
+//! A child process is killed after each step; afterwards no row refers to incomplete or missing
+//! bytes, and start-up reconciliation removes exactly what the crash left behind.
+
+use delego_artifacts::store::{
+    ContentStore, NewArtifact, NewSource, Step, StoreError, artifact, create_artifact, ingest_file,
+    ingest_source, reconcile,
+};
+use delego_domain::{ArtifactId, Clock, SystemIds, Timestamp, WorkspaceId};
+use delego_storage::Database;
+use delego_storage::rusqlite::params;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const NOW: Timestamp = Timestamp::from_unix_millis(1_793_500_000_000);
+/// Set for the child process: `<root>|<step>|<kind>|<workspace>`.
+const CHILD: &str = "DELEGO_STORE_CRASH_CHILD";
+const BYTES: &[u8] = b"# Q3 report\n\nRevenue grew.\n";
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        NOW
+    }
+}
+
+fn fresh(name: &str) -> (PathBuf, Database, WorkspaceId) {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "store-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("root");
+    let database = Database::open(&root.join("delego.db"), &FixedClock).expect("open");
+    let workspace = WorkspaceId::new(&mut SystemIds);
+    let id = workspace.to_string();
+    database
+        .writer()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', 0)",
+                params![id],
+            )?;
+            Ok(())
+        })
+        .expect("workspace");
+    (root, database, workspace)
+}
+
+fn new_artifact(workspace: WorkspaceId, path_id: &str) -> NewArtifact {
+    NewArtifact {
+        id: ArtifactId::new(&mut SystemIds),
+        workspace,
+        run: None,
+        path_id: path_id.to_string(),
+        media_type: "text/markdown".to_string(),
+        taint: true,
+    }
+}
+
+fn source(workspace: WorkspaceId, media_type: &str) -> NewSource {
+    NewSource {
+        workspace,
+        origin: r"file:C:\docs\q3.md".to_string(),
+        media_type: media_type.to_string(),
+        taint: false,
+    }
+}
+
+fn write(kind: &str, store: &ContentStore, database: &Database, workspace: WorkspaceId) {
+    match kind {
+        "artifact" => {
+            create_artifact(
+                store,
+                database,
+                new_artifact(workspace, "reports/q3.md"),
+                BYTES,
+                NOW,
+            )
+            .map(|_| ())
+            .expect("artifact");
+        }
+        _ => {
+            ingest_source(
+                store,
+                database,
+                source(workspace, "text/markdown"),
+                BYTES,
+                NOW,
+            )
+            .map(|_| ())
+            .expect("source");
+        }
+    }
+}
+
+/// Runs only as the child process of the crash test.
+#[test]
+fn crash_child() {
+    let Ok(spec) = std::env::var(CHILD) else {
+        return;
+    };
+    let parts: Vec<&str> = spec.split('|').collect();
+    let [root, step, kind, workspace] = parts.as_slice() else {
+        panic!("bad spec");
+    };
+    let database = Database::open(&Path::new(root).join("delego.db"), &FixedClock).expect("open");
+    let crash_at = step.to_string();
+    let store = ContentStore::new(*root).with_hook(move |reached| {
+        if format!("{reached:?}") == crash_at {
+            std::process::abort();
+        }
+    });
+    write(
+        kind,
+        &store,
+        &database,
+        workspace.parse().expect("workspace"),
+    );
+}
+
+fn rows(database: &Database, table: &str) -> i64 {
+    database
+        .reader()
+        .expect("reader")
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .expect("count")
+}
+
+fn files_under(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            if entry.path().is_dir() {
+                files_under(&entry.path())
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+#[test]
+fn a_crash_at_any_step_leaves_no_reference_to_incomplete_bytes() {
+    let steps = [
+        Step::Staged,
+        Step::Hashed,
+        Step::Validated,
+        Step::Renamed,
+        Step::Recorded,
+    ];
+    for (kind, table, folder) in [
+        ("artifact", "artifacts", "artifacts"),
+        ("source", "sources", "sources"),
+    ] {
+        for step in steps {
+            let (root, database, workspace) = fresh("crash");
+            drop(database);
+            let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args(["--exact", "crash_child", "--nocapture", "--test-threads=1"])
+                .env(
+                    CHILD,
+                    format!("{}|{step:?}|{kind}|{workspace}", root.display()),
+                )
+                .status()
+                .expect("child");
+            assert!(!status.success(), "{kind} {step:?}: the child was killed");
+
+            let database = Database::open(&root.join("delego.db"), &FixedClock).expect("reopen");
+            let store = ContentStore::new(&root);
+            let recorded = step == Step::Recorded;
+            assert_eq!(
+                rows(&database, table),
+                i64::from(recorded),
+                "{kind} {step:?}"
+            );
+
+            let found = reconcile(&store, &database).expect("reconcile");
+            assert!(found.damaged.is_empty(), "{kind} {step:?}: {found:?}");
+            let staged = matches!(step, Step::Staged | Step::Hashed | Step::Validated);
+            assert_eq!(
+                found.staging_removed,
+                usize::from(staged),
+                "{kind} {step:?}"
+            );
+            assert_eq!(
+                found.orphans_removed,
+                usize::from(step == Step::Renamed),
+                "{kind} {step:?}: bytes in place but no row"
+            );
+            assert_eq!(files_under(&root.join("staging")), 0);
+            assert_eq!(files_under(&root.join(folder)), usize::from(recorded));
+
+            // The store works again, and reconciling twice finds nothing more.
+            write(kind, &store, &database, workspace);
+            let again = reconcile(&store, &database).expect("reconcile");
+            assert_eq!(
+                (
+                    again.staging_removed,
+                    again.orphans_removed,
+                    again.damaged.len()
+                ),
+                (0, 0, 0)
+            );
+        }
+    }
+}
+
+#[test]
+fn artifacts_are_versioned_by_name_and_stored_once_by_content() {
+    let (root, database, workspace) = fresh("versions");
+    let store = ContentStore::new(&root);
+    let first = create_artifact(
+        &store,
+        &database,
+        new_artifact(workspace, "reports\\q3.md"),
+        BYTES,
+        NOW,
+    )
+    .expect("first");
+    assert_eq!(
+        (first.version, first.path_id.as_str()),
+        (1, "reports/q3.md")
+    );
+    let second = create_artifact(
+        &store,
+        &database,
+        new_artifact(workspace, "reports/q3.md"),
+        BYTES,
+        NOW,
+    )
+    .expect("second");
+    assert_eq!(second.version, 2);
+    assert_eq!(first.sha256, second.sha256);
+    assert_eq!(
+        files_under(&root.join("artifacts")),
+        1,
+        "the same bytes once"
+    );
+    let read = artifact(&database.reader().expect("reader"), &second.id)
+        .expect("read")
+        .expect("present");
+    assert_eq!(read, second);
+    assert_eq!(
+        std::fs::read(store.path_of(delego_artifacts::store::Kind::Artifact, &read.sha256))
+            .expect("bytes"),
+        BYTES
+    );
+
+    for bad in ["../outside.md", "C:\\Windows\\x", "q3.md:stream", "NUL.md"] {
+        assert!(
+            matches!(
+                create_artifact(&store, &database, new_artifact(workspace, bad), BYTES, NOW),
+                Err(StoreError::Path(_))
+            ),
+            "{bad}"
+        );
+    }
+    let mut odd = new_artifact(workspace, "x.bin");
+    odd.media_type = "not a media type".into();
+    assert!(matches!(
+        create_artifact(&store, &database, odd, BYTES, NOW),
+        Err(StoreError::InvalidMediaType(_))
+    ));
+    assert_eq!(rows(&database, "artifacts"), 2, "nothing half-written");
+    assert_eq!(files_under(&root.join("staging")), 0);
+}
+
+#[test]
+fn a_source_gets_a_new_version_only_when_its_content_changes() {
+    let (root, database, workspace) = fresh("sources");
+    let store = ContentStore::new(&root);
+    let ingest = |bytes: &[u8]| {
+        ingest_source(
+            &store,
+            &database,
+            source(workspace, "text/plain"),
+            bytes,
+            NOW,
+        )
+        .expect("ingest")
+    };
+    let first = ingest(b"one");
+    let same = ingest(b"one");
+    assert_eq!(same, first, "the same bytes again: the same version");
+    let changed = ingest(b"two");
+    assert_eq!(changed.version, 2);
+    assert_ne!(changed.id, first.id);
+    assert_eq!(rows(&database, "sources"), 2);
+}
+
+#[test]
+fn documents_are_read_only_through_the_path_rules() {
+    let (root, database, workspace) = fresh("files");
+    let store = ContentStore::new(&root);
+    let folder = root.join("documents");
+    std::fs::create_dir_all(folder.join("q3")).expect("folder");
+    std::fs::write(folder.join("q3").join("notes.md"), b"notes").expect("file");
+    let source = ingest_file(
+        &store,
+        &database,
+        workspace,
+        &folder,
+        "q3/notes.md",
+        "text/markdown",
+        NOW,
+    )
+    .expect("ingested");
+    assert!(source.origin.starts_with("file:") && source.origin.ends_with("notes.md"));
+    assert!(!source.taint);
+    for bad in ["../delego.db", "q3/../../delego.db", "C:\\Windows\\win.ini"] {
+        assert!(
+            matches!(
+                ingest_file(
+                    &store,
+                    &database,
+                    workspace,
+                    &folder,
+                    bad,
+                    "text/plain",
+                    NOW
+                ),
+                Err(StoreError::Path(_))
+            ),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn changed_bytes_are_reported_never_repaired_silently() {
+    let (root, database, workspace) = fresh("damaged");
+    let store = ContentStore::new(&root);
+    let record = create_artifact(
+        &store,
+        &database,
+        new_artifact(workspace, "a.md"),
+        BYTES,
+        NOW,
+    )
+    .expect("artifact");
+    let path = store.path_of(delego_artifacts::store::Kind::Artifact, &record.sha256);
+    std::fs::write(&path, b"tampered").expect("tamper");
+    let found = reconcile(&store, &database).expect("reconcile");
+    assert_eq!(found.damaged.len(), 1);
+    assert!(path.exists(), "kept for inspection");
+}

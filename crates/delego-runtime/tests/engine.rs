@@ -71,6 +71,7 @@ impl Tool for CancelDuringCall {
             schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
             idempotent: true,
             queryable: false,
+            artifact_arguments: Vec::new(),
         }
     }
 

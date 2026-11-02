@@ -54,6 +54,10 @@ pub struct ToolDescriptor {
     pub idempotent: bool,
     /// The tool can answer [`Tool::query`] for an outcome that was lost.
     pub queryable: bool,
+    /// Arguments that name artifacts by id (a string, or a list of strings). The dispatcher
+    /// resolves each in the run's workspace; their SHA-256 enters the action digest and the
+    /// approval subject, so an approval binds the exact bytes (M2 lesson 7).
+    pub artifact_arguments: Vec<String>,
 }
 
 /// One call, after validation and canonicalisation.

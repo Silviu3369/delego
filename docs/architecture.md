@@ -537,9 +537,13 @@ Core and worker are separate processes and **both write**. Core writes tasks, ap
 
 Files are addressed by id or hash, never by a path a model supplied. Path handling rejects `..`, absolute paths, alternate data streams, device names and reparse points.
 
+As built (M2 T2.12, `delego_artifacts::paths`): logical names (an artifact's `path_id`, a document's name inside a folder the user chose) are refused when empty or over-long, with an empty, `.` or `..` component, absolute, drive-relative, UNC or device (`\\?\`, `\\.\`), with `:` (alternate data streams), with a Windows device name in any component (also with an extension, `COM¹`–`COM³` included), ending in a dot or space (Windows drops them, so two names would mean one file), or with a character Windows forbids; `\` is accepted and stored as `/`. On the filesystem no component on the way may be a reparse point (symbolic link, junction, mount point). For now the content folders live under the data directory (`data\artifacts`, `data\sources`, `data\staging`).
+
 ### 11.3 Artifacts
 
 `staging → hash → validate → atomic rename → database row`. The database never references incomplete bytes. Orphans are reconciled at start-up.
+
+As built (T2.12, `delego_artifacts::store`): artifacts and sources share one content store, by SHA-256 (`artifacts\<aa>\<hash>`, `sources\<aa>\<hash>`), at most 64 MiB each. Bytes are written and flushed in `staging\`, hashed while written, checked (media type, path rules), moved into place with one rename (identical bytes already in place are kept, the staged copy removed), and only then is the row written. An artifact's version counts per `path_id`; a source gets a new version only when its content changes (`sources`, migration 0005). Core reconciles before the worker starts: staging files are removed, content files no row refers to are removed, and rows whose bytes are missing or changed are reported, never repaired silently. A tool that sends artifacts lists the arguments naming them (`artifact_arguments`); the dispatcher resolves each in the run's workspace only, and their hashes enter the action digest and the approval subject, so an approval binds the exact bytes (M2 lesson 7).
 
 ### 11.4 Backup
 

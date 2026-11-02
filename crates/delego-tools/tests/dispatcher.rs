@@ -69,6 +69,7 @@ impl Tool for Echo {
             }),
             idempotent: true,
             queryable: false,
+            artifact_arguments: Vec::new(),
         }
     }
 
@@ -89,6 +90,43 @@ impl Tool for Echo {
     }
 }
 
+/// R3: sends a stored artifact to an address; `attachment` names the artifact (T2.12).
+struct Attach;
+
+impl Tool for Attach {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.attach".to_string(),
+            version: "1".to_string(),
+            operation: "send".to_string(),
+            class: SideEffectClass::R3,
+            egress: true,
+            destination_argument: Some("to".to_string()),
+            schema: json!({
+                "type": "object",
+                "properties": {"to": {"type": "string"}, "attachment": {"type": "string"}},
+                "required": ["to", "attachment"],
+                "additionalProperties": false
+            }),
+            idempotent: true,
+            queryable: false,
+            artifact_arguments: vec!["attachment".to_string()],
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            Ok(ToolOutcome::Done {
+                receipt: json!({"sent": invocation.arguments["attachment"]}),
+            })
+        })
+    }
+}
+
 /// R1: never answers.
 struct Hang;
 
@@ -104,6 +142,7 @@ impl Tool for Hang {
             schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
             idempotent: false,
             queryable: false,
+            artifact_arguments: Vec::new(),
         }
     }
 
@@ -136,6 +175,7 @@ impl Tool for RevokedMidway {
             schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
             idempotent: true,
             queryable: false,
+            artifact_arguments: Vec::new(),
         }
     }
 
@@ -236,7 +276,8 @@ fn world(name: &str, limits: Limits) -> World {
         calls: AtomicUsize::new(0),
     });
     let mut registry = Registry::new();
-    let tools: [Arc<dyn Tool>; 7] = [
+    let tools: [Arc<dyn Tool>; 8] = [
+        Arc::new(Attach),
         read.clone(),
         write.clone(),
         write_once.clone(),
@@ -1009,4 +1050,108 @@ fn the_registry_refuses_bad_tools() {
         );
     }
     assert_eq!(registry.ids().collect::<Vec<_>>(), ["test.echo"]);
+}
+
+/// M2 T2.12, lesson 7: an action that sends an artifact names its exact bytes. The approval
+/// subject shows the artifact's hash; the digest covers it, so an approval does not carry over
+/// to other bytes behind the same id; unknown or foreign artifacts are refused before anything
+/// is recorded.
+#[tokio::test]
+async fn an_approval_names_and_binds_the_exact_bytes_of_the_artifacts_it_sends() {
+    use delego_artifacts::store::{ContentStore, NewArtifact, create_artifact};
+    let w = world("artifacts", Limits::default());
+    let store = ContentStore::new(w.path.parent().expect("dir"));
+    let new = |workspace| NewArtifact {
+        id: delego_domain::ArtifactId::new(&mut SystemIds),
+        workspace,
+        run: None,
+        path_id: "reports/q3.md".to_string(),
+        media_type: "text/markdown".to_string(),
+        taint: false,
+    };
+    let report = create_artifact(
+        &store,
+        &w.database,
+        new(w.run.workspace),
+        b"Q3: revenue grew.",
+        w.now(),
+    )
+    .expect("artifact");
+    let sha256: String = report.sha256.iter().map(|b| format!("{b:02x}")).collect();
+    let send = json!({"to": "ops@example.test", "attachment": report.id}).to_string();
+
+    let Outcome::AwaitingApproval { approval, .. } = w.dispatch("send", "test.attach", &send).await
+    else {
+        panic!("an R3 send needs approval");
+    };
+    let pending = delego_ledger::pending_approvals(&w.raw(), w.now()).expect("pending");
+    let shown = &pending[0].subject["artifacts"][0];
+    assert_eq!(shown["id"], report.id.as_str());
+    assert_eq!(shown["sha256"], sha256.as_str());
+    assert_eq!(shown["path_id"], "reports/q3.md");
+    assert_eq!(shown["version"], 1);
+    w.approve(approval, ApprovalDecision::Approved);
+
+    // Other bytes behind the same id (only same-user code could do this): not the approved
+    // action, so it is refused and nothing runs.
+    w.raw()
+        .execute(
+            "UPDATE artifacts SET sha256 = zeroblob(32) WHERE id = ?1",
+            params![report.id],
+        )
+        .expect("tamper");
+    let changed = w
+        .dispatcher
+        .dispatch(
+            &w.run,
+            ProposedCall {
+                step_key: "send",
+                tool: "test.attach",
+                arguments: &send,
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            changed,
+            Err(DispatchError::Ledger(LedgerError::StepConflict { .. }))
+        ),
+        "{changed:?}"
+    );
+    w.raw()
+        .execute(
+            "UPDATE artifacts SET sha256 = ?2 WHERE id = ?1",
+            params![report.id, report.sha256.to_vec()],
+        )
+        .expect("restore");
+    let (_, receipt) = succeeded(&w.dispatch("send", "test.attach", &send).await);
+    assert_eq!(receipt["sent"], report.id.as_str());
+
+    // Unknown, or of another workspace: refused before any record.
+    let operations = w.count("SELECT count(*) FROM operations");
+    let unknown = json!({"to": "ops@example.test", "attachment": "no-such-artifact"}).to_string();
+    assert_eq!(
+        w.dispatch("unknown", "test.attach", &unknown).await,
+        Outcome::Rejected(CallError::UnknownArtifact("no-such-artifact".to_string()))
+    );
+    let elsewhere = WorkspaceId::new(&mut SystemIds);
+    let id = elsewhere.to_string();
+    w.database
+        .writer()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'x', 1)",
+                params![id],
+            )?;
+            Ok(())
+        })
+        .expect("workspace");
+    let foreign = create_artifact(&store, &w.database, new(elsewhere), b"not yours", w.now())
+        .expect("artifact");
+    let other = json!({"to": "ops@example.test", "attachment": foreign.id}).to_string();
+    assert!(matches!(
+        w.dispatch("foreign", "test.attach", &other).await,
+        Outcome::Rejected(CallError::UnknownArtifact(_))
+    ));
+    assert_eq!(w.count("SELECT count(*) FROM operations"), operations);
 }

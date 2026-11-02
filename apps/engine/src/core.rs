@@ -115,6 +115,21 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     let database =
         Arc::new(Database::open(&paths.database(), &clock).map_err(|e| other("database", &e))?);
     let workspace = default_workspace(&database, &clock).map_err(|e| other("workspace", &e))?;
+    // Before the worker starts and anything writes: unfinished writes are removed, and bytes
+    // that no longer match their rows are reported (architecture.md §11.3).
+    let store = delego_artifacts::store::ContentStore::new(&paths.data);
+    let found = delego_artifacts::store::reconcile(&store, &database)
+        .map_err(|e| other("content store", &e))?;
+    if found.staging_removed + found.orphans_removed > 0 {
+        tracing::info!(
+            staging = found.staging_removed,
+            orphans = found.orphans_removed,
+            "unfinished content writes removed"
+        );
+    }
+    for damaged in &found.damaged {
+        tracing::error!(%damaged, "stored bytes missing or changed");
+    }
     let own_sid = delego_win::current_user_sid().map_err(|e| other("user", &e))?;
     let own_exe = std::env::current_exe().map_err(|e| other("executable", &e))?;
     let name = create_or_read_pipe_name(&paths, &own_sid).map_err(|e| other("pipe name", &e))?;
