@@ -23,6 +23,11 @@ tokio = { workspace = true, features = ["net", "io-util", "process"] }
 name = "contract"
 path = "../../tests/contract/main.rs"
 
+# The qualification scenarios (T2.9) against fake servers; live runs go through `ctl model qualify`.
+[[test]]
+name = "conformance"
+path = "../../tests/conformance/main.rs"
+
 [features]
 # Test and development builds only; release builds never enable it (gate Q7 architecture test).
 dev-fakes = ["tokio/io-util"]

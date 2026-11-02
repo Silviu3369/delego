@@ -14,6 +14,7 @@ pub mod fake_provider;
 pub mod fake_scripts;
 pub mod gateway;
 mod message;
+pub mod qualification;
 mod sealing;
 pub mod sse;
 

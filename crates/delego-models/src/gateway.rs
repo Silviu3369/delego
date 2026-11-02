@@ -123,9 +123,24 @@ impl HttpGateway {
 
     /// One model call: build, send, decode. A missing credential fails before anything is sent.
     pub async fn complete(&self, request: &ModelRequest) -> Result<ModelReply, ModelError> {
-        let wire =
-            self.adapter
-                .build_request(&self.endpoint.model, request, &self.endpoint.options)?;
+        self.complete_as(request, self.endpoint.options.stream)
+            .await
+    }
+
+    /// One model call, streamed or not whatever the endpoint's default (qualification tries
+    /// both).
+    pub async fn complete_as(
+        &self,
+        request: &ModelRequest,
+        stream: bool,
+    ) -> Result<ModelReply, ModelError> {
+        let options = AdapterOptions {
+            stream,
+            ..self.endpoint.options.clone()
+        };
+        let wire = self
+            .adapter
+            .build_request(&self.endpoint.model, request, &options)?;
         let body = serde_json::to_vec(&wire.body)
             .map_err(|error| ModelError::InvalidRequest(format!("request body: {error}")))?;
         let accept = if wire.stream {
