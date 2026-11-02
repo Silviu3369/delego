@@ -1,0 +1,13 @@
+{
+  "source": "documentation",
+  "protocol": "openai-responses",
+  "written": "2026-11-02",
+  "scenario": "reasoning_tool_round_trip",
+  "description": "Stateless round trip: a reasoning item and a function call, sent back unchanged with the function_call_output, then the answer.",
+  "pages": [
+    "https://github.com/openai/openai-openapi/blob/c2aecc2fbe1ddff3e7500a0eaa5c2bc4c19c5318/openapi.yaml (ReasoningItem, FunctionToolCall, FunctionCallOutputItemParam, IncludeEnum)",
+    "https://developers.openai.com/api/docs/guides/function-calling"
+  ],
+  "changes": "Composed. Response 1 is the specification's \"Functions\" example with a reasoning item added before the call (fields from the ReasoningItem schema; `encrypted_content` is a placeholder, populated by default per the schema) and `store: false`. Request 2 appends the response's output items unchanged and a function_call_output, as the function-calling guide does. Response 2 is the same example with a message output and new usage.",
+  "note": "Written from the official documentation, not recorded. Replace with a recording when an endpoint is available (M2 T2.6)."
+}

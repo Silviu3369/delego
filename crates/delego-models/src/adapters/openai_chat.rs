@@ -264,8 +264,13 @@ fn retry_after_ms(headers: &[(String, String)]) -> Option<u64> {
 }
 
 /// model-gateway.md §9. The status decides, except where a recording showed a provider using a
-/// status for something else (an invalid key as HTTP 400).
-fn error_from(status: u16, headers: &[(String, String)], error: Option<&Value>) -> ModelError {
+/// status for something else (an invalid key as HTTP 400). Shared with `openai-responses`, whose
+/// HTTP errors have the same body (`ErrorResponse` in the specification).
+pub(super) fn error_from(
+    status: u16,
+    headers: &[(String, String)],
+    error: Option<&Value>,
+) -> ModelError {
     let text = |name: &str| {
         error
             .and_then(|error| error.get(name))

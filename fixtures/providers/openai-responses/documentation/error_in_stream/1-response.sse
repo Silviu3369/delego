@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_123","object":"response","created_at":1740855869,"status":"in_progress","error":null,"incomplete_details":null,"model":"gpt-6-astra","output":[],"store":false,"usage":null},"sequence_number":0}
+
+event: error
+data: {"type":"error","code":"ERR_SOMETHING","message":"Something went wrong","param":null,"sequence_number":1}
+

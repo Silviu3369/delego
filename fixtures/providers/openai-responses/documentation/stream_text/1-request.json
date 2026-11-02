@@ -1,0 +1,1 @@
+{"model": "gpt-6-astra", "instructions": "You are a helpful assistant.", "input": "Hello!", "max_output_tokens": 256, "store": false, "stream": true}

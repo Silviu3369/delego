@@ -49,6 +49,8 @@ As built (T2.4, `delego_models::adapters`):
 
 `anthropic-messages` (T2.5, from the documentation) keeps the whole content array of an answer in one envelope `{"family": "anthropic-messages", "content": [...]}`, because the documentation requires each assistant turn to be sent back exactly as received, thinking and redacted-thinking blocks unchanged and in their place among the text and tool-use blocks. On the way back the array is checked against the turn's text and tool calls (same text, same calls with the same ids, names and arguments, in order) and then sent unchanged; a turn without an envelope is built from its text and tool calls. Thinking text never becomes answer text. Tool results go first in their user message; consecutive user messages are merged. The gateway sends the key as `x-api-key` when the provider is configured so (§4) and the adapter adds `anthropic-version: 2023-06-01`.
 
+`openai-responses` (T2.6, from the specification) is always stateless (`store: false`) and keeps the output items of an answer in one envelope `{"family": "openai-responses", "output": [...]}`: reasoning items with their `encrypted_content`, function calls and messages, replayed unchanged in the next request's `input` after the same check against the turn's text and tool calls. When streaming, the item of `response.output_item.done` is authoritative (the specification says so for reasoning; its own streaming example omits deltas), so text or arguments it has beyond the deltas are emitted then. Function tools carry `strict: false`.
+
 `openai-chat` keeps opaque state in envelopes `{"family": "openai-chat", "extra_content": …}`, with `"tool_call_id"` when it came on a tool call, and sends each back in the place it came from; an envelope of another family is refused (state never crosses segments, §7). Content members it does not know (`reasoning_content`, a second choice, an unknown finish reason) are `Unsupported`; members sent empty (`null`, `[]`) are ignored.
 
 ### 2.1 Compatibility notes (31 October 2026, re-checked 1 November 2026 for M2)
@@ -258,7 +260,7 @@ Record input, output, cached and reasoning tokens as reported. Price tables are 
 | TLS: an untrusted certificate is refused before any request (loopback, self-signed) | No | Yes |
 | Live check of one endpoint (`cargo run -p delego-models --example live_check`) | Yes, opt-in, user's key | No |
 
-A family without a recorded endpoint is tested on fixtures written from its official documentation (`fixtures/providers/<family>/documentation/`, marked in `meta.json`) until a recording replaces them; `anthropic-messages` is in that state since T2.5.
+A family without a recorded endpoint is tested on fixtures written from its official documentation (`fixtures/providers/<family>/documentation/`, marked in `meta.json`) until a recording replaces them; `anthropic-messages` (T2.5) and `openai-responses` (T2.6) are in that state.
 | Contract suite against a scripted fake server per protocol | No | Yes |
 | Error mapping with fake server responses | No | Yes |
 | Qualification suite | Yes, opt-in, user's keys | No |

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub const CHAT: &str = "openai-chat";
 pub const MESSAGES: &str = "anthropic-messages";
+pub const RESPONSES: &str = "openai-responses";
 
 pub fn root(family: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -92,6 +93,9 @@ fn tool_specs(
 /// The Delego request a fixture request stands for. Assistant turns are not read from the
 /// fixture: they come from decoding the previous response.
 pub fn delego_request(family: &str, recorded: &Value, previous_turns: &[Message]) -> ModelRequest {
+    if family == RESPONSES {
+        return responses_request(recorded, previous_turns);
+    }
     let mut system = Vec::new();
     let mut messages = Vec::new();
     let mut assistants = previous_turns.iter();
@@ -144,5 +148,54 @@ pub fn delego_request(family: &str, recorded: &Value, previous_turns: &[Message]
         messages,
         tools,
         max_output_tokens: recorded["max_tokens"].as_u64().expect("max_tokens") as u32,
+    }
+}
+
+/// The same for `openai-responses`: `instructions` is the system text, `input` a string or a list
+/// of items, and a run of output items (reasoning, function calls, assistant messages) is one
+/// assistant turn.
+fn responses_request(recorded: &Value, previous_turns: &[Message]) -> ModelRequest {
+    let system = recorded
+        .get("instructions")
+        .and_then(Value::as_str)
+        .map(|text| vec![text.to_string()])
+        .unwrap_or_default();
+    let mut messages = Vec::new();
+    let mut assistants = previous_turns.iter();
+    let mut in_assistant_turn = false;
+    let items = match &recorded["input"] {
+        Value::String(text) => vec![serde_json::json!({"role": "user", "content": text})],
+        Value::Array(items) => items.clone(),
+        other => panic!("input {other}"),
+    };
+    for item in &items {
+        let user = item["role"] == "user";
+        let result = item["type"] == "function_call_output";
+        if user || result {
+            in_assistant_turn = false;
+        }
+        if user {
+            messages.push(Message::User(
+                item["content"].as_str().expect("content").to_string(),
+            ));
+        } else if result {
+            messages.push(Message::ToolResult {
+                call_id: item["call_id"].as_str().expect("call_id").to_string(),
+                content: item["output"].as_str().expect("output").to_string(),
+            });
+        } else if !in_assistant_turn {
+            in_assistant_turn = true;
+            messages.push(assistants.next().expect("decoded turn").clone());
+        }
+    }
+    ModelRequest {
+        system,
+        messages,
+        tools: tool_specs(recorded, |tool| {
+            (&tool["name"], &tool["description"], &tool["parameters"])
+        }),
+        max_output_tokens: recorded["max_output_tokens"]
+            .as_u64()
+            .expect("max_output_tokens") as u32,
     }
 }

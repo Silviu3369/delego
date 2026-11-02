@@ -91,6 +91,19 @@ pub fn retarget_tool_call(
             call["arguments"] = Value::String(arguments.to_string());
             call
         }
+        crate::adapters::openai_responses::FAMILY => {
+            let call = response
+                .get_mut("output")
+                .and_then(Value::as_array_mut)
+                .and_then(|items| {
+                    items
+                        .iter_mut()
+                        .find(|item| item["type"] == "function_call")
+                })
+                .ok_or("no function_call item in the response")?;
+            call["arguments"] = Value::String(arguments.to_string());
+            call
+        }
         crate::adapters::anthropic_messages::FAMILY => {
             let call = response
                 .get_mut("content")

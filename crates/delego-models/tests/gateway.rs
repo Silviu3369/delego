@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{CHAT, MESSAGES, delego_request, options_of, scenarios, step};
+use common::{CHAT, MESSAGES, RESPONSES, delego_request, options_of, scenarios, step};
 use delego_domain::Locality;
 use delego_models::adapters::openai_chat::OpenAiChat;
 use delego_models::adapters::{AdapterOptions, adapter_for};
@@ -81,13 +81,20 @@ fn reached(family: &str) -> (&'static str, &'static str, Auth, &'static str, Str
             "x-api-key",
             KEY.to_string(),
         ),
+        RESPONSES => (
+            "/v1",
+            "/responses",
+            Auth::Bearer(reference),
+            "authorization",
+            format!("Bearer {KEY}"),
+        ),
         other => panic!("family {other}"),
     }
 }
 
 #[tokio::test]
 async fn every_fixture_replays_through_the_gateway_over_http() {
-    for family in [CHAT, MESSAGES] {
+    for family in [CHAT, MESSAGES, RESPONSES] {
         let adapter = adapter_for(family).expect("adapter");
         let (prefix, path, auth, key_header, key_value) = reached(family);
         for dir in scenarios(family) {

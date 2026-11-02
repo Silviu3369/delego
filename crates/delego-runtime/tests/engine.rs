@@ -1079,20 +1079,24 @@ fn opaque_state_of(family: &str, response: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// M2 T2.4, T2.5: a tool round trip from the fixtures of every family, replayed by the fake
+/// M2 T2.4 to T2.6: a tool round trip from the fixtures of every family, replayed by the fake
 /// provider over loopback HTTP, drives a run with a fake tool to success. The tool call is
-/// pointed at a fake tool; the provider's opaque state (thought signatures, thinking blocks)
-/// is sealed in the ledger and comes back unchanged in the second request.
+/// pointed at a fake tool; the provider's opaque state (thought signatures, thinking blocks,
+/// reasoning items) is sealed in the ledger and comes back unchanged in the second request.
 #[tokio::test]
 async fn a_fixture_round_trip_over_http_drives_a_run_with_fake_tools() {
     const PROVIDER_CREDENTIAL: &str = "delego/provider/fake";
     const KEY: &str = "fake-provider-key-for-the-engine-test";
-    let round_trips = fixtures(&["tool_round_trip", "thinking_tool_round_trip"]);
+    let round_trips = fixtures(&[
+        "tool_round_trip",
+        "thinking_tool_round_trip",
+        "reasoning_tool_round_trip",
+    ]);
     let families: std::collections::BTreeSet<&String> =
         round_trips.iter().map(|(family, _)| family).collect();
     assert!(
-        families.len() >= 2,
-        "round trips of two families: {families:?}"
+        families.len() >= 3,
+        "round trips of three families: {families:?}"
     );
     for (family, dir) in &round_trips {
         let model = read_json(&dir.join("1-request.json"))["model"]

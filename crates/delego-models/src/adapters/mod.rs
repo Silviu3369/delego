@@ -4,6 +4,7 @@
 
 pub mod anthropic_messages;
 pub mod openai_chat;
+pub mod openai_responses;
 
 /// The adapter for a protocol family id as configuration names it (`model-gateway.md` §4), so
 /// code outside this crate never names a family; `None` for a family not implemented.
@@ -11,6 +12,7 @@ pub fn adapter_for(family: &str) -> Option<Box<dyn ProtocolAdapter>> {
     match family {
         openai_chat::FAMILY => Some(Box::new(openai_chat::OpenAiChat)),
         anthropic_messages::FAMILY => Some(Box::new(anthropic_messages::AnthropicMessages)),
+        openai_responses::FAMILY => Some(Box::new(openai_responses::OpenAiResponses)),
         _ => None,
     }
 }
@@ -197,9 +199,15 @@ mod tests {
                 .family(),
             "anthropic-messages"
         );
+        assert_eq!(
+            adapter_for("openai-responses")
+                .expect("implemented")
+                .family(),
+            "openai-responses"
+        );
         assert!(
-            adapter_for("openai-responses").is_none(),
-            "not implemented yet"
+            adapter_for("gemini-native").is_none(),
+            "not a family Delego has"
         );
         assert!(adapter_for("OpenAI-Chat").is_none(), "ids are exact");
     }

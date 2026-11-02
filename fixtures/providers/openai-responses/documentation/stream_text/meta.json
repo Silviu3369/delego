@@ -1,0 +1,13 @@
+{
+  "source": "documentation",
+  "protocol": "openai-responses",
+  "written": "2026-11-02",
+  "scenario": "stream_text",
+  "description": "Streamed text: created, in_progress, an output message whose deltas are partly omitted (an SSE comment says so), the done events, completed with usage.",
+  "pages": [
+    "https://github.com/openai/openai-openapi/blob/c2aecc2fbe1ddff3e7500a0eaa5c2bc4c19c5318/openapi.yaml (POST /responses, example \"Streaming\")",
+    "https://developers.openai.com/api/docs/guides/streaming-responses"
+  ],
+  "changes": "Request: `store: false` and `max_output_tokens` added (Delego always sends both). Response as in the specification, including its comment line `: Intermediate response events omitted.`: the text deltas do not add up to the final text, which the done events carry.",
+  "note": "Written from the official documentation, not recorded. Replace with a recording when an endpoint is available (M2 T2.6)."
+}
