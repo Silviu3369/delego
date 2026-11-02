@@ -18,6 +18,9 @@
 
 use crate::config::{Acceptance, RunConfig, data_class, side_effect_class};
 use crate::conversation::{response_from_json, response_to_json, tokens_used};
+use delego_context::{
+    Budgets, ContextError, Decision as ContextDecision, Item, Slot, content_version,
+};
 use delego_domain::{
     AttemptId, Clock, ConnectionId, EventId, OperationId, OperationStatus, RunId, RunStatus,
     SystemIds, Taint, TaskId, Timestamp, WaitingReason, WorkspaceId,
@@ -637,19 +640,23 @@ impl<G: ModelGateway> Engine<G> {
         })
     }
 
-    fn tool_specs(&self, config: &RunConfig) -> Vec<ToolSpec> {
-        let mut specs: Vec<ToolSpec> = config
+    /// The tools the model is offered, each with its version.
+    fn tool_specs(&self, config: &RunConfig) -> Vec<(ToolSpec, String)> {
+        let mut specs: Vec<(ToolSpec, String)> = config
             .tools
             .iter()
             .filter_map(|id| self.dispatcher.registry().descriptor(id))
-            .map(|descriptor| ToolSpec {
-                name: descriptor.id.clone(),
-                description: descriptor.operation.clone(),
-                parameters: descriptor.schema.clone(),
+            .map(|descriptor| {
+                let spec = ToolSpec {
+                    name: descriptor.id.clone(),
+                    description: descriptor.operation.clone(),
+                    parameters: descriptor.schema.clone(),
+                };
+                (spec, descriptor.version.clone())
             })
             .collect();
         if config.ask_user {
-            specs.push(ToolSpec {
+            let spec = ToolSpec {
                 name: ASK_USER.to_string(),
                 description: "Ask the user a question and wait for the answer".to_string(),
                 parameters: json!({
@@ -658,9 +665,166 @@ impl<G: ModelGateway> Engine<G> {
                     "required": ["question"],
                     "additionalProperties": false
                 }),
-            });
+            };
+            specs.push((spec, "builtin".to_string()));
         }
         specs
+    }
+
+    /// The context of one model call (architecture.md §5.7, M2 T2.11): the run's items in their
+    /// slots, the request built from what was included, and the manifest naming every item
+    /// (§13.3). `Err` with a reason if the required items do not fit.
+    fn build_context(
+        &self,
+        config: &RunConfig,
+        state: &State,
+    ) -> Result<Result<(ModelRequest, Value), String>, EngineError> {
+        let class = data_class(&config.data_class).ok_or_else(|| corrupt("data class"))?;
+        let item = |id: String, slot: Slot, provenance: &str, taint: bool, text: String| Item {
+            id,
+            version: content_version(&text),
+            slot,
+            provenance: provenance.to_string(),
+            taint,
+            data_class: class,
+            text,
+            required: true,
+        };
+        let mut items = Vec::new();
+        let mut messages_by_id: BTreeMap<String, Message> = BTreeMap::new();
+        let mut specs_by_id: BTreeMap<String, ToolSpec> = BTreeMap::new();
+        for (index, text) in config.system.iter().enumerate() {
+            let id = format!("agent.system.{index}");
+            items.push(item(
+                id,
+                Slot::Agent,
+                "run configuration",
+                false,
+                text.clone(),
+            ));
+        }
+        for (spec, version) in self.tool_specs(config) {
+            let id = format!("tool.{}", spec.name);
+            let text = json!({"name": spec.name, "description": spec.description,
+                              "parameters": spec.parameters})
+            .to_string();
+            let mut tool = item(id.clone(), Slot::Tools, "tool registry", false, text);
+            tool.version = version;
+            items.push(tool);
+            specs_by_id.insert(id, spec);
+        }
+        // Ids carry the position, so two turns never share one, whatever the model named them.
+        for (index, message) in state.messages.iter().enumerate() {
+            let (id, slot, provenance, taint, text) = match message {
+                Message::User(text) if index == 0 => (
+                    "task.goal".to_string(),
+                    Slot::Task,
+                    "user",
+                    false,
+                    text.clone(),
+                ),
+                Message::User(text) => (
+                    format!("history.{index}.user"),
+                    Slot::History,
+                    "user",
+                    false,
+                    text.clone(),
+                ),
+                Message::Assistant {
+                    text, tool_calls, ..
+                } => {
+                    let calls: Vec<Value> = tool_calls
+                        .iter()
+                        .map(|call| json!({"id": call.call_id, "name": call.name, "arguments": call.arguments}))
+                        .collect();
+                    let text = json!({"text": text, "tool_calls": calls}).to_string();
+                    (
+                        format!("history.{index}.model"),
+                        Slot::History,
+                        "model",
+                        true,
+                        text,
+                    )
+                }
+                Message::ToolResult { call_id, content } => (
+                    format!("history.{index}.result.{call_id}"),
+                    Slot::History,
+                    "tool result",
+                    true,
+                    content.clone(),
+                ),
+                Message::Data { label, text } => (
+                    format!("data.{index}.{label}"),
+                    Slot::Untrusted,
+                    "untrusted data",
+                    true,
+                    text.clone(),
+                ),
+            };
+            items.push(item(id.clone(), slot, provenance, taint, text));
+            messages_by_id.insert(id, message.clone());
+        }
+        let context = match delego_context::build(items, &Budgets::default()) {
+            Ok(context) => context,
+            Err(ContextError::TooLong {
+                slot,
+                tokens,
+                budget,
+            }) => {
+                let place = slot.map(|slot| slot.as_str()).unwrap_or("call");
+                return Ok(Err(format!(
+                    "the required context needs about {tokens} tokens, the {place} budget is {budget}"
+                )));
+            }
+        };
+        let mut system = Vec::new();
+        let mut tools = Vec::new();
+        let mut messages = Vec::new();
+        for included in &context.items {
+            match included.slot {
+                Slot::Tools => tools.extend(specs_by_id.remove(&included.id)),
+                Slot::Task | Slot::History | Slot::Untrusted => {
+                    messages.extend(messages_by_id.remove(&included.id))
+                }
+                _ => system.push(included.text.clone()),
+            }
+        }
+        let entries: Vec<Value> = context
+            .manifest
+            .iter()
+            .map(|entry| {
+                let decision = match &entry.decision {
+                    ContextDecision::Included => json!("included"),
+                    ContextDecision::Dropped { reason } => json!({ "dropped": reason }),
+                };
+                json!({
+                    "id": entry.id,
+                    "version": entry.version,
+                    "slot": entry.slot.as_str(),
+                    "provenance": entry.provenance,
+                    "taint": entry.taint,
+                    "data_class": entry.data_class.as_str(),
+                    "tokens": entry.tokens,
+                    "decision": decision,
+                })
+            })
+            .collect();
+        let manifest = json!({
+            "provider": config.model.as_ref().map(|pin| pin.provider.clone()),
+            "model": config.model.as_ref().map(|pin| pin.model.clone()),
+            "estimated_tokens": context.tokens,
+            "data_class": context.data_class.map(|class| class.as_str()),
+            "tainted": context.tainted,
+            "items": entries,
+        });
+        let request = ModelRequest {
+            system,
+            messages,
+            tools,
+            max_output_tokens: config.budgets.max_output_tokens,
+            ..Default::default()
+        };
+        Ok(Ok((request, manifest)))
     }
 
     /// One model call, as an operation: retryable failures wait (RETRY_DELAY) and are retried
@@ -703,6 +867,22 @@ impl<G: ModelGateway> Engine<G> {
                 return Ok(ModelStep::Fail("model_egress_refused".to_string()));
             }
         }
+        // Built before the operation exists: a context that does not fit fails the run without
+        // a model operation, and the run records why (model-gateway.md §9, `ContextTooLong`).
+        let (request, manifest) = match self.build_context(config, state)? {
+            Ok(built) => built,
+            Err(reason) => {
+                ledger::record_run_event(
+                    &self.database,
+                    fence,
+                    "context.too_long",
+                    json!({ "model_step": n, "reason": reason }),
+                    event(),
+                    self.now(),
+                )?;
+                return Ok(ModelStep::Fail("context_too_long".to_string()));
+            }
+        };
         let proposal = ledger::propose(
             &self.database,
             fence,
@@ -747,28 +927,17 @@ impl<G: ModelGateway> Engine<G> {
             }
             other => return Err(corrupt(&format!("model operation in {}", other.as_str()))),
         };
-        let tools = self.tool_specs(config);
+        let mut manifest = manifest;
+        manifest["operation_id"] = json!(operation.to_string());
+        manifest["model_step"] = json!(n);
         ledger::record_run_event(
             &self.database,
             fence,
-            "context.built",
-            json!({
-                "operation_id": operation.to_string(),
-                "model_step": n,
-                "system": config.system.len(),
-                "messages": state.messages.len(),
-                "tools": tools.iter().map(|spec| spec.name.clone()).collect::<Vec<_>>(),
-            }),
+            "context.manifest",
+            manifest,
             event(),
             self.now(),
         )?;
-        let request = ModelRequest {
-            system: config.system.clone(),
-            messages: state.messages.clone(),
-            tools,
-            max_output_tokens: config.budgets.max_output_tokens,
-            ..Default::default()
-        };
         failpoint::hit(failpoints::BEFORE_MODEL_CALL);
         let result = self
             .gateway

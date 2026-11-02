@@ -739,6 +739,10 @@ version = "0.0.0"
 [[package]]
 name = "delego-context"
 version = "0.0.0"
+dependencies = [
+ "delego-domain",
+ "sha2 0.11.1",
+]
 
 [[package]]
 name = "delego-desktop"
@@ -847,6 +851,7 @@ version = "0.0.0"
 name = "delego-runtime"
 version = "0.0.0"
 dependencies = [
+ "delego-context",
  "delego-domain",
  "delego-ledger",
  "delego-models",

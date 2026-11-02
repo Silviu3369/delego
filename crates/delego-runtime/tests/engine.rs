@@ -435,7 +435,7 @@ async fn a_scripted_run_reads_then_writes_with_approval_and_succeeds() {
     assert!(tool_results(&requests[2])[1].contains("\"to\":\"ops@example.test\""));
 
     assert_eq!(
-        w.count("SELECT count(*) FROM events WHERE kind = 'context.built'"),
+        w.count("SELECT count(*) FROM events WHERE kind = 'context.manifest'"),
         3
     );
     assert_eq!(
@@ -1317,4 +1317,89 @@ async fn inference_is_egress_decided_and_recorded_before_every_call() {
     assert_eq!(recorded.len(), 1, "one decision per model call");
     assert_eq!(recorded[0]["decision"]["localities"], json!(["LOCAL"]));
     assert_eq!(recorded[0]["tainted"], false);
+}
+
+/// M2 T2.11: every model call writes a manifest naming each item the request carried, with its
+/// slot, version, provenance, taint and data class; the request is built from those items.
+#[tokio::test]
+async fn every_model_call_writes_a_manifest_naming_each_included_item() {
+    let w = scripted(
+        "manifest",
+        receipts(&["fake.read"]),
+        vec![
+            ok(scripts::tool_call(
+                "c1",
+                "fake.read",
+                r#"{"path":"q3.txt"}"#,
+            )),
+            ok(scripts::text("Done: read.")),
+        ],
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let raw = w.raw();
+    let mut statement = raw
+        .prepare("SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref WHERE e.kind = 'context.manifest' ORDER BY e.gseq")
+        .expect("query");
+    let manifests: Vec<Value> = statement
+        .query_map([], |r| r.get::<_, String>(0))
+        .expect("rows")
+        .map(|text| serde_json::from_str(&text.expect("text")).expect("json"))
+        .collect();
+    let requests = w.engine.gateway().requests();
+    assert_eq!(
+        (manifests.len(), requests.len()),
+        (2, 2),
+        "one manifest per model call"
+    );
+
+    for (manifest, request) in manifests.iter().zip(&requests) {
+        let items = manifest["items"].as_array().expect("items");
+        let ids: Vec<&str> = items
+            .iter()
+            .map(|item| item["id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(ids[0], "task.goal", "slot order: the task first");
+        assert!(ids.contains(&"agent.system.0"));
+        assert!(ids.contains(&"tool.fake.read"));
+        assert!(items.iter().all(|item| item["decision"] == "included"));
+        assert!(items.iter().all(|item| item["data_class"] == "INTERNAL"));
+        let tool = items
+            .iter()
+            .find(|item| item["id"] == "tool.fake.read")
+            .expect("tool");
+        assert_eq!(tool["version"], "1", "tools carry their registry version");
+        let history = items
+            .iter()
+            .filter(|item| item["slot"] == "history")
+            .count();
+        assert_eq!(
+            history + 1,
+            request.messages.len(),
+            "the goal and the history are the messages"
+        );
+        assert_eq!(
+            items.iter().filter(|item| item["slot"] == "tools").count(),
+            request.tools.len()
+        );
+        assert!(manifest["operation_id"].is_string());
+        assert!(
+            items
+                .iter()
+                .all(|item| item["version"].as_str().is_some_and(|v| !v.is_empty()))
+        );
+    }
+    let second = manifests[1]["items"].as_array().expect("items");
+    let model_turn = second
+        .iter()
+        .find(|item| item["provenance"] == "model")
+        .expect("turn");
+    assert_eq!(model_turn["taint"], true, "model output is untrusted");
+    let result = second
+        .iter()
+        .find(|item| item["provenance"] == "tool result")
+        .expect("result");
+    assert_eq!(result["taint"], true);
+    assert_eq!(manifests[1]["tainted"], true);
+    assert_eq!(manifests[0]["tainted"], false);
+    assert_eq!(manifests[1]["model_step"], 2);
 }

@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+delego-context = { path = "../delego-context" }
 delego-domain = { path = "../delego-domain" }
 delego-ledger = { path = "../delego-ledger" }
 delego-models = { path = "../delego-models" }

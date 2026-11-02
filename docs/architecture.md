@@ -222,6 +222,8 @@ Builds a fresh context for every inference, in this order, each slot with a toke
 
 Every item carries id, version or hash, provenance, taint and data class. Every call writes a context manifest (§13.3).
 
+As built (M2 T2.11, `delego-context`): each slot and the whole call have a token budget (estimated at about four bytes a token; the provider's reported usage counts after the call). Required items are never dropped: if they do not fit, the run fails with `context_too_long` before any model operation exists, and records why. Optional items that do not fit are dropped, from the last slot backwards, and the manifest says which and why. Because some providers refuse a request whose system prompt, tools or earlier messages changed (thinking blocks, `model-gateway.md` §2.1), no slot holds text that varies between calls, and the run's own history (where the compact run summary will stand) keeps its order; shortening it is compaction, a later task. The engine fills the task (the goal), the agent slot (the run's system texts), the tools (with their registry versions) and the history (model turns and tool results, both tainted); the other slots fill as their sources arrive (skills, memory, evidence, untrusted data).
+
 ### 5.8 Registry, retrieval, artifacts
 
 The registry holds versioned records; registration implies neither trust nor permission. Retrieval and the artifact store are described in §13 and §11.
@@ -589,6 +591,8 @@ No automatic permanent memory. A model may propose a memory candidate with the e
 ### 13.3 Context manifest
 
 For every model call: included item ids, versions or hashes, the retrieval queries, inclusion reasons, truncation and summarisation decisions, data classes, provider and model. Private provider reasoning is not stored as audit material (see `model-gateway.md` §7).
+
+As built (T2.11): the manifest is the payload of the run event `context.manifest`, recorded once the model operation exists (its id is in it): every item with id, version, slot, provenance, taint, data class, estimated tokens and decision (`included` or `dropped` with the reason), the call's estimated tokens, highest data class, taint, provider and model. It is hash-chained with the run's other events; the `context_manifests` table of §9 is not needed for now. Opaque provider state is never part of it.
 
 ### 13.4 Retrieval
 
