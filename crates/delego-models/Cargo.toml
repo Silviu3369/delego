@@ -18,6 +18,11 @@ url = "2"
 delego-testkit = { path = "../delego-testkit" }
 tokio = { workspace = true, features = ["net", "io-util", "process"] }
 
+# The provider contract suite (Q13) lives with the other gate suites under tests/.
+[[test]]
+name = "contract"
+path = "../../tests/contract/main.rs"
+
 [features]
 # Test and development builds only; release builds never enable it (gate Q7 architecture test).
 dev-fakes = ["tokio/io-util"]

@@ -6,6 +6,14 @@ pub mod anthropic_messages;
 pub mod openai_chat;
 pub mod openai_responses;
 
+/// Every protocol family Delego implements, by id, so that code outside this crate can go
+/// through all of them without naming any (the contract suite, Q13).
+pub const FAMILIES: [&str; 3] = [
+    openai_chat::FAMILY,
+    anthropic_messages::FAMILY,
+    openai_responses::FAMILY,
+];
+
 /// The adapter for a protocol family id as configuration names it (`model-gateway.md` §4), so
 /// code outside this crate never names a family; `None` for a family not implemented.
 pub fn adapter_for(family: &str) -> Option<Box<dyn ProtocolAdapter>> {
@@ -131,6 +139,38 @@ pub fn render_data(label: &str, text: &str) -> String {
     )
 }
 
+/// Provider options an adapter supports: none yet (profiles bring them, T2.9). Every option is
+/// refused by name, so a request never runs without an option it asked for (model-gateway.md
+/// §1: unsupported means fail, never silently dropped).
+pub(crate) fn check_options(
+    family: &str,
+    options: &BTreeMap<String, Value>,
+) -> Result<(), ModelError> {
+    match options.keys().next() {
+        None => Ok(()),
+        Some(key) => Err(ModelError::Unsupported(format!(
+            "{family} does not support the option `{key}`"
+        ))),
+    }
+}
+
+/// The name of a JSON-schema output, for the wire formats that name one: letters, digits, `_`
+/// and `-`, at most 64 characters (the OpenAI specification's rule for format names).
+pub(crate) fn format_name(name: &str) -> Result<&str, ModelError> {
+    let valid = !name.is_empty()
+        && name.len() <= MAX_WIRE_NAME
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if valid {
+        Ok(name)
+    } else {
+        Err(ModelError::InvalidRequest(format!(
+            "output format name `{name}`: letters, digits, `_` and `-`, at most {MAX_WIRE_NAME}"
+        )))
+    }
+}
+
 /// One request as the adapter built it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WireRequest {
@@ -210,6 +250,13 @@ mod tests {
             "not a family Delego has"
         );
         assert!(adapter_for("OpenAI-Chat").is_none(), "ids are exact");
+    }
+
+    #[test]
+    fn every_listed_family_has_its_adapter() {
+        for family in FAMILIES {
+            assert_eq!(adapter_for(family).expect("adapter").family(), family);
+        }
     }
 
     #[test]

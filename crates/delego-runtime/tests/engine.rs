@@ -1059,6 +1059,7 @@ fn opaque_state_of(family: &str, response: &Value) -> Vec<Value> {
         messages: vec![Message::User("x".into())],
         tools: Vec::new(),
         max_output_tokens: 1,
+        ..Default::default()
     };
     let options = AdapterOptions {
         stream: false,

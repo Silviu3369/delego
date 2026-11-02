@@ -1,0 +1,12 @@
+{
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {
+      "type": "text",
+      "text": "{\n  \"name\": \"John Smith\",\n  \"email\": \"john@example.com\",\n  \"plan_interest\": \"Enterprise\",\n  \"demo_requested\": true\n}"
+    }
+  ],
+  "stop_reason": "end_turn"
+}

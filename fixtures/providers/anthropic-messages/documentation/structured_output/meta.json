@@ -1,0 +1,12 @@
+{
+  "source": "documentation",
+  "protocol": "anthropic-messages",
+  "written": "2026-11-02",
+  "scenario": "structured_output",
+  "description": "JSON structured output: the schema in output_config.format, the JSON in a text block.",
+  "pages": [
+    "https://platform.claude.com/docs/en/build-with-claude/structured-outputs"
+  ],
+  "changes": "Request: `stream: false` added (Delego always sends it). The page shows only the JSON the model returns 'in the response's text content block'; the message around it (`type`, `role`, `model`, `stop_reason`) is added.",
+  "note": "Written from the official documentation, not recorded. Replace with a recording when an endpoint is available (M2 T2.5)."
+}

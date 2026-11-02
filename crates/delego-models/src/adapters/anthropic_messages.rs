@@ -16,10 +16,12 @@
 //! - Tool results are blocks of a user message, before any text in it.
 
 use super::{
-    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, render_data,
+    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, check_options,
+    format_name, render_data,
 };
 use crate::message::{
-    FinishReason, Message, ModelError, ModelRequest, ProviderEnvelope, StreamEvent, ToolCall, Usage,
+    FinishReason, Message, ModelError, ModelRequest, OutputSpec, ProviderEnvelope, StreamEvent,
+    ToolCall, Usage,
 };
 use crate::sse::{SseLimits, SseParser};
 use serde_json::{Map, Value, json};
@@ -46,6 +48,7 @@ impl ProtocolAdapter for AnthropicMessages {
         request: &ModelRequest,
         options: &AdapterOptions,
     ) -> Result<WireRequest, ModelError> {
+        check_options(FAMILY, &request.options)?;
         let names = ToolNames::new(request.tools.iter().map(|tool| tool.name.as_str()))?;
         // Consecutive Delego messages of one role become one message of blocks.
         let mut turns: Vec<(&'static str, Vec<Value>)> = Vec::new();
@@ -101,6 +104,15 @@ impl ProtocolAdapter for AnthropicMessages {
             body.insert("tools".into(), Value::Array(tools));
         }
         body.insert("messages".into(), Value::Array(messages));
+        // The format has no name and no strictness choice: the schema is always enforced. The
+        // name is still checked, so that a bad request fails the same way in every family.
+        if let OutputSpec::JsonSchema { name, schema, .. } = &request.output {
+            format_name(name)?;
+            body.insert(
+                "output_config".into(),
+                json!({"format": {"type": "json_schema", "schema": schema}}),
+            );
+        }
         body.insert("stream".into(), json!(stream));
         Ok(WireRequest {
             path: PATH,
@@ -699,6 +711,7 @@ mod tests {
                 })
                 .collect(),
             max_output_tokens: 100,
+            ..Default::default()
         }
     }
 

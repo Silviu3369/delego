@@ -736,6 +736,7 @@ impl<G: ModelGateway> Engine<G> {
             messages: state.messages.clone(),
             tools,
             max_output_tokens: config.budgets.max_output_tokens,
+            ..Default::default()
         };
         failpoint::hit(failpoints::BEFORE_MODEL_CALL);
         let result = self

@@ -13,10 +13,12 @@
 //! Content this adapter does not know is `Unsupported`, never dropped (§2.1).
 
 use super::{
-    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, render_data,
+    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, check_options,
+    format_name, render_data,
 };
 use crate::message::{
-    FinishReason, Message, ModelError, ModelRequest, ProviderEnvelope, StreamEvent, ToolCall, Usage,
+    FinishReason, Message, ModelError, ModelRequest, OutputSpec, ProviderEnvelope, StreamEvent,
+    ToolCall, Usage,
 };
 use crate::sse::{SseLimits, SseParser};
 use serde_json::{Map, Value, json};
@@ -44,6 +46,7 @@ impl ProtocolAdapter for OpenAiChat {
         request: &ModelRequest,
         options: &AdapterOptions,
     ) -> Result<WireRequest, ModelError> {
+        check_options(FAMILY, &request.options)?;
         let names = ToolNames::new(request.tools.iter().map(|tool| tool.name.as_str()))?;
         let mut messages = Vec::new();
         if !request.system.is_empty() {
@@ -84,6 +87,19 @@ impl ProtocolAdapter for OpenAiChat {
                 .collect();
             body.insert("tools".into(), Value::Array(tools));
             body.insert("tool_choice".into(), json!("auto"));
+        }
+        if let OutputSpec::JsonSchema {
+            name,
+            schema,
+            strict,
+        } = &request.output
+        {
+            body.insert(
+                "response_format".into(),
+                json!({"type": "json_schema", "json_schema": {
+                    "name": format_name(name)?, "strict": strict, "schema": schema,
+                }}),
+            );
         }
         body.insert("max_tokens".into(), json!(request.max_output_tokens));
         body.insert("stream".into(), json!(stream));
@@ -639,6 +655,7 @@ mod tests {
                 })
                 .collect(),
             max_output_tokens: 100,
+            ..Default::default()
         }
     }
 

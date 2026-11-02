@@ -64,6 +64,7 @@ mod tests {
             messages: vec![Message::User(text.to_string())],
             tools: Vec::new(),
             max_output_tokens: 100,
+            ..Default::default()
         }
     }
 

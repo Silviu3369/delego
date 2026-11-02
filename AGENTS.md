@@ -73,7 +73,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints   # e2e through ctl and the recovery gates (development build; also clippy with these features)
 bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate)
-bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP) 20 times in a row
+bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
+cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

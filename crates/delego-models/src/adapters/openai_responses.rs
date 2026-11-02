@@ -22,10 +22,12 @@
 
 use super::openai_chat::error_from;
 use super::{
-    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, render_data,
+    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, check_options,
+    format_name, render_data,
 };
 use crate::message::{
-    FinishReason, Message, ModelError, ModelRequest, ProviderEnvelope, StreamEvent, ToolCall, Usage,
+    FinishReason, Message, ModelError, ModelRequest, OutputSpec, ProviderEnvelope, StreamEvent,
+    ToolCall, Usage,
 };
 use crate::sse::{SseLimits, SseParser};
 use serde_json::{Map, Value, json};
@@ -50,6 +52,7 @@ impl ProtocolAdapter for OpenAiResponses {
         request: &ModelRequest,
         options: &AdapterOptions,
     ) -> Result<WireRequest, ModelError> {
+        check_options(FAMILY, &request.options)?;
         let names = ToolNames::new(request.tools.iter().map(|tool| tool.name.as_str()))?;
         let mut input = Vec::new();
         for message in &request.messages {
@@ -98,6 +101,20 @@ impl ProtocolAdapter for OpenAiResponses {
                 .collect();
             body.insert("tools".into(), Value::Array(tools));
             body.insert("tool_choice".into(), json!("auto"));
+        }
+        if let OutputSpec::JsonSchema {
+            name,
+            schema,
+            strict,
+        } = &request.output
+        {
+            body.insert(
+                "text".into(),
+                json!({"format": {
+                    "type": "json_schema", "name": format_name(name)?, "schema": schema,
+                    "strict": strict,
+                }}),
+            );
         }
         body.insert("max_output_tokens".into(), json!(request.max_output_tokens));
         // Stateless: nothing of the conversation is kept by the provider (local-first).
@@ -677,6 +694,7 @@ mod tests {
                 })
                 .collect(),
             max_output_tokens: 100,
+            ..Default::default()
         }
     }
 
@@ -717,6 +735,24 @@ mod tests {
                    "parameters": {"type": "object"}, "strict": false})
         );
         assert_eq!(wire.body["max_output_tokens"], 100);
+    }
+
+    #[test]
+    fn structured_output_goes_in_the_text_format() {
+        let mut structured = request(vec![Message::User("x".into())], &[]);
+        structured.output = OutputSpec::JsonSchema {
+            name: "city".into(),
+            schema: json!({"type": "object"}),
+            strict: true,
+        };
+        let wire = OpenAiResponses
+            .build_request("m", &structured, &AdapterOptions::default())
+            .expect("request");
+        assert_eq!(
+            wire.body["text"],
+            json!({"format": {"type": "json_schema", "name": "city",
+                              "schema": {"type": "object"}, "strict": true}})
+        );
     }
 
     #[test]

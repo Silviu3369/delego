@@ -63,6 +63,7 @@ async fn main() -> Result<(), String> {
         )],
         tools: Vec::new(),
         max_output_tokens: 256,
+        ..Default::default()
     };
     let reply = gateway
         .complete(&request)

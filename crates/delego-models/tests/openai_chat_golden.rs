@@ -137,14 +137,8 @@ fn every_recording_is_built_and_decoded_as_recorded() {
             let built = OpenAiChat
                 .build_request(model, &delego, &options_of(&step.request))
                 .unwrap_or_else(|error| panic!("{scenario} {n}: {error:?}"));
-            if step.request.get("response_format").is_some() {
-                // Structured output is not part of `ModelRequest` yet (T2.7); only the
-                // response is checked.
-                assert_eq!(scenario, "structured_output");
-            } else {
-                assert_eq!(built.body, step.request, "{scenario} request {n}");
-                requests_compared += 1;
-            }
+            assert_eq!(built.body, step.request, "{scenario} request {n}");
+            requests_compared += 1;
 
             let decoded = decode(&built, &step);
             let text = decoded
@@ -177,7 +171,7 @@ fn every_recording_is_built_and_decoded_as_recorded() {
         assert!(n > 1, "{scenario}: no steps");
     }
     assert!(
-        requests_compared >= 8,
+        requests_compared >= 9,
         "requests compared: {requests_compared}"
     );
 }

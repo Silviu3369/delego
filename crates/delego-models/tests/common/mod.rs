@@ -3,7 +3,7 @@
 #![allow(dead_code)] // each test file uses part of it
 
 use delego_models::adapters::AdapterOptions;
-use delego_models::{Message, ModelRequest, ToolSpec};
+use delego_models::{Message, ModelRequest, OutputSpec, ToolSpec};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -143,11 +143,32 @@ pub fn delego_request(family: &str, recorded: &Value, previous_turns: &[Message]
         }),
         other => panic!("family {other}"),
     };
+    let output = match recorded.get("response_format") {
+        Some(format) => OutputSpec::JsonSchema {
+            name: format["json_schema"]["name"]
+                .as_str()
+                .expect("name")
+                .to_string(),
+            schema: format["json_schema"]["schema"].clone(),
+            strict: format["json_schema"]["strict"].as_bool().expect("strict"),
+        },
+        // The anthropic-messages format names no output: any valid name stands for it.
+        None => match recorded.pointer("/output_config/format/schema") {
+            Some(schema) => OutputSpec::JsonSchema {
+                name: "output".to_string(),
+                schema: schema.clone(),
+                strict: true,
+            },
+            None => OutputSpec::Text,
+        },
+    };
     ModelRequest {
         system,
         messages,
         tools,
         max_output_tokens: recorded["max_tokens"].as_u64().expect("max_tokens") as u32,
+        output,
+        ..Default::default()
     }
 }
 
@@ -197,5 +218,6 @@ fn responses_request(recorded: &Value, previous_turns: &[Message]) -> ModelReque
         max_output_tokens: recorded["max_output_tokens"]
             .as_u64()
             .expect("max_output_tokens") as u32,
+        ..Default::default()
     }
 }

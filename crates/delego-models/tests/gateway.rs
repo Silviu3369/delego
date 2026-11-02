@@ -59,6 +59,7 @@ fn hello() -> ModelRequest {
         messages: vec![Message::User("hello".into())],
         tools: Vec::new(),
         max_output_tokens: 16,
+        ..Default::default()
     }
 }
 
@@ -137,9 +138,7 @@ async fn every_fixture_replays_through_the_gateway_over_http() {
                 if family == MESSAGES {
                     assert_eq!(sent.header("anthropic-version"), Some("2023-06-01"));
                 }
-                if recorded.request.get("response_format").is_none() {
-                    assert_eq!(sent.json(), recorded.request, "{scenario} request {n}");
-                }
+                assert_eq!(sent.json(), recorded.request, "{scenario} request {n}");
 
                 // The same events as the adapter decoding the fixture directly.
                 let wire = adapter

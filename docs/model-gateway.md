@@ -108,6 +108,8 @@ pub enum StreamEvent {
 }
 ```
 
+As built (T2.7): `ModelRequest` has `system`, `messages`, `tools`, `max_output_tokens`, `output` (`Text`, or `JsonSchema { name, schema, strict }`) and `options` (`<family>.<option>`, refused by name by every adapter until capability profiles bring supported options, T2.9). Tool choice, limits other than the output tokens, and images are not in it yet.
+
 Rules:
 
 - Tool call arguments are assembled from fragments, then validated against the tool's JSON Schema in the dispatcher. Invalid JSON is a typed error, never "best effort" execution.
@@ -261,7 +263,7 @@ Record input, output, cached and reasoning tokens as reported. Price tables are 
 | Live check of one endpoint (`cargo run -p delego-models --example live_check`) | Yes, opt-in, user's key | No |
 
 A family without a recorded endpoint is tested on fixtures written from its official documentation (`fixtures/providers/<family>/documentation/`, marked in `meta.json`) until a recording replaces them; `anthropic-messages` (T2.5) and `openai-responses` (T2.6) are in that state.
-| Contract suite against a scripted fake server per protocol | No | Yes |
+| Contract suite against a scripted fake server per protocol (`tests/contract/`, Q13: neutral scripts written in each family's wire format by `fake_scripts::render`) | No | Yes |
 | Error mapping with fake server responses | No | Yes |
 | Qualification suite | Yes, opt-in, user's keys | No |
 

@@ -163,6 +163,18 @@ fn expected(scenario: &str, n: u32) -> Result<Vec<StreamEvent>, ModelError> {
             finished(FinishReason::Stop),
         ],
         ("error_in_stream", 1) | ("error_overloaded_529", 1) => return Err(ModelError::Overloaded),
+        ("structured_output", 1) => vec![
+            text(
+                "{
+  \"name\": \"John Smith\",
+  \"email\": \"john@example.com\",
+  \"plan_interest\": \"Enterprise\",
+  \"demo_requested\": true
+}",
+            ),
+            scripts::opaque(),
+            finished(FinishReason::Stop),
+        ],
         ("invalid_key", 1) => return Err(ModelError::Auth),
         ("error_not_found_404", 1) => {
             return Err(ModelError::InvalidRequest(
@@ -177,7 +189,7 @@ fn expected(scenario: &str, n: u32) -> Result<Vec<StreamEvent>, ModelError> {
 fn every_fixture_is_built_and_decoded_as_documented() {
     let scenarios = scenarios(MESSAGES);
     assert!(
-        scenarios.len() >= 9,
+        scenarios.len() >= 10,
         "fixtures missing: {}",
         scenarios.len()
     );
@@ -214,7 +226,7 @@ fn every_fixture_is_built_and_decoded_as_documented() {
         assert!(n > 1, "{scenario}: no steps");
     }
     assert!(
-        requests_compared >= 11,
+        requests_compared >= 12,
         "requests compared: {requests_compared}"
     );
 }

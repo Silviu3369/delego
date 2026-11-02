@@ -132,6 +132,7 @@ mod tests {
             messages,
             tools: Vec::new(),
             max_output_tokens: 10,
+            ..Default::default()
         }
     }
 

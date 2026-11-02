@@ -10,13 +10,15 @@ pub mod dev_fakes;
 pub mod egress;
 #[cfg(feature = "dev-fakes")]
 pub mod fake_provider;
+#[cfg(feature = "dev-fakes")]
+pub mod fake_scripts;
 pub mod gateway;
 mod message;
 mod sealing;
 pub mod sse;
 
 pub use message::{
-    AssembledResponse, FinishReason, Message, ModelError, ModelGateway, ModelRequest,
+    AssembledResponse, FinishReason, Message, ModelError, ModelGateway, ModelRequest, OutputSpec,
     ProviderEnvelope, StreamEvent, ToolCall, ToolSpec, Usage, assemble,
 };
 pub use sealing::StateSealer;

@@ -1,6 +1,7 @@
 //! The Delego message model (model-gateway.md §3). Provider wire types never appear here.
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::future::Future;
 
 /// One message of the conversation sent to a model.
@@ -42,12 +43,31 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelRequest {
     pub system: Vec<String>,
     pub messages: Vec<Message>,
     pub tools: Vec<ToolSpec>,
     pub max_output_tokens: u32,
+    pub output: OutputSpec,
+    /// Provider options, named `<family>.<option>` and checked by the adapter: an option the
+    /// adapter does not support is `Unsupported`, never dropped (model-gateway.md §1).
+    pub options: BTreeMap<String, Value>,
+}
+
+/// What the answer must be (model-gateway.md §3).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum OutputSpec {
+    #[default]
+    Text,
+    /// JSON matching `schema`. `name` names the format where a wire format asks for one
+    /// (letters, digits, `_`, `-`, at most 64); `strict` asks for guaranteed adherence where a
+    /// format offers the choice.
+    JsonSchema {
+        name: String,
+        schema: Value,
+        strict: bool,
+    },
 }
 
 /// Provider state that must be sent back unchanged on the next turn (for example reasoning items
