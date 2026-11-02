@@ -22,14 +22,32 @@ pub struct RunConfig {
     /// Whether the model may ask the user a question (`delego.ask_user`).
     #[serde(default)]
     pub ask_user: bool,
+    /// The provider and model the run uses (M2 T2.8). The task names them; Core pins the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelPin>,
     /// A model script (`delego_models::dev_fakes::TurnScript`), honoured only by development
-    /// workers built with `dev-fakes`; any other worker refuses the run. Providers and models
-    /// proper are configured from M2 on.
+    /// workers built with `dev-fakes`; any other worker refuses the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_script: Option<serde_json::Value>,
     /// How long the user has to decide on an approval, in milliseconds; default 24 hours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_ttl_ms: Option<u64>,
+}
+
+/// The provider and model a run is pinned to (architecture.md §8.2). A task gives `provider`
+/// and `model`; when Core creates the run it checks both are enabled and records the rest, and
+/// whatever the task said about the rest is replaced. The run uses exactly this or waits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelPin {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_version: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

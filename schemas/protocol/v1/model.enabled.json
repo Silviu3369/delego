@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `model.enabled`.",
+  "properties": {
+    "adapter_version": {
+      "type": "string"
+    },
+    "model_id": {
+      "type": "string"
+    },
+    "profile_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id",
+    "model_id",
+    "profile_version",
+    "adapter_version"
+  ],
+  "title": "ModelEnabled",
+  "type": "object"
+}

@@ -40,6 +40,10 @@ impl ProtocolAdapter for OpenAiChat {
         FAMILY
     }
 
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
     fn build_request(
         &self,
         model: &str,

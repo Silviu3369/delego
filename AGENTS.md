@@ -68,6 +68,8 @@ rustup toolchain install                       # the toolchain pinned in rust-to
 cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
 cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit <file>, run show|watch|cancel <id>, approval list, events verify <run>
+# providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
+#   provider list | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

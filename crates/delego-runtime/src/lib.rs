@@ -8,7 +8,7 @@ mod config;
 mod conversation;
 mod engine;
 
-pub use config::{Acceptance, Budgets, ConnectionConfig, RunConfig};
+pub use config::{Acceptance, Budgets, ConnectionConfig, ModelPin, RunConfig};
 pub use engine::{
     ASK_USER, Drive, Effect, Engine, EngineError, RunSpec, Summary, answer_approval, failpoints,
     start_run,

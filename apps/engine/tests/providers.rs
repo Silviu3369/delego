@@ -1,0 +1,267 @@
+//! Providers through `ctl` (M2 T2.8), with real processes: Core, its worker and `ctl`, and a fake
+//! provider on loopback in this process. A provider is added, tested with one call, its model
+//! enabled, and a run pinned to it; a run whose pinned provider is disabled waits with
+//! PROVIDER_UNAVAILABLE and never switches to another provider. Development build only
+//! (`dev-approvals`, `dev-fakes`). No protocol family is named here (ADR-027): the first one this
+//! build has is used, and the fake provider writes its wire format.
+#![cfg(windows)]
+
+mod common;
+
+use common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use delego_models::adapters::{FAMILIES, ToolNames};
+use delego_models::fake_provider::{FakeProvider, FakeReply, ReceivedRequest};
+use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
+use delego_storage::rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::{Arc, mpsc};
+
+/// A fake provider kept running on its own thread for the rest of the test process.
+fn fake_provider(replies: Vec<FakeReply>) -> Arc<FakeProvider> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let provider = Arc::new(
+            runtime
+                .block_on(FakeProvider::start(replies))
+                .expect("start"),
+        );
+        sender.send(provider).expect("send");
+        runtime.block_on(std::future::pending::<()>());
+    });
+    receiver.recv().expect("provider")
+}
+
+fn family() -> &'static str {
+    FAMILIES[0]
+}
+
+/// Replies streamed, as the gateway asks by default.
+fn replies(scripts: &[Script]) -> Vec<FakeReply> {
+    scripts
+        .iter()
+        .map(|script| render(family(), script, true).expect("rendered"))
+        .collect()
+}
+
+fn tool_call(tool: &str, arguments: Value) -> Script {
+    Script::ToolCall {
+        call_id: format!("call-{tool}"),
+        wire_name: ToolNames::new([tool]).expect("names").to_wire(tool),
+        arguments,
+    }
+}
+
+fn add(dir: &Path, id: &str, provider: &FakeProvider) {
+    let base_url = provider.base_url("/v1");
+    let (code, lines, stderr) = ctl(
+        dir,
+        &[
+            "provider",
+            "add",
+            id,
+            "--protocol",
+            family(),
+            "--base-url",
+            &base_url,
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "provider.added");
+    let (code, lines, stderr) = ctl(dir, &["model", "enable", id, FAKE_MODEL]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["body"]["profile_version"], 1);
+}
+
+fn task(provider: &str, tools: &[&str], acceptance: Value) -> Value {
+    json!({
+        "goal": "Read the Q3 report",
+        "acceptance": acceptance,
+        "config": {
+            "system": ["You are a careful assistant."],
+            "tools": tools,
+            "max_class": "R3",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 5, "tool_calls": 5, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "model": {"provider": provider, "model": FAKE_MODEL}
+        }
+    })
+}
+
+fn pinned_config(dir: &Path, run: &str) -> Value {
+    let database =
+        Connection::open_with_flags(dir.join("delego.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("database");
+    let text: String = database
+        .query_row(
+            "SELECT pinned_config_json FROM runs WHERE id = ?1",
+            [run],
+            |r| r.get(0),
+        )
+        .expect("run");
+    serde_json::from_str(&text).expect("json")
+}
+
+fn sent_strings(request: &ReceivedRequest) -> String {
+    request.json().to_string()
+}
+
+#[test]
+fn a_provider_is_added_tested_enabled_and_pinned_by_a_run_through_ctl() {
+    let dir = fresh_dir("engine-providers", "pinned");
+    let provider = fake_provider(replies(&[
+        Script::Text("pong".to_string()),
+        tool_call("fake.read", json!({"path": "q3.txt"})),
+        Script::Text("Done: read.".to_string()),
+    ]));
+    let _core = Core::start(&dir);
+
+    let base_url = provider.base_url("/v1");
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family(),
+            "--base-url",
+            &base_url,
+            "--auth",
+            "none",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+
+    // One echo call, before the model is enabled.
+    let (code, lines, stderr) = ctl(&dir, &["provider", "test", "fake", FAKE_MODEL]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let tested = &lines[0]["body"];
+    assert_eq!(tested["ok"], true, "{tested}");
+    assert_eq!(tested["answer"], "pong");
+    assert_eq!(tested["reported_model"], FAKE_MODEL);
+    assert_eq!(tested["locality"], "LOCAL");
+
+    // A task naming a model that is not enabled is refused.
+    let file = dir.join("not-enabled.json");
+    std::fs::write(&file, task("fake", &["fake.read"], json!({})).to_string()).expect("file");
+    let (code, lines, _) = ctl(&dir, &["task", "submit", file.to_str().expect("path")]);
+    assert_eq!(
+        (code, lines[0]["body"]["code"].clone()),
+        (Some(1), json!("not_found"))
+    );
+
+    let (code, lines, stderr) = ctl(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let (code, lines, _) = ctl(&dir, &["provider", "list"]);
+    assert_eq!(code, Some(0));
+    let listing = &lines[0]["body"];
+    assert_eq!(listing["providers"][0]["provider_id"], "fake");
+    assert_eq!(listing["providers"][0]["models"][0]["model_id"], FAKE_MODEL);
+    assert!(
+        listing["protocols"]
+            .as_array()
+            .expect("protocols")
+            .contains(&json!(family()))
+    );
+
+    let run = submit(
+        &dir,
+        &task(
+            "fake",
+            &["fake.read"],
+            json!({"required_receipts": ["fake.read"]}),
+        ),
+    );
+    let done = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(done["detail"]["checks"], "passed");
+    let pin = &pinned_config(&dir, &run)["model"];
+    assert_eq!(pin["provider"], "fake");
+    assert_eq!(pin["model"], FAKE_MODEL);
+    assert_eq!(pin["protocol"], family());
+    assert_eq!(pin["adapter_version"], "1");
+    assert_eq!(pin["profile_version"], 1);
+
+    let received = provider.received();
+    assert_eq!(received.len(), 3, "the test call and two model calls");
+    assert!(
+        sent_strings(&received[2]).contains("q3.txt"),
+        "the tool result went back"
+    );
+}
+
+#[test]
+fn a_run_whose_pinned_provider_is_disabled_waits_and_never_switches() {
+    let dir = fresh_dir("engine-providers", "disabled");
+    let pinned = fake_provider(replies(&[
+        tool_call(
+            "fake.write_idempotent",
+            json!({"to": "ops@example.test", "body": "Q3 report"}),
+        ),
+        Script::Text("Done: sent.".to_string()),
+    ]));
+    let other = fake_provider(replies(&[Script::Text(
+        "I should never be asked.".to_string(),
+    )]));
+    let _core = Core::start(&dir);
+    add(&dir, "pinned", &pinned);
+    add(&dir, "other", &other);
+
+    let run = submit(
+        &dir,
+        &task(
+            "pinned",
+            &["fake.write_idempotent"],
+            json!({"required_receipts": ["fake.write_idempotent"]}),
+        ),
+    );
+    let waiting = wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    assert_eq!(waiting["waiting_reason"], "APPROVAL");
+
+    let (code, lines, stderr) = ctl(&dir, &["provider", "disable", "pinned"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let (code, lines, _) = ctl(&dir, &["approval", "list"]);
+    assert_eq!(code, Some(0));
+    let approval = lines[0]["body"]["approvals"][0]["approval_id"]
+        .as_str()
+        .expect("approval")
+        .to_string();
+    let (code, lines, stderr) = ctl(&dir, &["approval", "decide", &approval, "approve"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+
+    // The write is done; the next model call finds its provider disabled.
+    let unavailable = wait_for_run(&dir, &run, |body| {
+        body["waiting_reason"] == "PROVIDER_UNAVAILABLE"
+    });
+    assert_eq!(unavailable["status"], "WAITING");
+    assert_eq!(pinned.received().len(), 1);
+    assert!(
+        other.received().is_empty(),
+        "never switched to another provider"
+    );
+
+    // A new task naming the disabled provider is refused.
+    let file = dir.join("disabled.json");
+    std::fs::write(&file, task("pinned", &["fake.read"], json!({})).to_string()).expect("file");
+    let (code, lines, _) = ctl(&dir, &["task", "submit", file.to_str().expect("path")]);
+    assert_eq!(
+        (code, lines[0]["body"]["code"].clone()),
+        (Some(1), json!("conflict"))
+    );
+
+    let (code, lines, stderr) = ctl(&dir, &["provider", "enable", "pinned"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["body"]["requeued_runs"], json!([run.clone()]));
+    let done = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(done["detail"]["checks"], "passed");
+    assert_eq!(pinned.received().len(), 2);
+    assert!(other.received().is_empty());
+}

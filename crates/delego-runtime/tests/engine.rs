@@ -118,6 +118,26 @@ impl ModelGateway for CancelDuringModelCall {
     }
 }
 
+/// The provider of a pinned model, switched off and on by the test (T2.8).
+struct Switchable {
+    inner: ScriptedModel,
+    available: AtomicBool,
+}
+
+impl ModelGateway for Switchable {
+    fn call(&self, request: ModelRequest) -> impl Future<Output = Reply> + Send {
+        self.inner.call(request)
+    }
+
+    fn availability(&self) -> Result<(), String> {
+        if self.available.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err("the provider `p` is disabled".to_string())
+        }
+    }
+}
+
 /// The first call never answers (the worker dies during it); later calls use the script.
 struct HangOnce {
     inner: ScriptedModel,
@@ -179,6 +199,7 @@ fn config() -> RunConfig {
             model_attempts: 3,
         },
         ask_user: true,
+        model: None,
         model_script: None,
         approval_ttl_ms: None,
     }
@@ -1188,4 +1209,39 @@ async fn a_fixture_round_trip_over_http_drives_a_run_with_fake_tools() {
             }
         }
     }
+}
+
+/// M2 T2.8: a run whose provider is unavailable waits with PROVIDER_UNAVAILABLE before any
+/// model operation; it never fails over to another model, and continues once the provider is
+/// back.
+#[tokio::test]
+async fn an_unavailable_provider_makes_the_run_wait_and_never_switch() {
+    let w = world(
+        "provider-unavailable",
+        Acceptance::default(),
+        |_, _| {},
+        |_, _| Switchable {
+            inner: ScriptedModel::new(vec![ok(scripts::text("Done."))]),
+            available: AtomicBool::new(false),
+        },
+    );
+    let Drive::Waiting { reason, detail } = w.drive().await else {
+        panic!("waits");
+    };
+    assert_eq!(reason, WaitingReason::ProviderUnavailable);
+    assert_eq!(detail["reason"], "the provider `p` is disabled");
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM operations"),
+        0,
+        "no model operation"
+    );
+    assert!(
+        w.engine.gateway().inner.requests().is_empty(),
+        "the model was not called"
+    );
+
+    w.engine.gateway().available.store(true, Ordering::SeqCst);
+    ledger::requeue(&w.database, w.run, event(), w.clock.now()).expect("requeue");
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(w.engine.gateway().inner.requests().len(), 1);
 }

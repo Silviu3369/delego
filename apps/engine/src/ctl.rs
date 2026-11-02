@@ -8,7 +8,8 @@ use crate::verify::check_server;
 use crate::wire::{read_envelope, request, to_json, write_envelope};
 use clap::{Subcommand, ValueEnum};
 use delego_protocol::{
-    ApprovalList, EventsVerify, HealthGet, Message, RunCancel, RunGet, RunWatch, TaskSubmit,
+    ApprovalList, EventsVerify, HealthGet, Message, ModelEnable, ProviderAdd, ProviderList,
+    ProviderSetEnabled, ProviderTest, RunCancel, RunGet, RunWatch, TaskSubmit,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -29,6 +30,53 @@ pub enum CtlCommand {
     Approval(ApprovalCommand),
     #[command(subcommand)]
     Events(EventsCommand),
+    #[command(subcommand)]
+    Provider(ProviderCommand),
+    #[command(subcommand)]
+    Model(ModelCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderCommand {
+    /// Adds a provider. Its endpoint never changes; to point elsewhere, add another provider.
+    Add {
+        id: String,
+        /// A protocol family id (`provider list` shows the ones this build has).
+        #[arg(long)]
+        protocol: String,
+        #[arg(long)]
+        base_url: String,
+        /// `none`, `bearer` or `x-api-key`.
+        #[arg(long)]
+        auth: String,
+        /// The entry in Credential Manager holding the key: `delego/provider/<name>`. Never the
+        /// key itself.
+        #[arg(long)]
+        credential: Option<String>,
+        /// `LOCAL`, `LAN` or `REMOTE`: may only make the locality stricter.
+        #[arg(long)]
+        locality: Option<String>,
+    },
+    /// Providers, their models, and the protocol families this build has.
+    List,
+    /// One short call to a model of a provider (it need not be enabled yet).
+    Test {
+        id: String,
+        model: String,
+    },
+    Enable {
+        id: String,
+    },
+    /// Runs pinned to a disabled provider wait until it is enabled again.
+    Disable {
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModelCommand {
+    /// Enables a model by the id you give (from the provider's documentation or listing).
+    Enable { provider: String, model: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -142,6 +190,46 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 stream: stream.clone(),
             })
         }
+        CtlCommand::Provider(ProviderCommand::Add {
+            id,
+            protocol,
+            base_url,
+            auth,
+            credential,
+            locality,
+        }) => Message::ProviderAdd(ProviderAdd {
+            provider_id: id.clone(),
+            protocol: protocol.clone(),
+            base_url: base_url.clone(),
+            auth: auth.clone(),
+            credential_ref: credential.clone(),
+            locality: locality.clone(),
+        }),
+        CtlCommand::Provider(ProviderCommand::List) => Message::ProviderList(ProviderList {}),
+        CtlCommand::Provider(ProviderCommand::Test { id, model }) => {
+            Message::ProviderTest(ProviderTest {
+                provider_id: id.clone(),
+                model_id: model.clone(),
+            })
+        }
+        CtlCommand::Provider(ProviderCommand::Enable { id }) => {
+            Message::ProviderSetEnabled(ProviderSetEnabled {
+                provider_id: id.clone(),
+                enabled: true,
+            })
+        }
+        CtlCommand::Provider(ProviderCommand::Disable { id }) => {
+            Message::ProviderSetEnabled(ProviderSetEnabled {
+                provider_id: id.clone(),
+                enabled: false,
+            })
+        }
+        CtlCommand::Model(ModelCommand::Enable { provider, model }) => {
+            Message::ModelEnable(ModelEnable {
+                provider_id: provider.clone(),
+                model_id: model.clone(),
+            })
+        }
     };
     let watching = matches!(message, Message::RunWatch(_));
     let mut pipe = connect(&paths).await?;
@@ -156,6 +244,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         println!("{}", to_json(&answer).map_err(|e| e.to_string())?);
         match &answer.message {
             Message::Error(_) => return Ok(1),
+            Message::ProviderTested(tested) if !tested.ok => return Ok(1),
             Message::RunEvents(events) if watching && !events.finished => continue,
             _ => return Ok(0),
         }

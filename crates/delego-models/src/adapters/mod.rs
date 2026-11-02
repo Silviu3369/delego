@@ -199,6 +199,9 @@ pub trait ResponseDecoder: Send {
 pub trait ProtocolAdapter: Send + Sync {
     /// The family id, a wire format, never a vendor (`openai-chat`).
     fn family(&self) -> &'static str;
+    /// The adapter's version, pinned by runs (architecture.md §8.2). Raised whenever what the
+    /// adapter sends or how it reads an answer changes.
+    fn version(&self) -> &'static str;
     fn build_request(
         &self,
         model: &str,

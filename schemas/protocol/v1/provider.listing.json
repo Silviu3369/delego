@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "ModelView": {
+      "additionalProperties": false,
+      "description": "One model of a provider.",
+      "properties": {
+        "adapter_version": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "profile_version": {
+          "description": "The profile version a run pins.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_id",
+        "enabled",
+        "profile_version",
+        "adapter_version"
+      ],
+      "type": "object"
+    },
+    "ProviderView": {
+      "additionalProperties": false,
+      "description": "One provider.",
+      "properties": {
+        "auth": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "credential_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "locality": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelView"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider_id",
+        "protocol",
+        "base_url",
+        "auth",
+        "enabled",
+        "models"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.listing`.",
+  "properties": {
+    "protocols": {
+      "description": "The protocol families this build implements.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "providers": {
+      "items": {
+        "$ref": "#/$defs/ProviderView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "providers",
+    "protocols"
+  ],
+  "title": "ProviderListing",
+  "type": "object"
+}

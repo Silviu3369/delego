@@ -137,6 +137,8 @@ Providers are user configuration, stored in the database and editable in the Mod
 
 Model listing (`/v1/models` where available) is a convenience to fill a picker, not a source of truth.
 
+As built (T2.8): providers live in the `providers` table (migration `0003_providers.sql`) and are managed through Core: `ctl provider add | list | test | enable | disable` and `ctl model enable`. A provider's endpoint (protocol, base URL, authentication, credential reference) is fixed once added; to point Delego elsewhere the user adds another provider, so a run pinned to a provider id always means the same endpoint. `auth` is `none`, `bearer` or `x-api-key`; `credential_ref` is required exactly when the provider authenticates and must be `delego/provider/<name>`. The egress rules come from the endpoint: plain HTTP only to loopback, HTTPS to any locality up to the declared one. Every change is an event on the workspace stream. `provider test` makes one short call (no tools, no user data) to any model id, before it is enabled. A model id is enabled as the user gives it (a profile at version 1, no qualified capabilities until T2.9). Model listing and per-provider adapter options (for example no tools with streaming) arrive with profiles (T2.9); `headers`, `options` and `timeouts` of the table above are not configurable yet.
+
 ---
 
 ## 5. Capabilities and qualification

@@ -43,6 +43,11 @@ failpoints = [
 name = "e2e"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# Providers through ctl (T2.8): a fake provider on loopback in the test process.
+[[test]]
+name = "providers"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

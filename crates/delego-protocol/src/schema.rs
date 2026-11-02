@@ -5,8 +5,10 @@
 
 use crate::message::{
     ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ErrorBody, EventsVerified,
-    EventsVerify, HealthGet, HealthStatus, RunCancel, RunCancelRequested, RunEvents, RunGet,
-    RunState, RunWatch, TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
+    EventsVerify, HealthGet, HealthStatus, ModelEnable, ModelEnabled, ProviderAdd, ProviderAdded,
+    ProviderList, ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested,
+    ProviderUpdated, RunCancel, RunCancelRequested, RunEvents, RunGet, RunState, RunWatch,
+    TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -77,6 +79,26 @@ enum Kind {
     WorkerHello,
     #[serde(rename = "worker.wake")]
     WorkerWake,
+    #[serde(rename = "provider.add")]
+    ProviderAdd,
+    #[serde(rename = "provider.added")]
+    ProviderAdded,
+    #[serde(rename = "provider.list")]
+    ProviderList,
+    #[serde(rename = "provider.listing")]
+    ProviderListing,
+    #[serde(rename = "provider.set_enabled")]
+    ProviderSetEnabled,
+    #[serde(rename = "provider.updated")]
+    ProviderUpdated,
+    #[serde(rename = "provider.test")]
+    ProviderTest,
+    #[serde(rename = "provider.tested")]
+    ProviderTested,
+    #[serde(rename = "model.enable")]
+    ModelEnable,
+    #[serde(rename = "model.enabled")]
+    ModelEnabled,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -108,5 +130,18 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("events.verified.json", value(schema_for!(EventsVerified))),
         ("worker.hello.json", value(schema_for!(WorkerHello))),
         ("worker.wake.json", value(schema_for!(WorkerWake))),
+        ("provider.add.json", value(schema_for!(ProviderAdd))),
+        ("provider.added.json", value(schema_for!(ProviderAdded))),
+        ("provider.list.json", value(schema_for!(ProviderList))),
+        ("provider.listing.json", value(schema_for!(ProviderListing))),
+        (
+            "provider.set_enabled.json",
+            value(schema_for!(ProviderSetEnabled)),
+        ),
+        ("provider.updated.json", value(schema_for!(ProviderUpdated))),
+        ("provider.test.json", value(schema_for!(ProviderTest))),
+        ("provider.tested.json", value(schema_for!(ProviderTested))),
+        ("model.enable.json", value(schema_for!(ModelEnable))),
+        ("model.enabled.json", value(schema_for!(ModelEnabled))),
     ]
 }

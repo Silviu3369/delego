@@ -153,6 +153,13 @@ pub trait ModelGateway: Send + Sync {
         &self,
         request: ModelRequest,
     ) -> impl Future<Output = Result<Vec<StreamEvent>, ModelError>> + Send;
+
+    /// Whether the model can be called now. A provider the user disabled, or a model no longer
+    /// enabled, is unavailable: the run waits (`PROVIDER_UNAVAILABLE`) and never switches to
+    /// another provider or model (model-gateway.md §6).
+    fn availability(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A whole model turn, assembled from its stream.

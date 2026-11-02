@@ -1,6 +1,7 @@
 # Delego — example model provider configuration
 #
-# Shape only. In the product, providers are stored in the database and edited in the Models screen.
+# Shape only. In the product, providers are stored in the database (M2 T2.8: `ctl provider add`,
+# later the Models screen); `headers`, `options` and `timeouts` are not configurable yet.
 # No provider is privileged (ADR-027): Delego must work with any ONE of these configured alone,
 # including only a local server. The order below means nothing.
 #

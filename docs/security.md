@@ -147,7 +147,7 @@ Note: the Tokio method for custom security attributes (`create_with_security_att
 
 ### 8.1 Secrets
 
-Credentials sit behind a `CredentialRef` interface in `delego-secrets`. Tokens never enter model context, ordinary logs, SQLite in plaintext, backups or the WebView. Model output cannot create or select credential references. The Windows backend is Credential Manager (ADR-021, decided after the M2 spike): generic credentials kept on this computer only, never roamed, readable by the same user only, consistent with §1. Keys are entered outside Delego's pipe and never on a command line, where process auditing could record them.
+Credentials sit behind a `CredentialRef` interface in `delego-secrets`. Tokens never enter model context, ordinary logs, SQLite in plaintext, backups or the WebView. Model output cannot create or select credential references. The Windows backend is Credential Manager (ADR-021, decided after the M2 spike): generic credentials kept on this computer only, never roamed, readable by the same user only, consistent with §1. Keys are entered outside Delego's pipe and never on a command line, where process auditing could record them. A provider's credential reference must name an entry of Delego's own provider namespace, `delego/provider/<name>` (M2 T2.8): configuration can never point Core at another application's credentials.
 
 ### 8.2 OAuth for connectors
 

@@ -8,21 +8,31 @@
 //!   and every answer is kept in `request_log`, so a repeated request gets the same answer.
 //! - The worker runs in a job that kills it when Core goes, by any means; it is restarted with
 //!   a growing delay when it stops.
+//! - Providers are configuration Core writes (M2 T2.8). A task that names a provider and model
+//!   is pinned to them when its run is created; `provider.test` makes one short call through
+//!   the model gateway, holding no database transaction while it waits.
 
 use crate::clock::SystemClock;
 use crate::paths::{Paths, create_or_read_pipe_name};
+use crate::providers::{check_credential_ref, check_provider_id, echo_request, gateway_for};
 use crate::verify::check_client;
 use crate::wire::{WireError, read_envelope, reply, write_envelope};
 use delego_domain::{
-    Clock, EventId, RunId, SystemIds, TaskId, Timestamp, WaitingReason, WorkspaceId,
+    Clock, EventId, Locality, RunId, SystemIds, TaskId, Timestamp, WaitingReason, WorkspaceId,
 };
-use delego_ledger::{self as ledger, LedgerError, NewRun, StreamId};
+use delego_ledger::{self as ledger, LedgerError, NewProvider, NewRun, ProviderAuth, StreamId};
+use delego_models::adapters::{FAMILIES, adapter_for};
+use delego_models::assemble;
+use delego_models::gateway::egress_rules_for;
 use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
-    HealthStatus, Message, RunCancelRequested, RunEvents, RunState, TaskSubmitted, WorkerWake,
+    HealthStatus, Message, ModelEnable, ModelEnabled, ModelView, ProviderAdd, ProviderAdded,
+    ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated,
+    ProviderView, RunCancelRequested, RunEvents, RunState, TaskSubmitted, WorkerWake,
     decode_payload,
 };
-use delego_runtime::{Acceptance, RunConfig};
+use delego_runtime::{Acceptance, ModelPin, RunConfig};
+use delego_secrets::{CredentialStore, WindowsCredentials};
 use delego_storage::Database;
 use delego_storage::rusqlite::{OptionalExtension, params};
 use serde_json::Value;
@@ -73,6 +83,13 @@ fn internal(error: impl std::fmt::Display) -> Refusal {
     (ErrorCode::Internal, error.to_string())
 }
 
+fn invalid(reason: impl Into<String>) -> Refusal {
+    (ErrorCode::InvalidBody, reason.into())
+}
+
+/// The longest part of a test answer shown back.
+const MAX_TEST_ANSWER: usize = 200;
+
 fn run_id(text: &str) -> Result<RunId, Refusal> {
     text.parse()
         .map_err(|_| (ErrorCode::NotFound, format!("no run `{text}`")))
@@ -85,6 +102,8 @@ struct CoreState {
     clock: SystemClock,
     own_sid: String,
     own_exe: PathBuf,
+    /// Read only by the gateway of `provider.test`, right before its request.
+    credentials: Arc<dyn CredentialStore>,
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -117,6 +136,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         clock,
         own_sid,
         own_exe,
+        credentials: Arc::new(WindowsCredentials),
     });
     let supervised = paths.clone();
     std::thread::spawn(move || supervise_worker(&supervised));
@@ -279,6 +299,10 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                     .watch(&mut pipe, &envelope, &watch.run_id, watch.after_gseq)
                     .await
             }
+            Message::ProviderTest(test) => {
+                let answer = reply(&envelope, state.test_provider(test).await);
+                write_envelope(&mut pipe, &answer).await
+            }
             _ => {
                 let answer = state.handle(&envelope);
                 write_envelope(&mut pipe, &answer).await
@@ -298,7 +322,12 @@ impl CoreState {
     fn handle(&self, request: &Envelope) -> Envelope {
         let idempotent = matches!(
             request.message,
-            Message::TaskSubmit(_) | Message::RunCancel(_) | Message::ApprovalDecide(_)
+            Message::TaskSubmit(_)
+                | Message::RunCancel(_)
+                | Message::ApprovalDecide(_)
+                | Message::ProviderAdd(_)
+                | Message::ProviderSetEnabled(_)
+                | Message::ModelEnable(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -313,6 +342,10 @@ impl CoreState {
             Message::ApprovalList(_) => self.pending(),
             Message::ApprovalDecide(decide) => self.decide(decide),
             Message::EventsVerify(verify) => self.verify(&verify.stream),
+            Message::ProviderAdd(add) => self.add_provider(add),
+            Message::ProviderList(_) => self.list_providers(),
+            Message::ProviderSetEnabled(set) => self.set_provider_enabled(set),
+            Message::ModelEnable(enable) => self.enable_model(enable),
             _ => Err((
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),
@@ -376,8 +409,16 @@ impl CoreState {
         if task.goal.trim().is_empty() {
             return Err((ErrorCode::InvalidBody, "the goal is empty".to_string()));
         }
-        let config: RunConfig = serde_json::from_value(task.config.clone())
+        let mut config: RunConfig = serde_json::from_value(task.config.clone())
             .map_err(|error| (ErrorCode::InvalidBody, format!("config: {error}")))?;
+        if let Some(choice) = &config.model {
+            if config.model_script.is_some() {
+                return Err(invalid(
+                    "a run uses a provider model or a model script, not both",
+                ));
+            }
+            config.model = Some(self.pin(choice)?);
+        }
         let acceptance: Acceptance = if task.acceptance.is_null() {
             Acceptance::default()
         } else {
@@ -407,6 +448,242 @@ impl CoreState {
         Ok(Message::TaskSubmitted(TaskSubmitted {
             run_id: run.to_string(),
         }))
+    }
+
+    /// The full pin of a provider model a task names: both must exist and be enabled now.
+    fn pin(&self, choice: &ModelPin) -> Result<ModelPin, Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let provider = ledger::provider(&reader, &choice.provider)
+            .map_err(ledger_refusal)?
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    format!("no provider `{}`", choice.provider),
+                )
+            })?;
+        if !provider.enabled {
+            return Err((
+                ErrorCode::Conflict,
+                format!("the provider `{}` is disabled", provider.id),
+            ));
+        }
+        let profile = ledger::model_profile(&reader, &provider.id, &choice.model)
+            .map_err(ledger_refusal)?
+            .filter(|profile| profile.enabled)
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    format!(
+                        "the model `{}` is not enabled for `{}`",
+                        choice.model, provider.id
+                    ),
+                )
+            })?;
+        let adapter = adapter_for(&provider.protocol)
+            .ok_or_else(|| internal(format!("unknown protocol `{}`", provider.protocol)))?;
+        Ok(ModelPin {
+            provider: provider.id,
+            model: profile.model_id,
+            protocol: Some(provider.protocol),
+            adapter_version: Some(adapter.version().to_string()),
+            profile_version: Some(profile.version),
+        })
+    }
+
+    fn add_provider(&self, add: &ProviderAdd) -> Result<Message, Refusal> {
+        check_provider_id(&add.provider_id).map_err(invalid)?;
+        if adapter_for(&add.protocol).is_none() {
+            return Err(invalid(format!(
+                "unknown protocol family `{}`; this build has: {}",
+                add.protocol,
+                FAMILIES.join(", ")
+            )));
+        }
+        let auth = ProviderAuth::parse(&add.auth)
+            .ok_or_else(|| invalid("auth must be `none`, `bearer` or `x-api-key`"))?;
+        if let Some(reference) = &add.credential_ref {
+            check_credential_ref(reference).map_err(invalid)?;
+        }
+        let locality = match &add.locality {
+            None => None,
+            Some(name) => Some(
+                Locality::parse(name)
+                    .ok_or_else(|| invalid("locality must be `LOCAL`, `LAN` or `REMOTE`"))?,
+            ),
+        };
+        egress_rules_for(&add.base_url, locality).map_err(invalid)?;
+        ledger::add_provider(
+            &self.database,
+            self.workspace,
+            NewProvider {
+                id: add.provider_id.clone(),
+                protocol: add.protocol.clone(),
+                base_url: add.base_url.clone(),
+                auth,
+                credential_ref: add.credential_ref.clone(),
+                locality,
+            },
+            event(),
+            self.now(),
+        )
+        .map_err(ledger_refusal)?;
+        Ok(Message::ProviderAdded(ProviderAdded {
+            provider_id: add.provider_id.clone(),
+        }))
+    }
+
+    fn list_providers(&self) -> Result<Message, Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let mut providers = Vec::new();
+        for provider in ledger::providers(&reader).map_err(ledger_refusal)? {
+            let models = ledger::model_profiles(&reader, &provider.id)
+                .map_err(ledger_refusal)?
+                .into_iter()
+                .map(|profile| ModelView {
+                    model_id: profile.model_id,
+                    enabled: profile.enabled,
+                    profile_version: profile.version,
+                    adapter_version: profile.adapter_version,
+                })
+                .collect();
+            providers.push(ProviderView {
+                provider_id: provider.id,
+                protocol: provider.protocol,
+                base_url: provider.base_url,
+                auth: provider.auth.as_str().to_string(),
+                credential_ref: provider.credential_ref,
+                locality: provider.locality.map(|l| l.as_str().to_string()),
+                enabled: provider.enabled,
+                models,
+            });
+        }
+        Ok(Message::ProviderListing(ProviderListing {
+            providers,
+            protocols: FAMILIES.iter().map(|family| family.to_string()).collect(),
+        }))
+    }
+
+    /// Enabling a provider queues again every run that waited for an unavailable provider;
+    /// each checks its own provider again and waits again if it is still unavailable.
+    fn set_provider_enabled(&self, set: &ProviderSetEnabled) -> Result<Message, Refusal> {
+        ledger::set_provider_enabled(
+            &self.database,
+            self.workspace,
+            &set.provider_id,
+            set.enabled,
+            event(),
+            self.now(),
+        )
+        .map_err(ledger_refusal)?;
+        let mut requeued_runs = Vec::new();
+        if set.enabled {
+            let reader = self.database.reader().map_err(internal)?;
+            let waiting = ledger::runs_waiting(&reader, WaitingReason::ProviderUnavailable)
+                .map_err(ledger_refusal)?;
+            drop(reader);
+            for text in waiting {
+                ledger::requeue(&self.database, run_id(&text)?, event(), self.now())
+                    .map_err(ledger_refusal)?;
+                requeued_runs.push(text);
+            }
+            if !requeued_runs.is_empty() {
+                self.wake.notify_one();
+            }
+        }
+        Ok(Message::ProviderUpdated(ProviderUpdated {
+            provider_id: set.provider_id.clone(),
+            enabled: set.enabled,
+            requeued_runs,
+        }))
+    }
+
+    fn enable_model(&self, enable: &ModelEnable) -> Result<Message, Refusal> {
+        if enable.model_id.chars().any(char::is_control) || enable.model_id.len() > 256 {
+            return Err(invalid(
+                "model id: at most 256 characters, no control characters",
+            ));
+        }
+        let reader = self.database.reader().map_err(internal)?;
+        let provider = ledger::provider(&reader, &enable.provider_id)
+            .map_err(ledger_refusal)?
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    format!("no provider `{}`", enable.provider_id),
+                )
+            })?;
+        drop(reader);
+        let adapter = adapter_for(&provider.protocol)
+            .ok_or_else(|| internal(format!("unknown protocol `{}`", provider.protocol)))?;
+        let profile = ledger::enable_model(
+            &self.database,
+            self.workspace,
+            &provider.id,
+            &enable.model_id,
+            adapter.version(),
+            event(),
+            self.now(),
+        )
+        .map_err(ledger_refusal)?;
+        Ok(Message::ModelEnabled(ModelEnabled {
+            provider_id: profile.provider_id,
+            model_id: profile.model_id,
+            profile_version: profile.version,
+            adapter_version: profile.adapter_version,
+        }))
+    }
+
+    /// One short call to a provider's model, enabled or not yet. The database is read before the
+    /// call and not touched while it runs.
+    async fn test_provider(&self, test: &ProviderTest) -> Message {
+        let found = self.database.reader().map_err(internal).and_then(|reader| {
+            ledger::provider(&reader, &test.provider_id).map_err(ledger_refusal)
+        });
+        let provider = match found {
+            Ok(Some(provider)) => provider,
+            Ok(None) => {
+                return Message::Error(ErrorBody {
+                    code: ErrorCode::NotFound,
+                    message: format!("no provider `{}`", test.provider_id),
+                });
+            }
+            Err((code, message)) => return Message::Error(ErrorBody { code, message }),
+        };
+        let mut tested = ProviderTested {
+            provider_id: test.provider_id.clone(),
+            model_id: test.model_id.clone(),
+            ok: false,
+            answer: None,
+            reported_model: None,
+            connected: None,
+            locality: None,
+            streamed: None,
+            error: None,
+        };
+        let gateway = match gateway_for(&provider, &test.model_id, self.credentials.clone()) {
+            Ok(gateway) => gateway,
+            Err(reason) => {
+                tested.error = Some(reason);
+                return Message::ProviderTested(tested);
+            }
+        };
+        match gateway.complete(&echo_request()).await {
+            Ok(reply) => {
+                tested.reported_model = reply.reported_model.clone();
+                tested.connected = Some(reply.connected.to_string());
+                tested.locality = Some(reply.locality.as_str().to_string());
+                tested.streamed = Some(reply.streamed);
+                match assemble(&reply.events) {
+                    Ok(response) => {
+                        tested.ok = true;
+                        tested.answer = Some(response.text.chars().take(MAX_TEST_ANSWER).collect());
+                    }
+                    Err(error) => tested.error = Some(format!("{error:?}")),
+                }
+            }
+            Err(error) => tested.error = Some(format!("{error:?}")),
+        }
+        Message::ProviderTested(tested)
     }
 
     fn run_state(&self, text: &str) -> Result<Message, Refusal> {

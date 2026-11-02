@@ -21,7 +21,17 @@
         "events.verify",
         "events.verified",
         "worker.hello",
-        "worker.wake"
+        "worker.wake",
+        "provider.add",
+        "provider.added",
+        "provider.list",
+        "provider.listing",
+        "provider.set_enabled",
+        "provider.updated",
+        "provider.test",
+        "provider.tested",
+        "model.enable",
+        "model.enabled"
       ],
       "type": "string"
     }

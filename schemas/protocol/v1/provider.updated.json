@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.updated`.",
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "provider_id": {
+      "type": "string"
+    },
+    "requeued_runs": {
+      "description": "Runs that waited for an unavailable provider and were queued again.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "provider_id",
+    "enabled",
+    "requeued_runs"
+  ],
+  "title": "ProviderUpdated",
+  "type": "object"
+}

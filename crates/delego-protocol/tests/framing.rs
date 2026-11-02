@@ -128,6 +128,70 @@ fn round_trip_of_every_message_kind() {
         }),
         Message::WorkerHello(WorkerHello {}),
         Message::WorkerWake(WorkerWake {}),
+        Message::ProviderAdd(ProviderAdd {
+            provider_id: "local".to_string(),
+            protocol: "family-a".to_string(),
+            base_url: "http://127.0.0.1:11434/v1".to_string(),
+            auth: "none".to_string(),
+            credential_ref: None,
+            locality: Some("LOCAL".to_string()),
+        }),
+        Message::ProviderAdded(ProviderAdded {
+            provider_id: "local".to_string(),
+        }),
+        Message::ProviderList(ProviderList {}),
+        Message::ProviderListing(ProviderListing {
+            providers: vec![ProviderView {
+                provider_id: "hosted".to_string(),
+                protocol: "family-a".to_string(),
+                base_url: "https://models.example.test/v1".to_string(),
+                auth: "bearer".to_string(),
+                credential_ref: Some("delego/provider/hosted".to_string()),
+                locality: None,
+                enabled: true,
+                models: vec![ModelView {
+                    model_id: "model-x".to_string(),
+                    enabled: true,
+                    profile_version: 1,
+                    adapter_version: "1".to_string(),
+                }],
+            }],
+            protocols: vec!["family-a".to_string()],
+        }),
+        Message::ProviderSetEnabled(ProviderSetEnabled {
+            provider_id: "hosted".to_string(),
+            enabled: false,
+        }),
+        Message::ProviderUpdated(ProviderUpdated {
+            provider_id: "hosted".to_string(),
+            enabled: true,
+            requeued_runs: vec!["r".to_string()],
+        }),
+        Message::ProviderTest(ProviderTest {
+            provider_id: "hosted".to_string(),
+            model_id: "model-x".to_string(),
+        }),
+        Message::ProviderTested(ProviderTested {
+            provider_id: "hosted".to_string(),
+            model_id: "model-x".to_string(),
+            ok: true,
+            answer: Some("pong".to_string()),
+            reported_model: Some("model-x".to_string()),
+            connected: Some("[::1]:443".to_string()),
+            locality: Some("LOCAL".to_string()),
+            streamed: Some(true),
+            error: None,
+        }),
+        Message::ModelEnable(ModelEnable {
+            provider_id: "hosted".to_string(),
+            model_id: "model-x".to_string(),
+        }),
+        Message::ModelEnabled(ModelEnabled {
+            provider_id: "hosted".to_string(),
+            model_id: "model-x".to_string(),
+            profile_version: 1,
+            adapter_version: "1".to_string(),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);

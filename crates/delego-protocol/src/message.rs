@@ -61,11 +61,31 @@ pub enum Message {
     WorkerHello(WorkerHello),
     /// Core tells the worker that something may be runnable.
     WorkerWake(WorkerWake),
+    /// Adds a provider. Its endpoint never changes once added. Idempotent by envelope id.
+    ProviderAdd(ProviderAdd),
+    /// The provider was added.
+    ProviderAdded(ProviderAdded),
+    /// Asks for the providers and their models.
+    ProviderList(ProviderList),
+    /// The providers, their models, and the protocol families this build implements.
+    ProviderListing(ProviderListing),
+    /// Enables or disables a provider. Idempotent by envelope id.
+    ProviderSetEnabled(ProviderSetEnabled),
+    /// The provider's new state.
+    ProviderUpdated(ProviderUpdated),
+    /// Asks Core to make one short call to a provider's model.
+    ProviderTest(ProviderTest),
+    /// What the test call returned.
+    ProviderTested(ProviderTested),
+    /// Enables a model of a provider by the id the user gives. Idempotent by envelope id.
+    ModelEnable(ModelEnable),
+    /// The model's profile.
+    ModelEnabled(ModelEnabled),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 19] = [
+    pub const KINDS: [&'static str; 29] = [
         "error",
         "health.get",
         "health.status",
@@ -85,6 +105,16 @@ impl Message {
         "events.verified",
         "worker.hello",
         "worker.wake",
+        "provider.add",
+        "provider.added",
+        "provider.list",
+        "provider.listing",
+        "provider.set_enabled",
+        "provider.updated",
+        "provider.test",
+        "provider.tested",
+        "model.enable",
+        "model.enabled",
     ];
 
     /// The `kind` field for this message.
@@ -109,6 +139,16 @@ impl Message {
             Message::EventsVerified(_) => "events.verified",
             Message::WorkerHello(_) => "worker.hello",
             Message::WorkerWake(_) => "worker.wake",
+            Message::ProviderAdd(_) => "provider.add",
+            Message::ProviderAdded(_) => "provider.added",
+            Message::ProviderList(_) => "provider.list",
+            Message::ProviderListing(_) => "provider.listing",
+            Message::ProviderSetEnabled(_) => "provider.set_enabled",
+            Message::ProviderUpdated(_) => "provider.updated",
+            Message::ProviderTest(_) => "provider.test",
+            Message::ProviderTested(_) => "provider.tested",
+            Message::ModelEnable(_) => "model.enable",
+            Message::ModelEnabled(_) => "model.enabled",
         }
     }
 
@@ -133,6 +173,16 @@ impl Message {
             Message::EventsVerified(body) => serde_json::to_value(body),
             Message::WorkerHello(body) => serde_json::to_value(body),
             Message::WorkerWake(body) => serde_json::to_value(body),
+            Message::ProviderAdd(body) => serde_json::to_value(body),
+            Message::ProviderAdded(body) => serde_json::to_value(body),
+            Message::ProviderList(body) => serde_json::to_value(body),
+            Message::ProviderListing(body) => serde_json::to_value(body),
+            Message::ProviderSetEnabled(body) => serde_json::to_value(body),
+            Message::ProviderUpdated(body) => serde_json::to_value(body),
+            Message::ProviderTest(body) => serde_json::to_value(body),
+            Message::ProviderTested(body) => serde_json::to_value(body),
+            Message::ModelEnable(body) => serde_json::to_value(body),
+            Message::ModelEnabled(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -170,6 +220,18 @@ impl Message {
             "events.verified" => parse("events.verified", body).map(Message::EventsVerified),
             "worker.hello" => parse("worker.hello", body).map(Message::WorkerHello),
             "worker.wake" => parse("worker.wake", body).map(Message::WorkerWake),
+            "provider.add" => parse("provider.add", body).map(Message::ProviderAdd),
+            "provider.added" => parse("provider.added", body).map(Message::ProviderAdded),
+            "provider.list" => parse("provider.list", body).map(Message::ProviderList),
+            "provider.listing" => parse("provider.listing", body).map(Message::ProviderListing),
+            "provider.set_enabled" => {
+                parse("provider.set_enabled", body).map(Message::ProviderSetEnabled)
+            }
+            "provider.updated" => parse("provider.updated", body).map(Message::ProviderUpdated),
+            "provider.test" => parse("provider.test", body).map(Message::ProviderTest),
+            "provider.tested" => parse("provider.tested", body).map(Message::ProviderTested),
+            "model.enable" => parse("model.enable", body).map(Message::ModelEnable),
+            "model.enabled" => parse("model.enabled", body).map(Message::ModelEnabled),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -394,4 +456,136 @@ pub(crate) struct WireEnvelope {
     pub(crate) corr: Uuid,
     pub(crate) kind: String,
     pub(crate) body: Value,
+}
+
+/// Body of `provider.add`. Never carries a key: `credential_ref` names an entry in the OS
+/// credential store (`delego/provider/<name>`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAdd {
+    /// Chosen by the user: letters, digits, `.`, `_` and `-`, at most 64.
+    pub provider_id: String,
+    /// A protocol family id, one of `provider.listing`'s `protocols`.
+    pub protocol: String,
+    pub base_url: String,
+    /// `none`, `bearer` or `x-api-key`.
+    pub auth: String,
+    /// Required exactly when `auth` is not `none`.
+    #[serde(default)]
+    pub credential_ref: Option<String>,
+    /// `LOCAL`, `LAN` or `REMOTE`: may only make the locality computed at connect time stricter.
+    #[serde(default)]
+    pub locality: Option<String>,
+}
+
+/// Body of `provider.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAdded {
+    pub provider_id: String,
+}
+
+/// Body of `provider.list`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderList {}
+
+/// One model of a provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelView {
+    pub model_id: String,
+    pub enabled: bool,
+    /// The profile version a run pins.
+    pub profile_version: u32,
+    pub adapter_version: String,
+}
+
+/// One provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderView {
+    pub provider_id: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub auth: String,
+    pub credential_ref: Option<String>,
+    pub locality: Option<String>,
+    pub enabled: bool,
+    pub models: Vec<ModelView>,
+}
+
+/// Body of `provider.listing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderListing {
+    pub providers: Vec<ProviderView>,
+    /// The protocol families this build implements.
+    pub protocols: Vec<String>,
+}
+
+/// Body of `provider.set_enabled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSetEnabled {
+    pub provider_id: String,
+    pub enabled: bool,
+}
+
+/// Body of `provider.updated`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderUpdated {
+    pub provider_id: String,
+    pub enabled: bool,
+    /// Runs that waited for an unavailable provider and were queued again.
+    pub requeued_runs: Vec<String>,
+}
+
+/// Body of `provider.test`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderTest {
+    pub provider_id: String,
+    /// Any model id; it need not be enabled yet.
+    pub model_id: String,
+}
+
+/// Body of `provider.tested`. Never contains a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderTested {
+    pub provider_id: String,
+    pub model_id: String,
+    pub ok: bool,
+    /// The start of the answer.
+    pub answer: Option<String>,
+    /// The model the provider says answered.
+    pub reported_model: Option<String>,
+    /// The address actually connected to, and its locality.
+    pub connected: Option<String>,
+    pub locality: Option<String>,
+    /// Whether the answer came as a stream.
+    pub streamed: Option<bool>,
+    /// Why the call failed.
+    pub error: Option<String>,
+}
+
+/// Body of `model.enable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelEnable {
+    pub provider_id: String,
+    /// As the user gives it, or as a listing shows it; never guessed.
+    pub model_id: String,
+}
+
+/// Body of `model.enabled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelEnabled {
+    pub provider_id: String,
+    pub model_id: String,
+    pub profile_version: u32,
+    pub adapter_version: String,
 }

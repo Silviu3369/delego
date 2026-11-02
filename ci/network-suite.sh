@@ -3,6 +3,7 @@
 # failure: loopback fake servers, the egress client, TLS, and the run engine over HTTP.
 #   - crates/delego-models/tests/{egress,gateway,tls}.rs
 #   - tests/contract: the provider contract suite (Q13), every family
+#   - apps/engine/tests/providers.rs: providers through ctl with real processes (T2.8)
 #   - crates/delego-runtime/tests/engine.rs: the recorded round trip over HTTP
 # Usage: bash ci/network-suite.sh [runs]
 set -euo pipefail
@@ -11,9 +12,11 @@ cd "$(dirname "$0")/.."
 runs="${1:-20}"
 cargo build -q -p delego-models --tests
 cargo build -q -p delego-runtime --tests
+cargo build -q -p delego-engine --features dev-approvals,dev-fakes --tests
 for i in $(seq 1 "$runs"); do
   echo "== network suite run $i/$runs"
   cargo test -q -p delego-models --test egress --test gateway --test tls --test contract
   cargo test -q -p delego-runtime --test engine -- a_fixture_round_trip_over_http
+  cargo test -q -p delego-engine --features dev-approvals,dev-fakes --test providers
 done
 echo "network suite: $runs consecutive runs passed"

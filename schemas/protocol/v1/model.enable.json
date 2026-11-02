@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `model.enable`.",
+  "properties": {
+    "model_id": {
+      "description": "As the user gives it, or as a listing shows it; never guessed.",
+      "type": "string"
+    },
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id",
+    "model_id"
+  ],
+  "title": "ModelEnable",
+  "type": "object"
+}

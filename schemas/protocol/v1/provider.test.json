@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.test`.",
+  "properties": {
+    "model_id": {
+      "description": "Any model id; it need not be enabled yet.",
+      "type": "string"
+    },
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id",
+    "model_id"
+  ],
+  "title": "ProviderTest",
+  "type": "object"
+}

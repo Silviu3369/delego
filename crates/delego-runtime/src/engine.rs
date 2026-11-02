@@ -672,6 +672,14 @@ impl<G: ModelGateway> Engine<G> {
         state: &State,
         config: &RunConfig,
     ) -> Result<ModelStep, EngineError> {
+        // Checked before the operation exists: an unavailable provider is a wait, not a
+        // failed attempt, and the run never moves to another provider (§8.2, pinning).
+        if let Err(reason) = self.gateway.availability() {
+            return Ok(ModelStep::Wait(
+                WaitingReason::ProviderUnavailable,
+                json!({ "reason": reason }),
+            ));
+        }
         let proposal = ledger::propose(
             &self.database,
             fence,

@@ -3,13 +3,38 @@
 //! into its header; it is never kept, logged or returned.
 
 use crate::adapters::{AdapterOptions, ProtocolAdapter};
-use crate::egress::{EgressError, HttpClient, HttpRequest, Method};
+use crate::egress::{EgressError, EgressRules, HttpClient, HttpRequest, Method};
 use crate::message::{ModelError, ModelGateway, ModelRequest, StreamEvent};
 use delego_domain::Locality;
 pub use delego_secrets::CredentialRef;
 use delego_secrets::CredentialStore;
 use std::net::SocketAddr;
 use std::sync::Arc;
+
+/// The egress rules for a provider endpoint (model-gateway.md §4, security.md §9): plain HTTP
+/// only to a loopback address, HTTPS to any locality up to the declared one. A declared
+/// locality can only make the rules stricter; the address actually connected to is checked
+/// against them at connect time.
+pub fn egress_rules_for(base_url: &str, declared: Option<Locality>) -> Result<EgressRules, String> {
+    let url = url::Url::parse(base_url).map_err(|error| format!("base URL: {error}"))?;
+    if url.host().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return Err("base URL: a host and no credentials".to_string());
+    }
+    match url.scheme() {
+        "http" => Ok(EgressRules::loopback()),
+        "https" => {
+            let limit = declared.unwrap_or(Locality::Remote);
+            let allowed: Vec<Locality> = [Locality::Local, Locality::Lan, Locality::Remote]
+                .into_iter()
+                .filter(|locality| *locality <= limit)
+                .collect();
+            Ok(EgressRules::https(&allowed))
+        }
+        other => Err(format!(
+            "base URL scheme `{other}`: only https, or http to a loopback address"
+        )),
+    }
+}
 
 /// How the endpoint authenticates a request (model-gateway.md §4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,5 +202,43 @@ impl HttpGateway {
 impl ModelGateway for HttpGateway {
     async fn call(&self, request: ModelRequest) -> Result<Vec<StreamEvent>, ModelError> {
         self.complete(&request).await.map(|reply| reply.events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn allowed(rules: &EgressRules) -> BTreeSet<Locality> {
+        rules.allowed.clone()
+    }
+
+    #[test]
+    fn provider_endpoints_get_the_strictest_rules_they_allow() {
+        let local = egress_rules_for("http://127.0.0.1:11434/v1", None).expect("http");
+        assert!(local.plain_http_to_loopback);
+        assert_eq!(allowed(&local), BTreeSet::from([Locality::Local]));
+
+        let hosted = egress_rules_for("https://models.example.test/v1", None).expect("https");
+        assert!(!hosted.plain_http_to_loopback);
+        assert_eq!(allowed(&hosted).len(), 3);
+
+        let declared_lan =
+            egress_rules_for("https://box.lan.example/v1", Some(Locality::Lan)).expect("lan");
+        assert_eq!(
+            allowed(&declared_lan),
+            BTreeSet::from([Locality::Local, Locality::Lan]),
+            "a declared locality only narrows"
+        );
+
+        for refused in [
+            "ftp://models.example.test",
+            "file:///C:/models",
+            "https://user:pass@models.example.test/v1",
+            "not a url",
+        ] {
+            assert!(egress_rules_for(refused, None).is_err(), "{refused}");
+        }
     }
 }

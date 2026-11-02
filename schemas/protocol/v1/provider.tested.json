@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.tested`. Never contains a key.",
+  "properties": {
+    "answer": {
+      "description": "The start of the answer.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "connected": {
+      "description": "The address actually connected to, and its locality.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error": {
+      "description": "Why the call failed.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "locality": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model_id": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "provider_id": {
+      "type": "string"
+    },
+    "reported_model": {
+      "description": "The model the provider says answered.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "streamed": {
+      "description": "Whether the answer came as a stream.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "provider_id",
+    "model_id",
+    "ok"
+  ],
+  "title": "ProviderTested",
+  "type": "object"
+}

@@ -364,7 +364,7 @@ Status determines recovery. Phase never does. Escalation is a handoff outcome re
 
 ### 8.2 Pinning
 
-At run start, pin: agent definition version, skill digests, tool versions and schema digests, provider id, model id, protocol family, adapter version, model profile version, limits and workspace configuration. Record the policy version with every decision. Revocations stay live and are checked before every external effect.
+At run start, pin: agent definition version, skill digests, tool versions and schema digests, provider id, model id, protocol family, adapter version, model profile version, limits and workspace configuration. Since M2 T2.8 the model part is real: a task names a provider and a model, Core checks both are enabled and records protocol, adapter version and profile version in `pinned_config_json`; the worker uses exactly that, and if the provider or model is disabled or no longer has the pinned versions the run waits with `PROVIDER_UNAVAILABLE`, checked before any model operation exists. Enabling a provider queues such runs again. Record the policy version with every decision. Revocations stay live and are checked before every external effect.
 
 ### 8.3 Consequential action protocol
 

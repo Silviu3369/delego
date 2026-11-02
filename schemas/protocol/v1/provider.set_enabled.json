@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.set_enabled`.",
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id",
+    "enabled"
+  ],
+  "title": "ProviderSetEnabled",
+  "type": "object"
+}

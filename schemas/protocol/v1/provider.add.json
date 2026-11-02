@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.add`. Never carries a key: `credential_ref` names an entry in the OS\ncredential store (`delego/provider/<name>`).",
+  "properties": {
+    "auth": {
+      "description": "`none`, `bearer` or `x-api-key`.",
+      "type": "string"
+    },
+    "base_url": {
+      "type": "string"
+    },
+    "credential_ref": {
+      "default": null,
+      "description": "Required exactly when `auth` is not `none`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "locality": {
+      "default": null,
+      "description": "`LOCAL`, `LAN` or `REMOTE`: may only make the locality computed at connect time stricter.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "protocol": {
+      "description": "A protocol family id, one of `provider.listing`'s `protocols`.",
+      "type": "string"
+    },
+    "provider_id": {
+      "description": "Chosen by the user: letters, digits, `.`, `_` and `-`, at most 64.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id",
+    "protocol",
+    "base_url",
+    "auth"
+  ],
+  "title": "ProviderAdd",
+  "type": "object"
+}
