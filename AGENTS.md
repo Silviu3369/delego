@@ -24,6 +24,7 @@ Update this line when a milestone gate passes.
 - For any invariant (state transition, policy rule, recovery rule): write the test first, then the code.
 - One task at a time. Small commits with clear messages that name the task id (for example `T1.3: policy table tests for standing grants`).
 - Before saying a task is done, and before every commit, run `bash ci/check-all.sh` (every check, stops at the first failure) and report the actual output, not a summary of what you expect. Never chain checks with `&&` inside a script that commits: a failing check must stop the commit.
+- CI usage (Silviu, 7 Nov 2026: the repository stays private and CI stays free; GitHub Free includes $12 of Actions a month, about 1,200 Windows minutes, shared by all his private repositories). The local `ci/check-all.sh` is the main check; CI on a clean Windows is the second. CI runs only for pushes to `main`, never for documentation-only pushes (`docs/`, root `*.md`). Push to `main` once per finished task, before ticking a milestone gate, and after a dependency update; work in progress is backed up to the `wip` branch, which runs no CI (`git push -f origin main:wip`). A manual run (`gh workflow run ci`) only for risky Windows-specific changes and only under 50% of the month's usage. Re-run only a failed job, and only after reproducing the failure locally; never re-run a green run. Budget: under 50% normal; 50-80% only task ends and gates; 80% and above no push to `main`. `ci/hooks/pre-push` (enabled with `git config core.hooksPath ci/hooks`) runs `ci/actions-usage.sh` before every push to `main` and refuses it at 80%. Silviu does nothing by hand for CI.
 - Never weaken, skip, `#[ignore]` or delete a test to make a build pass. If a test seems wrong, explain why and ask. CI enforces this for gate tests (T0.2).
 - Never invent API shapes, crate APIs, CLI flags or provider fields. Check the crate's docs.rs page, the provider's official documentation or the recorded fixtures. If you cannot verify something, say so.
 - Keep security-critical code (`delego-policy`, `delego-tools` dispatcher, `delego-ledger`, `delego-win`) simple and readable: small functions, explicit types, no clever generics or macros, comments that state the invariant being protected. Silviu reviews these crates himself.
@@ -77,6 +78,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints   # e2e through ctl and the recovery gates (development build; also clippy with these features)
 bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate)
+bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 80%)
+git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
