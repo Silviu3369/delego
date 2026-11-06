@@ -4,7 +4,7 @@
 
 use delego_artifacts::store::{
     ContentStore, DocumentFile, NewArtifact, NewSource, Step, StoreError, artifact,
-    create_artifact, ingest_file, ingest_source, reconcile,
+    create_artifact, create_artifact_unless_unchanged, ingest_file, ingest_source, reconcile,
 };
 use delego_domain::{ArtifactId, Clock, SystemIds, Timestamp, WorkspaceId};
 use delego_storage::Database;
@@ -308,10 +308,23 @@ fn documents_are_read_only_through_the_path_rules() {
         name,
         media_type: "text/markdown",
         data_class: delego_domain::DataClass::Confidential,
+        taint: false,
+        max_bytes: 1024,
     };
+    std::fs::write(folder.join("big.md"), vec![b'x'; 1025]).expect("big file");
+    assert!(matches!(
+        ingest_file(&store, &database, file("big.md"), NOW),
+        Err(StoreError::TooLarge)
+    ));
+    let mut outside = file("q3/notes.md");
+    outside.taint = true;
+    assert!(
+        ingest_file(&store, &database, outside, NOW)
+            .expect("ingested")
+            .taint
+    );
     let source = ingest_file(&store, &database, file("q3/notes.md"), NOW).expect("ingested");
     assert!(source.origin.starts_with("file:") && source.origin.ends_with("notes.md"));
-    assert!(!source.taint);
     assert_eq!(source.data_class, delego_domain::DataClass::Confidential);
     for bad in ["../delego.db", "q3/../../delego.db", "C:\\Windows\\win.ini"] {
         assert!(
@@ -341,4 +354,56 @@ fn changed_bytes_are_reported_never_repaired_silently() {
     let found = reconcile(&store, &database).expect("reconcile");
     assert_eq!(found.damaged.len(), 1);
     assert!(path.exists(), "kept for inspection");
+}
+
+#[test]
+fn writing_the_bytes_a_path_already_holds_records_no_new_version() {
+    let (root, database, workspace) = fresh("unchanged");
+    let store = ContentStore::new(&root);
+    let write = |bytes: &[u8], taint: bool| {
+        let mut new = new_artifact(workspace, "report.md");
+        new.taint = taint;
+        create_artifact_unless_unchanged(&store, &database, new, bytes, NOW).expect("write")
+    };
+    let first = write(BYTES, true);
+    let again = write(BYTES, true);
+    assert_eq!(again, first, "the same bytes again: the same version");
+    let changed = write(b"changed", true);
+    assert_eq!(changed.version, 2);
+    let back = write(BYTES, true);
+    assert_eq!(back.version, 3, "only the latest version is compared");
+    let untainted = write(BYTES, false);
+    assert_eq!(
+        untainted.version, 4,
+        "a different taint is a different artifact"
+    );
+    assert_eq!(rows(&database, "artifacts"), 4);
+
+    // Concurrent writes of the same bytes (a call re-sent after a timeout) leave one version.
+    let (root, database, workspace) = fresh("unchanged-concurrent");
+    let (store, database) = (
+        std::sync::Arc::new(ContentStore::new(&root)),
+        std::sync::Arc::new(database),
+    );
+    let writers: Vec<_> = (0..8)
+        .map(|_| {
+            let (store, database) = (store.clone(), database.clone());
+            std::thread::spawn(move || {
+                create_artifact_unless_unchanged(
+                    &store,
+                    &database,
+                    new_artifact(workspace, "same.md"),
+                    BYTES,
+                    NOW,
+                )
+                .expect("write")
+            })
+        })
+        .collect();
+    let written: Vec<_> = writers
+        .into_iter()
+        .map(|w| w.join().expect("writer"))
+        .collect();
+    assert!(written.iter().all(|record| record == &written[0]));
+    assert_eq!(rows(&database, "artifacts"), 1);
 }

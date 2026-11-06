@@ -285,9 +285,21 @@ impl ModelGateway for WorkerModel {
     }
 }
 
-fn registry(paths: &Paths) -> Registry {
-    #[allow(unused_mut)]
+/// The tools a run's dispatcher may call: the built-in tools (T2.14), and in development
+/// builds the fake tools.
+fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>) -> Registry {
     let mut registry = Registry::new();
+    let builtins = delego_tools::builtin::Builtins {
+        database: database.clone(),
+        store: Arc::new(delego_artifacts::store::ContentStore::new(&paths.data)),
+        inbox: paths.inbox(),
+        clock: clock.clone(),
+    };
+    for tool in builtins.tools() {
+        if let Err(error) = registry.register(tool) {
+            tracing::error!(%error, "built-in tool not registered");
+        }
+    }
     #[cfg(feature = "dev-fakes")]
     {
         use delego_tools::dev_fakes::{
@@ -306,8 +318,6 @@ fn registry(paths: &Paths) -> Registry {
             }
         }
     }
-    #[cfg(not(feature = "dev-fakes"))]
-    let _ = paths;
     registry
 }
 
@@ -396,7 +406,7 @@ async fn drive(
     }
     let dispatcher = Dispatcher::new(
         database.clone(),
-        registry(paths),
+        registry(paths, database, clock),
         Arc::new(WindowsCredentials),
         clock.clone(),
         limits,

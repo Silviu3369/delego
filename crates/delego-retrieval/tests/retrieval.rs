@@ -4,7 +4,7 @@
 
 use delego_domain::{Clock, DataClass, SystemIds, Timestamp, WorkspaceId};
 use delego_retrieval::{
-    Scope, estimate_tokens, find, index_source, materialise, passages_of, search,
+    Scope, estimate_tokens, find, index_source, materialise, passages_of, read_source, search,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::params;
@@ -364,4 +364,92 @@ fn a_source_version_is_indexed_once_and_the_index_stays_consistent() {
             Ok(())
         })
         .expect("the full-text index matches its content table");
+}
+
+#[test]
+fn a_source_is_read_in_whole_passages_within_the_limit_and_only_in_scope() {
+    let database = fresh("read");
+    let (mine, other) = (workspace(&database), workspace(&database));
+    let text = (0..5)
+        .map(|n| format!("paragraph {n} {}", "x".repeat(90)))
+        .collect::<Vec<_>>()
+        .join(
+            "
+
+",
+        );
+    let id = document(&database, mine, "file:a.md", DataClass::Internal, &text);
+    let reader = database.reader().expect("reader");
+    let within = scope(mine, DataClass::Internal);
+
+    let first = read_source(&reader, &within, &id, 0, 250)
+        .expect("read")
+        .expect("in scope");
+    assert_eq!((first.origin.as_str(), first.version), ("file:a.md", 1));
+    assert_eq!(
+        first
+            .text
+            .split(
+                "
+
+"
+            )
+            .count(),
+        2,
+        "two passages of ~103 bytes fit in 250"
+    );
+    assert!(first.text.starts_with("paragraph 0"));
+    assert_eq!(first.next, Some(2));
+    let rest = read_source(&reader, &within, &id, 2, 10_000)
+        .expect("read")
+        .expect("in scope");
+    assert!(rest.text.starts_with("paragraph 2") && rest.text.ends_with(&"x".repeat(90)));
+    assert_eq!(rest.next, None);
+    let tiny = read_source(&reader, &within, &id, 0, 1)
+        .expect("read")
+        .expect("in scope");
+    assert!(tiny.text.starts_with("paragraph 0"), "at least one passage");
+    assert_eq!(tiny.next, Some(1));
+    let past = read_source(&reader, &within, &id, 99, 1_000)
+        .expect("read")
+        .expect("in scope");
+    assert_eq!((past.text.as_str(), past.next), ("", None));
+
+    // Outside the scope it is indistinguishable from an unknown source.
+    let confidential = document(&database, mine, "file:c.md", DataClass::Confidential, "c");
+    let secret = document(&database, mine, "file:s.md", DataClass::Secret, "s");
+    let foreign = document(&database, other, "file:a.md", DataClass::Public, "f");
+    let older = document(&database, mine, "file:v.md", DataClass::Internal, "v1");
+    document(&database, mine, "file:v.md", DataClass::Internal, "v2");
+    let reader = database.reader().expect("reader");
+    for refused in [
+        &confidential,
+        &secret,
+        &foreign,
+        &older,
+        &"src_unknown".to_string(),
+    ] {
+        assert_eq!(
+            read_source(&reader, &within, refused, 0, 1_000).expect("read"),
+            None,
+            "{refused}"
+        );
+    }
+    let mut listed = scope(mine, DataClass::Secret);
+    assert!(
+        read_source(&reader, &listed, &confidential, 0, 100)
+            .expect("read")
+            .is_some()
+    );
+    assert!(
+        read_source(&reader, &listed, &secret, 0, 100)
+            .expect("read")
+            .is_none()
+    );
+    listed.sources = Some(BTreeSet::from([confidential.clone()]));
+    assert!(
+        read_source(&reader, &listed, &id, 0, 100)
+            .expect("read")
+            .is_none()
+    );
 }

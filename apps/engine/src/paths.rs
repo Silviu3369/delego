@@ -15,6 +15,11 @@ impl Paths {
         self.data.join("delego.db")
     }
 
+    /// Where the user adds external files for `inbox.read` (T2.14).
+    pub fn inbox(&self) -> PathBuf {
+        self.data.join("inbox")
+    }
+
     pub fn pipe_name_file(&self) -> PathBuf {
         self.data.join("run").join("pipe-name")
     }

@@ -917,6 +917,7 @@ dependencies = [
  "delego-ledger",
  "delego-observability",
  "delego-policy",
+ "delego-retrieval",
  "delego-secrets",
  "delego-storage",
  "delego-testkit",

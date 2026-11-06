@@ -112,6 +112,8 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         |what: &str, error: &dyn std::fmt::Display| CoreError::Other(format!("{what}: {error}"));
     let clock = SystemClock;
     std::fs::create_dir_all(&paths.data).map_err(|e| other("data directory", &e))?;
+    // Where the user adds external files for `inbox.read`.
+    std::fs::create_dir_all(paths.inbox()).map_err(|e| other("inbox", &e))?;
     let database =
         Arc::new(Database::open(&paths.database(), &clock).map_err(|e| other("database", &e))?);
     let workspace = default_workspace(&database, &clock).map_err(|e| other("workspace", &e))?;

@@ -3,7 +3,7 @@
 //! Anyone may implement [`Tool`], but only this crate can call [`Tool::invoke`] or
 //! [`Tool::query`]: both take a [`DispatchToken`], which only the dispatcher can create (Q7).
 
-use delego_domain::SideEffectClass;
+use delego_domain::{DataClass, RunId, SideEffectClass, WorkspaceId};
 use delego_secrets::Secret;
 use serde_json::Value;
 use std::future::Future;
@@ -60,9 +60,22 @@ pub struct ToolDescriptor {
     pub artifact_arguments: Vec<String>,
 }
 
+/// The run a call belongs to, from the dispatcher's run context, never from the model. A
+/// tool that reads or writes Delego data stays inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolRun {
+    pub run: RunId,
+    pub workspace: WorkspaceId,
+    /// The highest data class the run may read (its pinned configuration).
+    pub data_class: DataClass,
+    /// The run has incorporated untrusted content; what it writes is untrusted too.
+    pub tainted: bool,
+}
+
 /// One call, after validation and canonicalisation.
 #[derive(Clone, Copy, Debug)]
 pub struct ToolInvocation<'a> {
+    pub run: ToolRun,
     pub arguments: &'a Value,
     /// Stable for the operation across attempts (`delego-op-<uuid>`).
     pub idempotency_key: &'a str,

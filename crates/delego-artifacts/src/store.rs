@@ -251,10 +251,54 @@ pub fn create_artifact(
     bytes: &[u8],
     now: Timestamp,
 ) -> Result<ArtifactRecord, StoreError> {
+    record_artifact(store, database, new, bytes, now, false)
+}
+
+/// Like [`create_artifact`], except that when the latest version of the `path_id` already holds
+/// these bytes (same media type and taint), that version is returned and nothing new is
+/// recorded. The check and the insert are one transaction, so writing the same artifact twice,
+/// even concurrently (a call re-sent after a timeout), leaves one version: the tool that uses it
+/// can honour idempotency keys.
+pub fn create_artifact_unless_unchanged(
+    store: &ContentStore,
+    database: &Database,
+    new: NewArtifact,
+    bytes: &[u8],
+    now: Timestamp,
+) -> Result<ArtifactRecord, StoreError> {
+    record_artifact(store, database, new, bytes, now, true)
+}
+
+fn record_artifact(
+    store: &ContentStore,
+    database: &Database,
+    new: NewArtifact,
+    bytes: &[u8],
+    now: Timestamp,
+    reuse_unchanged: bool,
+) -> Result<ArtifactRecord, StoreError> {
     let path = check_logical_path(&new.path_id).map_err(StoreError::Path)?;
     let content = store.put(Kind::Artifact, bytes, &new.media_type)?;
     let (id, path_id) = (new.id.to_string(), path.as_str().to_string());
     let record = database.writer().transact(move |tx| {
+        if reuse_unchanged {
+            let latest: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM artifacts WHERE workspace_id = ?1 AND path_id = ?2
+                     ORDER BY version DESC LIMIT 1",
+                    params![new.workspace.to_string(), path_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(latest) = latest
+                && let Some(found) = artifact(tx, &latest)?
+                && found.sha256 == content.sha256
+                && found.media_type == new.media_type
+                && found.taint == new.taint
+            {
+                return Ok(found);
+            }
+        }
         let version: u32 = tx.query_row(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM artifacts WHERE workspace_id = ?1 AND path_id = ?2",
             params![new.workspace.to_string(), path_id],
@@ -448,10 +492,13 @@ pub struct DocumentFile<'a> {
     pub name: &'a str,
     pub media_type: &'a str,
     pub data_class: DataClass,
+    /// False for the user's own workspace documents; true for anything from outside.
+    pub taint: bool,
+    /// The largest file accepted, at most [`MAX_CONTENT_BYTES`].
+    pub max_bytes: u64,
 }
 
-/// Reads a document and ingests it (untainted: the user's own workspace documents). No reparse
-/// point may be on the way to it.
+/// Reads a document and ingests it. No reparse point may be on the way to it.
 pub fn ingest_file(
     store: &ContentStore,
     database: &Database,
@@ -464,7 +511,7 @@ pub fn ingest_file(
     if !metadata.is_file() {
         return Err(StoreError::Io(std::io::Error::other("not a regular file")));
     }
-    if metadata.len() > MAX_CONTENT_BYTES as u64 {
+    if metadata.len() > file.max_bytes.min(MAX_CONTENT_BYTES as u64) {
         return Err(StoreError::TooLarge);
     }
     let bytes = std::fs::read(&full)?;
@@ -472,7 +519,7 @@ pub fn ingest_file(
         workspace: file.workspace,
         origin: format!("file:{}", full.display()),
         media_type: file.media_type.to_string(),
-        taint: false,
+        taint: file.taint,
         data_class: file.data_class,
     };
     ingest_source(store, database, new, &bytes, now)

@@ -24,7 +24,7 @@
 use crate::json::parse_strict;
 use crate::registry::{Registered, Registry};
 use crate::tool::{
-    DispatchToken, QueryOutcome, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
+    DispatchToken, QueryOutcome, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome, ToolRun,
 };
 use delego_artifacts::store::{ArtifactRecord, artifact};
 use delego_domain::canonical::CanonicalArgs;
@@ -646,6 +646,7 @@ impl Dispatcher {
     /// One tool call with timeout, without ledger writes.
     async fn invoke(
         &self,
+        run: &RunContext,
         checked: &Checked<'_>,
         operation: OperationId,
         credential: Option<&Secret>,
@@ -653,6 +654,12 @@ impl Dispatcher {
         let key = ledger::idempotency_key(operation);
         let token = DispatchToken::new();
         let invocation = ToolInvocation {
+            run: ToolRun {
+                run: run.fence.run,
+                workspace: run.workspace,
+                data_class: run.data_class,
+                tainted: run.taint == Taint::UNTRUSTED,
+            },
             arguments: checked.arguments.value(),
             idempotency_key: &key,
             credential,
@@ -697,7 +704,9 @@ impl Dispatcher {
                     error_class: "credential_unavailable".to_string(),
                 });
             };
-            let result = self.invoke(checked, operation, credential.as_ref()).await;
+            let result = self
+                .invoke(run, checked, operation, credential.as_ref())
+                .await;
             drop(credential);
             match result {
                 Ok(ToolOutcome::Done { receipt }) => {
@@ -855,7 +864,9 @@ impl Dispatcher {
                 )?;
                 return Ok(Outcome::Unknown { operation });
             };
-            let result = self.invoke(&checked, operation, credential.as_ref()).await;
+            let result = self
+                .invoke(run, &checked, operation, credential.as_ref())
+                .await;
             drop(credential);
             return match result {
                 Ok(ToolOutcome::Done { receipt }) => {

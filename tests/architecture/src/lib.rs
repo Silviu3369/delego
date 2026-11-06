@@ -121,6 +121,7 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
             "delego-secrets",
             "delego-mcp",
             "delego-artifacts",
+            "delego-retrieval",
             "delego-observability",
         ]),
     ),

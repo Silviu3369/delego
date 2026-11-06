@@ -298,6 +298,76 @@ pub fn materialise(
     Ok(passages)
 }
 
+/// Part of a source's text, as a tool gives it to a model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceText {
+    pub source_id: String,
+    pub origin: String,
+    pub version: u32,
+    pub data_class: DataClass,
+    /// Passages from the one asked for on, separated by blank lines.
+    pub text: String,
+    /// The passage to ask for next, if the source has more.
+    pub next: Option<u32>,
+}
+
+/// Reads a source from passage `start` on, whole passages within `max_bytes` (at least one),
+/// after checking the source against the scope. `None` when the source is unknown or outside
+/// the scope: the caller cannot tell which, so a forbidden source does not even show it exists.
+pub fn read_source(
+    connection: &Connection,
+    scope: &Scope,
+    source_id: &str,
+    start: u32,
+    max_bytes: usize,
+) -> Result<Option<SourceText>, RetrievalError> {
+    let mut values = vec![source_id.to_string()];
+    let condition = scope_condition(scope, &mut values);
+    let sql = format!(
+        "SELECT s.origin, s.version, s.data_class FROM sources s WHERE s.id = ?1 AND {condition}"
+    );
+    let found = connection
+        .query_row(&sql, params_from_iter(values.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .optional()?;
+    let Some((origin, version, class)) = found else {
+        return Ok(None);
+    };
+    let Some(data_class) = DataClass::parse(&class) else {
+        return Ok(None);
+    };
+    let mut statement = connection.prepare(
+        "SELECT ordinal, text FROM passages WHERE source_id = ?1 AND ordinal >= ?2
+         ORDER BY ordinal",
+    )?;
+    let rows = statement.query_map(params![source_id, start], |row| {
+        Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let (mut parts, mut used, mut next) = (Vec::new(), 0, None);
+    for row in rows {
+        let (ordinal, text) = row?;
+        if !parts.is_empty() && used + text.len() + 2 > max_bytes {
+            next = Some(ordinal);
+            break;
+        }
+        used += text.len() + 2;
+        parts.push(text);
+    }
+    Ok(Some(SourceText {
+        source_id: source_id.to_string(),
+        origin,
+        version,
+        data_class,
+        text: parts.join("\n\n"),
+        next,
+    }))
+}
+
 /// [`find`] then [`materialise`].
 pub fn search(
     connection: &Connection,

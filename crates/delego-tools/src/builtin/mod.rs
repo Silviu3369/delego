@@ -1,0 +1,123 @@
+//! Built-in tools for W1 (M2 T2.14; architecture.md §8.3, §13.4).
+//!
+//! | Tool | Class | What it does |
+//! | --- | --- | --- |
+//! | `workspace.search` | R1, local | scoped full-text search over the run's workspace sources |
+//! | `source.read` | R1, local | reads one source of the run's scope, a bounded part at a time |
+//! | `inbox.read` | R1, local | ingests a file the user added to the inbox folder (untrusted) and reads it |
+//! | `artifact.write` | R2, local | creates a version of a Delego-managed artifact |
+//!
+//! Invariants protected here:
+//! - A tool works only inside the run the dispatcher names ([`ToolRun`]): its workspace, its
+//!   data class (never secret data), its taint. Nothing in the arguments widens that.
+//! - Every answer is bounded: search by a token budget, reads by a byte limit, inbox files by
+//!   size, artifacts by the schema's length limit.
+//! - Files are read only through the path rules (`delego_artifacts::paths`): a name the model
+//!   gave cannot leave the inbox folder or follow a link out of it.
+//! - Blocking work (SQLite, files) runs off the async threads, so the dispatcher's time limit
+//!   holds while a tool waits; a write that finishes after the time limit is found again by
+//!   re-sending, because `artifact.write` records no new version for unchanged bytes.
+
+mod artifact;
+mod inbox;
+mod search;
+mod source;
+
+pub use artifact::ArtifactWrite;
+pub use inbox::InboxRead;
+pub use search::WorkspaceSearch;
+pub use source::SourceRead;
+
+use crate::tool::{BoxFuture, Tool, ToolDescriptor, ToolFailure, ToolOutcome, ToolRun};
+use delego_artifacts::store::ContentStore;
+use delego_domain::{Clock, DataClass, SideEffectClass};
+use delego_retrieval::Scope;
+use delego_storage::Database;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// The most text one read gives a model, in bytes.
+pub const READ_MAX_BYTES: usize = 16 * 1024;
+
+/// What the built-in tools work on.
+#[derive(Clone)]
+pub struct Builtins {
+    pub database: Arc<Database>,
+    pub store: Arc<ContentStore>,
+    /// The folder where the user adds external files (`<data directory>\inbox`).
+    pub inbox: PathBuf,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl Builtins {
+    /// The four tools, ready to register.
+    pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        vec![
+            Arc::new(WorkspaceSearch::new(self.clone())),
+            Arc::new(SourceRead::new(self.clone())),
+            Arc::new(InboxRead::new(self.clone())),
+            Arc::new(ArtifactWrite::new(self.clone())),
+        ]
+    }
+}
+
+/// A local tool at version 1 that honours idempotency keys and cannot be queried.
+fn descriptor(
+    id: &str,
+    operation: &str,
+    class: SideEffectClass,
+    destination_argument: Option<&str>,
+    schema: Value,
+) -> ToolDescriptor {
+    ToolDescriptor {
+        id: id.to_string(),
+        version: "1".to_string(),
+        operation: operation.to_string(),
+        class,
+        egress: false,
+        destination_argument: destination_argument.map(str::to_string),
+        schema,
+        idempotent: true,
+        queryable: false,
+        artifact_arguments: Vec::new(),
+    }
+}
+
+/// What the run may read: its own workspace, up to its data class (secret data never).
+fn scope_of(run: ToolRun) -> Scope {
+    Scope {
+        workspace: run.workspace,
+        max_data_class: run.data_class.min(DataClass::Confidential),
+        sources: None,
+    }
+}
+
+/// Runs `work` on a blocking thread. If the thread dies, the call ends with `crashed`: a read
+/// had no effect (`Definite`), a write may have had one (`Ambiguous`).
+fn off_thread<F>(
+    work: F,
+    crashed: ToolFailure,
+) -> BoxFuture<'static, Result<ToolOutcome, ToolFailure>>
+where
+    F: FnOnce() -> Result<Value, ToolFailure> + Send + 'static,
+{
+    Box::pin(async move {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(Ok(receipt)) => Ok(ToolOutcome::Done { receipt }),
+            Ok(Err(failure)) => Err(failure),
+            Err(_) => Err(crashed),
+        }
+    })
+}
+
+fn text_argument(arguments: &Value, name: &str) -> Result<String, ToolFailure> {
+    arguments[name]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| ToolFailure::Definite(format!("argument `{name}` missing")))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

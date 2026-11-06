@@ -46,7 +46,7 @@ Connected-account credentials and provider keys; workspace documents and sources
 Meta's *Agents Rule of Two* says a session should combine at most two of: (A) untrusted input, (B) access to private data, (C) changing state or communicating externally. Delego applies it with four refinements:
 
 1. **Private access is the default.** Almost every run touches workspace data, so (B) is nearly always true. In practice the gate becomes: *a tainted run (A) that wants a side effect or egress (C) needs fresh human approval unless a narrow standing grant covers it.*
-2. **Taint is monotonic and travels.** Reading untrusted content taints the run. Taint survives compaction and summaries, propagates to child runs, artifacts, memory candidates and anything derived from them. Reading a tainted artifact taints the consumer. Taint is cleared only by starting a new run from untainted inputs.
+2. **Taint is monotonic and travels.** Reading untrusted content taints the run (a file the user adds to the inbox is untrusted, M2 T2.14). Taint survives compaction and summaries, propagates to child runs, artifacts, memory candidates and anything derived from them. Reading a tainted artifact taints the consumer. Taint is cleared only by starting a new run from untainted inputs.
 3. **Untrusted input never chooses the destination.** A tainted run may use a standing grant only if the grant fixes the destination, account and parameter bounds, so the injected text cannot pick where data goes.
 4. **Inference is egress.** Sending context to a model provider is external communication. A tainted context may go only to providers the workspace data policy allows for that data class (§9). A local provider on loopback counts as local; a provider on the LAN or internet counts as remote.
 
@@ -250,5 +250,6 @@ Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings 
 | Ledger edited after the fact | Hash-chained events (tamper-evident, not tamper-proof) | Q21 |
 | Unqualified model drives a tool workflow | Qualification gate | Q18 |
 | Runaway agent | Budgets, cancellation, concurrency caps | Q11 |
-| Path traversal or reparse point | File ids, canonical checks | Q4 |
+| Path traversal or reparse point | File ids, canonical checks; tool file names (`inbox.read`, `artifact.write`) through the path rules | Q4 |
+| A model reads another workspace or a higher data class through a tool | The dispatcher gives tools the run's workspace and data class; retrieval puts the scope inside the query | T2.13, T2.14 tests |
 | Malicious dependency | Lockfiles, cargo-deny, cargo-audit, review | CI |

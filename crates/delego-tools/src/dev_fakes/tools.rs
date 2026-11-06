@@ -383,6 +383,12 @@ mod tests {
 
     fn call<'a>(arguments: &'a Value, key: &'a str) -> ToolInvocation<'a> {
         ToolInvocation {
+            run: crate::ToolRun {
+                run: delego_domain::RunId::new(&mut delego_domain::SystemIds),
+                workspace: delego_domain::WorkspaceId::new(&mut delego_domain::SystemIds),
+                data_class: delego_domain::DataClass::Internal,
+                tainted: false,
+            },
             arguments,
             idempotency_key: key,
             credential: None,

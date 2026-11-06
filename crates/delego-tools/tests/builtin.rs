@@ -1,0 +1,648 @@
+//! The built-in tools of W1 (M2 T2.14) through the dispatcher, like the fake tools in M1: the
+//! run's scope, size limits, time limits and refused destinations.
+
+use delego_artifacts::store::{ContentStore, NewSource, Step, ingest_source};
+use delego_domain::{
+    Clock, DataClass, EventId, RunId, SideEffectClass, SystemIds, Taint, TaskId, Timestamp,
+    WorkspaceId,
+};
+use delego_ledger::{Fence, Ledger, NewEvent, StreamId};
+use delego_policy::Envelope;
+use delego_retrieval::index_source;
+use delego_storage::Database;
+use delego_storage::rusqlite::{Connection, params};
+use delego_testkit::MemoryCredentials;
+use delego_tools::builtin::{
+    ArtifactWrite, Builtins, InboxRead, READ_MAX_BYTES, SourceRead, WorkspaceSearch,
+};
+use delego_tools::{CallError, Dispatcher, Limits, Outcome, ProposedCall, Registry, RunContext};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+const NOW: Timestamp = Timestamp::from_unix_millis(1_793_500_000_000);
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        NOW
+    }
+}
+
+/// What the content store's hook does: optionally hold the first write after its bytes are in
+/// place (a write that outlives the time limit), and count finished writes.
+#[derive(Default)]
+struct Hold {
+    first: AtomicBool,
+    recorded: AtomicUsize,
+}
+
+struct World {
+    dir: PathBuf,
+    database: Arc<Database>,
+    dispatcher: Dispatcher,
+    run: RunContext,
+    other: WorkspaceId,
+    hold: Arc<Hold>,
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+fn world(name: &str, limits: Limits, hold_first_write: bool) -> World {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "builtin-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("inbox")).expect("inbox");
+    let database = Arc::new(Database::open(&dir.join("delego.db"), &FixedClock).expect("open"));
+    let (workspace, other) = (
+        WorkspaceId::new(&mut SystemIds),
+        WorkspaceId::new(&mut SystemIds),
+    );
+    let (task, run) = (TaskId::new(&mut SystemIds), RunId::new(&mut SystemIds));
+    let (w, o, t, r) = (
+        workspace.to_string(),
+        other.to_string(),
+        task.to_string(),
+        run.to_string(),
+    );
+    Ledger::new(&database)
+        .record(
+            NewEvent {
+                id: event(),
+                stream: StreamId::Run(run),
+                kind: "run.created".to_string(),
+                schema_version: 1,
+                causation_id: None,
+                correlation_id: None,
+                payload_ref: None,
+                payload_hash: None,
+                created_at: NOW,
+            },
+            move |tx| {
+                for id in [&w, &o] {
+                    tx.execute(
+                        "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', 1)",
+                        params![id],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at)
+                     VALUES (?1, ?2, 'silviu', 'g', '{}', 1)",
+                    params![t, w],
+                )?;
+                tx.execute(
+                    "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, fence,
+                                       lease_owner, lease_expires_at, created_at)
+                     VALUES (?1, ?2, 'ACTIVE', 'ACTING', '{}', 0, 1, 'worker-a', ?3, 1)",
+                    params![r, t, NOW.unix_millis() + 600_000],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("run created");
+
+    let hold = Arc::new(Hold::default());
+    hold.first.store(hold_first_write, Ordering::SeqCst);
+    let hook = hold.clone();
+    let store = ContentStore::new(&dir).with_hook(move |step| match step {
+        Step::Renamed if hook.first.swap(false, Ordering::SeqCst) => {
+            std::thread::sleep(Duration::from_millis(1_000));
+        }
+        Step::Recorded => {
+            hook.recorded.fetch_add(1, Ordering::SeqCst);
+        }
+        _ => {}
+    });
+    let builtins = Builtins {
+        database: database.clone(),
+        store: Arc::new(store),
+        inbox: dir.join("inbox"),
+        clock: Arc::new(FixedClock),
+    };
+    let mut registry = Registry::new();
+    for tool in builtins.tools() {
+        registry.register(tool).expect("register");
+    }
+    let dispatcher = Dispatcher::new(
+        database.clone(),
+        registry,
+        Arc::new(MemoryCredentials::new(&[])),
+        Arc::new(FixedClock),
+        limits,
+    );
+    let run = RunContext {
+        fence: Fence { run, value: 1 },
+        workspace,
+        taint: Taint::CLEAN,
+        envelope: Envelope {
+            tools: dispatcher.registry().ids().map(str::to_string).collect(),
+            max_class: SideEffectClass::R2,
+        },
+        tool_calls_remaining: 100,
+        data_class: DataClass::Internal,
+        connections: BTreeMap::new(),
+    };
+    World {
+        dir,
+        database,
+        dispatcher,
+        run,
+        other,
+        hold,
+    }
+}
+
+impl World {
+    /// A workspace document, ingested and indexed as Core does it.
+    fn document(
+        &self,
+        workspace: WorkspaceId,
+        origin: &str,
+        class: DataClass,
+        text: &str,
+    ) -> String {
+        let store = ContentStore::new(&self.dir);
+        let source = ingest_source(
+            &store,
+            &self.database,
+            NewSource {
+                workspace,
+                origin: origin.to_string(),
+                media_type: "text/markdown".to_string(),
+                taint: false,
+                data_class: class,
+            },
+            text.as_bytes(),
+            NOW,
+        )
+        .expect("ingest");
+        index_source(&self.database, &source.id, text).expect("index");
+        source.id
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        Connection::open(self.dir.join("delego.db"))
+            .expect("raw")
+            .query_row(sql, [], |row| row.get(0))
+            .expect("count")
+    }
+
+    async fn dispatch(&self, step: &str, tool: &str, arguments: &Value) -> Outcome {
+        let arguments = arguments.to_string();
+        self.dispatcher
+            .dispatch(
+                &self.run,
+                ProposedCall {
+                    step_key: step,
+                    tool,
+                    arguments: &arguments,
+                },
+            )
+            .await
+            .expect("dispatch")
+    }
+
+    async fn reconcile(&self, step: &str, tool: &str, arguments: &Value) -> Outcome {
+        let arguments = arguments.to_string();
+        self.dispatcher
+            .reconcile(
+                &self.run,
+                ProposedCall {
+                    step_key: step,
+                    tool,
+                    arguments: &arguments,
+                },
+            )
+            .await
+            .expect("reconcile")
+    }
+}
+
+fn receipt(outcome: Outcome) -> Value {
+    match outcome {
+        Outcome::Succeeded { receipt, .. } => receipt,
+        other => panic!("expected success, got {other:?}"),
+    }
+}
+
+fn failed_definitely(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Failed { error_class, .. } if error_class == "definite")
+}
+
+fn rejected_arguments(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Rejected(CallError::InvalidArguments(_)))
+}
+
+/// Id, class, egress, destination argument, idempotent, queryable.
+type Row<'a> = (&'a str, SideEffectClass, bool, Option<&'a str>, bool, bool);
+
+#[test]
+fn descriptors_state_class_destination_and_recovery() {
+    let world = world("descriptors", Limits::default(), false);
+    let registry = world.dispatcher.registry();
+    let table: Vec<Row> = [
+        WorkspaceSearch::ID,
+        SourceRead::ID,
+        InboxRead::ID,
+        ArtifactWrite::ID,
+    ]
+    .iter()
+    .map(|id| {
+        let d = registry.descriptor(id).expect("registered");
+        (
+            *id,
+            d.class,
+            d.egress,
+            d.destination_argument.as_deref(),
+            d.idempotent,
+            d.queryable,
+        )
+    })
+    .collect();
+    use SideEffectClass::*;
+    assert_eq!(
+        table,
+        [
+            ("workspace.search", R1, false, None, true, false),
+            ("source.read", R1, false, None, true, false),
+            ("inbox.read", R1, false, Some("name"), true, false),
+            ("artifact.write", R2, false, Some("path"), true, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn workspace_search_returns_only_the_runs_scope_within_its_budget() {
+    let world = world("search", Limits::default(), false);
+    let mine = world.run.workspace;
+    let allowed = world.document(mine, "file:a.md", DataClass::Internal, "Revenue grew.");
+    world.document(
+        mine,
+        "file:board.md",
+        DataClass::Confidential,
+        "revenue revenue",
+    );
+    world.document(
+        mine,
+        "file:keys.md",
+        DataClass::Secret,
+        "revenue revenue revenue",
+    );
+    world.document(
+        world.other,
+        "file:a.md",
+        DataClass::Public,
+        "revenue revenue",
+    );
+
+    let found = receipt(
+        world
+            .dispatch("s1", WorkspaceSearch::ID, &json!({"query": "revenue"}))
+            .await,
+    );
+    let passages = found["passages"].as_array().expect("passages");
+    assert_eq!(passages.len(), 1, "{found}");
+    assert_eq!(passages[0]["source_id"], allowed.as_str());
+    assert_eq!(passages[0]["text"], "Revenue grew.");
+    assert_eq!(passages[0]["data_class"], "INTERNAL");
+
+    // Many matching passages: the answer stays within the token budget (about 4 bytes each).
+    let long = (0..200)
+        .map(|n| format!("revenue line {n} {}", "y".repeat(300)))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    world.document(mine, "file:long.md", DataClass::Internal, &long);
+    let many = receipt(
+        world
+            .dispatch(
+                "s2",
+                WorkspaceSearch::ID,
+                &json!({"query": "revenue", "limit": 20}),
+            )
+            .await,
+    );
+    let text: usize = many["passages"]
+        .as_array()
+        .expect("passages")
+        .iter()
+        .map(|p| p["text"].as_str().expect("text").len())
+        .sum();
+    assert!(text <= 4 * 4_000, "{text} bytes");
+
+    // Arguments outside the schema are refused before anything is recorded.
+    let before = world.count("SELECT COUNT(*) FROM operations");
+    for bad in [
+        json!({"query": "x".repeat(501)}),
+        json!({"query": ""}),
+        json!({"query": "revenue", "limit": 21}),
+        json!({"query": "revenue", "workspace": world.other.to_string()}),
+    ] {
+        assert!(
+            rejected_arguments(&world.dispatch("s3", WorkspaceSearch::ID, &bad).await),
+            "{bad}"
+        );
+    }
+    assert_eq!(world.count("SELECT COUNT(*) FROM operations"), before);
+}
+
+#[tokio::test]
+async fn source_read_is_bounded_and_refuses_what_the_run_may_not_read() {
+    let world = world("source", Limits::default(), false);
+    let mine = world.run.workspace;
+    let text = (0..60)
+        .map(|n| format!("paragraph {n} {}", "z".repeat(1_000)))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let id = world.document(mine, "file:long.md", DataClass::Internal, &text);
+
+    // Read in bounded parts until the end; together they are the whole text.
+    let (mut parts, mut start, mut step) = (Vec::new(), json!(0), 0);
+    while !start.is_null() {
+        step += 1;
+        let part = receipt(
+            world
+                .dispatch(
+                    &format!("r{step}"),
+                    SourceRead::ID,
+                    &json!({"source_id": id, "start": start}),
+                )
+                .await,
+        );
+        let chunk = part["text"].as_str().expect("text").to_string();
+        assert!(chunk.len() <= READ_MAX_BYTES, "{} bytes", chunk.len());
+        parts.push(chunk);
+        start = part["next"].clone();
+    }
+    assert!(step > 3, "a long source takes several reads");
+    assert_eq!(parts.join("\n\n"), text);
+
+    // Unknown, foreign, too high a class, secret: the same definite failure, recorded.
+    let confidential = world.document(mine, "file:c.md", DataClass::Confidential, "c");
+    let secret = world.document(mine, "file:s.md", DataClass::Secret, "s");
+    let foreign = world.document(world.other, "file:f.md", DataClass::Public, "f");
+    for (n, refused) in [confidential, secret, foreign, "src_unknown".to_string()]
+        .iter()
+        .enumerate()
+    {
+        let outcome = world
+            .dispatch(
+                &format!("x{n}"),
+                SourceRead::ID,
+                &json!({"source_id": refused}),
+            )
+            .await;
+        assert!(failed_definitely(&outcome), "{refused}: {outcome:?}");
+    }
+    assert!(rejected_arguments(
+        &world
+            .dispatch("x9", SourceRead::ID, &json!({"source_id": id, "start": -1}))
+            .await
+    ));
+}
+
+#[tokio::test]
+async fn inbox_read_ingests_an_untrusted_file_and_refuses_names_outside_the_inbox() {
+    let mut world = world("inbox", Limits::default(), false);
+    let inbox = world.dir.join("inbox");
+    std::fs::write(inbox.join("notes.md"), "Market share rose to 31%.").expect("file");
+
+    let read = receipt(
+        world
+            .dispatch("i1", InboxRead::ID, &json!({"name": "notes.md"}))
+            .await,
+    );
+    assert_eq!(read["text"], "Market share rose to 31%.");
+    assert_eq!(read["data_class"], "INTERNAL");
+    let source = read["source_id"].as_str().expect("id").to_string();
+    assert_eq!(
+        world.count(&format!(
+            "SELECT COUNT(*) FROM sources WHERE id = '{source}' AND taint = 1 AND data_class = 'INTERNAL'"
+        )),
+        1,
+        "ingested as untrusted"
+    );
+    // Searchable afterwards, and reading it again gives the same version.
+    let found = receipt(
+        world
+            .dispatch("i2", WorkspaceSearch::ID, &json!({"query": "market"}))
+            .await,
+    );
+    assert_eq!(found["passages"][0]["source_id"], source.as_str());
+    let again = receipt(
+        world
+            .dispatch("i3", InboxRead::ID, &json!({"name": "notes.md"}))
+            .await,
+    );
+    assert_eq!(again["source_id"], source.as_str());
+
+    // Refused destinations: nothing outside the inbox is read, nothing new is ingested.
+    std::fs::write(world.dir.join("outside.md"), "secret plans").expect("outside");
+    std::fs::write(inbox.join("big.md"), vec![b'x'; 1024 * 1024 + 1]).expect("big");
+    std::fs::write(inbox.join("binary.txt"), [0xff, 0xfe, 0x00]).expect("binary");
+    std::fs::write(inbox.join("tool.exe"), "MZ").expect("exe");
+    let link = inbox.join("link");
+    let made = std::os::windows::fs::symlink_dir(&world.dir, &link).is_ok()
+        || std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&world.dir)
+            .output()
+            .is_ok_and(|output| output.status.success());
+    assert!(made, "a link or junction out of the inbox");
+    let sources = world.count("SELECT COUNT(*) FROM sources");
+    let names = [
+        "../outside.md",
+        "sub/../../outside.md",
+        "link/outside.md",
+        r"C:\Windows\win.ini",
+        "notes.md:stream",
+        "NUL.md",
+        "missing.md",
+        "big.md",
+        "binary.txt",
+        "tool.exe",
+    ];
+    for (n, name) in names.iter().enumerate() {
+        let outcome = world
+            .dispatch(&format!("bad{n}"), InboxRead::ID, &json!({"name": name}))
+            .await;
+        assert!(failed_definitely(&outcome), "{name}: {outcome:?}");
+    }
+    // The binary file was stored (as untrusted bytes) before its text was checked; the rest
+    // never reached the store.
+    assert_eq!(world.count("SELECT COUNT(*) FROM sources"), sources + 1);
+
+    // A run allowed only public data cannot read inbox files.
+    world.run.data_class = DataClass::Public;
+    let outcome = world
+        .dispatch("p1", InboxRead::ID, &json!({"name": "notes.md"}))
+        .await;
+    assert!(failed_definitely(&outcome), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn artifact_write_records_versions_in_the_runs_workspace_and_refuses_bad_paths() {
+    let mut world = world("artifact", Limits::default(), false);
+    let write = |content: &str| json!({"path": "reports/q3.md", "media_type": "text/markdown", "content": content});
+    let first = receipt(
+        world
+            .dispatch("a1", ArtifactWrite::ID, &write("# Q3"))
+            .await,
+    );
+    assert_eq!(
+        (first["path"].as_str(), first["version"].as_u64()),
+        (Some("reports/q3.md"), Some(1))
+    );
+    let id = first["artifact_id"].as_str().expect("id").to_string();
+    let (workspace, run) = (
+        world.run.workspace.to_string(),
+        world.run.fence.run.to_string(),
+    );
+    assert_eq!(
+        world.count(&format!(
+            "SELECT COUNT(*) FROM artifacts WHERE id = '{id}' AND workspace_id = '{workspace}'
+             AND run_id = '{run}' AND taint = 0"
+        )),
+        1
+    );
+    let same = receipt(
+        world
+            .dispatch("a2", ArtifactWrite::ID, &write("# Q3"))
+            .await,
+    );
+    assert_eq!(
+        same["artifact_id"],
+        id.as_str(),
+        "unchanged bytes: no new version"
+    );
+    let changed = receipt(
+        world
+            .dispatch("a3", ArtifactWrite::ID, &write("# Q3, revised"))
+            .await,
+    );
+    assert_eq!(changed["version"], 2);
+
+    // A tainted run writes tainted artifacts.
+    world.run.taint = Taint::UNTRUSTED;
+    let tainted = receipt(
+        world
+            .dispatch("a4", ArtifactWrite::ID, &write("from the web"))
+            .await,
+    );
+    let tainted_id = tainted["artifact_id"].as_str().expect("id");
+    assert_eq!(
+        world.count(&format!(
+            "SELECT taint FROM artifacts WHERE id = '{tainted_id}'"
+        )),
+        1
+    );
+
+    // Too large or an unknown media type: refused before any record.
+    let operations = world.count("SELECT COUNT(*) FROM operations");
+    let huge =
+        json!({"path": "x.md", "media_type": "text/markdown", "content": "x".repeat(1_000_001)});
+    assert!(rejected_arguments(
+        &world.dispatch("b1", ArtifactWrite::ID, &huge).await
+    ));
+    let odd = json!({"path": "x.html", "media_type": "text/html", "content": "<p>"});
+    assert!(rejected_arguments(
+        &world.dispatch("b2", ArtifactWrite::ID, &odd).await
+    ));
+    assert_eq!(world.count("SELECT COUNT(*) FROM operations"), operations);
+
+    // Refused destinations: a definite failure, and no artifact.
+    let artifacts = world.count("SELECT COUNT(*) FROM artifacts");
+    for (n, path) in [
+        "../outside.md",
+        r"C:\Windows\x.md",
+        "a.md:stream",
+        "CON.md",
+        "dir/",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let bad = json!({"path": path, "media_type": "text/plain", "content": "x"});
+        let outcome = world
+            .dispatch(&format!("c{n}"), ArtifactWrite::ID, &bad)
+            .await;
+        assert!(failed_definitely(&outcome), "{path}: {outcome:?}");
+    }
+    assert_eq!(world.count("SELECT COUNT(*) FROM artifacts"), artifacts);
+
+    // The envelope still decides: a run limited to R1 cannot write.
+    world.run.envelope.max_class = SideEffectClass::R1;
+    let outcome = world
+        .dispatch("d1", ArtifactWrite::ID, &write("blocked"))
+        .await;
+    assert!(matches!(outcome, Outcome::Denied { .. }), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn a_write_past_the_time_limit_is_unknown_and_reconciling_it_leaves_one_version() {
+    let limits = Limits {
+        call_timeout: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let world = world("timeout", limits, true);
+    let write = json!({"path": "report.md", "media_type": "text/markdown", "content": "# Report"});
+
+    // The first write is held for a second after its bytes are in place: no answer in time.
+    let outcome = world.dispatch("w1", ArtifactWrite::ID, &write).await;
+    assert!(matches!(outcome, Outcome::Unknown { .. }), "{outcome:?}");
+    // Re-sent with the same key while the first write is still under way: one version either way.
+    let settled = receipt(world.reconcile("w1", ArtifactWrite::ID, &write).await);
+    assert_eq!(settled["version"], 1);
+    for _ in 0..100 {
+        if world.hold.recorded.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        world.hold.recorded.load(Ordering::SeqCst),
+        2,
+        "both writes finished"
+    );
+    assert_eq!(world.count("SELECT COUNT(*) FROM artifacts"), 1);
+    assert_eq!(
+        world.count("SELECT COUNT(*) FROM operations WHERE status = 'SUCCEEDED'"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_inbox_read_past_the_time_limit_is_reconciled_by_reading_again() {
+    let limits = Limits {
+        call_timeout: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let world = world("inbox-timeout", limits, true);
+    std::fs::write(world.dir.join("inbox").join("notes.md"), "slow disk").expect("file");
+    let name = json!({"name": "notes.md"});
+    let outcome = world.dispatch("t1", InboxRead::ID, &name).await;
+    assert!(matches!(outcome, Outcome::Unknown { .. }), "{outcome:?}");
+    let read = receipt(world.reconcile("t1", InboxRead::ID, &name).await);
+    assert_eq!(read["text"], "slow disk");
+    for _ in 0..100 {
+        if world.hold.recorded.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        world.count("SELECT COUNT(*) FROM sources"),
+        1,
+        "ingested once"
+    );
+}

@@ -11,6 +11,7 @@ delego-domain = { path = "../delego-domain" }
 delego-ledger = { path = "../delego-ledger" }
 delego-observability = { path = "../delego-observability" }
 delego-policy = { path = "../delego-policy" }
+delego-retrieval = { path = "../delego-retrieval" }
 delego-secrets = { path = "../delego-secrets" }
 delego-storage = { path = "../delego-storage" }
 serde.workspace = true

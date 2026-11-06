@@ -2,8 +2,9 @@
 //!
 //! M1 (T1.7): the [`Tool`] interface and the [`DispatchToken`] that only this crate can create,
 //! strict argument parsing, the argument-schema subset, the [`Registry`] and the
-//! [`Dispatcher`]. Built-in tools arrive with M2.
+//! [`Dispatcher`]. M2 (T2.14): the [`builtin`] tools of W1.
 
+pub mod builtin;
 #[cfg(feature = "dev-fakes")]
 pub mod dev_fakes;
 mod dispatcher;
@@ -24,5 +25,5 @@ pub use registry::Registry;
 pub use schema::ArgumentSchema;
 pub use tool::{
     BoxFuture, DispatchToken, QueryOutcome, Tool, ToolDescriptor, ToolFailure, ToolInvocation,
-    ToolOutcome,
+    ToolOutcome, ToolRun,
 };
