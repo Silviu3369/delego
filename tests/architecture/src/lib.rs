@@ -196,7 +196,8 @@ pub const NETWORK_CLIENT_CRATES: &[&str] = &[
 ];
 
 /// Vendor and product names (lowercase). Matched case-insensitively as substrings, in crate
-/// names and in Rust source lines (ADR-027).
+/// names, in Rust source lines (ADR-027) and in first-party skills (ADR-031: capabilities seen
+/// in other products are built from our own requirements and never name those products).
 pub const VENDOR_TOKENS: &[&str] = &[
     "anthropic",
     "claude",
@@ -213,6 +214,8 @@ pub const VENDOR_TOKENS: &[&str] = &[
     "gemini",
     "mistral",
     "copilot",
+    "codex",
+    "windsurf",
 ];
 
 /// Directories whose Rust source may name vendors: the model gateway.
@@ -595,10 +598,14 @@ pub fn check_vendor_crates(package_names: &[String]) -> Vec<Violation> {
         .collect()
 }
 
-/// Vendor names appear in Rust source only under `crates/delego-models` (ADR-027).
+/// Vendor and product names appear in Rust source only under `crates/delego-models`
+/// (ADR-027), and never in a first-party skill under `skills/`, whose text reaches the model
+/// (ADR-031).
 pub fn check_vendor_names_in_sources(files: &[SourceFile]) -> Vec<Violation> {
     let mut violations = Vec::new();
-    for file in files.iter().filter(|f| f.path.ends_with(".rs")) {
+    let scanned =
+        |file: &&SourceFile| file.path.ends_with(".rs") || file.path.starts_with("skills/");
+    for file in files.iter().filter(scanned) {
         let skipped = VENDOR_NAMES_ALLOWED_IN
             .iter()
             .chain(VENDOR_NAME_EXEMPT_DIRS)
@@ -980,6 +987,25 @@ disallowed-methods = [
             "fn pick() {}\nstruct OpenAiAdapter;\n",
         )]);
         assert_eq!(v, vec!["crates/delego-runtime/src/lib.rs:2: vendor name `openai` outside crates/delego-models (ADR-027)".to_string()]);
+    }
+
+    #[test]
+    fn q20_rule_detects_product_names_in_a_skill() {
+        let v = check_vendor_names_in_sources(&[
+            file(
+                "skills/demo/SKILL.md",
+                "# Demo
+
+Work like Codex does.
+",
+            ),
+            file(
+                "skills/demo/delego.yaml",
+                "id: delego/demo
+",
+            ),
+        ]);
+        assert_eq!(v, vec!["skills/demo/SKILL.md:3: vendor name `codex` outside crates/delego-models (ADR-027)".to_string()]);
     }
 
     #[test]

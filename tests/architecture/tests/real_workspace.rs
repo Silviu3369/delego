@@ -91,6 +91,23 @@ fn rust_files() -> Vec<arch::SourceFile> {
         .collect()
 }
 
+/// Every text file of the first-party skills (ADR-031).
+fn skill_files() -> Vec<arch::SourceFile> {
+    let text = |name: &str| {
+        [".md", ".yaml", ".json", ".txt"]
+            .iter()
+            .any(|extension| name.ends_with(extension))
+            || name == "LICENSE"
+    };
+    let files: Vec<arch::SourceFile> = files_where(&text)
+        .iter()
+        .filter(|path| relative(path).starts_with("skills/"))
+        .map(|path| read(path))
+        .collect();
+    assert!(!files.is_empty(), "the first-party skills are found");
+    files
+}
+
 fn assert_clean(rule: &str, violations: Vec<arch::Violation>) {
     assert!(
         violations.is_empty(),
@@ -192,8 +209,7 @@ fn q20_workspace_no_vendor_crates_in_graph() {
 
 #[test]
 fn q20_workspace_vendor_names_only_in_delego_models() {
-    assert_clean(
-        "vendor names",
-        arch::check_vendor_names_in_sources(&rust_files()),
-    );
+    let mut files = rust_files();
+    files.extend(skill_files());
+    assert_clean("vendor names", arch::check_vendor_names_in_sources(&files));
 }

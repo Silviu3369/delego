@@ -2,12 +2,14 @@
 
 Version: 0.3.1 · 1 November 2026
 
-Proposals that are **not** part of the architecture. Nothing here is implemented unless it is moved into an ADR or a milestone task. Each idea names the trigger that should make us decide it. Ideas accepted in v0.3.1 (fixture recorder, event hash chain, run bundle) have moved into the milestones.
+Proposals that are **not** part of the architecture. Nothing here is implemented unless it is moved into an ADR or a milestone task. Each idea names the trigger that should make us decide it.
+
+**An idea taken from another product** (ADR-031) also says, in a few lines each: **Seen in** (what it does for the user, with dated public sources in `sources.md`); **Requirements** (the behaviour Delego needs, written so a test can check it); **Translation** (against the product contract §1.1, the non-goals §1.3, the security model and ADR-027: taken, reshaped or rejected, and why); **Already in Delego** (the parts it reuses); **Cheapest way** (a skill, a tool, a connector or a runtime primitive; the last needs an ADR); **Tested by** (tests, skill evals with negative cases, or a reference workload). Product names stay in the documentation, never in code, skills or prompts. Ideas accepted in v0.3.1 (fixture recorder, event hash chain, run bundle) have moved into the milestones.
 
 | # | Idea | Decide when |
 | --- | --- | --- |
 | I-1 | Delego Gate: MCP proxy for existing agents | M1 gate passed |
-| I-2 | Plan approvals | Approval UX design in M3 |
+| I-2 | Plan approvals (first use of ADR-031) | Approval UX design in M3 |
 | I-3 | Per-value provenance (CaMeL-style planner/quarantine split) | W3 design in M5 |
 | I-4 | Model report card from real runs ("can this run locally?") | M2 qualification suite works |
 | I-5 | Deterministic external naming and draft-first connectors | First connector choice in M4 |
@@ -26,6 +28,8 @@ A local MCP proxy, reached over stdio (no TCP port, consistent with ADR-001), th
 - **Cost.** A stdio MCP server surface, mapping MCP tool calls to `ActionRequest`s, and approval UX outside the client (native confirmation).
 
 ## I-2 — Plan approvals
+
+First use of ADR-031 (capability intake), when the M3 task list is written: agentic coding assistants show a plan and act once it is approved.
 
 Approve a list of N exact actions (N digests shown individually) in one decision, instead of N interruptions. Each digest is still consumed once. Pair with plain-language policy reasons ("needs approval because the run read a web page and this sends data to a new destination") and a preview or diff for every R3 tool.
 

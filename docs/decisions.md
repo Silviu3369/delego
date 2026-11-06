@@ -40,6 +40,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 028 | Containment of local MCP servers | Proposed |
 | 029 | Licence exceptions for transitive dependencies | Accepted |
 | 030 | Update mechanism | Open |
+| 031 | Capability intake from public sources | Accepted |
 
 ---
 
@@ -261,3 +262,19 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 **Constraint.** The desktop shell has no network access, so the Tauri updater plugin running in the shell would break the network rule.
 **Options.** Updates fetched by the engine through a reviewed adapter; a separate signed updater executable; manual updates only.
 **Fixed regardless.** Signed packages verified before install; no update that breaks the Q16 guarantees for active runs and approvals.
+
+## ADR-031 — Capability intake from public sources
+
+**Status.** Accepted.
+**Decision** (Silviu, 7 Nov 2026). Delego may take a useful capability it sees in other software or AI products and build its own, with a repeatable method inspired by clean-room engineering:
+
+1. **Inputs allowed:** public documentation, public specifications and APIs, normal use of the product within its terms, and our own tests. Each source goes into `sources.md` with its date, paraphrased, quotes short.
+2. **Inputs never used:** another product's source code, decompiled or disassembled binaries, leaked or non-public documents or prompts, and probing its terms forbid. No text, prompt, interface or asset is copied.
+3. **An idea first:** the capability enters `ideas.md` with the fields its preamble lists: what it does for the user, the sources, requirements written as testable behaviour, the translation through the product contract (§1.1, the non-goals of §1.3, the security model, ADR-027: taken, reshaped or rejected, and why), what Delego already has, the cheapest way to build it (a skill, then a tool, then a connector, then a runtime primitive, the last with its own ADR), and how it will be tested.
+4. **Then an ordinary task:** an accepted idea becomes a milestone task like any other. Its requirements become tests and skill evals with negative cases. Nothing is tested for parity with the other product, which cannot be run as an oracle; only against our requirements.
+5. **Names stay out of the product:** product and vendor names appear in documentation only, never in code, skills or prompts. The architecture test of ADR-027 checks Rust source and `skills/` (`q20_workspace_vendor_names_only_in_delego_models`).
+
+**Why.** Owner's requirement: Delego evolves from what works elsewhere without reinventing everything and without depending on another product's design or code. Delego already did this for model providers: the adapters were written from public documentation and recorded exchanges (M2 T2.4–T2.6).
+**Name.** Capability intake, not clean-room engineering: that is a legal procedure (separate teams, documented isolation) Delego does not run and cannot prove while AI assistants write the code. The method protects by its inputs, by provenance in `sources.md` and by its tests.
+**Consequences.** No architecture change. The translation step can reject: a capability that conflicts with the product contract is reshaped or refused. Patents and trademarks are not covered by the method; a lawyer reviews it before any public release (ADR-025). First use: planning M3, with I-2 (plan approvals). Not legal advice.
+**History.** 7 Nov 2026: accepted by Silviu.

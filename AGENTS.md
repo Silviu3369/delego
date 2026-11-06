@@ -29,6 +29,7 @@ Update this line when a milestone gate passes.
 - Never invent API shapes, crate APIs, CLI flags or provider fields. Check the crate's docs.rs page, the provider's official documentation or the recorded fixtures. If you cannot verify something, say so.
 - Keep security-critical code (`delego-policy`, `delego-tools` dispatcher, `delego-ledger`, `delego-win`) simple and readable: small functions, explicit types, no clever generics or macros, comments that state the invariant being protected. Silviu reviews these crates himself.
 - When behaviour or a decision changes, update the relevant doc in the same change.
+- A capability seen in another product (ADR-031) starts as an idea in `docs/ideas.md`, with the fields its preamble lists, and is built from public sources and our own requirements, then tested against those requirements, never for parity with the other product.
 - Rules are enforced by tests, lints, `cargo deny` and CI, never only by the goodwill of the tool writing the code. If a rule can only be followed voluntarily, propose a check that enforces it.
 
 ## Rules that must never be broken
@@ -43,6 +44,7 @@ Update this line when a milestone gate passes.
 - No provider wire types outside adapter modules in `delego-models`.
 - No dependency on a model vendor's SDK, and no feature that works with only one vendor's models (ADR-027). Vendor and product names (Anthropic, OpenAI, DeepSeek, Qwen, Ollama, LM Studio, …) appear only in `crates/delego-models`, configuration examples, fixtures and documentation.
 - No code, test or build step that requires a particular AI coding tool.
+- No source code, decompiled binary, or leaked or non-public material of another product used as input, and no text, prompt, interface or asset copied from one; product names never in code, skills or prompts (ADR-031).
 - No secrets in model context, logs, SQLite, the WebView or test fixtures.
 - No hard-coded model names; they come from configuration.
 - No silent fallback to another provider or model.
