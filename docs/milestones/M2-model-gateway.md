@@ -201,7 +201,7 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 ## M2 exit gate
 
 - [x] ADR-021 decided and implemented (Credential Manager; the stale-read finding of 6 Nov is recorded)
-- [ ] Q13, Q18, Q19, Q20 pass on Windows CI
+- [x] Q13, Q18, Q19, Q20 pass on Windows CI (run of 37d3982, 7 Nov 2026)
 - [x] Contract and egress suites pass 20 consecutive local runs (7 Nov 2026, `ci/network-suite.sh 20`)
 - [ ] W1 succeeds end to end through `ctl` on two providers of different protocol families
 - [x] No network access outside `delego-models` and `delego-tools` (architecture test and clippy socket ban)
