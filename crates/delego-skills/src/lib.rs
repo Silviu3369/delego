@@ -13,6 +13,7 @@
 
 pub mod package;
 pub mod skill;
+pub mod store;
 pub mod yaml;
 
 pub use package::{Package, PackageError, read_package};

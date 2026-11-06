@@ -1,0 +1,43 @@
+{
+  "type": "object",
+  "title": "Evidence report",
+  "description": "A report whose every finding cites passages read in the run that wrote it.",
+  "properties": {
+    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+    "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "findings": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "properties": {
+          "claim": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "citations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_id": {"type": "string", "minLength": 1, "maxLength": 100},
+                "passage": {"type": "integer", "minimum": 0, "maximum": 1000000}
+              },
+              "required": ["source_id", "passage"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["claim", "citations"],
+        "additionalProperties": false
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {"type": "string", "minLength": 1, "maxLength": 1000}
+    }
+  },
+  "required": ["title", "question", "summary", "findings", "gaps"],
+  "additionalProperties": false
+}

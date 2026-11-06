@@ -1,0 +1,19 @@
+# Delego manifest of the first-party evidence-report skill (architecture.md §12, W1).
+manifest: "1"
+id: delego/evidence-report
+version: 1.0.0
+tools:
+  - workspace.search
+  - source.read
+  - inbox.read
+  - artifact.write
+requires:
+  - tool_calling
+schemas:
+  output: schemas/output.json
+limits:
+  model_calls: 16
+  tool_calls: 24
+  total_tokens: 400000
+  max_output_tokens: 8000
+evals: evals/cases.json

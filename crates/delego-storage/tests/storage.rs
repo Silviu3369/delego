@@ -113,6 +113,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "request_log",
             "runs",
             "schema_migrations",
+            "skill_files",
+            "skills",
             "sources",
             "tasks",
             "workspaces"
