@@ -31,9 +31,18 @@ impl CredentialStore for WindowsCredentials {
 mod tests {
     use super::*;
     use delego_win::credentials::{delete_credential, write_credential};
+    use std::sync::{Mutex, MutexGuard};
+
+    /// While another credential is written, a read can briefly return the state from before a
+    /// completed write (ADR-021 spike results): these tests write, so they run one at a time.
+    fn one_at_a_time() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     #[test]
     fn a_stored_credential_resolves_and_a_missing_one_is_not_found() {
+        let _serial = one_at_a_time();
         let name = format!("delego/test/secrets-{}", std::process::id());
         write_credential(&name, "test-key-123").expect("write");
         let secret = WindowsCredentials
@@ -49,6 +58,7 @@ mod tests {
 
     #[test]
     fn resolving_during_a_replacement_waits_instead_of_failing() {
+        let _serial = one_at_a_time();
         let name = format!("delego/test/secrets-rotation-{}", std::process::id());
         write_credential(&name, "old").expect("write");
         let writer = {

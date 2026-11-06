@@ -146,14 +146,37 @@ pub fn delete_credential(target: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
 
     fn target(name: &str) -> String {
         format!("delego/test/{name}-{}", std::process::id())
     }
 
+    /// Found on 2 and 6 Nov 2026: while other credentials of the same user are being written, a
+    /// read can return the state from just before a completed write of this one (the old value,
+    /// or nothing after a first write) for 10 to 100 ms; the new value then stays (about one run
+    /// in 60 of these tests when they ran in parallel; never a lost write). The tests that check
+    /// what a sequence of calls reads therefore run one at a time; the rotation test below
+    /// covers concurrent access itself.
+    fn one_at_a_time() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Deletes the test credential even when the test fails half-way.
+    struct Cleanup<'a>(&'a str);
+
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = delete_credential(self.0);
+        }
+    }
+
     #[test]
     fn a_credential_round_trips_on_this_computer_only() {
+        let _serial = one_at_a_time();
         let name = target("round-trip");
+        let _cleanup = Cleanup(&name);
         let _ = delete_credential(&name);
         assert!(read_credential(&name).expect("read").is_none());
         write_credential(&name, "sk-test-ăîș-🔑").expect("write");
@@ -177,7 +200,9 @@ mod tests {
     /// it missing for a moment. It never returns a mix of the old and the new value.
     #[test]
     fn concurrent_readers_see_whole_values_or_briefly_nothing_while_it_is_rotated() {
+        let _serial = one_at_a_time();
         let name = target("concurrent");
+        let _cleanup = Cleanup(&name);
         let values = ["first-value-aaaaaaaa", "second-value-bbbbbbbbbbbbbbbb"];
         write_credential(&name, values[0]).expect("write");
         let readers: Vec<_> = (0..4)
@@ -214,7 +239,9 @@ mod tests {
 
     #[test]
     fn the_windows_size_limit_holds() {
+        let _serial = one_at_a_time();
         let name = target("size");
+        let _cleanup = Cleanup(&name);
         let largest = "k".repeat(MAX_CREDENTIAL_BYTES / 2);
         write_credential(&name, &largest).expect("the largest credential fits");
         assert_eq!(
