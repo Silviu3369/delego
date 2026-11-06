@@ -62,6 +62,17 @@ pub struct NewOperation {
     pub kind: OperationKind,
     /// The action digest; required for tool operations.
     pub digest: Option<[u8; 32]>,
+    /// Which tool, for the audit trail: recorded in `operation.proposed` (M2 T2.16), so a run's
+    /// events say which tools it used and at which side-effect class.
+    pub tool: Option<ToolIdentity>,
+}
+
+/// A tool as the audit trail names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolIdentity {
+    pub id: String,
+    pub version: String,
+    pub class: delego_domain::SideEffectClass,
 }
 
 /// What [`propose`] found or made.
@@ -101,6 +112,7 @@ pub fn propose(
             step_key,
             kind,
             digest,
+            tool,
         } = wanted;
         if let Some(existing) = find_by_step(tx, fence.run, &step_key)? {
             if existing.kind != kind.as_str() || existing.digest != digest.map(|d| d.to_vec()) {
@@ -136,11 +148,18 @@ pub fn propose(
                 record.created_at
             ],
         )?;
-        let payload = json!({
+        let mut payload = json!({
             "operation_id": record.id,
             "step_key": record.step_key,
             "kind": record.kind
         });
+        if let Some(tool) = tool {
+            payload["tool"] = json!({
+                "id": tool.id,
+                "version": tool.version,
+                "class": format!("{:?}", tool.class),
+            });
+        }
         let run = StreamId::Run(fence.run);
         append_with_payload(tx, event_id, run, "operation.proposed", &payload, now)?;
         Ok(Proposal {

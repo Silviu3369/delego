@@ -20,8 +20,8 @@ pub use events::{
 };
 pub use leases::{Lease, claim, release, renew};
 pub use operations::{
-    Fence, NewOperation, OperationKind, OperationRecord, Proposal, idempotency_key, propose,
-    transition,
+    Fence, NewOperation, OperationKind, OperationRecord, Proposal, ToolIdentity, idempotency_key,
+    propose, transition,
 };
 pub use providers::{
     ModelProfileRecord, NewProvider, ProviderAuth, ProviderRecord, add_provider, data_policy,

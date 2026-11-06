@@ -105,6 +105,7 @@ fn proposed(s: &Setup, step: &str, digest: [u8; 32]) -> OperationId {
             step_key: step.to_string(),
             kind: OperationKind::Tool,
             digest: Some(digest),
+            tool: None,
         },
         event(),
         NOW,

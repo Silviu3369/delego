@@ -904,6 +904,7 @@ impl<G: ModelGateway> Engine<G> {
                 step_key: model_step_key(n),
                 kind: OperationKind::Model,
                 digest: None,
+                tool: None,
             },
             event(),
             self.now(),

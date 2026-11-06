@@ -316,6 +316,22 @@ async fn workspace_search_returns_only_the_runs_scope_within_its_budget() {
     assert_eq!(passages[0]["text"], "Revenue grew.");
     assert_eq!(passages[0]["data_class"], "INTERNAL");
 
+    // The audit trail names the tool and its class (T2.16).
+    let proposed: String = Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'operation.proposed' ORDER BY e.gseq LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("event");
+    let proposed: Value = serde_json::from_str(&proposed).expect("json");
+    assert_eq!(
+        proposed["tool"],
+        json!({"id": "workspace.search", "version": "1", "class": "R1"})
+    );
+
     // Many matching passages: the answer stays within the token budget (about 4 bytes each).
     let long = (0..200)
         .map(|n| format!("revenue line {n} {}", "y".repeat(300)))

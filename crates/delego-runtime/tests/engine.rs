@@ -959,6 +959,7 @@ async fn q10_an_unresolved_operation_blocks_success_even_if_the_conversation_nev
             step_key: "orphan".to_string(),
             kind: ledger::OperationKind::Tool,
             digest: Some([3; 32]),
+            tool: None,
         },
         event(),
         w.clock.now(),

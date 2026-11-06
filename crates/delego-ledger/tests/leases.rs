@@ -100,6 +100,7 @@ fn tool_step(step: &str) -> NewOperation {
         step_key: step.to_string(),
         kind: OperationKind::Tool,
         digest: Some([1; 32]),
+        tool: None,
     }
 }
 

@@ -35,7 +35,7 @@ use delego_domain::{
 use delego_ledger::digest::{ActionDigest, action_digest};
 use delego_ledger::{
     self as ledger, AttemptResult, Fence, LedgerError, NewApproval, NewOperation, OperationKind,
-    OperationRecord, Settlement,
+    OperationRecord, Settlement, ToolIdentity,
 };
 use delego_observability::failpoint::{self, Action as Failpoint};
 use delego_policy::{Action, Decision, DenyReason, Envelope, ParamValue, PolicyInput, decide};
@@ -437,6 +437,11 @@ impl Dispatcher {
                 step_key: call.step_key.to_string(),
                 kind: OperationKind::Tool,
                 digest: Some(*checked.digest.as_bytes()),
+                tool: Some(ToolIdentity {
+                    id: checked.entry.descriptor.id.clone(),
+                    version: checked.entry.descriptor.version.clone(),
+                    class: checked.entry.descriptor.class,
+                }),
             },
             event_id(),
             self.now(),

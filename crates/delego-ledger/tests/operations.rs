@@ -83,6 +83,7 @@ fn tool(step: &str, digest: [u8; 32]) -> NewOperation {
         step_key: step.to_string(),
         kind: OperationKind::Tool,
         digest: Some(digest),
+        tool: None,
     }
 }
 
@@ -178,6 +179,7 @@ fn a_replay_with_another_action_for_the_same_step_is_refused() {
         step_key: "send-report".into(),
         kind: OperationKind::Model,
         digest: None,
+        tool: None,
     };
     assert!(matches!(
         propose(&database, fence, model, event_id(), NOW),
@@ -194,6 +196,7 @@ fn a_tool_operation_without_a_digest_is_refused() {
         step_key: "s".into(),
         kind: OperationKind::Tool,
         digest: None,
+        tool: None,
     };
     assert!(matches!(
         propose(&database, fence, wanted, event_id(), NOW),

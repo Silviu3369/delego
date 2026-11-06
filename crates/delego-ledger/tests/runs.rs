@@ -209,6 +209,7 @@ fn cancellation_is_a_flag_first_and_closing_cancels_only_undispatched_operations
                 step_key: step.to_string(),
                 kind: OperationKind::Tool,
                 digest: Some([1; 32]),
+                tool: None,
             },
             event(),
             NOW,

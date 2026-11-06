@@ -57,6 +57,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "library"
 required-features = ["dev-fakes"]
 
+# W1 end to end through ctl on the fake server of every protocol family (T2.16).
+[[test]]
+name = "w1"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]
