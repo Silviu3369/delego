@@ -266,7 +266,7 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 ## ADR-031 — Capability intake from public sources
 
 **Status.** Accepted.
-**Decision** (Silviu, 7 Nov 2026). Delego may take a useful capability it sees in other software or AI products and build its own, with a repeatable method inspired by clean-room engineering:
+**Decision** (Silviu, 6 Nov 2026). Delego may take a useful capability it sees in other software or AI products and build its own, with a repeatable method inspired by clean-room engineering:
 
 1. **Inputs allowed:** public documentation, public specifications and APIs, normal use of the product within its terms, and our own tests. Each source goes into `sources.md` with its date, paraphrased, quotes short.
 2. **Inputs never used:** another product's source code, decompiled or disassembled binaries, leaked or non-public documents or prompts, and probing its terms forbid. No text, prompt, interface or asset is copied.
@@ -277,4 +277,4 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 **Why.** Owner's requirement: Delego evolves from what works elsewhere without reinventing everything and without depending on another product's design or code. Delego already did this for model providers: the adapters were written from public documentation and recorded exchanges (M2 T2.4–T2.6).
 **Name.** Capability intake, not clean-room engineering: that is a legal procedure (separate teams, documented isolation) Delego does not run and cannot prove while AI assistants write the code. The method protects by its inputs, by provenance in `sources.md` and by its tests.
 **Consequences.** No architecture change. The translation step can reject: a capability that conflicts with the product contract is reshaped or refused. Patents and trademarks are not covered by the method; a lawyer reviews it before any public release (ADR-025). First use: planning M3, with I-2 (plan approvals). Not legal advice.
-**History.** 7 Nov 2026: accepted by Silviu.
+**History.** 6 Nov 2026: accepted by Silviu.

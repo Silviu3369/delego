@@ -9,8 +9,9 @@ use crate::wire::{read_envelope, request, to_json, write_envelope};
 use clap::{Subcommand, ValueEnum};
 use delego_protocol::{
     ApprovalList, DataPolicyGet, DataPolicySet, DocumentAdd, EventsVerify, HealthGet, Message,
-    ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderSetEnabled, ProviderTest,
-    RunCancel, RunGet, RunWatch, SkillEnable, SkillImport, SkillList, TaskSubmit,
+    ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderModels, ProviderSetEnabled,
+    ProviderTest, RunCancel, RunCheck, RunGet, RunWatch, SkillEnable, SkillImport, SkillList,
+    TaskSubmit,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -98,6 +99,10 @@ pub enum ProviderCommand {
         #[arg(long)]
         locality: Option<String>,
     },
+    /// The models a provider lists (one request with its key); `model enable` takes one.
+    Models {
+        id: String,
+    },
     /// Providers, their models, and the protocol families this build has.
     List,
     /// One short call to a model of a provider (it need not be enabled yet).
@@ -147,6 +152,11 @@ pub enum RunCommand {
         id: String,
     },
     Cancel {
+        id: String,
+    },
+    /// Judges a finished run by code against the skill it pinned: the report and its
+    /// citations, a context manifest per model call, nothing above R2, the event chain.
+    Check {
         id: String,
     },
 }
@@ -230,6 +240,9 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             run_id: id.clone(),
             after_gseq: 0,
         }),
+        CtlCommand::Run(RunCommand::Check { id }) => {
+            Message::RunCheck(RunCheck { run_id: id.clone() })
+        }
         CtlCommand::Run(RunCommand::Cancel { id }) => {
             Message::RunCancel(RunCancel { run_id: id.clone() })
         }
@@ -266,6 +279,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             locality: locality.clone(),
         }),
         CtlCommand::Provider(ProviderCommand::List) => Message::ProviderList(ProviderList {}),
+        CtlCommand::Provider(ProviderCommand::Models { id }) => {
+            Message::ProviderModels(ProviderModels {
+                provider_id: id.clone(),
+            })
+        }
         CtlCommand::Provider(ProviderCommand::Test { id, model }) => {
             Message::ProviderTest(ProviderTest {
                 provider_id: id.clone(),
@@ -337,6 +355,8 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         match &answer.message {
             Message::Error(_) => return Ok(1),
             Message::ProviderTested(tested) if !tested.ok => return Ok(1),
+            Message::ProviderModelList(listed) if listed.error.is_some() => return Ok(1),
+            Message::RunChecked(checked) if !checked.passed => return Ok(1),
             Message::RunEvents(events) if watching && !events.finished => continue,
             _ => return Ok(0),
         }

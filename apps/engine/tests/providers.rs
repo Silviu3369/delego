@@ -598,3 +598,55 @@ fn the_data_policy_is_shown_and_changed_through_ctl_and_applies_to_the_next_mode
         .expect("count");
     assert_eq!(changes, 2);
 }
+
+#[test]
+fn a_providers_models_are_listed_through_ctl_and_listing_enables_nothing() {
+    let dir = fresh_dir("engine-providers", "models");
+    let listing = json!({"object": "list", "data": [{"id": FAKE_MODEL, "object": "model"},
+                                                    {"id": "other-model", "object": "model"}]});
+    let provider = fake_provider(vec![
+        FakeReply::json(200, &listing),
+        FakeReply::json(401, &json!({"error": {"message": "bad key"}})),
+    ]);
+    let _core = Core::start(&dir);
+    let base_url = provider.base_url("/v1");
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "listed",
+            "--protocol",
+            family(),
+            "--base-url",
+            &base_url,
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+
+    let (code, lines, stderr) = ctl(&dir, &["provider", "models", "listed"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "provider.model_list");
+    assert_eq!(
+        lines[0]["body"]["models"],
+        json!([FAKE_MODEL, "other-model"])
+    );
+    assert_eq!(provider.received()[0].method, "GET");
+    let (_, lines, _) = ctl(&dir, &["provider", "list"]);
+    assert_eq!(
+        lines[0]["body"]["providers"][0]["models"],
+        json!([]),
+        "listing enables nothing"
+    );
+
+    // A refused key: exit code 1, the reason shown, nothing else.
+    let (code, lines, _) = ctl(&dir, &["provider", "models", "listed"]);
+    assert_eq!(code, Some(1), "{lines:?}");
+    assert_eq!(lines[0]["body"]["error"], "Auth");
+    let (code, _, _) = ctl(&dir, &["provider", "models", "missing"]);
+    assert_eq!(code, Some(1));
+}

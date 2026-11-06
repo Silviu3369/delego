@@ -7,10 +7,11 @@ use crate::message::{
     ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, DataPolicyGet, DataPolicySet,
     DataPolicyState, DocumentAdd, DocumentAdded, ErrorBody, EventsVerified, EventsVerify,
     HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ProviderAdd,
-    ProviderAdded, ProviderList, ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested,
-    ProviderUpdated, RunCancel, RunCancelRequested, RunEvents, RunGet, RunState, RunWatch,
-    SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, TaskSubmit,
-    TaskSubmitted, WorkerHello, WorkerWake,
+    ProviderAdded, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunCancel,
+    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunState, RunWatch, SkillEnable,
+    SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, TaskSubmit, TaskSubmitted,
+    WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -127,6 +128,14 @@ enum Kind {
     DataPolicySet,
     #[serde(rename = "data_policy.state")]
     DataPolicyState,
+    #[serde(rename = "provider.models")]
+    ProviderModels,
+    #[serde(rename = "provider.model_list")]
+    ProviderModelList,
+    #[serde(rename = "run.check")]
+    RunCheck,
+    #[serde(rename = "run.checked")]
+    RunChecked,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -187,5 +196,12 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             "data_policy.state.json",
             value(schema_for!(DataPolicyState)),
         ),
+        ("provider.models.json", value(schema_for!(ProviderModels))),
+        (
+            "provider.model_list.json",
+            value(schema_for!(ProviderModelList)),
+        ),
+        ("run.check.json", value(schema_for!(RunCheck))),
+        ("run.checked.json", value(schema_for!(RunChecked))),
     ]
 }

@@ -107,11 +107,19 @@ pub enum Message {
     DataPolicySet(DataPolicySet),
     /// The workspace's data policy, every class.
     DataPolicyState(DataPolicyState),
+    /// Asks a provider for the models it lists, with its credential.
+    ProviderModels(ProviderModels),
+    /// The model ids the provider listed, or why it could not.
+    ProviderModelList(ProviderModelList),
+    /// Judges a finished run by code against the skill it pinned (the W1 acceptance).
+    RunCheck(RunCheck),
+    /// Whether the run passed, and every problem found.
+    RunChecked(RunChecked),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 42] = [
+    pub const KINDS: [&'static str; 46] = [
         "error",
         "health.get",
         "health.status",
@@ -154,6 +162,10 @@ impl Message {
         "data_policy.get",
         "data_policy.set",
         "data_policy.state",
+        "provider.models",
+        "provider.model_list",
+        "run.check",
+        "run.checked",
     ];
 
     /// The `kind` field for this message.
@@ -201,6 +213,10 @@ impl Message {
             Message::DataPolicyGet(_) => "data_policy.get",
             Message::DataPolicySet(_) => "data_policy.set",
             Message::DataPolicyState(_) => "data_policy.state",
+            Message::ProviderModels(_) => "provider.models",
+            Message::ProviderModelList(_) => "provider.model_list",
+            Message::RunCheck(_) => "run.check",
+            Message::RunChecked(_) => "run.checked",
         }
     }
 
@@ -248,6 +264,10 @@ impl Message {
             Message::DataPolicyGet(body) => serde_json::to_value(body),
             Message::DataPolicySet(body) => serde_json::to_value(body),
             Message::DataPolicyState(body) => serde_json::to_value(body),
+            Message::ProviderModels(body) => serde_json::to_value(body),
+            Message::ProviderModelList(body) => serde_json::to_value(body),
+            Message::RunCheck(body) => serde_json::to_value(body),
+            Message::RunChecked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -310,6 +330,12 @@ impl Message {
             "data_policy.get" => parse("data_policy.get", body).map(Message::DataPolicyGet),
             "data_policy.set" => parse("data_policy.set", body).map(Message::DataPolicySet),
             "data_policy.state" => parse("data_policy.state", body).map(Message::DataPolicyState),
+            "provider.models" => parse("provider.models", body).map(Message::ProviderModels),
+            "provider.model_list" => {
+                parse("provider.model_list", body).map(Message::ProviderModelList)
+            }
+            "run.check" => parse("run.check", body).map(Message::RunCheck),
+            "run.checked" => parse("run.checked", body).map(Message::RunChecked),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -802,4 +828,40 @@ pub struct DataPolicyState {
     pub workspace_id: String,
     /// Every data class by name, with the localities its data may go to.
     pub policy: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// Body of `provider.models`: one `GET` to the provider, through the same egress rules and
+/// credential as a model call. Listing enables nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderModels {
+    pub provider_id: String,
+}
+
+/// Body of `provider.model_list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderModelList {
+    pub provider_id: String,
+    /// As the provider lists them; `model enable` takes one of these.
+    pub models: Vec<String>,
+    /// Why the list could not be read, if it could not.
+    pub error: Option<String>,
+}
+
+/// Body of `run.check` (M2 T2.16): the run's acceptance, judged by code against the skill it
+/// pinned (`delego_skills::acceptance`), and its event chain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunCheck {
+    pub run_id: String,
+}
+
+/// Body of `run.checked`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunChecked {
+    pub run_id: String,
+    pub passed: bool,
+    pub problems: Vec<String>,
 }

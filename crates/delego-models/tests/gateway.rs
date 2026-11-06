@@ -346,3 +346,112 @@ async fn a_stream_cut_short_over_http_is_incomplete() {
     let reply = gateway.complete(&hello()).await.expect("events so far");
     assert_eq!(assemble(&reply.events), Err(ModelError::Incomplete));
 }
+
+/// `ctl provider models` (M2 follow-up): the list is a `GET` through the same egress rules and
+/// credential as a model call, every page read, each id checked; an error status maps like a
+/// model call's.
+#[tokio::test]
+async fn a_providers_models_are_listed_with_get_and_every_page_read() {
+    // The documented shapes (sources.md): OpenAI-style `{"object":"list","data":[{"id"}]}`,
+    // the Messages list paged with `has_more` and `last_id`.
+    let openai_style = json!({"object": "list", "data": [
+        {"id": "model-a", "object": "model", "created": 1686935002, "owned_by": "org"},
+        {"id": "model-b", "object": "model", "created": 1686935003, "owned_by": "org"}]});
+    for family in [CHAT, RESPONSES] {
+        let provider = FakeProvider::start(vec![FakeReply::json(200, &openai_style)])
+            .await
+            .expect("fake provider");
+        let gateway = gateway_for(
+            family,
+            Auth::Bearer(CredentialRef::new(CREDENTIAL)),
+            provider.base_url(PREFIX),
+            "unused",
+            AdapterOptions::default(),
+            EgressRules::loopback(),
+        );
+        assert_eq!(
+            gateway.list_models().await.expect("listed"),
+            ["model-a", "model-b"],
+            "{family}"
+        );
+        let received = provider.received();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].method, "GET", "{family}");
+        assert_eq!(received[0].path, format!("{PREFIX}/models"), "{family}");
+        assert_eq!(
+            received[0].header("authorization"),
+            Some(format!("Bearer {KEY}").as_str())
+        );
+    }
+
+    let first = json!({"data": [{"type": "model", "id": "model-c", "display_name": "C"}],
+                       "has_more": true, "first_id": "model-c", "last_id": "model-c"});
+    let second = json!({"data": [{"type": "model", "id": "model-d", "display_name": "D"}],
+                        "has_more": false, "first_id": "model-d", "last_id": "model-d"});
+    let provider = FakeProvider::start(vec![
+        FakeReply::json(200, &first),
+        FakeReply::json(200, &second),
+    ])
+    .await
+    .expect("fake provider");
+    let gateway = gateway_for(
+        MESSAGES,
+        Auth::XApiKey(CredentialRef::new(CREDENTIAL)),
+        provider.base_url(""),
+        "unused",
+        AdapterOptions::default(),
+        EgressRules::loopback(),
+    );
+    assert_eq!(
+        gateway.list_models().await.expect("listed"),
+        ["model-c", "model-d"]
+    );
+    let received = provider.received();
+    assert_eq!(
+        received.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+        [
+            "/v1/models?limit=1000",
+            "/v1/models?limit=1000&after_id=model-c"
+        ]
+    );
+    assert_eq!(received[1].header("x-api-key"), Some(KEY));
+    assert_eq!(received[1].header("anthropic-version"), Some("2023-06-01"));
+
+    // A refused key is `Auth`, as for a model call; a list of another shape is refused.
+    for family in [CHAT, MESSAGES, RESPONSES] {
+        let provider = FakeProvider::start(vec![
+            FakeReply::json(401, &json!({"error": {"message": "bad key"}})),
+            FakeReply::json(200, &json!({"models": ["model-a"]})),
+            FakeReply::json(200, &json!({"data": [{"id": ""}]})),
+        ])
+        .await
+        .expect("fake provider");
+        let gateway = gateway_for(
+            family,
+            Auth::Bearer(CredentialRef::new(CREDENTIAL)),
+            provider.base_url(PREFIX),
+            "unused",
+            AdapterOptions::default(),
+            EgressRules::loopback(),
+        );
+        assert_eq!(
+            gateway.list_models().await,
+            Err(ModelError::Auth),
+            "{family}"
+        );
+        assert!(
+            matches!(
+                gateway.list_models().await,
+                Err(ModelError::InvalidRequest(_))
+            ),
+            "{family}"
+        );
+        assert!(
+            matches!(
+                gateway.list_models().await,
+                Err(ModelError::InvalidRequest(_))
+            ),
+            "{family}"
+        );
+    }
+}

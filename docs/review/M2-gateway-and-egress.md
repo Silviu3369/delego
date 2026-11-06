@@ -1,6 +1,6 @@
 # M2 review walkthrough: the model gateway, egress and inference as egress
 
-For Silviu, as for M1. It explains in plain language, in the order things happen, how Delego talks to any model you choose, how it decides where a request may go, and why sending context to a model counts as sending data off the machine. Every rule links to the code that enforces it and to the tests that prove it. Line numbers are those of 7 November 2026; the names stay valid if they move.
+For Silviu, as for M1. It explains in plain language, in the order things happen, how Delego talks to any model you choose, how it decides where a request may go, and why sending context to a model counts as sending data off the machine. Every rule links to the code that enforces it and to the tests that prove it. Line numbers are those of 6 November 2026; the names stay valid if they move.
 
 Read it with the code open. What to read yourself: `crates/delego-models/src/adapters/mod.rs` (the interface), `crates/delego-models/src/egress/` (the one HTTP client), `crates/delego-models/src/gateway.rs`, and the inference part of `crates/delego-policy/src/lib.rs` (from `DataPolicy` on).
 
@@ -89,12 +89,11 @@ W1, the evidence report, is the workload M2 must run on two families. The pieces
 ## 7. What is not done, and why
 
 - **The live runs.** One live qualification report per provider W1 uses, and W1 on two real endpoints of different families. Gemini (`openai-chat`), the only key stored, has answered 503 "Overloaded" since 2 November; the second family's endpoint is your choice (a local server you start, or another provider's key).
-- **Listing a provider's models** is not built; you give the model id.
 - **Usage in streams** stays off for Gemini (the live check with it timed out); **compaction** of a long history is not built.
 
 ---
 
-Closed on 7 November, after this walkthrough was first written: an authentication error now makes the run wait (`PROVIDER_UNAVAILABLE`) instead of failing it; the data policy can be shown and changed through `ctl data-policy`; and when a tool refuses a call, the model gets the tool's reason, not only that it failed.
+Closed on 6 November, after this walkthrough was first written: an authentication error now makes the run wait (`PROVIDER_UNAVAILABLE`) instead of failing it; the data policy can be shown and changed through `ctl data-policy`; and when a tool refuses a call, the model gets the tool's reason, not only that it failed. `ctl provider models` lists the models a provider offers.
 
 ## 8. Checking it yourself
 

@@ -340,3 +340,27 @@ fn a_w1_run_follows_the_pinned_skill_and_writes_a_report_the_rubric_accepts() {
         Default::default()
     );
 }
+
+#[test]
+fn run_check_refuses_a_run_that_wrote_no_report() {
+    let dir = fresh_dir("engine-library", "check");
+    let _core = Core::start(&dir);
+    let script = json!([
+        {"tool_calls": [{"name": "workspace.search", "arguments": {"query": "revenue"}}]},
+        {"text": "Revenue grew."}
+    ]);
+    let run = submit(&dir, &w1_task(script, json!([])));
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    let (code, lines, _) = ctl(&dir, &["run", "check", &run]);
+    assert_eq!(code, Some(1), "{lines:?}");
+    let checked = &lines[0]["body"];
+    assert_eq!(checked["passed"], false);
+    let problems = checked["problems"].to_string();
+    assert!(problems.contains("rubric: no_report"), "{problems}");
+    assert!(problems.contains("0 JSON reports"), "{problems}");
+    let (code, _, _) = ctl(
+        &dir,
+        &["run", "check", "01a1b270-0000-7000-8000-000000000000"],
+    );
+    assert_eq!(code, Some(1), "an unknown run");
+}

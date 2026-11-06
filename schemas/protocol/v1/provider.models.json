@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.models`: one `GET` to the provider, through the same egress rules and\ncredential as a model call. Listing enables nothing.",
+  "properties": {
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id"
+  ],
+  "title": "ProviderModels",
+  "type": "object"
+}

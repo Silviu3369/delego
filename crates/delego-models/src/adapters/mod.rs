@@ -212,6 +212,65 @@ pub trait ProtocolAdapter: Send + Sync {
     /// A failed response (status not 2xx) as a `ModelError`; the body may be a provider's own
     /// error shape.
     fn map_error(&self, status: u16, headers: &[(String, String)], body: &[u8]) -> ModelError;
+    /// The `GET` that lists the provider's models: path (appended to the base URL, with the page
+    /// cursor `after` when the family pages its list) and headers besides the credential.
+    fn models_request(&self, after: Option<&str>) -> Result<ModelsRequest, ModelError>;
+    /// One page of the model list.
+    fn decode_models(&self, body: &[u8]) -> Result<ModelsPage, ModelError>;
+}
+
+/// The request listing a provider's models (`ctl provider models`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelsRequest {
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+}
+
+/// One page of a provider's model list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelsPage {
+    pub ids: Vec<String>,
+    /// The cursor of the next page, when there is one.
+    pub next: Option<String>,
+}
+
+/// The longest model id accepted from a list.
+pub const MAX_MODEL_ID: usize = 256;
+
+/// The `id` of every entry of `data`, each checked: text, at most [`MAX_MODEL_ID`] characters, no
+/// control characters. The shape both OpenAI-style lists and the Messages list share.
+pub(crate) fn model_ids(list: &Value) -> Result<Vec<String>, ModelError> {
+    let bad = |why: &str| ModelError::InvalidRequest(format!("the model list: {why}"));
+    let entries = list["data"]
+        .as_array()
+        .ok_or_else(|| bad("no `data` list"))?;
+    entries
+        .iter()
+        .map(|entry| {
+            let id = entry["id"]
+                .as_str()
+                .ok_or_else(|| bad("an entry without an `id`"))?;
+            if id.is_empty()
+                || id.chars().count() > MAX_MODEL_ID
+                || id.chars().any(char::is_control)
+            {
+                return Err(bad(
+                    "an id that is empty, too long or has control characters",
+                ));
+            }
+            Ok(id.to_string())
+        })
+        .collect()
+}
+
+/// The page of an OpenAI-style list (`GET /models`, not paged).
+pub(crate) fn openai_style_models(body: &[u8]) -> Result<ModelsPage, ModelError> {
+    let list: Value = serde_json::from_slice(body)
+        .map_err(|_| ModelError::InvalidRequest("the model list is not JSON".to_string()))?;
+    Ok(ModelsPage {
+        ids: model_ids(&list)?,
+        next: None,
+    })
 }
 
 #[cfg(test)]

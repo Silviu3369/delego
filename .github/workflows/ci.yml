@@ -1,7 +1,7 @@
 # Delego CI (M0 T0.2). Windows only: the product targets Windows 11 x64 (ADR-004).
 # Third-party actions are pinned to a full commit SHA; the tag is in the comment.
 #
-# Cost (7 Nov 2026, Silviu: keep CI free): the repository is private, and GitHub Free includes
+# Cost (6 Nov 2026, Silviu: keep CI free): the repository is private, and GitHub Free includes
 # $12 of runner time a month, about 1,200 Windows minutes; one run takes about 11. So: one push
 # per finished task (every check runs locally first, `ci/check-all.sh`), no run for changes to
 # documentation only (they cannot change a test; `*.md` matches files at the root only, so

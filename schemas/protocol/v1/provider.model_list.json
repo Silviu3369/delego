@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.model_list`.",
+  "properties": {
+    "error": {
+      "description": "Why the list could not be read, if it could not.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "models": {
+      "description": "As the provider lists them; `model enable` takes one of these.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id",
+    "models"
+  ],
+  "title": "ProviderModelList",
+  "type": "object"
+}

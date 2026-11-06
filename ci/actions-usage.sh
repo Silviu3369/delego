@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GitHub Actions usage this calendar month (UTC), across every private repository of the
 # account, against the $12 a month that GitHub Free includes (docs/sources.md, checked
-# 7 Nov 2026: Windows 2-core $0.010 a minute, Linux 2-core $0.006; each job rounded up to a
+# 6 Nov 2026: Windows 2-core $0.010 a minute, Linux 2-core $0.006; each job rounded up to a
 # whole minute; runs in public repositories are free and not counted).
 #
 # The CI strategy (AGENTS.md, "CI usage"): under 50% normal; 50-80% only task ends and gates;

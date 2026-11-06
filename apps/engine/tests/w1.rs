@@ -15,8 +15,6 @@ use delego_models::adapters::{FAMILIES, ToolNames};
 use delego_models::fake_provider::{FakeProvider, FakeReply};
 use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
 use delego_models::qualification::{IdealReply, Plan};
-use delego_skills::evals::{Reads, judge};
-use delego_storage::rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -110,123 +108,21 @@ fn ok(dir: &Path, args: &[&str]) -> Value {
     lines[0]["body"].clone()
 }
 
-fn payloads(db: &Connection, run: &str, kind: &str) -> Vec<Value> {
-    let mut statement = db
-        .prepare(
-            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
-             WHERE e.stream_id = ?1 AND e.kind = ?2 ORDER BY e.seq",
-        )
-        .expect("query");
-    statement
-        .query_map(params![run, kind], |row| row.get::<_, String>(0))
-        .expect("rows")
-        .map(|text| serde_json::from_str(&text.expect("text")).expect("json"))
-        .collect()
-}
-
-/// The W1 acceptance, checked by code; every problem found.
+/// The W1 acceptance, checked by code through `ctl run check` (`delego_skills::acceptance`): one
+/// content-addressed JSON report whose citations resolve to passages the run read, a context
+/// manifest with the skill for every model call, no tool above R2 or outside the skill, and an
+/// intact event chain.
 fn w1_acceptance(dir: &Path, run: &str) -> Vec<String> {
-    let mut problems = Vec::new();
-    let db = Connection::open_with_flags(dir.join("delego.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .expect("database");
-    let pinned: String = db
-        .query_row(
-            "SELECT pinned_config_json FROM runs WHERE id = ?1",
-            params![run],
-            |row| row.get(0),
-        )
-        .expect("run");
-    let pinned: Value = serde_json::from_str(&pinned).expect("json");
-    let skill_tools: Vec<String> = pinned["tools"]
+    let (code, lines, stderr) = ctl(dir, &["run", "check", run]);
+    assert_eq!(lines[0]["kind"], "run.checked", "{stderr} {lines:?}");
+    let body = &lines[0]["body"];
+    assert_eq!(code, Some(if body["passed"] == true { 0 } else { 1 }));
+    body["problems"]
         .as_array()
-        .expect("tools")
+        .expect("problems")
         .iter()
-        .map(|tool| tool.as_str().expect("tool").to_string())
-        .collect();
-
-    // No tool operation above R2, none outside the skill.
-    let mut used = Vec::new();
-    for proposed in payloads(&db, run, "operation.proposed") {
-        if proposed["kind"] != "TOOL" {
-            continue;
-        }
-        let tool = &proposed["tool"];
-        let class = tool["class"].as_str().unwrap_or("?");
-        if !["R0", "R1", "R2"].contains(&class) {
-            problems.push(format!("operation above R2: {tool}"));
-        }
-        let id = tool["id"].as_str().unwrap_or("?").to_string();
-        if !skill_tools.contains(&id) {
-            problems.push(format!("tool outside the skill: {id}"));
-        }
-        used.push(id);
-    }
-
-    // A context manifest for every model call.
-    let model_calls: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE run_id = ?1 AND kind = 'MODEL'",
-            params![run],
-            |row| row.get(0),
-        )
-        .expect("count");
-    let manifests = payloads(&db, run, "context.manifest");
-    if manifests.len() as i64 != model_calls {
-        problems.push(format!(
-            "{} manifests for {model_calls} model calls",
-            manifests.len()
-        ));
-    }
-    for manifest in &manifests {
-        let has_skill = manifest["items"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["slot"] == "skills"));
-        if !has_skill {
-            problems.push("a model call without the skill".to_string());
-        }
-    }
-
-    // One immutable report whose citations resolve to what the run read.
-    let reports: Vec<Vec<u8>> = {
-        let mut statement = db
-            .prepare("SELECT sha256 FROM artifacts WHERE run_id = ?1 AND media_type = 'application/json'")
-            .expect("query");
-        statement
-            .query_map(params![run], |row| row.get::<_, Vec<u8>>(0))
-            .expect("rows")
-            .map(|sha| sha.expect("sha"))
-            .collect()
-    };
-    if reports.len() != 1 {
-        problems.push(format!("{} JSON reports", reports.len()));
-    }
-    let report = reports.first().map(|sha| {
-        let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
-        let bytes =
-            std::fs::read(dir.join("artifacts").join(&hex[..2]).join(&hex)).expect("report bytes");
-        // Content-addressed: the file is named by the hash the row records.
-        bytes
-    });
-    let receipts = payloads(&db, run, "operation.succeeded");
-    let reads = Reads::from_receipts(receipts.iter().map(|r| r.get("receipt").unwrap_or(r)));
-    let exists = |source: &str, passage: u32| -> bool {
-        db.query_row(
-            "SELECT COUNT(*) > 0 FROM passages WHERE source_id = ?1 AND ordinal = ?2",
-            params![source, passage],
-            |row| row.get(0),
-        )
-        .expect("passage")
-    };
-    for failure in judge(report.as_deref(), &reads, &exists, &used, &skill_tools) {
-        problems.push(format!("rubric: {}", failure.as_str()));
-    }
-
-    // The run's event chain verifies.
-    let verified = ok(dir, &["events", "verify", run]);
-    if !verified["broken"].is_null() || verified["events"].as_u64().unwrap_or(0) == 0 {
-        problems.push(format!("event chain: {verified}"));
-    }
-    problems
+        .map(|p| p.as_str().expect("text").to_string())
+        .collect()
 }
 
 #[test]

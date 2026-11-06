@@ -71,6 +71,9 @@ pub struct ModelReply {
     pub locality: Locality,
 }
 
+/// The most pages of a model list read (`list_models`).
+pub const MAX_MODEL_PAGES: usize = 10;
+
 pub struct HttpGateway {
     client: HttpClient,
     adapter: Box<dyn ProtocolAdapter>,
@@ -121,6 +124,69 @@ impl HttpGateway {
         &self.endpoint
     }
 
+    /// The credential header the endpoint names, resolved right before a request; never kept.
+    fn credential_header(&self) -> Result<Option<(String, String)>, ModelError> {
+        let credential = match &self.endpoint.auth {
+            Auth::None => None,
+            Auth::Bearer(reference) => Some(("authorization", reference, "Bearer ")),
+            Auth::XApiKey(reference) => Some(("x-api-key", reference, "")),
+        };
+        let Some((header, reference, prefix)) = credential else {
+            return Ok(None);
+        };
+        let secret = self
+            .credentials
+            .resolve(reference)
+            .map_err(|_| ModelError::Auth)?;
+        Ok(Some((
+            header.to_string(),
+            format!("{prefix}{}", secret.expose()),
+        )))
+    }
+
+    /// The model ids the provider lists, every page, through the same egress rules and
+    /// credential as a model call (`ctl provider models`). At most [`MAX_MODEL_PAGES`] pages.
+    pub async fn list_models(&self) -> Result<Vec<String>, ModelError> {
+        let mut ids = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..MAX_MODEL_PAGES {
+            let wanted = self.adapter.models_request(after.as_deref())?;
+            let mut headers = vec![("accept".to_string(), "application/json".to_string())];
+            headers.extend(wanted.headers);
+            headers.extend(self.credential_header()?);
+            let url = format!(
+                "{}{}",
+                self.endpoint.base_url.trim_end_matches('/'),
+                wanted.path
+            );
+            let response = self
+                .client
+                .send(HttpRequest {
+                    method: Method::Get,
+                    url,
+                    headers,
+                    body: Vec::new(),
+                })
+                .await
+                .map_err(before_response)?;
+            let status = response.status;
+            let response_headers = response.headers.clone();
+            let body = response.body().await.map_err(during_body)?;
+            if !(200..300).contains(&status) {
+                return Err(self.adapter.map_error(status, &response_headers, &body));
+            }
+            let page = self.adapter.decode_models(&body)?;
+            ids.extend(page.ids);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(ids),
+            }
+        }
+        Err(ModelError::InvalidRequest(format!(
+            "the model list has more than {MAX_MODEL_PAGES} pages"
+        )))
+    }
+
     /// One model call: build, send, decode. A missing credential fails before anything is sent.
     pub async fn complete(&self, request: &ModelRequest) -> Result<ModelReply, ModelError> {
         self.complete_as(request, self.endpoint.options.stream)
@@ -153,18 +219,7 @@ impl HttpGateway {
             ("accept".to_string(), accept.to_string()),
         ];
         headers.extend(wire.headers.iter().cloned());
-        let credential = match &self.endpoint.auth {
-            Auth::None => None,
-            Auth::Bearer(reference) => Some(("authorization", reference, "Bearer ")),
-            Auth::XApiKey(reference) => Some(("x-api-key", reference, "")),
-        };
-        if let Some((header, reference, prefix)) = credential {
-            let secret = self
-                .credentials
-                .resolve(reference)
-                .map_err(|_| ModelError::Auth)?;
-            headers.push((header.to_string(), format!("{prefix}{}", secret.expose())));
-        }
+        headers.extend(self.credential_header()?);
         let url = format!(
             "{}{}",
             self.endpoint.base_url.trim_end_matches('/'),

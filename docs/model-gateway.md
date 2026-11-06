@@ -238,7 +238,9 @@ Each protocol has its own SSE event types. Delego has one small SSE parser (fuzz
 
 A retried model call is a new attempt of the same operation. Duplicate inference cost is accepted and recorded.
 
-As built: retryable errors wait `RETRY_DELAY` and are retried up to the run's `model_attempts`; an `Auth` error (since 7 Nov 2026) is never retried and never fails the run: the attempt closes, the run waits with `PROVIDER_UNAVAILABLE` and says the provider refused the credential; once the key is replaced, `ctl provider enable <provider>` queues it again and the same model call is made once more (test: `a_refused_credential_makes_the_run_wait_never_retry_and_never_fail`).
+Listing (6 Nov 2026): `ctl provider models <id>` makes one `GET` per page through the same egress rules and credential as a model call (`HttpGateway::list_models`; each adapter has `models_request` and `decode_models`; the Messages list is paged, at most 10 pages), checks every id (text, at most 256 characters, no control characters) and enables nothing: `model enable` still takes the id the user chooses. An error status maps like a model call's (a refused key is `Auth`).
+
+As built: retryable errors wait `RETRY_DELAY` and are retried up to the run's `model_attempts`; an `Auth` error (since 6 Nov 2026) is never retried and never fails the run: the attempt closes, the run waits with `PROVIDER_UNAVAILABLE` and says the provider refused the credential; once the key is replaced, `ctl provider enable <provider>` queues it again and the same model call is made once more (test: `a_refused_credential_makes_the_run_wait_never_retry_and_never_fail`).
 
 ---
 

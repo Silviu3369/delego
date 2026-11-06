@@ -16,8 +16,8 @@
 //! - Tool results are blocks of a user message, before any text in it.
 
 use super::{
-    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, check_options,
-    format_name, render_data,
+    AdapterOptions, MAX_MODEL_ID, ModelsPage, ModelsRequest, ProtocolAdapter, ResponseDecoder,
+    ToolNames, WireRequest, check_options, format_name, render_data,
 };
 use crate::message::{
     FinishReason, Message, ModelError, ModelRequest, OutputSpec, ProviderEnvelope, StreamEvent,
@@ -146,6 +146,52 @@ impl ProtocolAdapter for AnthropicMessages {
                 model: None,
             })
         }
+    }
+
+    /// `GET /v1/models`, at most 1,000 a page, the next page from `after_id` (sources.md).
+    fn models_request(&self, after: Option<&str>) -> Result<ModelsRequest, ModelError> {
+        let mut path = "/v1/models?limit=1000".to_string();
+        if let Some(cursor) = after {
+            // A cursor goes into the query as it is, so only plain ids are accepted.
+            let plain = !cursor.is_empty()
+                && cursor.len() <= MAX_MODEL_ID
+                && cursor
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            if !plain {
+                return Err(ModelError::InvalidRequest(
+                    "the model list's page cursor is not a plain id".to_string(),
+                ));
+            }
+            path.push_str("&after_id=");
+            path.push_str(cursor);
+        }
+        Ok(ModelsRequest {
+            path,
+            headers: vec![("anthropic-version".to_string(), VERSION.to_string())],
+        })
+    }
+
+    fn decode_models(&self, body: &[u8]) -> Result<ModelsPage, ModelError> {
+        let list: Value = serde_json::from_slice(body)
+            .map_err(|_| ModelError::InvalidRequest("the model list is not JSON".to_string()))?;
+        let next = match list["has_more"].as_bool() {
+            Some(true) => Some(
+                list["last_id"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        ModelError::InvalidRequest(
+                            "the model list has more but no `last_id`".into(),
+                        )
+                    })?
+                    .to_string(),
+            ),
+            _ => None,
+        };
+        Ok(ModelsPage {
+            ids: super::model_ids(&list)?,
+            next,
+        })
     }
 
     fn map_error(&self, status: u16, headers: &[(String, String)], body: &[u8]) -> ModelError {

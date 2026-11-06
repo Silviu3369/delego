@@ -240,6 +240,22 @@ fn round_trip_of_every_message_kind() {
             workspace_id: "w".to_string(),
             policy: [("SECRET".to_string(), Vec::new())].into(),
         }),
+        Message::ProviderModels(ProviderModels {
+            provider_id: "hosted".to_string(),
+        }),
+        Message::ProviderModelList(ProviderModelList {
+            provider_id: "hosted".to_string(),
+            models: vec!["model-x".to_string()],
+            error: None,
+        }),
+        Message::RunCheck(RunCheck {
+            run_id: "r".to_string(),
+        }),
+        Message::RunChecked(RunChecked {
+            run_id: "r".to_string(),
+            passed: false,
+            problems: vec!["rubric: citation_not_read".to_string()],
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);

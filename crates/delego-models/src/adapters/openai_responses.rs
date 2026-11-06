@@ -22,8 +22,8 @@
 
 use super::openai_chat::error_from;
 use super::{
-    AdapterOptions, ProtocolAdapter, ResponseDecoder, ToolNames, WireRequest, check_options,
-    format_name, render_data,
+    AdapterOptions, ModelsPage, ModelsRequest, ProtocolAdapter, ResponseDecoder, ToolNames,
+    WireRequest, check_options, format_name, render_data,
 };
 use crate::message::{
     FinishReason, Message, ModelError, ModelRequest, OutputSpec, ProviderEnvelope, StreamEvent,
@@ -149,6 +149,17 @@ impl ProtocolAdapter for OpenAiResponses {
                 model: None,
             })
         }
+    }
+
+    fn models_request(&self, _after: Option<&str>) -> Result<ModelsRequest, ModelError> {
+        Ok(ModelsRequest {
+            path: "/models".to_string(),
+            headers: Vec::new(),
+        })
+    }
+
+    fn decode_models(&self, body: &[u8]) -> Result<ModelsPage, ModelError> {
+        super::openai_style_models(body)
     }
 
     fn map_error(&self, status: u16, headers: &[(String, String)], body: &[u8]) -> ModelError {

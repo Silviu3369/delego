@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `run.check` (M2 T2.16): the run's acceptance, judged by code against the skill it\npinned (`delego_skills::acceptance`), and its event chain.",
+  "properties": {
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "title": "RunCheck",
+  "type": "object"
+}

@@ -44,7 +44,11 @@
         "skill.enabled",
         "data_policy.get",
         "data_policy.set",
-        "data_policy.state"
+        "data_policy.state",
+        "provider.models",
+        "provider.model_list",
+        "run.check",
+        "run.checked"
       ],
       "type": "string"
     }

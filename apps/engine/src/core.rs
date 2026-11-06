@@ -28,9 +28,9 @@ use delego_models::qualification::{Capability, Plan, QualificationError, qualify
 use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
     HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
-    ProviderAdd, ProviderAdded, ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested,
-    ProviderUpdated, ProviderView, RunCancelRequested, RunEvents, RunState, TaskSubmitted,
-    WorkerWake, decode_payload,
+    ProviderAdd, ProviderAdded, ProviderListing, ProviderModelList, ProviderModels,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView,
+    RunCancelRequested, RunChecked, RunEvents, RunState, TaskSubmitted, WorkerWake, decode_payload,
 };
 use delego_runtime::{Acceptance, ModelPin, RunConfig};
 use delego_secrets::{CredentialStore, WindowsCredentials};
@@ -326,6 +326,10 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 let answer = reply(&envelope, state.test_provider(test).await);
                 write_envelope(&mut pipe, &answer).await
             }
+            Message::ProviderModels(ask) => {
+                let answer = reply(&envelope, state.list_models(ask).await);
+                write_envelope(&mut pipe, &answer).await
+            }
             Message::ModelQualify(ask) => {
                 let answer = reply(&envelope, state.qualify_model(ask).await);
                 write_envelope(&mut pipe, &answer).await
@@ -391,6 +395,7 @@ impl CoreState {
             Message::SkillEnable(enable) => {
                 crate::library::enable_skill(&self.database, self.workspace, enable, self.now())
             }
+            Message::RunCheck(check) => self.check_run(&check.run_id),
             Message::DataPolicyGet(_) => {
                 crate::library::data_policy(&self.database, self.workspace)
             }
@@ -713,6 +718,39 @@ impl CoreState {
 
     /// One short call to a provider's model, enabled or not yet. The database is read before the
     /// call and not touched while it runs.
+    /// One `GET` to the provider for the models it lists, holding no database transaction while
+    /// it waits; listing enables nothing.
+    async fn list_models(&self, ask: &ProviderModels) -> Message {
+        let found =
+            self.database.reader().map_err(internal).and_then(|reader| {
+                ledger::provider(&reader, &ask.provider_id).map_err(ledger_refusal)
+            });
+        let provider = match found {
+            Ok(Some(provider)) => provider,
+            Ok(None) => {
+                return Message::Error(ErrorBody {
+                    code: ErrorCode::NotFound,
+                    message: format!("no provider `{}`", ask.provider_id),
+                });
+            }
+            Err((code, message)) => return Message::Error(ErrorBody { code, message }),
+        };
+        let mut listed = ProviderModelList {
+            provider_id: ask.provider_id.clone(),
+            models: Vec::new(),
+            error: None,
+        };
+        // The model id is not used to list; the gateway needs one.
+        match gateway_for(&provider, "-", self.credentials.clone()) {
+            Ok(gateway) => match gateway.list_models().await {
+                Ok(models) => listed.models = models,
+                Err(error) => listed.error = Some(format!("{error:?}")),
+            },
+            Err(reason) => listed.error = Some(reason),
+        }
+        Message::ProviderModelList(listed)
+    }
+
     async fn test_provider(&self, test: &ProviderTest) -> Message {
         let found = self.database.reader().map_err(internal).and_then(|reader| {
             ledger::provider(&reader, &test.provider_id).map_err(ledger_refusal)
@@ -938,6 +976,29 @@ impl CoreState {
             ErrorCode::Refused,
             "approval decisions are completed in the native confirmation (ADR-012); this build has no dev-approvals".to_string(),
         ))
+    }
+
+    /// The run's acceptance by code (`delego_skills::acceptance`) and its event chain.
+    fn check_run(&self, text: &str) -> Result<Message, Refusal> {
+        let id = run_id(text)?;
+        let reader = self.database.reader().map_err(internal)?;
+        let mut problems = delego_skills::acceptance::check_run(&reader, &self.data, text)
+            .map_err(|reason| (ErrorCode::NotFound, reason))?;
+        let chain = ledger::verify_chain(&reader, &StreamId::Run(id)).map_err(ledger_refusal)?;
+        if chain.events == 0 {
+            problems.push("no events in the run's stream".to_string());
+        }
+        if let Some(link) = chain.broken {
+            problems.push(format!(
+                "event chain broken at seq {}: {}",
+                link.seq, link.reason
+            ));
+        }
+        Ok(Message::RunChecked(RunChecked {
+            run_id: text.to_string(),
+            passed: problems.is_empty(),
+            problems,
+        }))
     }
 
     fn verify(&self, stream: &str) -> Result<Message, Refusal> {

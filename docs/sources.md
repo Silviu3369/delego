@@ -152,7 +152,15 @@ The per-event reference pages answer automated reads with HTTP 403 and the refer
 | Progressive disclosure: name and description at startup, the whole `SKILL.md` body when activated (under 5000 tokens recommended), resources only when required | same | §12 progressive loading |
 | No YAML version or YAML subset is named; Delego accepts a strict subset of YAML that any YAML reader reads the same (`delego_skills::yaml`) | same (absence noted) | `delego.yaml` and frontmatter parsing |
 
-## GitHub Actions billing (checked 7 Nov 2026, T2.17)
+## Model lists (checked 6 Nov 2026, `ctl provider models`)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| OpenAI-style list: `GET /models`, `{"object": "list", "data": [{"id", "object": "model", "created", "owned_by"}]}`, not paged | [OpenAI API reference — List models](https://developers.openai.com/api/reference/resources/models/methods/list) | `openai-chat`, `openai-responses` adapters |
+| Messages list: `GET /v1/models`, `limit` 1–1000 (default 20), cursor `after_id`; answer `data` (each with `type: "model"`, `id`, `display_name`, …), `has_more`, `first_id`, `last_id`; `anthropic-version` header | [Claude API — List Models](https://platform.claude.com/docs/en/api/models/list) | `anthropic-messages` adapter |
+| **Observed** (6 Nov 2026, Gemini's OpenAI-compatible endpoint): the list holds about 60 ids, each prefixed `models/` (text, image, audio, embedding and live models together); chat requests take the id without the prefix; `gemini-2.5-flash` answered HTTP 404 "no longer available to new users"; `gemini-3.7-flash` and `gemini-3.8-flash` answered 503 "Overloaded", `gemini-3.5-flash` answered | live, through `ctl provider models gemini` and `live_check` | the model chosen for W1 |
+
+## GitHub Actions billing (checked 6 Nov 2026, T2.17)
 
 | Topic | Source | Used for |
 | --- | --- | --- |
