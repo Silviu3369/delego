@@ -99,6 +99,8 @@ fn run_id(text: &str) -> Result<RunId, Refusal> {
 struct CoreState {
     database: Arc<Database>,
     workspace: WorkspaceId,
+    /// The data directory: the content store of documents (T2.16).
+    data: PathBuf,
     wake: Arc<Notify>,
     clock: SystemClock,
     own_sid: String,
@@ -132,6 +134,8 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     for damaged in &found.damaged {
         tracing::error!(%damaged, "stored bytes missing or changed");
     }
+    // The skills shipped with Delego, before any task can name one (T2.16).
+    crate::first_party::install(&database, workspace, clock.now());
     let own_sid = delego_win::current_user_sid().map_err(|e| other("user", &e))?;
     let own_exe = std::env::current_exe().map_err(|e| other("executable", &e))?;
     let name = create_or_read_pipe_name(&paths, &own_sid).map_err(|e| other("pipe name", &e))?;
@@ -150,6 +154,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     let state = Arc::new(CoreState {
         database,
         workspace,
+        data: paths.data.clone(),
         wake: Arc::new(Notify::new()),
         clock,
         own_sid,
@@ -350,6 +355,9 @@ impl CoreState {
                 | Message::ProviderAdd(_)
                 | Message::ProviderSetEnabled(_)
                 | Message::ModelEnable(_)
+                | Message::DocumentAdd(_)
+                | Message::SkillImport(_)
+                | Message::SkillEnable(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -368,6 +376,20 @@ impl CoreState {
             Message::ProviderList(_) => self.list_providers(),
             Message::ProviderSetEnabled(set) => self.set_provider_enabled(set),
             Message::ModelEnable(enable) => self.enable_model(enable),
+            Message::DocumentAdd(add) => crate::library::add_document(
+                &self.database,
+                self.workspace,
+                &self.data,
+                add,
+                self.now(),
+            ),
+            Message::SkillImport(import) => {
+                crate::library::import_skill(&self.database, self.workspace, import, self.now())
+            }
+            Message::SkillList(_) => crate::library::list_skills(&self.database),
+            Message::SkillEnable(enable) => {
+                crate::library::enable_skill(&self.database, self.workspace, enable, self.now())
+            }
             _ => Err((
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),
@@ -433,6 +455,8 @@ impl CoreState {
         }
         let mut config: RunConfig = serde_json::from_value(task.config.clone())
             .map_err(|error| (ErrorCode::InvalidBody, format!("config: {error}")))?;
+        // Before the model pin: the skill adds the capabilities the model must have.
+        crate::library::pin_skill(&self.database, &mut config)?;
         if let Some(choice) = &config.model {
             if config.model_script.is_some() {
                 return Err(invalid(

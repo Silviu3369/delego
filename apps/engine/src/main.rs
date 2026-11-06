@@ -4,6 +4,8 @@
 mod clock;
 mod core;
 mod ctl;
+mod first_party;
+mod library;
 mod paths;
 mod providers;
 mod sealer;

@@ -15,6 +15,8 @@ delego-observability = { path = "../../crates/delego-observability" }
 delego-policy = { path = "../../crates/delego-policy" }
 delego-protocol = { path = "../../crates/delego-protocol" }
 delego-runtime = { path = "../../crates/delego-runtime" }
+delego-retrieval = { path = "../../crates/delego-retrieval" }
+delego-skills = { path = "../../crates/delego-skills" }
 delego-secrets = { path = "../../crates/delego-secrets" }
 delego-storage = { path = "../../crates/delego-storage" }
 delego-tools = { path = "../../crates/delego-tools" }
@@ -25,9 +27,6 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-# The skill evals (T2.15) run the runtime, the built-in tools and a pinned skill in-process.
-delego-retrieval = { path = "../../crates/delego-retrieval" }
-delego-skills = { path = "../../crates/delego-skills" }
 delego-testkit = { path = "../../crates/delego-testkit" }
 serde_json.workspace = true
 
@@ -52,6 +51,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 [[test]]
 name = "providers"
 required-features = ["dev-approvals", "dev-fakes"]
+
+# Documents and skills through ctl, and a W1 run with a pinned skill (T2.16).
+[[test]]
+name = "library"
+required-features = ["dev-fakes"]
 
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.

@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "SkillView": {
+      "additionalProperties": false,
+      "description": "One stored skill package.",
+      "properties": {
+        "digest": {
+          "description": "Hex SHA-256 of the package.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "problems": {
+          "description": "What the last validation found, if it failed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skill_id": {
+          "description": "`<namespace>/<name>`, once validated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "`IMPORTED`, `VALIDATED`, `ENABLED`, `DEPRECATED` or `REVOKED`.",
+          "type": "string"
+        },
+        "trust": {
+          "description": "`FIRST_PARTY` or `IMPORTED`.",
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "digest",
+        "name",
+        "trust",
+        "status",
+        "problems"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `skill.imported`.",
+  "properties": {
+    "skill": {
+      "$ref": "#/$defs/SkillView"
+    }
+  },
+  "required": [
+    "skill"
+  ],
+  "title": "SkillImported",
+  "type": "object"
+}

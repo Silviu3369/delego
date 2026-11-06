@@ -8,8 +8,9 @@ use crate::verify::check_server;
 use crate::wire::{read_envelope, request, to_json, write_envelope};
 use clap::{Subcommand, ValueEnum};
 use delego_protocol::{
-    ApprovalList, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, ProviderAdd,
-    ProviderList, ProviderSetEnabled, ProviderTest, RunCancel, RunGet, RunWatch, TaskSubmit,
+    ApprovalList, DocumentAdd, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify,
+    ProviderAdd, ProviderList, ProviderSetEnabled, ProviderTest, RunCancel, RunGet, RunWatch,
+    SkillEnable, SkillImport, SkillList, TaskSubmit,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -34,6 +35,32 @@ pub enum CtlCommand {
     Provider(ProviderCommand),
     #[command(subcommand)]
     Model(ModelCommand),
+    #[command(subcommand)]
+    Document(DocumentCommand),
+    #[command(subcommand)]
+    Skill(SkillCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DocumentCommand {
+    /// Adds a workspace document (.md, .txt, .csv or .json): stored by content, indexed for
+    /// search. Adding it again after it changed makes a new version.
+    Add {
+        path: PathBuf,
+        /// `PUBLIC`, `INTERNAL` (default) or `CONFIDENTIAL`.
+        #[arg(long)]
+        class: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillCommand {
+    /// Imports a skill package from its folder and validates it; it is not enabled yet.
+    Import { path: PathBuf },
+    /// The stored skill packages, with their status and any problems.
+    List,
+    /// Enables a validated package by its digest; the skill's previous version is deprecated.
+    Enable { digest: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -165,6 +192,14 @@ pub async fn connect(paths: &Paths) -> Result<NamedPipeClient, String> {
     Ok(client)
 }
 
+fn absolute(path: &std::path::Path) -> Result<String, String> {
+    std::path::absolute(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| format!("{}: not a Unicode path", path.display()))
+}
+
 /// Runs one command; the exit code is 1 when Core answers with an error.
 pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
     let message = match &command {
@@ -251,6 +286,20 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             model_id: model.clone(),
             runs: *runs,
             pause_ms: *pause_ms,
+        }),
+        // Paths go to Core whole: Core does not share this process's working directory.
+        CtlCommand::Document(DocumentCommand::Add { path, class }) => {
+            Message::DocumentAdd(DocumentAdd {
+                path: absolute(path)?,
+                data_class: class.clone(),
+            })
+        }
+        CtlCommand::Skill(SkillCommand::Import { path }) => Message::SkillImport(SkillImport {
+            path: absolute(path)?,
+        }),
+        CtlCommand::Skill(SkillCommand::List) => Message::SkillList(SkillList {}),
+        CtlCommand::Skill(SkillCommand::Enable { digest }) => Message::SkillEnable(SkillEnable {
+            digest: digest.clone(),
         }),
     };
     let watching = matches!(message, Message::RunWatch(_));

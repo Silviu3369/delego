@@ -4,11 +4,13 @@
 //! drift. Regenerate them with `DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol`.
 
 use crate::message::{
-    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ErrorBody, EventsVerified,
-    EventsVerify, HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify,
-    ProviderAdd, ProviderAdded, ProviderList, ProviderListing, ProviderSetEnabled, ProviderTest,
-    ProviderTested, ProviderUpdated, RunCancel, RunCancelRequested, RunEvents, RunGet, RunState,
-    RunWatch, TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
+    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, DocumentAdd, DocumentAdded,
+    ErrorBody, EventsVerified, EventsVerify, HealthGet, HealthStatus, ModelEnable, ModelEnabled,
+    ModelQualified, ModelQualify, ProviderAdd, ProviderAdded, ProviderList, ProviderListing,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunCancel,
+    RunCancelRequested, RunEvents, RunGet, RunState, RunWatch, SkillEnable, SkillEnabled,
+    SkillImport, SkillImported, SkillList, SkillListing, TaskSubmit, TaskSubmitted, WorkerHello,
+    WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -103,6 +105,22 @@ enum Kind {
     ModelQualify,
     #[serde(rename = "model.qualified")]
     ModelQualified,
+    #[serde(rename = "document.add")]
+    DocumentAdd,
+    #[serde(rename = "document.added")]
+    DocumentAdded,
+    #[serde(rename = "skill.import")]
+    SkillImport,
+    #[serde(rename = "skill.imported")]
+    SkillImported,
+    #[serde(rename = "skill.list")]
+    SkillList,
+    #[serde(rename = "skill.listing")]
+    SkillListing,
+    #[serde(rename = "skill.enable")]
+    SkillEnable,
+    #[serde(rename = "skill.enabled")]
+    SkillEnabled,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -149,5 +167,13 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("model.enabled.json", value(schema_for!(ModelEnabled))),
         ("model.qualify.json", value(schema_for!(ModelQualify))),
         ("model.qualified.json", value(schema_for!(ModelQualified))),
+        ("document.add.json", value(schema_for!(DocumentAdd))),
+        ("document.added.json", value(schema_for!(DocumentAdded))),
+        ("skill.import.json", value(schema_for!(SkillImport))),
+        ("skill.imported.json", value(schema_for!(SkillImported))),
+        ("skill.list.json", value(schema_for!(SkillList))),
+        ("skill.listing.json", value(schema_for!(SkillListing))),
+        ("skill.enable.json", value(schema_for!(SkillEnable))),
+        ("skill.enabled.json", value(schema_for!(SkillEnabled))),
     ]
 }

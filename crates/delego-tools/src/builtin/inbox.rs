@@ -5,7 +5,9 @@
 //! destination: grants and approvals show it, and the path rules keep it inside the folder.
 
 use super::source::source_receipt;
-use super::{Builtins, READ_MAX_BYTES, descriptor, off_thread, scope_of, text_argument};
+use super::{
+    Builtins, READ_MAX_BYTES, descriptor, off_thread, scope_of, text_argument, text_media_type,
+};
 use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
@@ -30,18 +32,6 @@ impl InboxRead {
 
     pub fn new(builtins: Builtins) -> Self {
         InboxRead { builtins }
-    }
-}
-
-/// The media type for a file name's extension; only text formats are read.
-fn media_type(name: &str) -> Option<&'static str> {
-    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
-    match extension.as_str() {
-        "md" | "markdown" => Some("text/markdown"),
-        "txt" => Some("text/plain"),
-        "csv" => Some("text/csv"),
-        "json" => Some("application/json"),
-        _ => None,
     }
 }
 
@@ -97,7 +87,7 @@ impl Tool for InboxRead {
                         scope.max_data_class.as_str()
                     )));
                 }
-                let media_type = media_type(&name).ok_or_else(|| {
+                let media_type = text_media_type(&name).ok_or_else(|| {
                     ToolFailure::Definite("only .md, .txt, .csv and .json files are read".into())
                 })?;
                 let file = DocumentFile {

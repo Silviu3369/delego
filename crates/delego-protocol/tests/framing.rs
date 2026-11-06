@@ -204,6 +204,33 @@ fn round_trip_of_every_message_kind() {
             profile_version: 2,
             report: serde_json::json!({"model_identity": "model-x"}),
         }),
+        Message::DocumentAdd(DocumentAdd {
+            path: r"C:\docs\q3.md".to_string(),
+            data_class: Some("INTERNAL".to_string()),
+        }),
+        Message::DocumentAdded(DocumentAdded {
+            source_id: "s".to_string(),
+            origin: r"file:C:\docs\q3.md".to_string(),
+            version: 1,
+            data_class: "INTERNAL".to_string(),
+            passages: 4,
+        }),
+        Message::SkillImport(SkillImport {
+            path: r"C:\skills\evidence-report".to_string(),
+        }),
+        Message::SkillImported(SkillImported {
+            skill: skill_view(),
+        }),
+        Message::SkillList(SkillList {}),
+        Message::SkillListing(SkillListing {
+            skills: vec![skill_view()],
+        }),
+        Message::SkillEnable(SkillEnable {
+            digest: "ab".repeat(32),
+        }),
+        Message::SkillEnabled(SkillEnabled {
+            skill: skill_view(),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -509,5 +536,17 @@ proptest! {
         let envelope = Envelope { id: ID, corr: CORR, message: Message::HealthStatus(HealthStatus { version }) };
         let frame = encode_frame(&envelope).expect("encodes");
         prop_assert_eq!(decode_frame(&frame).expect("decodes").0, envelope);
+    }
+}
+
+fn skill_view() -> SkillView {
+    SkillView {
+        digest: "ab".repeat(32),
+        name: "evidence-report".to_string(),
+        trust: "FIRST_PARTY".to_string(),
+        status: "ENABLED".to_string(),
+        skill_id: Some("delego/evidence-report".to_string()),
+        version: Some("1.0.0".to_string()),
+        problems: Vec::new(),
     }
 }

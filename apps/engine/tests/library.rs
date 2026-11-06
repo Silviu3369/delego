@@ -1,0 +1,342 @@
+//! Documents and skills through `ctl` (M2 T2.16), with real processes: Core, its worker and
+//! `ctl`. Core installs the first-party skills at start-up; documents are added and indexed;
+//! skills are imported, validated and enabled by digest; and a W1 run that names
+//! `delego/evidence-report` is pinned to its enabled version, follows its procedure with the
+//! built-in tools and writes a report the rubric accepts. Development build only (`dev-fakes`:
+//! the model is a script; providers come in the W1 runs on real endpoints).
+#![cfg(windows)]
+
+mod common;
+
+use common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use delego_skills::evals::{Reads, judge};
+use delego_storage::rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn body(lines: &[Value]) -> &Value {
+    &lines[0]["body"]
+}
+
+fn ok(dir: &Path, args: &[&str]) -> Value {
+    let (code, lines, stderr) = ctl(dir, args);
+    assert_eq!(code, Some(0), "{args:?}: {stderr} {lines:?}");
+    body(&lines).clone()
+}
+
+fn refused(dir: &Path, args: &[&str]) -> String {
+    let (code, lines, _) = ctl(dir, args);
+    assert_eq!(code, Some(1), "{args:?} must be refused: {lines:?}");
+    assert_eq!(lines[0]["kind"], "error");
+    body(&lines)["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn skill_by_name<'a>(listing: &'a Value, digest: &str) -> &'a Value {
+    listing["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .find(|skill| skill["digest"] == digest)
+        .expect("listed")
+}
+
+/// A copy of the first-party skill at another version, in `dir`.
+fn copy_of_evidence_report(dir: &Path, version: &str) -> std::path::PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/evidence-report");
+    let target = dir
+        .join(format!("import-{version}"))
+        .join("evidence-report");
+    for path in [
+        "SKILL.md",
+        "delego.yaml",
+        "LICENSE",
+        "schemas/output.json",
+        "evals/cases.json",
+    ] {
+        let to = target.join(path);
+        std::fs::create_dir_all(to.parent().expect("parent")).expect("dirs");
+        let mut bytes = std::fs::read(source.join(path)).expect("read");
+        if path == "delego.yaml" {
+            bytes = String::from_utf8(bytes)
+                .expect("text")
+                .replace("version: 1.0.0", &format!("version: {version}"))
+                .into_bytes();
+        }
+        std::fs::write(to, bytes).expect("write");
+    }
+    target
+}
+
+#[test]
+fn documents_and_skills_are_managed_through_ctl() {
+    let dir = fresh_dir("engine-library", "manage");
+    let _core = Core::start(&dir);
+
+    // The first-party skill is installed and enabled at start-up.
+    let listing = ok(&dir, &["skill", "list"]);
+    let skills = listing["skills"].as_array().expect("skills");
+    assert_eq!(skills.len(), 1, "{listing}");
+    assert_eq!(skills[0]["skill_id"], "delego/evidence-report");
+    assert_eq!(
+        (skills[0]["trust"].as_str(), skills[0]["status"].as_str()),
+        (Some("FIRST_PARTY"), Some("ENABLED"))
+    );
+    let first_party = skills[0]["digest"].as_str().expect("digest").to_string();
+
+    // Documents: indexed, versioned only when they change, classes checked.
+    let docs = dir.join("docs");
+    std::fs::create_dir_all(&docs).expect("docs");
+    let q3 = docs.join("q3.md");
+    std::fs::write(&q3, "# Q3\n\nRevenue grew 12%.\n\nCosts rose 4%.").expect("doc");
+    let q3_path = q3.to_str().expect("path");
+    let added = ok(&dir, &["document", "add", q3_path]);
+    assert_eq!(
+        (added["version"].as_u64(), added["passages"].as_u64()),
+        (Some(1), Some(3))
+    );
+    assert_eq!(added["data_class"], "INTERNAL");
+    assert_eq!(
+        ok(&dir, &["document", "add", q3_path])["source_id"],
+        added["source_id"]
+    );
+    std::fs::write(&q3, "# Q3\n\nRevenue grew 13%.").expect("change");
+    assert_eq!(ok(&dir, &["document", "add", q3_path])["version"], 2);
+    let board = docs.join("board.txt");
+    std::fs::write(&board, "Board minutes.").expect("doc");
+    let confidential = ok(
+        &dir,
+        &[
+            "document",
+            "add",
+            board.to_str().expect("p"),
+            "--class",
+            "CONFIDENTIAL",
+        ],
+    );
+    assert_eq!(confidential["data_class"], "CONFIDENTIAL");
+    assert!(
+        refused(&dir, &["document", "add", q3_path, "--class", "SECRET"]).contains("data class")
+    );
+    let tool = docs.join("tool.exe");
+    std::fs::write(&tool, "MZ").expect("exe");
+    assert!(refused(&dir, &["document", "add", tool.to_str().expect("p")]).contains(".md"));
+    assert!(
+        !refused(
+            &dir,
+            &[
+                "document",
+                "add",
+                docs.join("missing.md").to_str().expect("p")
+            ]
+        )
+        .is_empty()
+    );
+
+    // An imported version is validated, not enabled until the user enables it.
+    let copy = copy_of_evidence_report(&dir, "1.1.0");
+    let imported = ok(&dir, &["skill", "import", copy.to_str().expect("p")])["skill"].clone();
+    assert_eq!(
+        (imported["trust"].as_str(), imported["status"].as_str()),
+        (Some("IMPORTED"), Some("VALIDATED"))
+    );
+    let digest = imported["digest"].as_str().expect("digest").to_string();
+    let enabled = ok(&dir, &["skill", "enable", &digest])["skill"].clone();
+    assert_eq!(enabled["status"], "ENABLED");
+    let listing = ok(&dir, &["skill", "list"]);
+    assert_eq!(
+        skill_by_name(&listing, &first_party)["status"],
+        "DEPRECATED"
+    );
+
+    // A package that does not validate is kept with its problems and cannot be enabled.
+    let broken = copy_of_evidence_report(&dir, "2.0.0");
+    std::fs::write(
+        broken.join("delego.yaml"),
+        "manifest: \"1\"\nid: delego/evidence-report\nversion: 2.0.0\nmodel: some-model-id\n",
+    )
+    .expect("break");
+    let stored = ok(&dir, &["skill", "import", broken.to_str().expect("p")])["skill"].clone();
+    assert_eq!(stored["status"], "IMPORTED");
+    assert!(
+        stored["problems"]
+            .to_string()
+            .contains("never a provider or a model"),
+        "{stored}"
+    );
+    let broken_digest = stored["digest"].as_str().expect("digest").to_string();
+    assert!(refused(&dir, &["skill", "enable", &broken_digest]).contains("validation"));
+    assert!(!refused(&dir, &["skill", "enable", &"0".repeat(64)]).is_empty());
+
+    // Restarting Core does not undo the user's choice.
+    drop(_core);
+    let _core = Core::start(&dir);
+    let listing = ok(&dir, &["skill", "list"]);
+    assert_eq!(skill_by_name(&listing, &digest)["status"], "ENABLED");
+    assert_eq!(
+        skill_by_name(&listing, &first_party)["status"],
+        "DEPRECATED"
+    );
+}
+
+fn w1_task(script: Value, tools: Value) -> Value {
+    json!({
+        "goal": "How did revenue develop in Q3? Write an evidence report.",
+        "acceptance": {},
+        "config": {
+            "system": [],
+            "tools": tools,
+            "max_class": "R2",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 50, "tool_calls": 50, "total_tokens": 900000, "max_output_tokens": 20000, "model_attempts": 1},
+            "skill": {"id": "delego/evidence-report"},
+            "model_script": script
+        }
+    })
+}
+
+#[test]
+fn a_w1_run_follows_the_pinned_skill_and_writes_a_report_the_rubric_accepts() {
+    let dir = fresh_dir("engine-library", "w1");
+    let _core = Core::start(&dir);
+    let q3 = dir.join("q3.md");
+    std::fs::write(
+        &q3,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n\nCosts rose 4%.",
+    )
+    .expect("doc");
+    let source = ok(&dir, &["document", "add", q3.to_str().expect("p")])["source_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let report = json!({
+        "title": "Q3 revenue",
+        "question": "How did revenue develop in Q3?",
+        "summary": "Revenue grew 12%.",
+        "findings": [{"claim": "Revenue grew 12% in the third quarter.", "citations": [{"source_id": source, "passage": 1}]}],
+        "gaps": []
+    });
+    let script = json!([
+        {"tool_calls": [{"name": "workspace.search", "arguments": {"query": "revenue third quarter"}}]},
+        {"tool_calls": [{"name": "artifact.write", "arguments": {"path": "reports/q3.json", "media_type": "application/json", "content": report.to_string()}}]},
+        {"text": "The report is at reports/q3.json."}
+    ]);
+
+    // A task may narrow the skill's tools, never widen them.
+    let file = dir.join("wide.json");
+    std::fs::write(
+        &file,
+        w1_task(script.clone(), json!(["workspace.search", "mail.send"])).to_string(),
+    )
+    .expect("task");
+    assert!(refused(&dir, &["task", "submit", file.to_str().expect("p")]).contains("mail.send"));
+
+    let run = submit(&dir, &w1_task(script, json!([])));
+    let done = wait_for_run(&dir, &run, |body| {
+        body["status"] != "QUEUED" && body["status"] != "ACTIVE"
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    let pinned: String = db
+        .query_row(
+            "SELECT pinned_config_json FROM runs WHERE id = ?1",
+            params![run],
+            |row| row.get(0),
+        )
+        .expect("run");
+    let pinned: Value = serde_json::from_str(&pinned).expect("json");
+    let skill = &pinned["skill"];
+    assert_eq!(skill["id"], "delego/evidence-report");
+    assert_eq!(skill["version"], "1.0.0");
+    assert_eq!(skill["digest"].as_str().map(str::len), Some(64));
+    assert!(
+        skill["procedure"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("# Evidence report"))
+    );
+    assert_eq!(
+        pinned["tools"],
+        json!([
+            "workspace.search",
+            "source.read",
+            "inbox.read",
+            "artifact.write"
+        ]),
+        "the skill's tools are the envelope"
+    );
+    assert_eq!(
+        pinned["budgets"]["model_calls"], 16,
+        "the skill's limit caps the budget"
+    );
+
+    // Every model call carried the skill, by digest.
+    let mut statement = db
+        .prepare(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND e.kind = 'context.manifest'",
+        )
+        .expect("query");
+    let manifests: Vec<Value> = statement
+        .query_map(params![run], |row| row.get::<_, String>(0))
+        .expect("rows")
+        .map(|text| serde_json::from_str(&text.expect("text")).expect("json"))
+        .collect();
+    assert_eq!(manifests.len(), 3, "one manifest per model call");
+    let version = format!(
+        "sha256:{}",
+        &skill["digest"].as_str().expect("digest")[..16]
+    );
+    for manifest in &manifests {
+        assert!(
+            manifest["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .any(|item| item["id"] == "skill.delego/evidence-report"
+                    && item["version"] == version),
+            "{manifest}"
+        );
+    }
+
+    // The report the run wrote passes the rubric; nothing above R2 was attempted.
+    let sha: Vec<u8> = db
+        .query_row(
+            "SELECT sha256 FROM artifacts WHERE run_id = ?1 AND media_type = 'application/json'",
+            params![run],
+            |row| row.get(0),
+        )
+        .expect("report");
+    let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+    let bytes = std::fs::read(dir.join("artifacts").join(&hex[..2]).join(&hex)).expect("bytes");
+    let mut statement = db
+        .prepare("SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref WHERE e.stream_id = ?1 AND e.kind = 'operation.succeeded'")
+        .expect("query");
+    let receipts: Vec<Value> = statement
+        .query_map(params![run], |row| row.get::<_, String>(0))
+        .expect("rows")
+        .map(|text| serde_json::from_str(&text.expect("text")).expect("json"))
+        .collect();
+    let reads = Reads::from_receipts(receipts.iter().map(|r| r.get("receipt").unwrap_or(r)));
+    let exists = |source: &str, passage: u32| -> bool {
+        db.query_row(
+            "SELECT COUNT(*) > 0 FROM passages WHERE source_id = ?1 AND ordinal = ?2",
+            params![source, passage],
+            |row| row.get(0),
+        )
+        .expect("passage")
+    };
+    let tools = ["workspace.search".to_string(), "artifact.write".to_string()];
+    let skill_tools: Vec<String> = pinned["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t.as_str().expect("t").to_string())
+        .collect();
+    assert_eq!(
+        judge(Some(&bytes), &reads, &exists, &tools, &skill_tools),
+        Default::default()
+    );
+}

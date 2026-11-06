@@ -11,8 +11,8 @@ pub mod runs;
 pub use dispatch::{
     AttemptRecord, AttemptResult, NewApproval, PendingApproval, Settlement, approvals_of,
     attempts_of, begin_attempt, close_unapproved, decide_approval, end_attempt, grants_of,
-    insert_grant, last_payload_of, pending_approvals, receipt_of, record_decision, revoke_grant,
-    settle,
+    insert_grant, last_payload_of, pending_approvals, receipt_of, record_decision,
+    record_workspace_event, revoke_grant, settle,
 };
 pub use events::{
     BrokenLink, ChainCheck, Ledger, LedgerError, NewEvent, StoredEvent, StreamId, events_after,

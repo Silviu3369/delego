@@ -71,6 +71,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
 #   provider list | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>;
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, about 90 calls without --runs)
+# documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL]; skill import <folder> | list | enable <digest>
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

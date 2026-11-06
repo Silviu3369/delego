@@ -85,11 +85,27 @@ pub enum Message {
     ModelQualify(ModelQualify),
     /// The stored report and the profile's new version.
     ModelQualified(ModelQualified),
+    /// Ingests a document the user chose into the workspace. Idempotent by envelope id.
+    DocumentAdd(DocumentAdd),
+    /// The document's source version and how many passages were indexed.
+    DocumentAdded(DocumentAdded),
+    /// Imports a skill package from a folder and validates it. Idempotent by envelope id.
+    SkillImport(SkillImport),
+    /// The stored package: digest, status and any problems.
+    SkillImported(SkillImported),
+    /// Asks for the stored skill packages.
+    SkillList(SkillList),
+    /// The stored skill packages.
+    SkillListing(SkillListing),
+    /// Enables a validated package; the skill's previous version is deprecated. Idempotent by envelope id.
+    SkillEnable(SkillEnable),
+    /// The enabled package.
+    SkillEnabled(SkillEnabled),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 31] = [
+    pub const KINDS: [&'static str; 39] = [
         "error",
         "health.get",
         "health.status",
@@ -121,6 +137,14 @@ impl Message {
         "model.enabled",
         "model.qualify",
         "model.qualified",
+        "document.add",
+        "document.added",
+        "skill.import",
+        "skill.imported",
+        "skill.list",
+        "skill.listing",
+        "skill.enable",
+        "skill.enabled",
     ];
 
     /// The `kind` field for this message.
@@ -157,6 +181,14 @@ impl Message {
             Message::ModelEnabled(_) => "model.enabled",
             Message::ModelQualify(_) => "model.qualify",
             Message::ModelQualified(_) => "model.qualified",
+            Message::DocumentAdd(_) => "document.add",
+            Message::DocumentAdded(_) => "document.added",
+            Message::SkillImport(_) => "skill.import",
+            Message::SkillImported(_) => "skill.imported",
+            Message::SkillList(_) => "skill.list",
+            Message::SkillListing(_) => "skill.listing",
+            Message::SkillEnable(_) => "skill.enable",
+            Message::SkillEnabled(_) => "skill.enabled",
         }
     }
 
@@ -193,6 +225,14 @@ impl Message {
             Message::ModelEnabled(body) => serde_json::to_value(body),
             Message::ModelQualify(body) => serde_json::to_value(body),
             Message::ModelQualified(body) => serde_json::to_value(body),
+            Message::DocumentAdd(body) => serde_json::to_value(body),
+            Message::DocumentAdded(body) => serde_json::to_value(body),
+            Message::SkillImport(body) => serde_json::to_value(body),
+            Message::SkillImported(body) => serde_json::to_value(body),
+            Message::SkillList(body) => serde_json::to_value(body),
+            Message::SkillListing(body) => serde_json::to_value(body),
+            Message::SkillEnable(body) => serde_json::to_value(body),
+            Message::SkillEnabled(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -244,6 +284,14 @@ impl Message {
             "model.enabled" => parse("model.enabled", body).map(Message::ModelEnabled),
             "model.qualify" => parse("model.qualify", body).map(Message::ModelQualify),
             "model.qualified" => parse("model.qualified", body).map(Message::ModelQualified),
+            "document.add" => parse("document.add", body).map(Message::DocumentAdd),
+            "document.added" => parse("document.added", body).map(Message::DocumentAdded),
+            "skill.import" => parse("skill.import", body).map(Message::SkillImport),
+            "skill.imported" => parse("skill.imported", body).map(Message::SkillImported),
+            "skill.list" => parse("skill.list", body).map(Message::SkillList),
+            "skill.listing" => parse("skill.listing", body).map(Message::SkillListing),
+            "skill.enable" => parse("skill.enable", body).map(Message::SkillEnable),
+            "skill.enabled" => parse("skill.enabled", body).map(Message::SkillEnabled),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -627,4 +675,88 @@ pub struct ModelQualified {
     pub profile_version: u32,
     /// Pass counts per capability and scenario, failure reasons and the model identity.
     pub report: Value,
+}
+
+/// Body of `document.add` (M2 T2.16): a file the user chose, read by Core and ingested as an
+/// untainted workspace document, then indexed for search. Its name goes through the path rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentAdd {
+    /// The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`).
+    pub path: String,
+    /// `PUBLIC`, `INTERNAL` (the default) or `CONFIDENTIAL`; never `SECRET`.
+    #[serde(default)]
+    pub data_class: Option<String>,
+}
+
+/// Body of `document.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentAdded {
+    pub source_id: String,
+    pub origin: String,
+    /// A new version only when the content changed.
+    pub version: u32,
+    pub data_class: String,
+    /// Passages indexed for search.
+    pub passages: u32,
+}
+
+/// Body of `skill.import` (M2 T2.15, T2.16).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillImport {
+    /// The skill's folder, as the user gave it; its name is the skill's name.
+    pub path: String,
+}
+
+/// One stored skill package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillView {
+    /// Hex SHA-256 of the package.
+    pub digest: String,
+    pub name: String,
+    /// `FIRST_PARTY` or `IMPORTED`.
+    pub trust: String,
+    /// `IMPORTED`, `VALIDATED`, `ENABLED`, `DEPRECATED` or `REVOKED`.
+    pub status: String,
+    /// `<namespace>/<name>`, once validated.
+    pub skill_id: Option<String>,
+    pub version: Option<String>,
+    /// What the last validation found, if it failed.
+    pub problems: Vec<String>,
+}
+
+/// Body of `skill.imported`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillImported {
+    pub skill: SkillView,
+}
+
+/// Body of `skill.list`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillList {}
+
+/// Body of `skill.listing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillListing {
+    pub skills: Vec<SkillView>,
+}
+
+/// Body of `skill.enable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillEnable {
+    pub digest: String,
+}
+
+/// Body of `skill.enabled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillEnabled {
+    pub skill: SkillView,
 }

@@ -45,16 +45,20 @@ pub struct RunConfig {
 /// A skill pinned for one run (architecture.md §8.2, §12): the exact version and procedure the
 /// run uses, whatever version is enabled later. The procedure enters every model call of the
 /// run in the skills slot; the skill's tools and limits are the run's envelope and budgets,
-/// set when the run is created.
+/// set when the run is created. A task names only `id`; Core fills the rest from the enabled
+/// version, replacing whatever the task said (T2.16).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillPin {
     /// `<namespace>/<name>`.
     pub id: String,
+    #[serde(default)]
     pub version: String,
     /// Hex SHA-256 of the package (`delego_skills::Package::digest`).
+    #[serde(default)]
     pub digest: String,
     /// The body of the skill's `SKILL.md`.
+    #[serde(default)]
     pub procedure: String,
 }
 

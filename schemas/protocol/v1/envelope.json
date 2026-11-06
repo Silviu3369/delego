@@ -33,7 +33,15 @@
         "model.enable",
         "model.enabled",
         "model.qualify",
-        "model.qualified"
+        "model.qualified",
+        "document.add",
+        "document.added",
+        "skill.import",
+        "skill.imported",
+        "skill.list",
+        "skill.listing",
+        "skill.enable",
+        "skill.enabled"
       ],
       "type": "string"
     }

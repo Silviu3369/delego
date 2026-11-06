@@ -185,6 +185,8 @@ Done when: the Q20 manifest check passes; the skill's evals run against the scri
 
 Done when: both W1 runs succeed and their run bundles verify; the reports are linked from the M2 status below.
 
+**Status (6 Nov 2026).** In progress. Silviu chose to build first what needs no provider (6 Nov 2026); Gemini, the openai-chat provider, still answers 503 "Overloaded", and the second family's endpoint is his choice. Part 1 done: `ctl document add` (ingested, indexed, versioned only when changed, data class checked), `ctl skill import | list | enable` (protocol messages `document.add`, `skill.import`, `skill.list`, `skill.enable` and their answers; schemas regenerated), workspace events for each change (`delego_ledger::record_workspace_event`), the first-party `evidence-report` built in and installed at start-up, and a task that names a skill pinned to its enabled version (envelope, budgets, capabilities). Tests through `ctl` with real processes (`apps/engine/tests/library.rs`): documents and skills managed, an imported version enabled over the first-party one, an invalid package kept with its problems and refused for enabling, the user's choice surviving a restart; and a W1 run with a scripted model that follows the pinned skill (skill in every context manifest by digest, the skill's tools as envelope, the budget capped) and writes a report the rubric accepts. Next: W1 on the fake servers of both protocol families and the acceptance check by code, then the live runs.
+
 ## T2.17 — Gate tests and review walkthrough
 
 - Gate tests named after their ids (`q13_*`, `q18_*`, `q19_*`, `q20_*`) in `tests/contract/`, `tests/security/` and `tests/architecture/`; contract and egress suites looped 20 times (lesson 5).

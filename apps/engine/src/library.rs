@@ -1,0 +1,259 @@
+//! Workspace documents and skills through Core (M2 T2.16): `document.add`, `skill.import`,
+//! `skill.list`, `skill.enable`, and pinning a skill when a run is created.
+//!
+//! - A document is a file the user chose: read through the path rules, stored by content
+//!   (a new version only when it changed), untainted, with the data class the user gives (never
+//!   secret), and indexed for `workspace.search`.
+//! - A skill package is stored by digest and validated; only the user enables it. A run that
+//!   names a skill gets the enabled version pinned: its digest and procedure, its tools as the
+//!   envelope (a task may narrow them, never widen them), its limits as upper bounds of the
+//!   budgets, and its required capabilities added to the run's.
+//! - Each change is recorded as an event in the workspace's stream.
+
+use delego_artifacts::store::{ContentStore, DocumentFile, Kind, ingest_file};
+use delego_domain::{DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
+use delego_ledger::record_workspace_event;
+use delego_protocol::{
+    DocumentAdd, DocumentAdded, ErrorCode, Message, SkillEnable, SkillEnabled, SkillImport,
+    SkillImported, SkillListing, SkillView,
+};
+use delego_retrieval::index_source;
+use delego_runtime::{RunConfig, SkillPin};
+use delego_skills::store::{self, SkillRecord, SkillStoreError, Trust};
+use delego_skills::{read_package, validate};
+use delego_storage::Database;
+use delego_tools::builtin::text_media_type;
+use serde_json::json;
+use std::path::Path;
+
+pub type Refusal = (ErrorCode, String);
+
+/// The largest workspace document Core reads.
+const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn invalid(reason: impl Into<String>) -> Refusal {
+    (ErrorCode::InvalidBody, reason.into())
+}
+
+fn internal(error: impl std::fmt::Display) -> Refusal {
+    (ErrorCode::Internal, error.to_string())
+}
+
+fn skill_refusal(error: SkillStoreError) -> Refusal {
+    match error {
+        SkillStoreError::NotFound(_) => (ErrorCode::NotFound, error.to_string()),
+        SkillStoreError::NotAllowed(_) => (ErrorCode::InvalidBody, error.to_string()),
+        other => internal(other),
+    }
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+fn view(record: SkillRecord) -> SkillView {
+    SkillView {
+        digest: record.digest,
+        name: record.name,
+        trust: record.trust.as_str().to_string(),
+        status: record.status.as_str().to_string(),
+        skill_id: record.skill_id,
+        version: record.version,
+        problems: record.problems,
+    }
+}
+
+pub fn add_document(
+    database: &Database,
+    workspace: WorkspaceId,
+    data_dir: &Path,
+    add: &DocumentAdd,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let data_class = match add.data_class.as_deref() {
+        None => DataClass::Internal,
+        Some(name) => DataClass::parse(name)
+            .filter(|class| *class != DataClass::Secret)
+            .ok_or_else(|| invalid("the data class must be PUBLIC, INTERNAL or CONFIDENTIAL"))?,
+    };
+    let path = Path::new(&add.path);
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return Err(invalid("a document is a file path"));
+    };
+    let media_type = text_media_type(name)
+        .ok_or_else(|| invalid("only .md, .txt, .csv and .json documents are read"))?;
+    let store = ContentStore::new(data_dir);
+    let file = DocumentFile {
+        workspace,
+        folder,
+        name,
+        media_type,
+        data_class,
+        taint: false,
+        max_bytes: MAX_DOCUMENT_BYTES,
+    };
+    let source =
+        ingest_file(&store, database, file, now).map_err(|error| invalid(error.to_string()))?;
+    let bytes = std::fs::read(store.path_of(Kind::Source, &source.sha256)).map_err(internal)?;
+    let text = String::from_utf8(bytes).map_err(|_| invalid("the document is not UTF-8 text"))?;
+    let passages = index_source(database, &source.id, &text).map_err(internal)?;
+    let passages = u32::try_from(passages).unwrap_or(u32::MAX);
+    record_workspace_event(
+        database,
+        workspace,
+        "document.added",
+        &json!({"source_id": source.id, "origin": source.origin, "version": source.version,
+                "data_class": data_class.as_str(), "passages": passages,
+                "sha256": delego_skills::package::hex(&source.sha256)}),
+        event(),
+        now,
+    )
+    .map_err(internal)?;
+    Ok(Message::DocumentAdded(DocumentAdded {
+        source_id: source.id,
+        origin: source.origin,
+        version: source.version,
+        data_class: data_class.as_str().to_string(),
+        passages,
+    }))
+}
+
+pub fn import_skill(
+    database: &Database,
+    workspace: WorkspaceId,
+    import: &SkillImport,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let package =
+        read_package(Path::new(&import.path)).map_err(|error| invalid(error.to_string()))?;
+    let stored = store::import(database, &package, Trust::Imported, now).map_err(skill_refusal)?;
+    // A package that does not validate is still stored: its problems are kept in the record
+    // and shown in the answer, and it cannot be enabled.
+    let _validated =
+        store::validate_stored(database, &stored.digest, now).map_err(skill_refusal)?;
+    let record = store::skill(&database.reader().map_err(internal)?, &stored.digest)
+        .map_err(skill_refusal)?
+        .ok_or_else(|| internal("the imported package is gone"))?;
+    record_workspace_event(
+        database,
+        workspace,
+        "skill.imported",
+        &json!({"digest": record.digest, "name": record.name, "trust": record.trust.as_str(),
+                "status": record.status.as_str(), "skill_id": record.skill_id,
+                "version": record.version, "problems": record.problems}),
+        event(),
+        now,
+    )
+    .map_err(internal)?;
+    Ok(Message::SkillImported(SkillImported {
+        skill: view(record),
+    }))
+}
+
+pub fn list_skills(database: &Database) -> Result<Message, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let skills = store::skills(&reader).map_err(skill_refusal)?;
+    Ok(Message::SkillListing(SkillListing {
+        skills: skills.into_iter().map(view).collect(),
+    }))
+}
+
+pub fn enable_skill(
+    database: &Database,
+    workspace: WorkspaceId,
+    enable: &SkillEnable,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let target = store::skill(&reader, &enable.digest)
+        .map_err(skill_refusal)?
+        .ok_or_else(|| {
+            (
+                ErrorCode::NotFound,
+                format!("no skill package {}", enable.digest),
+            )
+        })?;
+    let replaced = match &target.skill_id {
+        Some(id) => store::enabled(&reader, id)
+            .map_err(skill_refusal)?
+            .map(|current| current.digest)
+            .filter(|digest| *digest != enable.digest),
+        None => None,
+    };
+    let record = store::enable(database, &enable.digest, now).map_err(skill_refusal)?;
+    record_workspace_event(
+        database,
+        workspace,
+        "skill.enabled",
+        &json!({"digest": record.digest, "skill_id": record.skill_id, "version": record.version,
+                "trust": record.trust.as_str(), "replaced": replaced}),
+        event(),
+        now,
+    )
+    .map_err(internal)?;
+    Ok(Message::SkillEnabled(SkillEnabled {
+        skill: view(record),
+    }))
+}
+
+/// Pins the enabled version of the skill a task names (see the module documentation).
+pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refusal> {
+    let Some(requested) = &config.skill else {
+        return Ok(());
+    };
+    let reader = database.reader().map_err(internal)?;
+    let record = store::enabled(&reader, &requested.id)
+        .map_err(skill_refusal)?
+        .ok_or_else(|| {
+            invalid(format!(
+                "skill `{}` has no enabled version (`skill list`, `skill enable`)",
+                requested.id
+            ))
+        })?;
+    let package = store::load(&reader, &record.digest).map_err(skill_refusal)?;
+    let skill = validate(&package).map_err(|problems| {
+        internal(format!(
+            "the enabled skill no longer validates: {}",
+            problems.join("; ")
+        ))
+    })?;
+    if config.tools.is_empty() {
+        config.tools = skill.tools.clone();
+    } else if let Some(extra) = config.tools.iter().find(|tool| !skill.tools.contains(tool)) {
+        return Err(invalid(format!(
+            "tool `{extra}` is not one the skill `{}` requests",
+            skill.id
+        )));
+    }
+    // A model script (development builds) has no capabilities to check; a provider model does.
+    if config.model.is_some() {
+        for capability in &skill.requires {
+            let name = capability.as_str().to_string();
+            if !config.requires.contains(&name) {
+                config.requires.push(name);
+            }
+        }
+    }
+    let limits = &skill.limits;
+    let budgets = &mut config.budgets;
+    if let Some(limit) = limits.model_calls {
+        budgets.model_calls = budgets.model_calls.min(limit);
+    }
+    if let Some(limit) = limits.tool_calls {
+        budgets.tool_calls = budgets.tool_calls.min(limit);
+    }
+    if let Some(limit) = limits.total_tokens {
+        budgets.total_tokens = budgets.total_tokens.min(limit);
+    }
+    if let Some(limit) = limits.max_output_tokens {
+        budgets.max_output_tokens = budgets.max_output_tokens.min(limit);
+    }
+    config.skill = Some(SkillPin {
+        id: skill.id,
+        version: skill.version,
+        digest: record.digest,
+        procedure: skill.procedure,
+    });
+    Ok(())
+}

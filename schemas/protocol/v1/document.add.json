@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `document.add` (M2 T2.16): a file the user chose, read by Core and ingested as an\nuntainted workspace document, then indexed for search. Its name goes through the path rules.",
+  "properties": {
+    "data_class": {
+      "default": null,
+      "description": "`PUBLIC`, `INTERNAL` (the default) or `CONFIDENTIAL`; never `SECRET`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "path": {
+      "description": "The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "DocumentAdd",
+  "type": "object"
+}

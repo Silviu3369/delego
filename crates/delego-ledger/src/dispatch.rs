@@ -189,6 +189,31 @@ pub(crate) fn append_with_payload(
     Ok(event_id)
 }
 
+/// Records one event with `payload` in the workspace's own stream, for changes that belong to
+/// no run: a document added, a skill imported or enabled (M2 T2.16). The change itself is
+/// already committed; the event says what it was.
+pub fn record_workspace_event(
+    database: &Database,
+    workspace: delego_domain::WorkspaceId,
+    kind: &str,
+    payload: &Value,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let (kind, payload) = (kind.to_string(), payload.clone());
+    database.writer().transact(move |tx| {
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Workspace(workspace),
+            &kind,
+            &payload,
+            now,
+        )?;
+        Ok(())
+    })
+}
+
 /// The fenced run's operation, or `UnknownOperation`.
 fn owned_operation(
     tx: &Transaction<'_>,

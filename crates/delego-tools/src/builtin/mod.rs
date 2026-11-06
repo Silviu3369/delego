@@ -84,6 +84,19 @@ fn descriptor(
     }
 }
 
+/// The media type for a file name's extension; only these text formats are read, by
+/// `inbox.read` and by Core for workspace documents (T2.16).
+pub fn text_media_type(name: &str) -> Option<&'static str> {
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    match extension.as_str() {
+        "md" | "markdown" => Some("text/markdown"),
+        "txt" => Some("text/plain"),
+        "csv" => Some("text/csv"),
+        "json" => Some("application/json"),
+        _ => None,
+    }
+}
+
 /// What the run may read: its own workspace, up to its data class (secret data never).
 fn scope_of(run: ToolRun) -> Scope {
     Scope {
