@@ -101,11 +101,17 @@ pub enum Message {
     SkillEnable(SkillEnable),
     /// The enabled package.
     SkillEnabled(SkillEnabled),
+    /// Asks for the workspace's data policy.
+    DataPolicyGet(DataPolicyGet),
+    /// Sets where one data class may be sent for inference. Idempotent by envelope id.
+    DataPolicySet(DataPolicySet),
+    /// The workspace's data policy, every class.
+    DataPolicyState(DataPolicyState),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 39] = [
+    pub const KINDS: [&'static str; 42] = [
         "error",
         "health.get",
         "health.status",
@@ -145,6 +151,9 @@ impl Message {
         "skill.listing",
         "skill.enable",
         "skill.enabled",
+        "data_policy.get",
+        "data_policy.set",
+        "data_policy.state",
     ];
 
     /// The `kind` field for this message.
@@ -189,6 +198,9 @@ impl Message {
             Message::SkillListing(_) => "skill.listing",
             Message::SkillEnable(_) => "skill.enable",
             Message::SkillEnabled(_) => "skill.enabled",
+            Message::DataPolicyGet(_) => "data_policy.get",
+            Message::DataPolicySet(_) => "data_policy.set",
+            Message::DataPolicyState(_) => "data_policy.state",
         }
     }
 
@@ -233,6 +245,9 @@ impl Message {
             Message::SkillListing(body) => serde_json::to_value(body),
             Message::SkillEnable(body) => serde_json::to_value(body),
             Message::SkillEnabled(body) => serde_json::to_value(body),
+            Message::DataPolicyGet(body) => serde_json::to_value(body),
+            Message::DataPolicySet(body) => serde_json::to_value(body),
+            Message::DataPolicyState(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -292,6 +307,9 @@ impl Message {
             "skill.listing" => parse("skill.listing", body).map(Message::SkillListing),
             "skill.enable" => parse("skill.enable", body).map(Message::SkillEnable),
             "skill.enabled" => parse("skill.enabled", body).map(Message::SkillEnabled),
+            "data_policy.get" => parse("data_policy.get", body).map(Message::DataPolicyGet),
+            "data_policy.set" => parse("data_policy.set", body).map(Message::DataPolicySet),
+            "data_policy.state" => parse("data_policy.state", body).map(Message::DataPolicyState),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -759,4 +777,29 @@ pub struct SkillEnable {
 #[serde(deny_unknown_fields)]
 pub struct SkillEnabled {
     pub skill: SkillView,
+}
+
+/// Body of `data_policy.get`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DataPolicyGet {}
+
+/// Body of `data_policy.set` (security.md §9): the localities one data class may be sent to for
+/// inference. The rest of the policy is unchanged; secret data is never sent anywhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DataPolicySet {
+    /// `PUBLIC`, `INTERNAL` or `CONFIDENTIAL`.
+    pub data_class: String,
+    /// `LOCAL`, `LAN` and `REMOTE`, any of them; none: nowhere.
+    pub localities: Vec<String>,
+}
+
+/// Body of `data_policy.state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DataPolicyState {
+    pub workspace_id: String,
+    /// Every data class by name, with the localities its data may go to.
+    pub policy: std::collections::BTreeMap<String, Vec<String>>,
 }

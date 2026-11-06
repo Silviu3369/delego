@@ -48,6 +48,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The longest reason of a definite tool failure that is kept and shown to the model.
+pub const MAX_FAILURE_REASON_CHARS: usize = 500;
+
 /// Failpoints at the boundaries of architecture.md §8.5, for the recovery tests (gate Q1).
 /// `abort` stops the process there; at [`failpoints::AFTER_INVOKE`], `error` and `drop` also
 /// lose the tool's response.
@@ -702,6 +705,7 @@ impl Dispatcher {
                     attempt,
                     AttemptResult::Failed {
                         error_class: "credential_unavailable".to_string(),
+                        reason: None,
                     },
                 )?;
                 return Ok(Outcome::Failed {
@@ -727,8 +731,8 @@ impl Dispatcher {
                     failpoint::hit(failpoints::AFTER_RECEIPT);
                     return Ok(Outcome::Succeeded { operation, receipt });
                 }
-                Err(ToolFailure::Definite(_)) => {
-                    return self.fail(run, operation, attempt, "definite");
+                Err(ToolFailure::Definite(reason)) => {
+                    return self.fail(run, operation, attempt, "definite", Some(&reason));
                 }
                 Err(ToolFailure::Ambiguous(_)) => {
                     self.end(
@@ -742,13 +746,19 @@ impl Dispatcher {
                     return Ok(Outcome::Unknown { operation });
                 }
                 Err(ToolFailure::Transient(_)) if number >= self.limits.max_attempts => {
-                    return self.fail(run, operation, attempt, "transient_attempts_exhausted");
+                    return self.fail(
+                        run,
+                        operation,
+                        attempt,
+                        "transient_attempts_exhausted",
+                        None,
+                    );
                 }
                 Err(ToolFailure::Transient(_)) => {
                     // Step 9 again before the next attempt: a revocation stops the retry.
                     if let Decision::Deny { reason, .. } = self.decide(run, checked, operation)? {
                         let class = format!("denied_before_retry_{}", deny_reason(reason));
-                        return self.fail(run, operation, attempt, &class);
+                        return self.fail(run, operation, attempt, &class, None);
                     }
                     tokio::time::sleep(self.limits.retry_delay).await;
                     let next = AttemptId::new(&mut SystemIds);
@@ -768,19 +778,30 @@ impl Dispatcher {
         }
     }
 
+    /// Closes the operation as FAILED. A tool's reason is kept, at most
+    /// [`MAX_FAILURE_REASON_CHARS`] characters, so the model learns why its call was refused.
     fn fail(
         &self,
         run: &RunContext,
         operation: OperationId,
         attempt: AttemptId,
         error_class: &str,
+        reason: Option<&str>,
     ) -> Result<Outcome, DispatchError> {
+        let reason = reason.map(|text| {
+            let mut kept: String = text.chars().take(MAX_FAILURE_REASON_CHARS).collect();
+            if kept.len() < text.len() {
+                kept.push('…');
+            }
+            kept
+        });
         self.end(
             run,
             operation,
             attempt,
             AttemptResult::Failed {
                 error_class: error_class.to_string(),
+                reason,
             },
         )?;
         Ok(Outcome::Failed {
@@ -886,7 +907,9 @@ impl Dispatcher {
                     )?;
                     Ok(Outcome::Succeeded { operation, receipt })
                 }
-                Err(ToolFailure::Definite(_)) => self.fail(run, operation, attempt, "definite"),
+                Err(ToolFailure::Definite(reason)) => {
+                    self.fail(run, operation, attempt, "definite", Some(&reason))
+                }
                 Err(ToolFailure::Transient(_) | ToolFailure::Ambiguous(_)) => {
                     self.end(
                         run,

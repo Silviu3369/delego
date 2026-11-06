@@ -4,13 +4,13 @@
 //! drift. Regenerate them with `DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol`.
 
 use crate::message::{
-    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, DocumentAdd, DocumentAdded,
-    ErrorBody, EventsVerified, EventsVerify, HealthGet, HealthStatus, ModelEnable, ModelEnabled,
-    ModelQualified, ModelQualify, ProviderAdd, ProviderAdded, ProviderList, ProviderListing,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunCancel,
-    RunCancelRequested, RunEvents, RunGet, RunState, RunWatch, SkillEnable, SkillEnabled,
-    SkillImport, SkillImported, SkillList, SkillListing, TaskSubmit, TaskSubmitted, WorkerHello,
-    WorkerWake,
+    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, DataPolicyGet, DataPolicySet,
+    DataPolicyState, DocumentAdd, DocumentAdded, ErrorBody, EventsVerified, EventsVerify,
+    HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ProviderAdd,
+    ProviderAdded, ProviderList, ProviderListing, ProviderSetEnabled, ProviderTest, ProviderTested,
+    ProviderUpdated, RunCancel, RunCancelRequested, RunEvents, RunGet, RunState, RunWatch,
+    SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, TaskSubmit,
+    TaskSubmitted, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -121,6 +121,12 @@ enum Kind {
     SkillEnable,
     #[serde(rename = "skill.enabled")]
     SkillEnabled,
+    #[serde(rename = "data_policy.get")]
+    DataPolicyGet,
+    #[serde(rename = "data_policy.set")]
+    DataPolicySet,
+    #[serde(rename = "data_policy.state")]
+    DataPolicyState,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -175,5 +181,11 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("skill.listing.json", value(schema_for!(SkillListing))),
         ("skill.enable.json", value(schema_for!(SkillEnable))),
         ("skill.enabled.json", value(schema_for!(SkillEnabled))),
+        ("data_policy.get.json", value(schema_for!(DataPolicyGet))),
+        ("data_policy.set.json", value(schema_for!(DataPolicySet))),
+        (
+            "data_policy.state.json",
+            value(schema_for!(DataPolicyState)),
+        ),
     ]
 }

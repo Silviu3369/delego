@@ -70,8 +70,13 @@ pub struct AttemptRecord {
 pub enum AttemptResult {
     /// The effect happened; the operation succeeds with this receipt.
     Succeeded { receipt: Value },
-    /// The effect certainly did not happen and will not; the operation fails.
-    Failed { error_class: String },
+    /// The effect certainly did not happen and will not; the operation fails. `reason` is the
+    /// tool's own words, if it gave any: recorded with the failure and shown to the model
+    /// (M2 T2.14 follow-up), so it must never hold a secret.
+    Failed {
+        error_class: String,
+        reason: Option<String>,
+    },
     /// The effect did not happen; attempt `next` opens in the same transaction and the status
     /// stays DISPATCHING. Only for a DISPATCHING operation.
     Retry {
@@ -520,7 +525,7 @@ pub fn end_attempt(
                 },
                 match &result {
                     AttemptResult::Succeeded { .. } => None,
-                    AttemptResult::Failed { error_class }
+                    AttemptResult::Failed { error_class, .. }
                     | AttemptResult::Retry { error_class, .. }
                     | AttemptResult::Unknown { error_class } => Some(error_class.clone()),
                 },
@@ -544,10 +549,16 @@ pub fn end_attempt(
                 )?;
                 record.receipt_ref = Some(payload_id);
             }
-            AttemptResult::Failed { error_class } => {
+            AttemptResult::Failed {
+                error_class,
+                reason,
+            } => {
                 set_status(tx, &mut record, OperationStatus::Failed)?;
                 let kind = status_event_kind(OperationStatus::Failed);
-                let payload = json!({ "error_class": error_class });
+                let mut payload = json!({ "error_class": error_class });
+                if let Some(reason) = reason {
+                    payload["reason"] = Value::String(reason);
+                }
                 let payload = for_operation(&record.id, payload);
                 append_with_payload(tx, event_id, run, &kind, &payload, now)?;
             }

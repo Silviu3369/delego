@@ -1,5 +1,6 @@
-//! Workspace documents and skills through Core (M2 T2.16): `document.add`, `skill.import`,
-//! `skill.list`, `skill.enable`, and pinning a skill when a run is created.
+//! Workspace documents, skills and the data policy through Core (M2 T2.16): `document.add`,
+//! `skill.import`, `skill.list`, `skill.enable`, pinning a skill when a run is created, and
+//! `data_policy.get` / `data_policy.set`.
 //!
 //! - A document is a file the user chose: read through the path rules, stored by content
 //!   (a new version only when it changed), untainted, with the data class the user gives (never
@@ -8,14 +9,18 @@
 //!   names a skill gets the enabled version pinned: its digest and procedure, its tools as the
 //!   envelope (a task may narrow them, never widen them), its limits as upper bounds of the
 //!   budgets, and its required capabilities added to the run's.
+//! - The data policy (security.md §9) is changed one class at a time; `delego-policy` refuses
+//!   any policy that would send secret data anywhere. A change applies to the next model call
+//!   of every run, which reads the policy again.
 //! - Each change is recorded as an event in the workspace's stream.
 
 use delego_artifacts::store::{ContentStore, DocumentFile, Kind, ingest_file};
+use delego_domain::Locality;
 use delego_domain::{DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::record_workspace_event;
 use delego_protocol::{
-    DocumentAdd, DocumentAdded, ErrorCode, Message, SkillEnable, SkillEnabled, SkillImport,
-    SkillImported, SkillListing, SkillView,
+    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, ErrorCode, Message, SkillEnable,
+    SkillEnabled, SkillImport, SkillImported, SkillListing, SkillView,
 };
 use delego_retrieval::index_source;
 use delego_runtime::{RunConfig, SkillPin};
@@ -256,4 +261,38 @@ pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refu
         procedure: skill.procedure,
     });
     Ok(())
+}
+
+pub fn data_policy(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let policy = delego_ledger::data_policy(&reader, workspace).map_err(internal)?;
+    Ok(Message::DataPolicyState(DataPolicyState {
+        workspace_id: workspace.to_string(),
+        policy: policy.to_names(),
+    }))
+}
+
+pub fn set_data_policy(
+    database: &Database,
+    workspace: WorkspaceId,
+    set: &DataPolicySet,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let class = DataClass::parse(&set.data_class).ok_or_else(|| {
+        invalid("the data class must be PUBLIC, INTERNAL, CONFIDENTIAL or SECRET")
+    })?;
+    let mut localities = std::collections::BTreeSet::new();
+    for name in &set.localities {
+        localities.insert(
+            Locality::parse(name).ok_or_else(|| {
+                invalid(format!("unknown locality `{name}`: LOCAL, LAN or REMOTE"))
+            })?,
+        );
+    }
+    let reader = database.reader().map_err(internal)?;
+    let current = delego_ledger::data_policy(&reader, workspace).map_err(internal)?;
+    drop(reader);
+    let policy = current.with(class, localities).map_err(invalid)?;
+    delego_ledger::set_data_policy(database, workspace, &policy, event(), now).map_err(internal)?;
+    data_policy(database, workspace)
 }

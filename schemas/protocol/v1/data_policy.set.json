@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `data_policy.set` (security.md §9): the localities one data class may be sent to for\ninference. The rest of the policy is unchanged; secret data is never sent anywhere.",
+  "properties": {
+    "data_class": {
+      "description": "`PUBLIC`, `INTERNAL` or `CONFIDENTIAL`.",
+      "type": "string"
+    },
+    "localities": {
+      "description": "`LOCAL`, `LAN` and `REMOTE`, any of them; none: nowhere.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "data_class",
+    "localities"
+  ],
+  "title": "DataPolicySet",
+  "type": "object"
+}

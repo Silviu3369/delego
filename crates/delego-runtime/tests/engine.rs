@@ -185,6 +185,7 @@ struct World<G> {
     path: PathBuf,
     clock: Arc<TestClock>,
     log: Arc<EffectLog>,
+    read: Arc<FakeRead>,
     write_once: Arc<FakeWriteNonIdempotent>,
     engine: Engine<G>,
     run: RunId,
@@ -264,6 +265,7 @@ fn world<G: ModelGateway>(
     .expect("start");
 
     let log = Arc::new(EffectLog::new(dir.join("effects.log")));
+    let read = Arc::new(FakeRead::new(log.clone()));
     let write_once = Arc::new(FakeWriteNonIdempotent::new(log.clone()));
     let cancel_tool = Arc::new(CancelDuringCall {
         database: database.clone(),
@@ -271,7 +273,7 @@ fn world<G: ModelGateway>(
     });
     let mut registry = Registry::new();
     let tools: [Arc<dyn Tool>; 5] = [
-        Arc::new(FakeRead::new(log.clone())),
+        read.clone(),
         Arc::new(FakeWriteIdempotent::new(log.clone())),
         write_once.clone(),
         Arc::new(FakeSlow::new(log.clone())),
@@ -301,6 +303,7 @@ fn world<G: ModelGateway>(
         path,
         clock,
         log,
+        read,
         write_once,
         engine,
         run,
@@ -771,10 +774,66 @@ async fn a_transient_model_failure_waits_then_retries_the_same_call() {
 
 #[tokio::test]
 async fn a_model_failure_that_retrying_cannot_fix_fails_the_run() {
-    let w = scripted("auth", Acceptance::default(), vec![Err(ModelError::Auth)]);
-    assert!(
-        matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "model_error_auth")
+    let w = scripted(
+        "invalid",
+        Acceptance::default(),
+        vec![Err(ModelError::InvalidRequest("unknown field".to_string()))],
     );
+    assert!(
+        matches!(w.drive().await, Drive::Failed { reason, .. } if reason == "model_error_invalid_request")
+    );
+}
+
+/// model-gateway.md §9: a refused credential is never retried; the run waits with
+/// PROVIDER_UNAVAILABLE until the user replaces the key and enables the provider again, which
+/// queues the run, and then the same model call is made once more.
+#[tokio::test]
+async fn a_refused_credential_makes_the_run_wait_never_retry_and_never_fail() {
+    let w = world(
+        "auth",
+        Acceptance::default(),
+        |config, _| config.budgets.model_attempts = 1,
+        |_, _| {
+            ScriptedModel::new(vec![
+                Err(ModelError::Auth),
+                Err(ModelError::Auth),
+                ok(scripts::text("done")),
+            ])
+        },
+    );
+    for round in 1..=2 {
+        let Drive::Waiting {
+            reason: WaitingReason::ProviderUnavailable,
+            detail,
+        } = w.drive().await
+        else {
+            panic!("round {round}: waits for the provider");
+        };
+        assert_eq!(detail["error_class"], "auth");
+        assert!(
+            detail["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("provider enable"))
+        );
+        // Nothing runs again by itself: the run is not runnable until it is queued.
+        assert_eq!(
+            w.drive().await,
+            Drive::NotRunnable(delego_domain::RunStatus::Waiting)
+        );
+        assert_eq!(
+            w.engine.gateway().requests().len(),
+            round,
+            "one call per round"
+        );
+        ledger::requeue(&w.database, w.run, event(), w.clock.now()).expect("requeue");
+    }
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations"),
+        1,
+        "the same model call"
+    );
+    assert_eq!(w.count("SELECT count(*) FROM attempts"), 3);
 }
 
 #[tokio::test]
@@ -1470,4 +1529,34 @@ async fn a_pinned_skill_enters_every_model_call_after_the_agent_text() {
     assert_eq!(skill["version"], format!("sha256:{}", &digest[..16]));
     assert_eq!(skill["provenance"], "skill delego/demo-skill@1.2.3");
     assert_eq!(skill["taint"], false);
+}
+
+#[tokio::test]
+async fn the_reason_of_a_definite_tool_failure_reaches_the_model() {
+    let w = scripted(
+        "failure-reason",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call(
+                "c1",
+                "fake.read",
+                r#"{"path":"q3.txt"}"#,
+            )),
+            ok(scripts::text("done")),
+        ],
+    );
+    w.read.inject(Fault::FailBeforeEffect);
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let requests = w.engine.gateway().requests();
+    let result = requests[1]
+        .messages
+        .iter()
+        .find_map(|message| match message {
+            delego_models::Message::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .expect("the tool result was sent back");
+    let result: Value = serde_json::from_str(&result).expect("json");
+    assert_eq!(result["error"], "definite");
+    assert_eq!(result["reason"], "injected failure before the effect");
 }

@@ -535,3 +535,66 @@ fn q19_a_provider_declared_local_that_is_not_is_treated_as_remote() {
         json!(["LOCAL"])
     );
 }
+
+#[test]
+fn the_data_policy_is_shown_and_changed_through_ctl_and_applies_to_the_next_model_call() {
+    let dir = fresh_dir("engine-providers", "data-policy");
+    let local = fake_provider(replies(&[Script::Text("Done.".to_string())]));
+    let _core = Core::start(&dir);
+    add(&dir, "local", &local);
+    let show = |dir: &Path| {
+        let (code, lines, stderr) = ctl(dir, &["data-policy", "show"]);
+        assert_eq!(code, Some(0), "{stderr} {lines:?}");
+        lines[0]["body"]["policy"].clone()
+    };
+    assert_eq!(
+        show(&dir),
+        json!({"PUBLIC": ["LOCAL", "LAN", "REMOTE"], "INTERNAL": ["LOCAL", "LAN", "REMOTE"],
+               "CONFIDENTIAL": ["LOCAL"], "SECRET": []}),
+        "the defaults of security.md §9"
+    );
+
+    // Internal data allowed nowhere: the next model call is refused before anything is sent.
+    let (code, lines, stderr) = ctl(&dir, &["data-policy", "set", "INTERNAL"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["body"]["policy"]["INTERNAL"], json!([]));
+    let run = submit(&dir, &task("local", &[], json!({})));
+    let failed = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    assert_eq!(
+        failed["detail"]["reason"], "model_egress_refused",
+        "{failed}"
+    );
+    assert!(local.received().is_empty(), "nothing reached the provider");
+
+    // Allowed again on this machine: the next run's call goes through.
+    let (code, lines, stderr) = ctl(&dir, &["data-policy", "set", "INTERNAL", "LOCAL"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let run = submit(&dir, &task("local", &[], json!({})));
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(local.received().len(), 1);
+
+    // Secret data never goes anywhere; unknown names are refused; nothing changed.
+    for args in [
+        ["data-policy", "set", "SECRET", "LOCAL"].as_slice(),
+        ["data-policy", "set", "TOP", "LOCAL"].as_slice(),
+        ["data-policy", "set", "PUBLIC", "MOON"].as_slice(),
+    ] {
+        let (code, lines, _) = ctl(&dir, args);
+        assert_eq!(code, Some(1), "{args:?} must be refused: {lines:?}");
+    }
+    assert_eq!(show(&dir)["SECRET"], json!([]));
+    assert_eq!(show(&dir)["INTERNAL"], json!(["LOCAL"]));
+
+    // Each change is an event in the workspace's stream.
+    let database =
+        Connection::open_with_flags(dir.join("delego.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("database");
+    let changes: i64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'data_policy.set'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(changes, 2);
+}

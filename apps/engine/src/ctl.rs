@@ -8,9 +8,9 @@ use crate::verify::check_server;
 use crate::wire::{read_envelope, request, to_json, write_envelope};
 use clap::{Subcommand, ValueEnum};
 use delego_protocol::{
-    ApprovalList, DocumentAdd, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify,
-    ProviderAdd, ProviderList, ProviderSetEnabled, ProviderTest, RunCancel, RunGet, RunWatch,
-    SkillEnable, SkillImport, SkillList, TaskSubmit,
+    ApprovalList, DataPolicyGet, DataPolicySet, DocumentAdd, EventsVerify, HealthGet, Message,
+    ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderSetEnabled, ProviderTest,
+    RunCancel, RunGet, RunWatch, SkillEnable, SkillImport, SkillList, TaskSubmit,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -39,6 +39,20 @@ pub enum CtlCommand {
     Document(DocumentCommand),
     #[command(subcommand)]
     Skill(SkillCommand),
+    #[command(subcommand)]
+    DataPolicy(DataPolicyCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DataPolicyCommand {
+    /// Where each data class may be sent for inference (security.md §9).
+    Show,
+    /// Sets where one data class may be sent: any of LOCAL, LAN, REMOTE; none: nowhere.
+    /// Secret data is never sent anywhere.
+    Set {
+        class: String,
+        localities: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -298,6 +312,13 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             path: absolute(path)?,
         }),
         CtlCommand::Skill(SkillCommand::List) => Message::SkillList(SkillList {}),
+        CtlCommand::DataPolicy(DataPolicyCommand::Show) => Message::DataPolicyGet(DataPolicyGet {}),
+        CtlCommand::DataPolicy(DataPolicyCommand::Set { class, localities }) => {
+            Message::DataPolicySet(DataPolicySet {
+                data_class: class.clone(),
+                localities: localities.clone(),
+            })
+        }
         CtlCommand::Skill(SkillCommand::Enable { digest }) => Message::SkillEnable(SkillEnable {
             digest: digest.clone(),
         }),

@@ -982,6 +982,24 @@ impl<G: ModelGateway> Engine<G> {
             }
             Err(error) => {
                 let class = model_error_class(&error).to_string();
+                // A refused credential is the user's to fix (model-gateway.md §9): never
+                // retried and never a failure. The run waits with PROVIDER_UNAVAILABLE; the
+                // next attempt of the same call happens only when the run is queued again,
+                // which enabling the provider does.
+                if matches!(error, ModelError::Auth) {
+                    end(AttemptResult::Retry {
+                        error_class: class.clone(),
+                        next: AttemptId::new(&mut SystemIds),
+                    })?;
+                    return Ok(ModelStep::Wait(
+                        WaitingReason::ProviderUnavailable,
+                        json!({
+                            "operation": operation.to_string(),
+                            "error_class": class,
+                            "reason": "the provider refused the credential: replace the key, then run `ctl provider enable` for this provider",
+                        }),
+                    ));
+                }
                 let attempts = ledger::attempts_of(&self.database.reader()?, operation)?.len();
                 if error.is_retryable() && attempts < config.budgets.model_attempts as usize {
                     let delay = match error {
@@ -1001,6 +1019,7 @@ impl<G: ModelGateway> Engine<G> {
                 } else {
                     end(AttemptResult::Failed {
                         error_class: class.clone(),
+                        reason: None,
                     })?;
                     Ok(ModelStep::Fail(format!("model_error_{class}")))
                 }
@@ -1184,7 +1203,15 @@ fn tool_result(
     Ok(match op.status {
         OperationStatus::Succeeded => ledger::receipt_of(reader, id)?.unwrap_or(Value::Null).to_string(),
         OperationStatus::Failed => {
-            json!({ "error": text(ledger::last_payload_of(reader, id, "operation.failed")?, "error_class") }).to_string()
+            // The tool's reason, when it gave one, lets the model correct the call; it is tool
+            // output, as untrusted as any.
+            let payload = ledger::last_payload_of(reader, id, "operation.failed")?;
+            let reason = payload.as_ref().and_then(|p| p["reason"].as_str().map(str::to_string));
+            let mut result = json!({ "error": text(payload, "error_class") });
+            if let Some(reason) = reason {
+                result["reason"] = Value::String(reason);
+            }
+            result.to_string()
         }
         OperationStatus::Denied => {
             json!({ "denied": text(ledger::last_payload_of(reader, id, "operation.denied")?, "reason") }).to_string()

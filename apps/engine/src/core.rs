@@ -358,6 +358,7 @@ impl CoreState {
                 | Message::DocumentAdd(_)
                 | Message::SkillImport(_)
                 | Message::SkillEnable(_)
+                | Message::DataPolicySet(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -389,6 +390,12 @@ impl CoreState {
             Message::SkillList(_) => crate::library::list_skills(&self.database),
             Message::SkillEnable(enable) => {
                 crate::library::enable_skill(&self.database, self.workspace, enable, self.now())
+            }
+            Message::DataPolicyGet(_) => {
+                crate::library::data_policy(&self.database, self.workspace)
+            }
+            Message::DataPolicySet(set) => {
+                crate::library::set_data_policy(&self.database, self.workspace, set, self.now())
             }
             _ => Err((
                 ErrorCode::InvalidBody,

@@ -391,6 +391,7 @@ fn an_approved_approval_is_consumed_with_the_move_to_dispatching_once() {
         open,
         AttemptResult::Failed {
             error_class: "rejected".to_string(),
+            reason: None,
         },
         event(),
         NOW,
@@ -675,7 +676,8 @@ fn attempts_are_numbered_and_the_receipt_is_committed_with_success() {
             op,
             first_id,
             AttemptResult::Failed {
-                error_class: "x".to_string()
+                error_class: "x".to_string(),
+                reason: None,
             },
             event(),
             NOW

@@ -89,12 +89,12 @@ W1, the evidence report, is the workload M2 must run on two families. The pieces
 ## 7. What is not done, and why
 
 - **The live runs.** One live qualification report per provider W1 uses, and W1 on two real endpoints of different families. Gemini (`openai-chat`), the only key stored, has answered 503 "Overloaded" since 2 November; the second family's endpoint is your choice (a local server you start, or another provider's key).
-- **An authentication error should make the run wait** (`PROVIDER_UNAVAILABLE`), as model-gateway.md §9 says; today the call fails.
-- **Editing a workspace's data policy through `ctl`** and **listing a provider's models** are not built; the defaults apply.
+- **Listing a provider's models** is not built; you give the model id.
 - **Usage in streams** stays off for Gemini (the live check with it timed out); **compaction** of a long history is not built.
-- **The reason of a definite tool failure** does not reach the model yet; only its class is recorded.
 
 ---
+
+Closed on 7 November, after this walkthrough was first written: an authentication error now makes the run wait (`PROVIDER_UNAVAILABLE`) instead of failing it; the data policy can be shown and changed through `ctl data-policy`; and when a tool refuses a call, the model gets the tool's reason, not only that it failed.
 
 ## 8. Checking it yourself
 

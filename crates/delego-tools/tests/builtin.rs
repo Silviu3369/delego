@@ -494,6 +494,23 @@ async fn inbox_read_ingests_an_untrusted_file_and_refuses_names_outside_the_inbo
             .await;
         assert!(failed_definitely(&outcome), "{name}: {outcome:?}");
     }
+    // The tool's reason is recorded with the failure (and shown to the model by the engine).
+    let reason: String = Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'operation.failed' ORDER BY e.gseq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("event");
+    let reason: Value = serde_json::from_str(&reason).expect("json");
+    assert_eq!(reason["error_class"], "definite");
+    assert_eq!(
+        reason["reason"],
+        "only .md, .txt, .csv and .json files are read"
+    );
+
     // The binary file was stored (as untrusted bytes) before its text was checked; the rest
     // never reached the store.
     assert_eq!(world.count("SELECT COUNT(*) FROM sources"), sources + 1);

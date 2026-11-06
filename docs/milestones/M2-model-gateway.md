@@ -198,6 +198,8 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 
 ---
 
+**Gaps closed while waiting for the second endpoint (7 Nov 2026).** Silviu chose to close the small gaps the M2 tasks had left: an `Auth` error makes the run wait with `PROVIDER_UNAVAILABLE` and never fails or retries it (model-gateway.md §9; the runtime test that expected a failure on `Auth` now checks the rule with `InvalidRequest`, and a new test covers `Auth`); the reason of a definite tool failure is recorded in `operation.failed` (at most 500 characters) and reaches the model; and `ctl data-policy show | set` reads and changes the workspace's data policy (protocol `data_policy.get`, `data_policy.set`, `data_policy.state`; schemas regenerated), tested through `ctl` with a fake provider: a class allowed nowhere stops the next model call before anything is sent, and allowing it again lets the next run through. Still open: listing a provider's models.
+
 ## M2 exit gate
 
 - [x] ADR-021 decided and implemented (Credential Manager; the stale-read finding of 6 Nov is recorded)

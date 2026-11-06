@@ -93,7 +93,8 @@ pub enum ToolOutcome {
 /// A tool call that did not complete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolFailure {
-    /// The effect certainly did not happen, and the same call will not succeed.
+    /// The effect certainly did not happen, and the same call will not succeed. The text is
+    /// recorded and shown to the model so it can correct the call: never a secret.
     Definite(String),
     /// The effect certainly did not happen; the same call may succeed later (busy, rate limited).
     Transient(String),

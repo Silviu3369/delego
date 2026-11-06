@@ -41,7 +41,10 @@
         "skill.list",
         "skill.listing",
         "skill.enable",
-        "skill.enabled"
+        "skill.enabled",
+        "data_policy.get",
+        "data_policy.set",
+        "data_policy.state"
       ],
       "type": "string"
     }

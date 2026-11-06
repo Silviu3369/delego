@@ -231,6 +231,15 @@ fn round_trip_of_every_message_kind() {
         Message::SkillEnabled(SkillEnabled {
             skill: skill_view(),
         }),
+        Message::DataPolicyGet(DataPolicyGet {}),
+        Message::DataPolicySet(DataPolicySet {
+            data_class: "CONFIDENTIAL".to_string(),
+            localities: vec!["LOCAL".to_string(), "LAN".to_string()],
+        }),
+        Message::DataPolicyState(DataPolicyState {
+            workspace_id: "w".to_string(),
+            policy: [("SECRET".to_string(), Vec::new())].into(),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
