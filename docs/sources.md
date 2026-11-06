@@ -143,6 +143,15 @@ The per-event reference pages answer automated reads with HTTP 403 and the refer
 | Streaming guide: the event union and the common events for text (`response.created`, `response.output_text.delta`, `response.completed`, `error`); no raw payloads | [Streaming API responses](https://developers.openai.com/api/docs/guides/streaming-responses) | T2.6 |
 | Function calling guide: the follow-up request appends the response's output items to the input, then a `function_call_output` per call; reasoning items returned with tool calls must be passed back with the outputs; streamed calls: `output_item.added` (empty `arguments`), argument deltas, `.done`, `output_item.done` | [Function calling](https://developers.openai.com/api/docs/guides/function-calling) | round trip, fixtures |
 
+## Agent Skills, read for skill packages (6 Nov 2026, T2.15)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| A skill is a folder with at least `SKILL.md`: YAML frontmatter, then Markdown instructions with no format restrictions; optional `scripts/` ("executable code"), `references/`, `assets/` and "any additional files or directories" | [Agent Skills — specification](https://agentskills.io/specification) | `delego_skills::package`, `skill` |
+| Frontmatter: `name` required, 1–64 characters, "lowercase alphanumeric characters (`a-z`, `0-9`) and hyphens", not at either end, no `--`, "must match the parent directory name"; `description` required, 1–1024 characters; optional `license`; `compatibility` 1–500 characters; `metadata` "a map from string keys to string values"; `allowed-tools` "a space-separated string of tools that are pre-approved", "Experimental" | same | the frontmatter checks; `allowed-tools` recorded, never a grant (architecture.md §12) |
+| Progressive disclosure: name and description at startup, the whole `SKILL.md` body when activated (under 5000 tokens recommended), resources only when required | same | §12 progressive loading |
+| No YAML version or YAML subset is named; Delego accepts a strict subset of YAML that any YAML reader reads the same (`delego_skills::yaml`) | same (absence noted) | `delego.yaml` and frontmatter parsing |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.

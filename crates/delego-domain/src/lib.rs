@@ -6,12 +6,14 @@
 //! (ADR-027).
 
 pub mod canonical;
+mod capability;
 mod classes;
 mod ids;
 mod status;
 mod taint;
 mod time;
 
+pub use capability::ModelCapability;
 pub use classes::{DataClass, Locality, SideEffectClass};
 pub use ids::{
     ApprovalId, ArtifactId, AttemptId, ConnectionId, EventId, GrantId, IdError, IdSource,

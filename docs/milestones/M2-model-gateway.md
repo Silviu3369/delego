@@ -176,6 +176,8 @@ Done when: each tool has dispatcher tests like the fake tools in M1, including s
 
 Done when: the Q20 manifest check passes; the skill's evals run against the scripted model.
 
+**Status (6 Nov 2026).** In progress. Part 1 done: `delego-skills` reads a package through the path rules (moved to `delego_storage::paths`, so packages and artifacts share them) with limits on files, bytes and depth; parses `SKILL.md` and `delego.yaml` with a strict YAML subset; checks the Agent Skills frontmatter rules and Delego's closed manifest schema; and computes the package digest. The model capability names moved to `delego_domain::ModelCapability`. Tests: the gate test `q20_a_manifest_that_requires_a_provider_or_model_is_rejected` (eight vendor fields and four model or provider ids where a capability belongs, all refused with the reason; a capabilities-only manifest accepted), the frontmatter rules with every problem reported, the closed manifest schema (11 cases), reading through the path rules (a junction to a plain folder refused as a link, too large, too many, too deep), the digest covering every name and byte, and 27 refused YAML constructs. Mutations caught: vendor fields treated as merely unknown, any requirement accepted, an open schema, links followed. Next: the skill store and lifecycle (imported → validated → enabled), the `evidence-report` package, and its evals against the scripted model.
+
 ## T2.16 — W1 end to end
 
 - W1 through `ctl` on two providers of different protocol families, chosen with Silviu from what he has keys or local servers for. A local endpoint, if he provides one, passes the contract suite and gets an honest qualification report; W1 runs on it only if it qualifies for tool calling.

@@ -11,6 +11,7 @@
 
 mod connection;
 mod migrations;
+pub mod paths;
 mod writer;
 
 pub use connection::BUSY_TIMEOUT;

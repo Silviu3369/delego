@@ -14,37 +14,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// Capabilities qualification measures (§5.1). The others (`parallel_tool_calls`,
-/// `forced_tool_choice`, `image_input`) stay UNTESTED: requests cannot express them yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Capability {
-    Text,
-    Streaming,
-    ToolCalling,
-    StructuredOutput,
-}
-
-impl Capability {
-    pub const ALL: [Capability; 4] = [
-        Capability::Text,
-        Capability::Streaming,
-        Capability::ToolCalling,
-        Capability::StructuredOutput,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Capability::Text => "text",
-            Capability::Streaming => "streaming",
-            Capability::ToolCalling => "tool_calling",
-            Capability::StructuredOutput => "structured_output",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Capability> {
-        Capability::ALL.into_iter().find(|c| c.as_str() == name)
-    }
-}
+/// Capabilities qualification measures (§5.1); the list is domain vocabulary, shared with
+/// skill manifests (T2.15).
+pub use delego_domain::ModelCapability as Capability;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scenario {

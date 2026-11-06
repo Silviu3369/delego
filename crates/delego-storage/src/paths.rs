@@ -140,7 +140,8 @@ pub fn check_logical_path(name: &str) -> Result<LogicalPath, PathError> {
 }
 
 /// Whether the file system entry is a reparse point (symbolic link, junction, mount point).
-fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+/// Callers that walk a folder (skill packages, T2.15) check every entry with it.
+pub fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
