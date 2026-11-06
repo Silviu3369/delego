@@ -230,7 +230,7 @@ fn w1_acceptance(dir: &Path, run: &str) -> Vec<String> {
 }
 
 #[test]
-fn w1_runs_end_to_end_on_every_protocol_family() {
+fn q20_w1_runs_end_to_end_through_ctl_on_every_protocol_family() {
     for (n, family) in FAMILIES.iter().enumerate() {
         let dir = fresh_dir("engine-w1", &format!("family-{n}"));
         let _core = Core::start(&dir);

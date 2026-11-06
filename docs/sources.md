@@ -152,6 +152,12 @@ The per-event reference pages answer automated reads with HTTP 403 and the refer
 | Progressive disclosure: name and description at startup, the whole `SKILL.md` body when activated (under 5000 tokens recommended), resources only when required | same | §12 progressive loading |
 | No YAML version or YAML subset is named; Delego accepts a strict subset of YAML that any YAML reader reads the same (`delego_skills::yaml`) | same (absence noted) | `delego.yaml` and frontmatter parsing |
 
+## GitHub Actions billing (checked 7 Nov 2026, T2.17)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| GitHub Free, private repositories: included usage "expressed as a monetary amount", $12 a month; Linux 2-core $0.006 a minute, Windows 2-core $0.010 (so about 1,200 Windows minutes); standard runners in public repositories "remain free"; without a payment method usage is blocked once the included amount is used; with one, it is paid unless a budget limits it | [GitHub Docs — GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) | `.github/workflows/ci.yml` triggers; one push per task |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.

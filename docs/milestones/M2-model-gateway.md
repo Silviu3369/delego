@@ -194,15 +194,17 @@ Done when: both W1 runs succeed and their run bundles verify; the reports are li
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
+**Status (7 Nov 2026).** Done, except Silviu's confirmation of the walkthrough. Gate tests by id: Q13 (eight `q13_*` in `tests/contract/`), Q18 (`q18_*`, through `ctl` in `apps/engine/tests/providers.rs`), Q19 (two through `ctl`, two in `crates/delego-models/tests/egress.rs`), Q20 (six architecture tests in `tests/architecture/`, the manifest check in `crates/delego-skills/tests/manifest.rs`, the W1 conversation `q20_the_w1_conversation_is_carried_the_same_by_every_family` added to `tests/contract/`, and W1 end to end through `ctl` on every family, renamed `q20_w1_runs_end_to_end_through_ctl_on_every_protocol_family`); `ci/check-gate-tests.sh` protects every `qNN_` test wherever it is. `bash ci/network-suite.sh 20` (egress, gateway, TLS, contract, conformance, the engine's HTTP round trip, providers and W1 through `ctl`, the content store's crash tests): 20 consecutive runs passed on 7 Nov 2026. `docs/review/M2-gateway-and-egress.md` written. CI cost (Silviu, 7 Nov 2026: keep CI free): the repository is private and GitHub Free includes $12 of runner time a month (about 1,200 Windows minutes, `sources.md`); November had used about 549 job minutes by the 7th, one push per part. From now on one push per finished task, no CI run for documentation-only changes, and a manual run when wanted (`.github/workflows/ci.yml`).
+
 ---
 
 ## M2 exit gate
 
-- [ ] ADR-021 decided and implemented
+- [x] ADR-021 decided and implemented (Credential Manager; the stale-read finding of 6 Nov is recorded)
 - [ ] Q13, Q18, Q19, Q20 pass on Windows CI
-- [ ] Contract and egress suites pass 20 consecutive local runs
+- [x] Contract and egress suites pass 20 consecutive local runs (7 Nov 2026, `ci/network-suite.sh 20`)
 - [ ] W1 succeeds end to end through `ctl` on two providers of different protocol families
-- [ ] No network access outside `delego-models` and `delego-tools` (architecture test and clippy socket ban)
-- [ ] `docs/review/M2-gateway-and-egress.md` written, and Silviu confirms he can follow it
+- [x] No network access outside `delego-models` and `delego-tools` (architecture test and clippy socket ban)
+- [ ] `docs/review/M2-gateway-and-egress.md` written (7 Nov 2026), and Silviu confirms he can follow it
 
 Then the M3 task list is written, using what M2 taught us.

@@ -459,3 +459,151 @@ async fn q13_unsupported_options_fail_explicitly_before_anything_is_sent() {
         }
     }
 }
+
+/// The tools of the W1 skill (`evidence-report`), as the run offers them.
+fn w1_tools() -> Vec<ToolSpec> {
+    [
+        "workspace.search",
+        "source.read",
+        "inbox.read",
+        "artifact.write",
+    ]
+    .into_iter()
+    .map(|name| ToolSpec {
+        name: name.to_string(),
+        description: format!("The built-in tool {name}."),
+        parameters: json!({"type": "object", "properties": {"x": {"type": "string"}},
+                               "additionalProperties": false}),
+    })
+    .collect()
+}
+
+/// Q20 contract check (M2 T2.16): the W1 conversation, the skill's procedure, its four tools, a
+/// search and its result, a report written as JSON text and the final answer, is carried the
+/// same by every family. The report text comes back byte for byte, whatever quotes, line breaks
+/// and non-ASCII characters it holds; tool names come back as the run named them.
+#[tokio::test]
+async fn q20_the_w1_conversation_is_carried_the_same_by_every_family() {
+    let names = ToolNames::new([
+        "workspace.search",
+        "source.read",
+        "inbox.read",
+        "artifact.write",
+    ])
+    .expect("names");
+    let report = json!({
+        "title": "Q3 \"revenue\" — résumé",
+        "question": "How did revenue develop?\nAnd costs?",
+        "summary": "Revenue grew 12%.",
+        "findings": [{"claim": "Revenue grew 12%.", "citations": [{"source_id": "src_1", "passage": 1}]}],
+        "gaps": []
+    })
+    .to_string();
+    for family in FAMILIES {
+        for stream in [false, true] {
+            let mut request = ModelRequest {
+                system: vec!["# Evidence report\n\nCite every claim.".to_string()],
+                messages: vec![Message::User("How did revenue develop in Q3?".to_string())],
+                tools: w1_tools(),
+                max_output_tokens: 2000,
+                ..Default::default()
+            };
+            let turns = [
+                (
+                    "call_w1_1",
+                    "workspace.search",
+                    json!({"query": "revenue third quarter"}),
+                    r#"{"passages":[{"source_id":"src_1","passage":1,"text":"Revenue grew 12%."}]}"#,
+                ),
+                (
+                    "call_w1_2",
+                    "artifact.write",
+                    json!({"path": "reports/q3.json", "media_type": "application/json", "content": report}),
+                    r#"{"artifact_id":"art_1","version":1}"#,
+                ),
+            ];
+            for (call_id, tool, arguments, result) in turns {
+                let script = Script::ToolCall {
+                    call_id: call_id.to_string(),
+                    wire_name: names.to_wire(tool),
+                    arguments: arguments.clone(),
+                };
+                let (reply_result, received) = call(
+                    family,
+                    stream,
+                    &request,
+                    vec![reply(family, &script, stream)],
+                )
+                .await;
+                let response = assembled(family, &reply_result);
+                assert_eq!(response.tool_calls.len(), 1, "{family}");
+                let made = &response.tool_calls[0];
+                assert_eq!(made.name, tool, "{family}: the run's own tool name");
+                let sent_arguments: Value =
+                    serde_json::from_str(&made.arguments).expect("arguments are JSON");
+                assert_eq!(sent_arguments, arguments, "{family}: arguments unchanged");
+                let mut sent = Vec::new();
+                strings(&received[0].json(), &mut sent);
+                assert!(
+                    sent.iter().any(|text| text.contains("# Evidence report")),
+                    "{family}: the skill's procedure was sent"
+                );
+                for tool in [
+                    "workspace.search",
+                    "source.read",
+                    "inbox.read",
+                    "artifact.write",
+                ] {
+                    let wire = names.to_wire(tool);
+                    assert!(sent.contains(&wire), "{family}: tool `{wire}` offered");
+                }
+                request.messages.push(Message::Assistant {
+                    text: response.text,
+                    tool_calls: response.tool_calls,
+                    opaque: response.opaque,
+                });
+                request.messages.push(Message::ToolResult {
+                    call_id: call_id.to_string(),
+                    content: result.to_string(),
+                });
+            }
+            let written = request.messages.iter().find_map(|message| match message {
+                Message::Assistant { tool_calls, .. } => tool_calls
+                    .iter()
+                    .find(|call| call.name == "artifact.write")
+                    .map(|call| serde_json::from_str::<Value>(&call.arguments).expect("json")),
+                _ => None,
+            });
+            assert_eq!(
+                written.as_ref().and_then(|args| args["content"].as_str()),
+                Some(report.as_str()),
+                "{family}: the report text byte for byte"
+            );
+            let answer = Script::Text("The report is at reports/q3.json.".to_string());
+            let (result, received) = call(
+                family,
+                stream,
+                &request,
+                vec![reply(family, &answer, stream)],
+            )
+            .await;
+            assert_eq!(
+                assembled(family, &result).text,
+                "The report is at reports/q3.json.",
+                "{family}"
+            );
+            let mut sent = Vec::new();
+            strings(&received[0].json(), &mut sent);
+            for expected in [
+                "call_w1_1",
+                "call_w1_2",
+                r#"{"artifact_id":"art_1","version":1}"#,
+            ] {
+                assert!(
+                    sent.iter().any(|text| text.contains(expected)),
+                    "{family}: {expected}"
+                );
+            }
+        }
+    }
+}
