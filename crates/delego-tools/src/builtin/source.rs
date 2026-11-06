@@ -20,13 +20,15 @@ impl SourceRead {
     }
 }
 
-/// A source's text as a receipt; `next` tells the model where to continue.
-pub(super) fn source_receipt(text: SourceText) -> Value {
+/// A source's text as a receipt: passages from `start` up to, not including, `next` (to the
+/// end when `next` is null), so a report can be checked against what was read (T2.15).
+pub(super) fn source_receipt(text: SourceText, start: u32) -> Value {
     json!({
         "source_id": text.source_id,
         "origin": text.origin,
         "version": text.version,
         "data_class": text.data_class.as_str(),
+        "start": start,
         "text": text.text,
         "next": text.next,
     })
@@ -73,7 +75,7 @@ impl Tool for SourceRead {
                 match read_source(&reader, &scope, &source_id, start, READ_MAX_BYTES)
                     .map_err(|error| ToolFailure::Transient(error.to_string()))?
                 {
-                    Some(text) => Ok(source_receipt(text)),
+                    Some(text) => Ok(source_receipt(text, start)),
                     None => Err(ToolFailure::Definite(
                         "no such source in this run's scope".to_string(),
                     )),

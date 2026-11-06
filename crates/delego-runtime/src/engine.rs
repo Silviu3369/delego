@@ -703,6 +703,19 @@ impl<G: ModelGateway> Engine<G> {
                 text.clone(),
             ));
         }
+        if let Some(skill) = &config.skill {
+            let provenance = format!("skill {}@{}", skill.id, skill.version);
+            let mut entry = item(
+                format!("skill.{}", skill.id),
+                Slot::Skills,
+                &provenance,
+                false,
+                skill.procedure.clone(),
+            );
+            // The package digest names exactly what the run follows.
+            entry.version = format!("sha256:{}", skill.digest.get(..16).unwrap_or(&skill.digest));
+            items.push(entry);
+        }
         for (spec, version) in self.tool_specs(config) {
             let id = format!("tool.{}", spec.name);
             let text = json!({"name": spec.name, "description": spec.description,

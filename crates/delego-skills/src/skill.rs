@@ -453,8 +453,16 @@ fn manifest(package: &Package, problems: &mut Problems) -> Option<Manifest> {
         Some(_) => problems.add("delego.yaml: `limits` must be a mapping"),
     }
     let evals = text_field(&node, "evals", FILE, problems);
-    if let Some(path) = &evals {
-        json_file(package, path, "eval cases", problems);
+    if let Some(path) = &evals
+        && json_file(package, path, "eval cases", problems).is_some()
+        && let Some(file) = package.file(path)
+        && let Err(found) = crate::evals::parse_evals(&file.bytes)
+    {
+        problems.0.extend(
+            found
+                .into_iter()
+                .map(|problem| format!("{path}: {problem}")),
+        );
     }
     Some(Manifest {
         id,

@@ -125,7 +125,7 @@ impl Tool for InboxRead {
                 match read_source(&reader, &scope, &source.id, 0, READ_MAX_BYTES)
                     .map_err(|error| ToolFailure::Transient(error.to_string()))?
                 {
-                    Some(text) => Ok(source_receipt(text)),
+                    Some(text) => Ok(source_receipt(text, 0)),
                     None => Err(ToolFailure::Definite("the file is not readable".into())),
                 }
             },

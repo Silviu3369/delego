@@ -42,6 +42,9 @@ limits:
 evals: evals/cases.json
 ";
 
+/// The smallest valid eval file: one negative case.
+const EVALS: &str = r#"{"format": "delego.evals.v1", "rubric": "r", "cases": [{"id": "a", "negative": true, "goal": "g", "script": [{"text": "no report"}], "expect": {"pass": false, "failures": ["no_report"]}}]}"#;
+
 /// A package folder named `name` holding `files` (path, content).
 fn package(name: &str, files: &[(&str, &str)]) -> PathBuf {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -67,7 +70,7 @@ fn demo(manifest: &str) -> PathBuf {
             ("SKILL.md", SKILL_MD),
             ("delego.yaml", manifest),
             ("schemas/output.json", r#"{"type": "object"}"#),
-            ("evals/cases.json", r#"{"cases": []}"#),
+            ("evals/cases.json", EVALS),
             ("references/guide.md", "More detail."),
             ("scripts/tool.py", "print('never run')"),
         ],

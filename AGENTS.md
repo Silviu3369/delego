@@ -79,6 +79,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
+cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

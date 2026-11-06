@@ -16,7 +16,7 @@ use delego_models::{
 };
 use delego_policy::ApprovalDecision;
 use delego_runtime::{
-    ASK_USER, Acceptance, Budgets, ConnectionConfig, Drive, Engine, RunConfig, RunSpec,
+    ASK_USER, Acceptance, Budgets, ConnectionConfig, Drive, Engine, RunConfig, RunSpec, SkillPin,
     answer_approval, start_run,
 };
 use delego_storage::Database;
@@ -223,6 +223,7 @@ fn config() -> RunConfig {
         requires: Vec::new(),
         model_script: None,
         approval_ttl_ms: None,
+        skill: None,
     }
 }
 
@@ -1403,4 +1404,69 @@ async fn every_model_call_writes_a_manifest_naming_each_included_item() {
     assert_eq!(manifests[1]["tainted"], true);
     assert_eq!(manifests[0]["tainted"], false);
     assert_eq!(manifests[1]["model_step"], 2);
+}
+
+#[tokio::test]
+async fn a_pinned_skill_enters_every_model_call_after_the_agent_text() {
+    let digest = "ab".repeat(32);
+    let pin = SkillPin {
+        id: "delego/demo-skill".to_string(),
+        version: "1.2.3".to_string(),
+        digest: digest.clone(),
+        procedure: "# Demo
+
+1. Read q3.txt.
+"
+        .to_string(),
+    };
+    let pinned = pin.clone();
+    let w = world(
+        "skill",
+        receipts(&["fake.read"]),
+        move |config, _| config.skill = Some(pinned),
+        |_, _| {
+            ScriptedModel::new(vec![
+                ok(scripts::tool_call(
+                    "c1",
+                    "fake.read",
+                    r#"{"path":"q3.txt"}"#,
+                )),
+                ok(scripts::text("Done.")),
+            ])
+        },
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let requests = w.engine.gateway().requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(
+            request.system,
+            [
+                "You are a careful assistant.".to_string(),
+                pin.procedure.clone()
+            ],
+            "the agent text, then the skill's procedure"
+        );
+    }
+    let raw = w.raw();
+    let manifest: String = raw
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'context.manifest' ORDER BY e.gseq LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("manifest");
+    let manifest: Value = serde_json::from_str(&manifest).expect("json");
+    let skill = manifest["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == "skill.delego/demo-skill")
+        .expect("the skill is in the manifest")
+        .clone();
+    assert_eq!(skill["slot"], "skills");
+    assert_eq!(skill["version"], format!("sha256:{}", &digest[..16]));
+    assert_eq!(skill["provenance"], "skill delego/demo-skill@1.2.3");
+    assert_eq!(skill["taint"], false);
 }

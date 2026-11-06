@@ -25,6 +25,10 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+# The skill evals (T2.15) run the runtime, the built-in tools and a pinned skill in-process.
+delego-retrieval = { path = "../../crates/delego-retrieval" }
+delego-skills = { path = "../../crates/delego-skills" }
+delego-testkit = { path = "../../crates/delego-testkit" }
 serde_json.workspace = true
 
 [features]

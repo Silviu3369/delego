@@ -11,6 +11,7 @@
 //! - The experimental `allowed-tools` field of `SKILL.md` is recorded, never treated as a grant;
 //!   tools come only from the manifest, and the run's envelope still decides.
 
+pub mod evals;
 pub mod package;
 pub mod skill;
 pub mod store;
