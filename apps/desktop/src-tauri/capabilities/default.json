@@ -1,7 +1,26 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window. Starts from nothing (M0 T0.8): the window only renders, so it needs no permission. Each permission added later is listed here with the reason.",
+  "description": "Main window only. Grants exactly the shell's commands (T3.2, src/command_names.rs), each through delego_client::shell; no Tauri core permission and no plugin, so the WebView has no filesystem, shell, HTTP, opener or event access. The Q8 tests check this file against the command list.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "allow-health",
+    "allow-task-submit",
+    "allow-run-get",
+    "allow-run-cancel",
+    "allow-run-check",
+    "allow-approval-list",
+    "allow-events-verify",
+    "allow-provider-list",
+    "allow-provider-add",
+    "allow-provider-set-enabled",
+    "allow-provider-models",
+    "allow-provider-test",
+    "allow-model-enable",
+    "allow-model-qualify",
+    "allow-skill-list",
+    "allow-skill-enable",
+    "allow-data-policy-get",
+    "allow-data-policy-set"
+  ]
 }

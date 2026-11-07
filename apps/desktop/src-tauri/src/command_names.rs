@@ -1,0 +1,24 @@
+// The shell's commands (T3.2), included by `build.rs` (which generates `allow-<command>`
+// permissions for them, so the runtime rejects every command no capability grants) and by
+// `lib.rs`. Exactly `delego_client::shell::COMMANDS`: the Q8 tests compare them, and compare
+// `capabilities/default.json` with this list.
+pub const COMMANDS: &[&str] = &[
+    "health",
+    "task_submit",
+    "run_get",
+    "run_cancel",
+    "run_check",
+    "approval_list",
+    "events_verify",
+    "provider_list",
+    "provider_add",
+    "provider_set_enabled",
+    "provider_models",
+    "provider_test",
+    "model_enable",
+    "model_qualify",
+    "skill_list",
+    "skill_enable",
+    "data_policy_get",
+    "data_policy_set",
+];

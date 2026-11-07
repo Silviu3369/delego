@@ -6,7 +6,8 @@
 //! - [`check_server`]: who is on the other end, decided before anything is sent;
 //! - [`connect`]: opens Core's pipe and checks the server;
 //! - [`CoreLink`]: what the shell uses: a checked connection per request, Core started when
-//!   none runs, and backoff while Core starts or restarts.
+//!   none runs, and backoff while Core starts or restarts;
+//! - [`shell`]: the shell's command surface, what the WebView may ask and how it is checked.
 
 mod server;
 pub mod wire;
@@ -15,6 +16,8 @@ pub mod wire;
 mod connect;
 #[cfg(windows)]
 mod link;
+#[cfg(windows)]
+pub mod shell;
 
 pub use server::check_server;
 

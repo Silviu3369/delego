@@ -4,8 +4,9 @@
 //! a server that is not the engine without starting one.
 //!
 //! Driven through `ctl link-probe` (development builds only), which runs the same
-//! `delego_client::CoreLink` as the shell, from the engine's own directory, so Core accepts it
-//! as a client of this installation.
+//! `delego_client::CoreLink` and the same command surface (`delego_client::shell`) as the
+//! shell, from the engine's own directory, so Core accepts it as a client of this installation.
+//! The last test is the real-Core part of gate Q8: what the shell forwards, Core still checks.
 #![cfg(windows)]
 
 mod common;
@@ -55,7 +56,16 @@ impl Probe {
     }
 
     fn health(&mut self) -> Value {
-        writeln!(self.stdin, "health").expect("the probe reads");
+        self.line("health")
+    }
+
+    /// One shell command with its arguments, as the WebView would send them.
+    fn call(&mut self, command: &str, args: Value) -> Value {
+        self.line(&format!("call {command} {args}"))
+    }
+
+    fn line(&mut self, line: &str) -> Value {
+        writeln!(self.stdin, "{line}").expect("the probe reads");
         self.stdin.flush().expect("flush");
         let line = self
             .lines
@@ -219,5 +229,70 @@ fn q17_the_shell_link_refuses_a_server_that_is_not_the_engine_and_starts_no_core
         std::fs::read_to_string(run_dir.join("pipe-name")).expect("name"),
         name,
         "the pipe name is kept"
+    );
+}
+
+#[test]
+fn q08_core_rejects_what_the_shell_forwards_when_it_is_invalid() {
+    let dir = fresh_dir("engine-link", "q08");
+    let _core = Core::start(&dir);
+    let mut probe = Probe::start(&dir);
+    let health = probe.call("health", serde_json::json!({}));
+    assert_eq!(health["ok"], true, "{health}");
+    assert_eq!(health["answer"]["kind"], "health.status", "{health}");
+    // Well-formed for the shell, wrong for Core: Core's typed error reaches the WebView.
+    for (command, args, code) in [
+        (
+            "run_get",
+            serde_json::json!({"run_id": "no-such-run"}),
+            "not_found",
+        ),
+        (
+            "run_cancel",
+            serde_json::json!({"run_id": "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001"}),
+            "not_found",
+        ),
+        (
+            "task_submit",
+            serde_json::json!({"goal": "x", "config": {"tools": []}}),
+            "invalid_body",
+        ),
+        (
+            "provider_set_enabled",
+            serde_json::json!({"provider_id": "nobody", "enabled": true}),
+            "not_found",
+        ),
+        (
+            "model_qualify",
+            serde_json::json!({"provider_id": "nobody", "model_id": "m", "runs": 500}),
+            "invalid_body",
+        ),
+        (
+            "skill_enable",
+            serde_json::json!({"digest": "sha256:0000"}),
+            "not_found",
+        ),
+        (
+            "data_policy_set",
+            serde_json::json!({"data_class": "INTERNAL", "localities": ["MARS"]}),
+            "invalid_body",
+        ),
+    ] {
+        let answer = probe.call(command, args);
+        assert_eq!(answer["ok"], false, "{command}: {answer}");
+        assert_eq!(answer["rejection"]["code"], code, "{command}: {answer}");
+    }
+    // Malformed: the shell rejects it, Core never sees it.
+    let answer = probe.call("run_get", serde_json::json!({"run_id": "a\u{0}b"}));
+    assert_eq!(answer["rejection"]["code"], "invalid_argument", "{answer}");
+    let answer = probe.call(
+        "approval_decide",
+        serde_json::json!({"approval_id": "x", "decision": "approve"}),
+    );
+    assert_eq!(answer["rejection"]["code"], "unknown_command", "{answer}");
+    assert_eq!(
+        probe.health()["started_pid"],
+        Value::Null,
+        "Core was running: nothing started"
     );
 }

@@ -6,13 +6,27 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# The shell is a library (commands, app builder) and a small binary, so the Q8 tests can build
+# the same app on Tauri's mock runtime.
+[lib]
+name = "delego_desktop"
+path = "src/lib.rs"
+
 [build-dependencies]
 tauri-build.workspace = true
 
 [dependencies]
 delego-client = { path = "../../../crates/delego-client" }
 delego-protocol = { path = "../../../crates/delego-protocol" }
+serde_json.workspace = true
 tauri.workspace = true
+
+[dev-dependencies]
+delego-win = { path = "../../../crates/delego-win" }
+serde_json.workspace = true
+# `test`: Tauri's mock runtime and IPC helpers, for the Q8 tests only (never in a release build).
+tauri = { workspace = true, features = ["test"] }
+tokio = { workspace = true, features = ["net", "io-util", "rt"] }
 
 # Release profile settings belong in the workspace root; they are decided with packaging (M6).
 

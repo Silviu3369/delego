@@ -251,8 +251,9 @@ pub const DNS_FUNCTIONS: &[&str] = &[
     "tokio::net::lookup_host",
 ];
 
-/// Cargo features that exist only for tests and must never be on in a release build.
-pub const TEST_ONLY_FEATURES: &[&str] = &["failpoints", "dev-approvals", "dev-fakes"];
+/// Cargo features that exist only for tests and must never be on in a release build. `test` is
+/// Tauri's mock runtime and IPC test helpers, used by the desktop's Q8 tests (T3.2).
+pub const TEST_ONLY_FEATURES: &[&str] = &["failpoints", "dev-approvals", "dev-fakes", "test"];
 
 // ---------------------------------------------------------------------------------------------
 // Reading `cargo metadata`.
@@ -872,9 +873,10 @@ disallowed-methods = [
             "delego-engine v0.0.0|dev-approvals",
             "delego-runtime v0.0.0|default,failpoints",
             "delego-tools v0.0.0|dev-fakes",
+            "tauri v2.12.5|common-controls-v6,default,test,wry",
         ]);
         let v = check_release_tree("delego-engine", &tree);
-        assert_eq!(v.len(), 3, "{v:?}");
+        assert_eq!(v.len(), 4, "{v:?}");
     }
 
     #[test]

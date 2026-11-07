@@ -748,6 +748,8 @@ version = "0.0.0"
 dependencies = [
  "delego-protocol",
  "delego-win",
+ "serde",
+ "serde_json",
  "tokio",
  "uuid",
 ]
@@ -766,8 +768,11 @@ version = "0.0.0"
 dependencies = [
  "delego-client",
  "delego-protocol",
+ "delego-win",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "tokio",
 ]
 
 [[package]]

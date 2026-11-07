@@ -134,7 +134,7 @@ Note: the Tokio method for custom security attributes (`create_with_security_att
 ## 7. WebView and Tauri
 
 - No remote application code, no CDN scripts, no `eval`, strict Content Security Policy.
-- The Tauri capability file for the main window allows only Delego's own commands. No filesystem, shell, HTTP or opener plugin permissions for the WebView.
+- The Tauri capability file for the main window allows only Delego's own commands. No filesystem, shell, HTTP or opener plugin permissions for the WebView. Since T3.2 the app declares its commands to Tauri, so any command no capability grants is refused by Tauri itself, and the shell checks every call before it reaches Core (`delego_client::shell`, architecture.md §10.1). Gate Q8: `apps/desktop/src-tauri/tests/q08_command_surface.rs` (a simulated compromised frontend through Tauri's real IPC handling: unknown commands, plugins, core commands, remote origins, other windows, hostile arguments to every command) and `apps/engine/tests/link.rs` (Core still rejects what the shell forwards when it is invalid).
 - The WebView never receives secrets, database handles or raw paths.
 - Core validates every command as if it came from an attacker.
 - Approval decisions are completed outside the WebView (§5.3).

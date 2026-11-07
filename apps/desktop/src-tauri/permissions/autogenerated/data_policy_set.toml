@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-data-policy-set"
+description = "Enables the data_policy_set command without any pre-configured scope."
+commands.allow = ["data_policy_set"]
+
+[[permission]]
+identifier = "deny-data-policy-set"
+description = "Denies the data_policy_set command without any pre-configured scope."
+commands.deny = ["data_policy_set"]

@@ -37,9 +37,10 @@ pub enum CtlCommand {
     Skill(SkillCommand),
     #[command(subcommand)]
     DataPolicy(DataPolicyCommand),
-    /// Development builds only: reads `health` lines from stdin and answers each, as one JSON
-    /// line, through the desktop shell's link (`delego_client::CoreLink`), which starts Core
-    /// when none runs. The link's tests drive it (T3.1).
+    /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
+    /// answers each, as one JSON line, through the desktop shell's link
+    /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
+    /// (`delego_client::shell`). The link's tests drive it (T3.1, T3.2).
     #[cfg(feature = "dev-fakes")]
     LinkProbe,
 }
@@ -199,10 +200,22 @@ async fn link_probe(paths: &Paths) -> Result<u8, String> {
     let link = delego_client::CoreLink::new(paths.data.clone(), own_exe);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| format!("stdin: {e}"))?;
+        // `call <command> <arguments as JSON>`: through the shell's command surface.
+        if let Some(rest) = line.strip_prefix("call ") {
+            let (command, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
+            let args: serde_json::Value = serde_json::from_str(args)
+                .map_err(|e| format!("call {command}: the arguments are not JSON: {e}"))?;
+            let line = match delego_client::shell::call(&link, command, args).await {
+                Ok(answer) => serde_json::json!({"ok": true, "answer": answer}),
+                Err(rejection) => serde_json::json!({"ok": false, "rejection": rejection}),
+            };
+            println!("{line}");
+            continue;
+        }
         if line.trim() != "health" {
             println!(
                 "{}",
-                serde_json::json!({"ok": false, "error": "only `health` is known"})
+                serde_json::json!({"ok": false, "error": "only `health` and `call` are known"})
             );
             continue;
         }

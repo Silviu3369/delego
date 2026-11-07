@@ -220,7 +220,8 @@ impl Message {
         }
     }
 
-    pub(crate) fn body(&self) -> Result<Value, ProtocolError> {
+    /// The body as JSON, as it is sent after `kind`.
+    pub fn body(&self) -> Result<Value, ProtocolError> {
         let body = match self {
             Message::Error(body) => serde_json::to_value(body),
             Message::HealthGet(body) => serde_json::to_value(body),
