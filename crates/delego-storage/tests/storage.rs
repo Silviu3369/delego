@@ -110,6 +110,7 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "passages_fts_idx",
             "payloads",
             "providers",
+            "qualification_progress",
             "request_log",
             "runs",
             "schema_migrations",

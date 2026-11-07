@@ -73,7 +73,7 @@ cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core
 cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit <file>, run show|watch|cancel|check <id>, approval list, events verify <run>
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
 #   provider list | models <id> | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>;
-#   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, about 90 calls without --runs)
+#   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
 # documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL]; skill import <folder> | list | enable <digest>
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)
 cargo fmt --all -- --check

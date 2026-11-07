@@ -53,6 +53,12 @@ impl Scenario {
         }
     }
 
+    pub fn parse(name: &str) -> Option<Scenario> {
+        Scenario::ALL
+            .into_iter()
+            .find(|scenario| scenario.as_str() == name)
+    }
+
     pub const fn capability(self) -> Option<Capability> {
         match self {
             Scenario::Echo => Some(Capability::Text),
@@ -253,6 +259,9 @@ const TRANSIENT_ATTEMPTS: u32 = 4;
 pub enum QualificationError {
     /// The provider kept failing (overloaded, rate limited, unreachable) or refused the key.
     Unavailable(String),
+    /// The model answered under another identity than the progress being continued was made
+    /// with: that progress measured another model.
+    IdentityChanged { before: String, now: String },
 }
 
 fn transient(error: &ModelError) -> bool {
@@ -569,32 +578,165 @@ fn scenarios_behind(capability: Capability) -> usize {
 /// The most failure reasons kept per scenario.
 const MAX_FAILURES: usize = 5;
 
-/// Runs `plan` against one model through its gateway, calls paced by `pause`.
+/// The runs a qualification has completed so far, kept between sessions so that a provider
+/// that stops it (a daily quota smaller than the plan) loses nothing (7 Nov 2026). A run is
+/// either complete, with its outcome, or not in here at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub scenarios: BTreeMap<Scenario, Tally>,
+    /// The model each call reported, in order, as one session keeps them.
+    pub identities: Vec<Option<String>>,
+}
+
+impl Progress {
+    pub fn runs_done(&self) -> usize {
+        self.scenarios
+            .values()
+            .map(|tally| tally.runs as usize)
+            .sum()
+    }
+
+    /// The calls the completed runs took.
+    pub fn calls_done(&self) -> usize {
+        self.scenarios
+            .iter()
+            .map(|(scenario, tally)| tally.runs as usize * ideal_replies(*scenario).len())
+            .sum()
+    }
+
+    pub fn to_json(&self) -> Value {
+        let scenarios: serde_json::Map<String, Value> = self
+            .scenarios
+            .iter()
+            .map(|(scenario, tally)| {
+                (
+                    scenario.as_str().to_string(),
+                    json!({"passed": tally.passed, "runs": tally.runs, "failures": tally.failures}),
+                )
+            })
+            .collect();
+        json!({"scenarios": scenarios, "identities": self.identities})
+    }
+
+    pub fn from_json(value: &Value) -> Result<Progress, String> {
+        let bad = |what: &str| format!("qualification progress: {what}");
+        let mut scenarios = BTreeMap::new();
+        for (name, tally) in value["scenarios"]
+            .as_object()
+            .ok_or_else(|| bad("no scenarios"))?
+        {
+            let scenario = Scenario::parse(name).ok_or_else(|| bad("an unknown scenario"))?;
+            let count = |field: &str| {
+                tally[field]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| bad("a bad count"))
+            };
+            let failures = tally["failures"]
+                .as_array()
+                .ok_or_else(|| bad("no failures list"))?
+                .iter()
+                .map(|f| {
+                    f.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| bad("a bad failure"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let tally = Tally {
+                passed: count("passed")?,
+                runs: count("runs")?,
+                failures,
+            };
+            if tally.passed > tally.runs {
+                return Err(bad("more passes than runs"));
+            }
+            scenarios.insert(scenario, tally);
+        }
+        let identities = value["identities"]
+            .as_array()
+            .ok_or_else(|| bad("no identities"))?
+            .iter()
+            .map(|identity| match identity {
+                Value::Null => Ok(None),
+                Value::String(text) => Ok(Some(text.clone())),
+                _ => Err(bad("a bad identity")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Progress {
+            scenarios,
+            identities,
+        })
+    }
+
+    fn report(&self) -> Report {
+        let first = self.identities.first().cloned().flatten();
+        let identity =
+            first.filter(|first| self.identities.iter().all(|i| i.as_deref() == Some(first)));
+        Report {
+            scenarios: self.scenarios.clone(),
+            identity,
+        }
+    }
+}
+
+/// Runs `plan` against one model through its gateway in one session, calls paced by `pause`.
 pub async fn qualify(
     gateway: &HttpGateway,
     plan: &Plan,
     pause: Duration,
 ) -> Result<Report, QualificationError> {
-    let mut scenarios = BTreeMap::new();
-    let mut identities = Vec::new();
+    qualify_from(
+        gateway,
+        plan,
+        pause,
+        &mut Progress::default(),
+        &mut |_: &Progress| {},
+    )
+    .await
+}
+
+/// Runs what `plan` still needs after `progress`, in the plan's order, and calls `save` after
+/// every completed run. When the provider stops the qualification, `progress` holds every run
+/// completed so far (a run cut in the middle is not counted and is made again); call again
+/// later to continue. Progress made under one reported model identity is not continued under
+/// another: a qualification measures one model.
+pub async fn qualify_from(
+    gateway: &HttpGateway,
+    plan: &Plan,
+    pause: Duration,
+    progress: &mut Progress,
+    save: &mut (dyn FnMut(&Progress) + Send),
+) -> Result<Report, QualificationError> {
+    let earlier = progress.identities.iter().flatten().next().cloned();
     for (scenario, runs) in &plan.runs {
-        let mut tally = Tally::default();
-        for _ in 0..*runs {
+        while progress
+            .scenarios
+            .get(scenario)
+            .map_or(0, |tally| tally.runs)
+            < *runs
+        {
+            let mut identities = Vec::new();
+            let outcome = run(*scenario, gateway, pause, &mut identities).await?;
+            if let Some(before) = &earlier
+                && let Some(now) = identities.iter().flatten().find(|now| *now != before)
+            {
+                return Err(QualificationError::IdentityChanged {
+                    before: before.clone(),
+                    now: now.clone(),
+                });
+            }
+            progress.identities.extend(identities);
+            let tally = progress.scenarios.entry(*scenario).or_default();
             tally.runs += 1;
-            match run(*scenario, gateway, pause, &mut identities).await? {
+            match outcome {
                 Ok(()) => tally.passed += 1,
                 Err(reason) if tally.failures.len() < MAX_FAILURES => tally.failures.push(reason),
                 Err(_) => {}
             }
+            save(progress);
         }
-        scenarios.insert(*scenario, tally);
     }
-    let first = identities.first().cloned().flatten();
-    let identity = first.filter(|first| identities.iter().all(|i| i.as_deref() == Some(first)));
-    Ok(Report {
-        scenarios,
-        identity,
-    })
+    Ok(progress.report())
 }
 
 /// Whether a stored profile (`capabilities_json`) satisfies required capabilities: each must be

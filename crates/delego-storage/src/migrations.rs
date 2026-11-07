@@ -50,6 +50,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0007_skills.sql",
         sql: include_str!("../../../migrations/0007_skills.sql"),
     },
+    Migration {
+        version: 8,
+        name: "0008_qualification_progress.sql",
+        sql: include_str!("../../../migrations/0008_qualification_progress.sql"),
+    },
 ];
 
 const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (

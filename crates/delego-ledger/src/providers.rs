@@ -384,6 +384,11 @@ pub fn record_qualification(
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "model.qualified", &payload, now)?;
+        // A completed qualification ends whatever progress led to it.
+        tx.execute(
+            "DELETE FROM qualification_progress WHERE provider_id = ?1 AND model_id = ?2",
+            params![provider_id, model_id],
+        )?;
         Ok(profile)
     })
 }
@@ -491,6 +496,93 @@ pub fn set_data_policy(
         let payload = json!({ "policy": names });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "data_policy.set", &payload, now)?;
+        Ok(())
+    })
+}
+
+/// A qualification kept between sessions (migration 0008).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QualificationProgress {
+    pub adapter_version: String,
+    pub progress: Value,
+    pub started_at: Timestamp,
+}
+
+pub fn qualification_progress(
+    connection: &Connection,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<Option<QualificationProgress>, LedgerError> {
+    let row = connection
+        .query_row(
+            "SELECT adapter_version, progress_json, started_at FROM qualification_progress
+             WHERE provider_id = ?1 AND model_id = ?2",
+            params![provider_id, model_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(adapter_version, text, started_at)| {
+        Ok(QualificationProgress {
+            adapter_version,
+            progress: serde_json::from_str(&text).map_err(|_| corrupt("qualification progress"))?,
+            started_at: Timestamp::from_unix_millis(started_at),
+        })
+    })
+    .transpose()
+}
+
+/// Keeps the progress of a qualification after a completed run; `started_at` is the start of
+/// its first session.
+pub fn save_qualification_progress(
+    database: &Database,
+    provider_id: &str,
+    model_id: &str,
+    progress: &QualificationProgress,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let (provider_id, model_id, progress) = (
+        provider_id.to_string(),
+        model_id.to_string(),
+        progress.clone(),
+    );
+    database.writer().transact(move |tx| {
+        tx.execute(
+            "INSERT INTO qualification_progress
+                 (provider_id, model_id, adapter_version, progress_json, started_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (provider_id, model_id) DO UPDATE SET adapter_version = ?3,
+                 progress_json = ?4, started_at = ?5, updated_at = ?6",
+            params![
+                provider_id,
+                model_id,
+                progress.adapter_version,
+                progress.progress.to_string(),
+                progress.started_at.unix_millis(),
+                now.unix_millis()
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// Discards a qualification's progress (another identity, another adapter, too old).
+pub fn clear_qualification_progress(
+    database: &Database,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<(), LedgerError> {
+    let (provider_id, model_id) = (provider_id.to_string(), model_id.to_string());
+    database.writer().transact(move |tx| {
+        tx.execute(
+            "DELETE FROM qualification_progress WHERE provider_id = ?1 AND model_id = ?2",
+            params![provider_id, model_id],
+        )?;
         Ok(())
     })
 }

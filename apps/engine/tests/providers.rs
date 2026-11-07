@@ -650,3 +650,66 @@ fn a_providers_models_are_listed_through_ctl_and_listing_enables_nothing() {
     let (code, _, _) = ctl(&dir, &["provider", "models", "missing"]);
     assert_eq!(code, Some(1));
 }
+
+/// 7 Nov 2026: a provider's daily quota smaller than a full qualification. The first
+/// `ctl model qualify` stops at the quota and keeps what it completed; the next one continues
+/// from the run that was cut, repeats no completed run, and only then is a profile recorded.
+#[test]
+fn a_full_qualification_stopped_by_a_quota_continues_with_the_next_command() {
+    let dir = fresh_dir("engine-providers", "resume");
+    let plan = Plan::full();
+    let all = qualification_replies(&plan, |_| None);
+    // Calls 0..44 answered; the quota answers the next call, as often as it is retried (4).
+    // Call 44 opened the third tool round trip, so the second day starts again at call 44.
+    let mut replies: Vec<FakeReply> = all[..45].to_vec();
+    for _ in 0..4 {
+        replies.push(FakeReply::json(
+            429,
+            &json!({"error": {"message": "quota"}}),
+        ));
+    }
+    replies.extend(all[44..].iter().cloned());
+    let provider = fake_provider(replies);
+    let _core = Core::start(&dir);
+    add(&dir, "quota", &provider);
+
+    let (code, lines, _) = ctl(&dir, &["model", "qualify", "quota", FAKE_MODEL]);
+    assert_eq!(code, Some(1), "{lines:?}");
+    let message = lines[0]["body"]["message"]
+        .as_str()
+        .expect("message")
+        .to_string();
+    assert!(message.contains("paused after 44 of 90 calls"), "{message}");
+    let (_, listed, _) = ctl(&dir, &["provider", "list"]);
+    assert_eq!(
+        listed[0]["body"]["providers"][0]["models"][0]["profile_version"], 1,
+        "nothing recorded before the plan is complete"
+    );
+
+    let (code, lines, stderr) = ctl(&dir, &["model", "qualify", "quota", FAKE_MODEL]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let qualified = &lines[0]["body"];
+    assert_eq!(qualified["profile_version"], 2);
+    assert_eq!(
+        qualified["report"]["capabilities"]["tool_calling"]["level"],
+        "NATIVE"
+    );
+    assert_eq!(
+        qualified["report"]["capabilities"]["tool_calling"]["runs"],
+        40
+    );
+    assert_eq!(
+        provider.received().len(),
+        45 + 4 + (90 - 44),
+        "no completed run made twice"
+    );
+    let database =
+        Connection::open_with_flags(dir.join("delego.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("database");
+    let kept: i64 = database
+        .query_row("SELECT COUNT(*) FROM qualification_progress", [], |r| {
+            r.get(0)
+        })
+        .expect("count");
+    assert_eq!(kept, 0, "the completed qualification ended its progress");
+}

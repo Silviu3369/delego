@@ -10,7 +10,8 @@ use delego_models::fake_provider::{FakeProvider, FakeReply};
 use delego_models::fake_scripts::{ErrorClass, FAKE_MODEL, Script, render};
 use delego_models::gateway::{Auth, Endpoint, HttpGateway};
 use delego_models::qualification::{
-    Capability, IdealReply, Level, Plan, QualificationError, Scenario, qualify, satisfies,
+    Capability, IdealReply, Level, Plan, Progress, QualificationError, Scenario, qualify,
+    qualify_from, satisfies,
 };
 use delego_testkit::MemoryCredentials;
 use std::collections::BTreeMap;
@@ -240,4 +241,136 @@ async fn provider_trouble_is_retried_and_never_counted_against_the_model() {
             "{family}: a refused key stops the qualification"
         );
     }
+}
+
+/// A provider that stops after `served` replies: the quota answer, as often as the runner retries.
+fn quota_after(mut replies: Vec<FakeReply>, served: usize) -> Vec<FakeReply> {
+    replies.truncate(served);
+    for _ in 0..8 {
+        replies.push(FakeReply::json(
+            429,
+            &serde_json::json!({"error": {"message": "quota exceeded"}}),
+        ));
+    }
+    replies
+}
+
+/// 6-7 Nov 2026: a free daily quota smaller than the plan. A qualification the quota stops is
+/// kept run by run and continued later: no completed run is made again, nothing is a result
+/// before the plan is complete, and the result is the one a single session gives.
+#[tokio::test]
+async fn a_qualification_stopped_by_a_quota_continues_later_and_repeats_no_run() {
+    let plan = Plan::full();
+    let total = plan.calls().len();
+    for family in FAMILIES {
+        let all = replies(family, &plan, |_| None);
+        let one_go = FakeProvider::start(all.clone())
+            .await
+            .expect("fake provider");
+        let expected = qualify(&gateway(family, &one_go), &plan, PAUSE)
+            .await
+            .expect("one session");
+
+        // Day one: the quota ends after 37 calls, inside a run of two calls.
+        let day_one = FakeProvider::start(quota_after(all.clone(), 37))
+            .await
+            .expect("fake provider");
+        let mut progress = Progress::default();
+        let mut saves = 0;
+        let stopped = qualify_from(
+            &gateway(family, &day_one),
+            &plan,
+            PAUSE,
+            &mut progress,
+            &mut |_: &Progress| saves += 1,
+        )
+        .await;
+        assert!(
+            matches!(stopped, Err(QualificationError::Unavailable(_))),
+            "{family}"
+        );
+        let done = progress.calls_done();
+        assert!(done > 0 && done <= 37, "{family}: {done}");
+        assert_eq!(
+            saves,
+            progress.runs_done(),
+            "{family}: saved after every run"
+        );
+
+        // Kept as text, as Core stores it, and read back.
+        let progress_json = progress.to_json();
+        let mut progress = Progress::from_json(&progress_json).expect("progress reads back");
+
+        // Day two: only what is missing, from the first call of the run that was cut.
+        let day_two = FakeProvider::start(all[done..].to_vec())
+            .await
+            .expect("fake provider");
+        let report = qualify_from(
+            &gateway(family, &day_two),
+            &plan,
+            PAUSE,
+            &mut progress,
+            &mut |_: &Progress| {},
+        )
+        .await
+        .expect("completed");
+        assert_eq!(
+            day_two.received().len(),
+            total - done,
+            "{family}: no run made twice"
+        );
+        assert_eq!(report, expected, "{family}: the same result as one session");
+        assert_eq!(
+            report.level(Capability::ToolCalling),
+            Level::Native,
+            "{family}"
+        );
+    }
+}
+
+/// A qualification measures one model: progress made under one reported identity is not
+/// continued under another.
+#[tokio::test]
+async fn a_qualification_continued_under_another_model_identity_is_refused() {
+    let plan = Plan::full();
+    let family = FAMILIES[0];
+    let all = replies(family, &plan, |_| None);
+    let day_one = FakeProvider::start(quota_after(all.clone(), 20))
+        .await
+        .expect("fake provider");
+    let mut progress = Progress::default();
+    let _ = qualify_from(
+        &gateway(family, &day_one),
+        &plan,
+        PAUSE,
+        &mut progress,
+        &mut |_: &Progress| {},
+    )
+    .await;
+    let done = progress.calls_done();
+    assert!(done > 0);
+    let retrained: Vec<FakeReply> = all[done..]
+        .iter()
+        .cloned()
+        .map(|mut reply| {
+            let body = String::from_utf8(reply.body).expect("utf-8");
+            reply.body = body
+                .replace(FAKE_MODEL, "fake-model-retrained")
+                .into_bytes();
+            reply
+        })
+        .collect();
+    let day_two = FakeProvider::start(retrained).await.expect("fake provider");
+    let result = qualify_from(
+        &gateway(family, &day_two),
+        &plan,
+        PAUSE,
+        &mut progress,
+        &mut |_: &Progress| {},
+    )
+    .await;
+    assert!(
+        matches!(result, Err(QualificationError::IdentityChanged { .. })),
+        "{result:?}"
+    );
 }

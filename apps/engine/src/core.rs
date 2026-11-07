@@ -24,7 +24,9 @@ use delego_ledger::{self as ledger, LedgerError, NewProvider, NewRun, ProviderAu
 use delego_models::adapters::{FAMILIES, adapter_for};
 use delego_models::assemble;
 use delego_models::gateway::egress_rules_for;
-use delego_models::qualification::{Capability, Plan, QualificationError, qualify, satisfies};
+use delego_models::qualification::{
+    Capability, Plan, Progress, QualificationError, qualify, qualify_from, satisfies,
+};
 use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
     HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
@@ -805,6 +807,61 @@ impl CoreState {
     /// Runs the qualification scenarios live against an enabled or disabled model with a
     /// profile, stores the report and raises the profile version. Provider trouble stops it
     /// and records nothing. The database is not touched while the calls run.
+    /// The kept progress of a full qualification, if it may be continued: same adapter version,
+    /// begun less than seven days ago. Anything else is discarded.
+    fn kept_progress(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        adapter_version: &str,
+    ) -> Option<(Progress, Timestamp)> {
+        const MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+        let reader = self.database.reader().ok()?;
+        let kept = ledger::qualification_progress(&reader, provider_id, model_id).ok()??;
+        let fresh = self.now().unix_millis() - kept.started_at.unix_millis() < MAX_AGE_MS;
+        match Progress::from_json(&kept.progress) {
+            Ok(progress) if fresh && kept.adapter_version == adapter_version => {
+                Some((progress, kept.started_at))
+            }
+            _ => {
+                let _ = ledger::clear_qualification_progress(&self.database, provider_id, model_id);
+                None
+            }
+        }
+    }
+
+    /// A full qualification that continues from its kept progress and keeps it after every
+    /// completed run, holding no database transaction while a call waits.
+    async fn qualify_kept(
+        &self,
+        ask: &ModelQualify,
+        gateway: &delego_models::gateway::HttpGateway,
+        plan: &Plan,
+        pause: Duration,
+        adapter_version: &str,
+    ) -> Result<delego_models::qualification::Report, QualificationError> {
+        let (mut progress, started_at) = self
+            .kept_progress(&ask.provider_id, &ask.model_id, adapter_version)
+            .unwrap_or_else(|| (Progress::default(), self.now()));
+        let database = self.database.clone();
+        let (provider_id, model_id) = (ask.provider_id.clone(), ask.model_id.clone());
+        let adapter_version = adapter_version.to_string();
+        let mut save = move |progress: &Progress| {
+            let kept = ledger::QualificationProgress {
+                adapter_version: adapter_version.clone(),
+                progress: progress.to_json(),
+                started_at,
+            };
+            let now = Timestamp::from_unix_millis(SystemClock.now().unix_millis());
+            if let Err(error) =
+                ledger::save_qualification_progress(&database, &provider_id, &model_id, &kept, now)
+            {
+                tracing::error!(%error, "qualification progress not kept");
+            }
+        };
+        qualify_from(gateway, plan, pause, &mut progress, &mut save).await
+    }
+
     async fn qualify_model(&self, ask: &ModelQualify) -> Message {
         let refuse = |code, message: String| Message::Error(ErrorBody { code, message });
         let plan = match ask.runs {
@@ -836,12 +893,50 @@ impl CoreState {
             Err(reason) => return refuse(ErrorCode::Conflict, reason),
         };
         let pause = Duration::from_millis(ask.pause_ms.unwrap_or(0).min(60_000));
-        let mut report = match qualify(&gateway, &plan, pause).await {
+        let adapter_version = adapter_for(&provider.protocol)
+            .map(|adapter| adapter.version())
+            .unwrap_or("")
+            .to_string();
+        let result = if ask.runs.is_some() {
+            // A smoke run is one session; it neither uses nor touches kept progress.
+            qualify(&gateway, &plan, pause).await
+        } else {
+            self.qualify_kept(ask, &gateway, &plan, pause, &adapter_version)
+                .await
+        };
+        let mut report = match result {
             Ok(report) => report.to_json(),
-            Err(QualificationError::Unavailable(reason)) => {
+            Err(QualificationError::Unavailable(reason)) if ask.runs.is_some() => {
                 return refuse(
                     ErrorCode::Conflict,
                     format!("qualification stopped, nothing recorded: {reason}"),
+                );
+            }
+            Err(QualificationError::Unavailable(reason)) => {
+                let done = self
+                    .kept_progress(&ask.provider_id, &ask.model_id, &adapter_version)
+                    .map_or(0, |(progress, _)| progress.calls_done());
+                return refuse(
+                    ErrorCode::Conflict,
+                    format!(
+                        "qualification paused after {done} of {} calls, kept: {reason}; run `ctl model qualify {} {}` again later to continue (a daily quota resets the next day)",
+                        plan.calls().len(),
+                        ask.provider_id,
+                        ask.model_id
+                    ),
+                );
+            }
+            Err(QualificationError::IdentityChanged { before, now }) => {
+                let _ = ledger::clear_qualification_progress(
+                    &self.database,
+                    &ask.provider_id,
+                    &ask.model_id,
+                );
+                return refuse(
+                    ErrorCode::Conflict,
+                    format!(
+                        "the model answered as `{now}`, not `{before}` as when this qualification began: its progress is discarded; qualify again"
+                    ),
                 );
             }
         };
