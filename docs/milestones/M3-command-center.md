@@ -1,0 +1,121 @@
+# M3 — Command Center
+
+Status: **current milestone** (started on 7 November 2026 by Silviu's decision, while one M2 gate item waits for Gemini's free quota: see "M2 left open" below; task list written from `architecture.md` §16 and what M2 taught us)
+Objective: a desktop application in which the user submits tasks, follows runs live, decides approvals, and sees models, skills, documents and reports, with W1 running end to end from it. The WebView holds no authority (ADR-008): it asks, the shell and Core decide.
+
+Gates to pass: Q8 (desktop isolation), Q12 (UI recovery), and W1 end to end from the UI (`architecture.md` §21).
+
+Rules for this milestone:
+
+- The WebView is untrusted. It gets no filesystem, shell, HTTP or opener permission, no secret, no database handle and no raw path. Every command it can call is listed in the capability file and validated in the shell and again in Core, as if it came from an attacker.
+- The shell talks to Core only through the named-pipe protocol (`delego-protocol`), never through the database.
+- An approval is completed only with the native confirmation the shell shows from Core's canonical record (ADR-012); the WebView can request a decision, never complete one. Release builds have no other way.
+- Content from runs (reports, documents, model text) is shown as text or Markdown with HTML disabled; no link opens without the user confirming its full address.
+- UI and Tauri facts come from their current documentation or docs.rs, never from memory; every new crate or npm package gets its `dependencies.md` row and passes `cargo deny` / `npm audit`.
+- Accessibility from the first screen: keyboard navigation, readable contrast, text labels besides colour, reduced motion (`architecture.md` §16).
+- CI budget as in `AGENTS.md`: one push per finished task; UI checks that take long stay local.
+- Each screen ends with Silviu trying it: flows and wording are his call, the tests are ours.
+
+---
+
+## M2 left open (finished in parallel)
+
+- **W1 live on a second protocol family.** W1 succeeded live on DeepSeek (`anthropic-messages`, 7 Nov 2026). For `openai-chat`, `gemini-3.5-flash` qualifies over two or three days of Gemini's free quota (the qualification continues across sessions since 7 Nov). Each day the qualification is continued; when it is complete, W1 runs live on it, is checked with `ctl run check`, and the M2 gate item is ticked in `M2-model-gateway.md`. No spending beyond the $5 DeepSeek credit (Silviu).
+
+---
+
+## What M2 taught us (applied below)
+
+1. **Every live step was a `ctl` command.** Adding a provider, enabling and qualifying a model, adding documents and skills, changing the data policy, checking a run: the UI makes these screens, with the same protocol messages (T3.6, T3.7).
+2. **Providers stop for ordinary reasons.** Free quotas, overload, timeouts, a refused key: the UI says what happened in plain words and what to do (a qualification "paused, continues tomorrow", a run waiting for the provider), never just an error class (T3.6, T3.7).
+3. **Entering a key was the hardest step for the user.** The console prompt was missed, and an identifier was saved instead of the key. A native dialog of the shell, outside the WebView, should store a key directly in Credential Manager and say whether it looks like the provider's key format, never showing it (T3.8).
+4. **Acceptance is code.** `ctl run check` judges a run against its skill; the run screen shows its result and every problem, and citations open the passage they cite (T3.6, T3.9).
+5. **Dates are derived, never typed.** A wrong date was written by hand into several documents. The UI shows local time from stored UTC; documents take dates from the clock.
+6. **Process-level tests are looped.** Q12 kills and restarts the desktop process; it joins a suite run 20 times in a row, as the recovery and network suites do (T3.3, T3.10).
+
+---
+
+## T3.0 — Re-verify the UI stack
+
+- The Tauri version in the lockfile, its command and event APIs, the capability and Content Security Policy format, and how a Rust shell shows a native confirmation window on Windows (a Tauri plugin used only by the shell, or a Win32 dialog in `delego-win`). Record each fact with its date in `sources.md`.
+- How the shell is identified to Core's pipe (`architecture.md` §10.2: the client's executable must be Delego's own) and who starts Core when the desktop starts and it is not running.
+
+Done when: `sources.md` has the facts; the choices that need a new dependency or a licence exception are put to Silviu before anything is added.
+
+## T3.1 — The shell as a Core client
+
+- The shell connects to Core's pipe as a verified client (it checks Core's identity; Core accepts the desktop executable), with typed requests and answers from `delego-protocol`, reconnecting with backoff when Core restarts. Core is started by the desktop if it is not running.
+
+Done when: a test starts the shell's client against a real Core, survives a Core restart, and is refused by a Core of another executable.
+
+## T3.2 — The command surface
+
+- A short, explicit list of Tauri commands, each typed and validated in the shell, each mapped to one protocol message; the capability file grants exactly these and nothing else.
+
+Done when: the Q8 test calls every command with hostile input, calls commands that do not exist and plugins that are not enabled, and Core rejects what is invalid.
+
+## T3.3 — Live events and recovery
+
+- Subscription from the last seen `gseq`, replay then live (§10.4), reconnection, and a UI state rebuilt only from Core: closing or killing the window never stops a run or shows a false terminal state.
+
+Done when: the Q12 test kills the desktop during a run and reopens it: run state, pending approvals and events are reconstructed; the test joins a suite looped 20 times.
+
+## T3.4 — Approvals with the native confirmation
+
+- The WebView sends only "decide approval `<id>`: approve or deny". For approve, the shell fetches the approval from Core and shows a native window with action, account, destination, payload or artifact summary, the start of the digest and expiry, rendered from Core's canonical record; Core accepts the decision only with the shell's confirmation for that id and digest. Deny needs no confirmation.
+
+Done when: the Q8 part passes: a simulated compromised frontend cannot complete an approval in the release configuration; an approval confirmed for one digest cannot complete another.
+
+## T3.5 — Plan approvals: first use of ADR-031
+
+- The capability intake for I-2 (approving a plan of exact actions in one decision): the fields of `ideas.md` (seen in, requirements, translation, already in Delego, cheapest way, tested by), from public sources only.
+- Whether it is built in M3 is decided with Silviu after the brief: approving several digests at once changes the approval rule, so it needs its own ADR.
+
+Done when: the brief is in `ideas.md` and Silviu has decided build now, later, or not.
+
+## T3.6 — Home, Run and Approvals screens
+
+- Home: what needs the user (approvals, unknown outcomes), active and waiting runs with the reason in plain words, recent reports, engine health.
+- Run: goal, skill, provider and model, phase, limits, live timeline, tool operations, approvals, receipts, cost, the report with clickable citations, the `run check` result, cancel.
+- Approvals: the list and the decision flow of T3.4.
+
+Done when: each screen works from real Core data, keyboard-only use works, and Silviu has tried it.
+
+## T3.7 — Models, Skills, Documents and Reports screens
+
+- Models: providers, models, locality, each capability's qualification level, a qualification paused by a quota and how to continue it, the data policy per class.
+- Skills: list, import from a folder the user picks in a native dialog of the shell (never a path typed in the WebView), enable.
+- Documents and reports: add documents through the shell's native file dialog, with a data class; reports shown with HTML disabled.
+
+Done when: every M2 `ctl` step Silviu used has its screen, tested against a real Core, and Silviu has tried them.
+
+## T3.8 — Entering a key without the WebView
+
+- A native dialog of the shell takes a provider's key and stores it in Credential Manager (`delego/provider/<name>`), checks only its shape (length, expected prefix when the provider documents one) and never shows it; the WebView only asks for the dialog to open.
+
+Done when: a test shows the key never crosses the WebView or the pipe, and a wrong-shaped value is reported before anything is stored.
+
+## T3.9 — W1 from the UI
+
+- From the UI only: add the documents, choose the skill and the model, submit, follow the run, read the report with its citations, see the `run check` result.
+
+Done when: W1 succeeds end to end from the UI on a qualified live model, checked by `run check`.
+
+## T3.10 — Gate tests and review walkthrough
+
+- Q8 and Q12 named after their ids; the process-level suites looped 20 times; `docs/review/M3-command-center.md`: a plain-language walkthrough of the command surface, the native confirmation and the event replay, linked to code and tests, as for M1 and M2.
+
+Done when: the gates pass on Windows CI and the walkthrough is written.
+
+---
+
+## M3 exit gate
+
+- [ ] Q8 and Q12 pass on Windows CI
+- [ ] W1 succeeds end to end from the UI
+- [ ] The UI process suite passes 20 consecutive local runs
+- [ ] The WebView has no filesystem, shell, HTTP or opener permission (capability file and test)
+- [ ] `docs/review/M3-command-center.md` written, and Silviu confirms he can follow it
+- [ ] The M2 item left open is closed
+
+Then the M4 task list is written, using what M3 taught us.

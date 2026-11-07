@@ -15,7 +15,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M2 — `docs/milestones/M2-model-gateway.md`.** (M0 and M1 gates passed on 1 Nov 2026.)
+**Current milestone: M3 — `docs/milestones/M3-command-center.md`.** (M0 and M1 gates passed on 1 Nov 2026. M2's gate is open on one item, W1 live on a second protocol family, finished in parallel by Silviu's decision of 7 Nov 2026: see "M2 left open" in the M3 file.)
 Update this line when a milestone gate passes.
 
 ## How to work

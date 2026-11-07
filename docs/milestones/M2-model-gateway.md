@@ -1,6 +1,6 @@
 # M2 — Model gateway and W1
 
-Status: **current milestone** (M1 gate passed on 1 November 2026; task list written from the v0.3.1 outline and what M1 taught us)
+Status: **gate open on one item** (W1 live on a second protocol family). On 7 November 2026 Silviu decided to start M3 and finish that item in parallel, once Gemini's free quota has qualified a model for `openai-chat` (see "M2 left open" in `M3-command-center.md`). Task list written from the v0.3.1 outline and what M1 taught us.
 Objective: real models, any provider, and the read-only workload W1 (evidence report) driven through `ctl`, with no workload tied to one vendor (ADR-027). W1 must run end to end on at least two providers that speak **different protocol families**.
 
 Gates to pass: Q13, Q18, Q19, Q20 (contract and manifest parts), plus W1 acceptance: an immutable report artifact with citations, a context manifest per model call, no side effect, on two protocol families (see `quality-gates.md`).
@@ -211,7 +211,7 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] ADR-021 decided and implemented (Credential Manager; the stale-read finding of 6 Nov is recorded)
 - [x] Q13, Q18, Q19, Q20 pass on Windows CI (run of 37d3982, 6 Nov 2026)
 - [x] Contract and egress suites pass 20 consecutive local runs (6 Nov 2026, `ci/network-suite.sh 20`)
-- [ ] W1 succeeds end to end through `ctl` on two providers of different protocol families
+- [ ] W1 succeeds end to end through `ctl` on two providers of different protocol families (done on DeepSeek, `anthropic-messages`, 7 Nov 2026; `openai-chat` on Gemini pending its free-quota qualification)
 - [x] No network access outside `delego-models` and `delego-tools` (architecture test and clippy socket ban)
 - [x] `docs/review/M2-gateway-and-egress.md` written (6 Nov 2026), and Silviu confirms he can follow it (accepted by Silviu on 6 Nov 2026, after its claims were rechecked against the code)
 
