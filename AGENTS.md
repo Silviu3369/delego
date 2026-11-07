@@ -93,7 +93,8 @@ bash ci/test-check-gate-tests.sh
 bash ci/check-gate-tests.sh <base-commit> HEAD   # gate tests not removed or ignored
 bash ci/test-scan-fixtures-for-secrets.sh && bash ci/scan-fixtures-for-secrets.sh fixtures
 node tools/fixture-recorder/selftest.mjs         # recorder self-test against a fake server on 127.0.0.1
-# Recording real fixtures: Silviu stores his key once (save-key.ps1 opens a hidden-input window);
+# Recording real fixtures: Silviu stores his key once (save-key.ps1 asks for it in a console without showing it;
+#   an agent opens that console for him with Start-Process, never in its own shell, and never reads the key);
 # agents never see, type or log a key. With the key stored, an agent may run the recording:
 # tools\fixture-recorder\record-with-stored-key.ps1 -Target delego/provider/<name> -BaseUrl <url> -Provider <name> -Model <id> -Attempts 4
 # Live check of one endpoint (opt-in, never in CI; key from Credential Manager, never printed):

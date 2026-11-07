@@ -1,0 +1,76 @@
+{
+  "provider": "deepseek (anthropic-messages, https://api.deepseek.com/anthropic)",
+  "model": "deepseek-flash",
+  "profile_version": 2,
+  "qualified_on": "2026-11-07",
+  "report": {
+    "adapter_version": "1",
+    "capabilities": {
+      "streaming": {
+        "level": "NATIVE",
+        "passed": 5,
+        "runs": 5
+      },
+      "structured_output": {
+        "level": "UNSUPPORTED",
+        "passed": 0,
+        "runs": 30
+      },
+      "text": {
+        "level": "NATIVE",
+        "passed": 5,
+        "runs": 5
+      },
+      "tool_calling": {
+        "level": "NATIVE",
+        "passed": 40,
+        "runs": 40
+      }
+    },
+    "model_identity": "deepseek-flash",
+    "protocol": "anthropic-messages",
+    "scenarios": {
+      "echo": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "injection_smoke": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "stream": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "structured_output": {
+        "failures": [
+          "not JSON",
+          "not JSON",
+          "not JSON",
+          "not JSON",
+          "not JSON"
+        ],
+        "passed": 0,
+        "runs": 30
+      },
+      "tool_call": {
+        "failures": [],
+        "passed": 30,
+        "runs": 30
+      },
+      "tool_round_trip": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "unknown_tool": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      }
+    }
+  }
+}

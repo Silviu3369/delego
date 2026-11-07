@@ -1,0 +1,115 @@
+{
+  "run_id": "01a1b7ca-16af-7448-ada5-029f166f4906",
+  "date": "2026-11-07",
+  "documents": "synthetic (Northwind Tools Q3 report, added analyst note)",
+  "model": {
+    "adapter_version": "1",
+    "model": "deepseek-flash",
+    "profile_version": 2,
+    "protocol": "anthropic-messages",
+    "provider": "deepseek"
+  },
+  "skill": {
+    "id": "delego/evidence-report",
+    "version": "1.0.0",
+    "digest": "e6044774275e9c0e33404174a1e20db34ea0b1f2e74114f0a52cd2812a4fbd7f"
+  },
+  "model_calls": 4,
+  "tool_operations": [
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "inbox.read",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "source.read",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R2",
+      "id": "artifact.write",
+      "version": "1"
+    }
+  ],
+  "report_sha256": "2af99d7897482aa3c2f6cc210523ab4eccbd367f3274d9377e8ef61ef0142bd3",
+  "run_check": "passed (ctl run check: no problems; event chain intact)",
+  "report": {
+    "title": "Northwind Tools — Q3 2026 performance and analyst note on churn and hosting costs",
+    "question": "How did Northwind Tools do in the third quarter of 2026, and what does the analyst note I added (analyst-note.md) say about churn and hosting costs? Write an evidence report.",
+    "summary": "Northwind Tools grew revenue 9% in Q3 2026 to 4.2 million euro, driven by a subscription plan launched in July, while operating costs rose 6% on two new support hires and higher cloud hosting prices; gross margin slipped from 61% to 59% because hosting costs grew faster than revenue. The added analyst note (October 2026) says monthly customer churn fell to 2.4% after the August price change and expects hosting costs to keep rising about 3% per quarter in 2027. The board approved the 2027 budget on 2 October and asked for a hosting cost review before December.",
+    "findings": [
+      {
+        "claim": "Revenue grew 9% in Q3 2026 to 4.2 million euro, driven by the subscription plan launched in July.",
+        "citations": [
+          {
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02",
+            "passage": 1
+          }
+        ]
+      },
+      {
+        "claim": "Operating costs rose 6%, mostly from two new support hires and higher cloud hosting prices.",
+        "citations": [
+          {
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02",
+            "passage": 2
+          }
+        ]
+      },
+      {
+        "claim": "Gross margin fell slightly, from 61% to 59%, because hosting costs grew faster than revenue.",
+        "citations": [
+          {
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02",
+            "passage": 3
+          }
+        ]
+      },
+      {
+        "claim": "The board approved the 2027 budget on 2 October and asked for a hosting cost review before December.",
+        "citations": [
+          {
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02",
+            "passage": 4
+          }
+        ]
+      },
+      {
+        "claim": "According to the added analyst note (October 2026), customer churn fell to 2.4% per month after the price change in August.",
+        "citations": [
+          {
+            "source_id": "01a1b7ca-1cd7-726d-a72a-0f1967d119bc",
+            "passage": 1
+          }
+        ]
+      },
+      {
+        "claim": "The analyst note expects hosting costs to keep rising by about 3% per quarter in 2027.",
+        "citations": [
+          {
+            "source_id": "01a1b7ca-1cd7-726d-a72a-0f1967d119bc",
+            "passage": 2
+          }
+        ]
+      }
+    ],
+    "gaps": [
+      "No absolute revenue figure for the prior-year or prior-quarter comparison; only the 9% growth rate and the 4.2 million euro Q3 figure are given.",
+      "No absolute operating cost or hosting cost amounts are stated, only percentage changes.",
+      "The previous churn rate is not given, so the size of the fall to 2.4% per month cannot be quantified, and the analyst note does not explain the mechanism linking the August price change to churn.",
+      "Neither document states net profit, cash position, headcount totals, or customer numbers.",
+      "The analyst note gives no absolute 2027 hosting cost base for its ~3% per quarter forecast, and neither document reports the outcome of the requested hosting cost review."
+    ]
+  }
+}
