@@ -42,27 +42,35 @@ Rules for this milestone:
 
 Done when: `sources.md` has the facts; the choices that need a new dependency or a licence exception are put to Silviu before anything is added.
 
+**Status (7 Nov 2026).** Done. `sources.md` has a new section (desktop shell and native dialogs), and the ACL behaviour was read in the Tauri 2.12.5 source because the documentation does not state it: once the app lists its commands in `AppManifest::commands`, every app command not granted by a capability is rejected; channels need no permission of their own. A Tauri 3 alpha now exists; M3 stays on 2.x. Silviu decided (7 Nov 2026), each as recommended:
+- **Native windows in `delego-win`, no dialog plugin.** The confirmation is a task dialog (`TaskDialogIndirect`, `windows-sys`), the key is entered in the Windows credential prompt (`CredUIPromptForWindowsCredentialsW`), files and folders are chosen in the Common Item Dialog through the `windows` crate, the version already in the graph through Tauri. Not `tauri-plugin-dialog`, which brings `tauri-plugin-fs` and `rfd`.
+- **`@tauri-apps/api` 2.12.4** (npm, exact) for `invoke` and `Channel`.
+- **A new crate, `delego-client`**, holding the pipe client of `ctl` and the desktop (connect, check the server, frames), so both connect the same way. The crate matrix in `architecture.md` and `tests/architecture` changes with it at T3.1.
+Not adopted: Tauri's isolation pattern (the reason is in `sources.md`). Who starts Core was decided at T1.9 (`architecture.md` §5.1): the shell, detached, with breakaway from the launcher's job when allowed.
+
 ## T3.1 — The shell as a Core client
 
 - The shell connects to Core's pipe as a verified client (it checks Core's identity; Core accepts the desktop executable), with typed requests and answers from `delego-protocol`, reconnecting with backoff when Core restarts. Core is started by the desktop if it is not running.
+- The client lives in the new crate `delego-client` and `ctl` moves to it (T3.0): the server check takes the executable it expects (`ctl`: itself; the desktop: `delego-engine.exe` beside it).
 
 Done when: a test starts the shell's client against a real Core, survives a Core restart, and is refused by a Core of another executable.
 
 ## T3.2 — The command surface
 
-- A short, explicit list of Tauri commands, each typed and validated in the shell, each mapped to one protocol message; the capability file grants exactly these and nothing else.
+- A short, explicit list of Tauri commands, each typed and validated in the shell, each mapped to one protocol message; the capability file grants exactly these and nothing else. The commands are listed in `AppManifest::commands` in `build.rs`, so the runtime rejects any command the capability does not grant (verified in the source, T3.0); the frontend calls them through `@tauri-apps/api`.
 
 Done when: the Q8 test calls every command with hostile input, calls commands that do not exist and plugins that are not enabled, and Core rejects what is invalid.
 
 ## T3.3 — Live events and recovery
 
-- Subscription from the last seen `gseq`, replay then live (§10.4), reconnection, and a UI state rebuilt only from Core: closing or killing the window never stops a run or shows a false terminal state.
+- Subscription from the last seen `gseq`, replay then live (§10.4), reconnection, and a UI state rebuilt only from Core: closing or killing the window never stops a run or shows a false terminal state. Events reach the WebView through a Tauri channel, not Tauri events (T3.0): ordered, and no `core:event` permission.
 
 Done when: the Q12 test kills the desktop during a run and reopens it: run state, pending approvals and events are reconstructed; the test joins a suite looped 20 times.
 
 ## T3.4 — Approvals with the native confirmation
 
 - The WebView sends only "decide approval `<id>`: approve or deny". For approve, the shell fetches the approval from Core and shows a native window with action, account, destination, payload or artifact summary, the start of the digest and expiry, rendered from Core's canonical record; Core accepts the decision only with the shell's confirmation for that id and digest. Deny needs no confirmation.
+- The window is a task dialog from `delego-win`, linked only into the desktop (it needs the Common Controls 6 manifest Tauri embeds); its default button and Escape cancel.
 
 Done when: the Q8 part passes: a simulated compromised frontend cannot complete an approval in the release configuration; an approval confirmed for one digest cannot complete another.
 
@@ -86,12 +94,14 @@ Done when: each screen works from real Core data, keyboard-only use works, and S
 - Models: providers, models, locality, each capability's qualification level, a qualification paused by a quota and how to continue it, the data policy per class.
 - Skills: list, import from a folder the user picks in a native dialog of the shell (never a path typed in the WebView), enable.
 - Documents and reports: add documents through the shell's native file dialog, with a data class; reports shown with HTML disabled.
+- The file and folder dialogs are the Common Item Dialog, through the `windows` crate in `delego-win` (T3.0).
 
 Done when: every M2 `ctl` step Silviu used has its screen, tested against a real Core, and Silviu has tried them.
 
 ## T3.8 — Entering a key without the WebView
 
 - A native dialog of the shell takes a provider's key and stores it in Credential Manager (`delego/provider/<name>`), checks only its shape (length, expected prefix when the provider documents one) and never shows it; the WebView only asks for the dialog to open.
+- The dialog is the Windows credential prompt (`CredUIPromptForWindowsCredentialsW`, generic credentials); its output buffer is cleared and freed as Microsoft documents (T3.0).
 
 Done when: a test shows the key never crosses the WebView or the pipe, and a wrong-shaped value is reported before anything is stored.
 
