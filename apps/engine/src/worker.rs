@@ -14,7 +14,7 @@
 
 use crate::clock::SystemClock;
 use crate::paths::Paths;
-use crate::wire::{read_envelope, request, write_envelope};
+use delego_client::wire::{read_envelope, request, write_envelope};
 use delego_domain::{Clock, RunId, WaitingReason, WorkspaceId};
 use delego_domain::{DataClass, Locality};
 use delego_ledger::{self as ledger, ModelProfileRecord, ProviderRecord};

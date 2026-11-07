@@ -1,0 +1,16 @@
+[package]
+name = "delego-client"
+description = "The pipe client of ctl and the desktop shell: server check, frames, the link that starts Core (architecture.md §10.2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+delego-protocol = { path = "../delego-protocol" }
+delego-win = { path = "../delego-win" }
+tokio = { workspace = true, features = ["net", "io-util"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

@@ -182,11 +182,13 @@ Code verifies.
 
 Renders state, submits commands, requests approval decisions, shows notifications. Does not own run state, policy, credentials, execution, connectors, schedules or outcomes. Talks only to its own Rust shell; the shell talks only to Core. The Rust shell, not the WebView, shows the native confirmation that completes an approval (ADR-012). If Core is not running, the shell starts it as an independent process. Closing the window does not stop runs.
 
+The shell's link to Core (`delego_client::CoreLink`, T3.1): each request opens its own checked connection, so a Core that restarted in between is reached again. When no Core holds the pipe, the link starts `delego-engine.exe --role core` from beside the shell, without a console window, at most once per request, and retries with backoff (50 ms doubling to 1 s, for at most 30 s). A server that is not that executable is refused at once: nothing is sent and no Core is started.
+
 Measured at T0.8 (Tauri 2.12.5, 1 Nov 2026): a process started by the shell with `std::process::Command` survives closing the window; Tauri and WebView2 do not terminate it. Limit of that test: the shell itself ran inside a job object inherited from its launcher, and children inherit it. If Delego.exe is ever started inside a job with `KILL_ON_JOB_CLOSE` (some launchers and terminals do this), Core would die when that job closes. **Decided by Silviu on 1 Nov 2026 (T1.9):** the shell starts Core with `CREATE_BREAKAWAY_FROM_JOB` when the launcher's job allows breakaway. When it does not, Core starts inside the job and the window shows a lasting notice that runs stop when the program that started Delego closes. No out-of-job launcher (Explorer shell or WMI): more `unsafe` code, and process creation through WMI is what security products flag. Both cases are tested.
 
 ### 5.2 Core (`delego-engine --role core`)
 
-Long-lived. Owns the registry (workspaces, agents, skills, tools, providers, models, connections, routines), grants, approvals, the scheduler, configuration, event fan-out to UI clients, health, backup and migration coordination, and supervision of the worker. Core runs the worker inside a Windows job object with kill-on-close, so a worker never outlives Core; fencing (§8.6) remains the guard against a worker that is still finishing a request when a new one starts. Runs without a Windows Service; "start at sign-in" is an explicit user setting, needed only for routines.
+Long-lived. Core takes its pipe before it opens the database or the content store (T3.1): a second Core on the same data directory, which the shell may start while another is starting, stops there with exit code 4 ("already running") when the holder is the genuine Core, or 3 when it is not (a possible squatter, security.md §6); it never runs the start-up reconcile that would remove the first Core's writes in progress. Owns the registry (workspaces, agents, skills, tools, providers, models, connections, routines), grants, approvals, the scheduler, configuration, event fan-out to UI clients, health, backup and migration coordination, and supervision of the worker. Core runs the worker inside a Windows job object with kill-on-close, so a worker never outlives Core; fencing (§8.6) remains the guard against a worker that is still finishing a request when a new one starts. Runs without a Windows Service; "start at sign-in" is an explicit user setting, needed only for routines.
 
 ### 5.3 Worker (`delego-engine --role worker`)
 
@@ -248,6 +250,7 @@ delego/
 ├── crates/
 │   ├── delego-domain/         # ids, entities, statuses, errors — no I/O
 │   ├── delego-protocol/       # IPC messages, framing, schema versions
+│   ├── delego-client/         # the pipe client of ctl and the desktop: server check, frames, link
 │   ├── delego-policy/         # pure decision function
 │   ├── delego-ledger/         # operations, attempts, receipts, digests
 │   ├── delego-storage/        # SQLite access, migrations, files
@@ -289,6 +292,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-ledger` | domain, policy, storage | operation lifecycle, fences, receipts, event chain |
 | `delego-secrets` | domain, win | credential references; never SQLite, never models |
 | `delego-win` | domain | the only crate with `unsafe` |
+| `delego-client` | protocol, win | the pipe client of `ctl`, the worker and the desktop shell: the server check, the frames (Core uses them too), the shell's link to Core (T3.1) |
 | `delego-observability` | domain | tracing and redaction; no remote export |
 | `delego-skills` | domain, storage | import, validation, digests |
 | `delego-memory` | domain, storage | |
@@ -302,7 +306,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-testkit` | any | **only** in `[dev-dependencies]`, never a normal or build dependency |
 | `delego-architecture-tests` (`tests/architecture`) | — | enforces this table; mirrors it in `DEPENDENCY_MATRIX` (change both together) |
 | `apps/engine` | every crate above except testkit | roles `core`, `worker`, `ctl` |
-| `apps/desktop/src-tauri` | protocol, win | win for the server identity check; no storage, policy, models, tools, secrets, runtime |
+| `apps/desktop/src-tauri` | client, protocol, win | client for the link to Core; win for the native windows of M3; no storage, policy, models, tools, secrets, runtime |
 
 Test-support code never reaches a release build. `delego-testkit` appears only as a dev-dependency. Failpoint call sites, `ctl approval decide`, and the fake tools and scripted model a development worker can run exist only behind the `failpoints`, `dev-approvals` and `dev-fakes` features. The architecture test resolves the release feature set and fails if any of these features or the testkit is in it. (`dev-fakes`: decided by Silviu on 1 Nov 2026, T1.9, so the T1.8 happy path can be driven entirely through `ctl`.)
 
@@ -500,7 +504,7 @@ A small, explicitly listed set of Tauri commands and events. The WebView never r
 
 - Pipe name per user: `\\.\pipe\delego-<user-SID>-<random>`, the random part generated once and stored in the user's profile, so other users can neither guess nor squat it.
 - Server security: explicit DACL granting access to the current user's SID only, remote clients rejected, first-instance flag set, network logons denied. Hardening details and the tests that prove them: `security.md` §6.
-- Client verifies the server: first that the server process runs as the current user (token user SID), then that the process id behind the pipe resolves to `delego-engine.exe` in the installed location, with a valid signature in release builds.
+- Client verifies the server: first that the server process runs as the current user (token user SID), then that the process id behind the pipe resolves to `delego-engine.exe` in the installed location, with a valid signature in release builds. Every client does it through `delego-client` (T3.1): `ctl` and the worker expect their own executable, the shell the `delego-engine.exe` beside it.
 - Server verifies the client: process id resolves to `Delego.exe` or `delego-engine.exe` in the installed location; in development builds, the workspace `target/` directory. This guards against accidental clients; it is not a boundary against same-user code, which can start the real executable (that is why approvals need the native confirmation, ADR-012).
 - Framing: 4-byte little-endian length prefix, then UTF-8 JSON. Maximum message size 4 MiB; larger payloads are passed by artifact or source id.
 - Envelope: `{ "v": 1, "id": "<uuid>", "corr": "<uuid>", "kind": "<name>", "body": { … } }`. Unknown `v` or `kind` is rejected with a typed error. Every body is validated against its generated schema.

@@ -743,6 +743,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "delego-client"
+version = "0.0.0"
+dependencies = [
+ "delego-protocol",
+ "delego-win",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "delego-context"
 version = "0.0.0"
 dependencies = [
@@ -754,6 +764,8 @@ dependencies = [
 name = "delego-desktop"
 version = "0.0.0"
 dependencies = [
+ "delego-client",
+ "delego-protocol",
  "tauri",
  "tauri-build",
 ]
@@ -773,6 +785,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "delego-artifacts",
+ "delego-client",
  "delego-domain",
  "delego-ledger",
  "delego-models",

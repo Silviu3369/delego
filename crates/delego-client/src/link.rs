@@ -1,0 +1,172 @@
+//! The desktop shell's link to Core (architecture.md §5.1, §10.2).
+//!
+//! Every request opens its own checked connection, so a Core that restarted between two
+//! requests is simply reached again. When no Core holds the pipe, the link starts one, as an
+//! independent process that outlives the shell (it leaves the launcher's job when the job
+//! allows it, decided at T1.9), and waits for it with backoff. A server that is not the expected
+//! Core is refused at once, nothing is sent to it, and no Core is started.
+
+use crate::wire::{read_envelope, request, write_envelope};
+use crate::{ConnectError, connect};
+use delego_protocol::{Envelope, Message};
+use delego_win::Detachment;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use tokio::net::windows::named_pipe::NamedPipeClient;
+use tokio::sync::Mutex;
+
+/// How long a request waits for Core to start or restart.
+const WAIT_FOR_CORE: Duration = Duration::from_secs(30);
+/// The first pause between attempts; it doubles up to `LONGEST_PAUSE`.
+const FIRST_PAUSE: Duration = Duration::from_millis(50);
+const LONGEST_PAUSE: Duration = Duration::from_secs(1);
+
+/// Why a request got no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkError {
+    /// The pipe is held by something that is not the expected Core; nothing was sent.
+    Refused(String),
+    /// No Core could be reached in time; nothing was sent.
+    Unavailable(String),
+    /// The request was sent, but the connection broke or the answer could not be read.
+    Wire(String),
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LinkError::Refused(reason) => write!(f, "refusing the server: {reason}"),
+            LinkError::Unavailable(reason) => write!(f, "Core is not reachable: {reason}"),
+            LinkError::Wire(reason) => write!(f, "the connection to Core failed: {reason}"),
+        }
+    }
+}
+
+/// A Core this link started.
+struct StartedCore {
+    child: Child,
+    detachment: Detachment,
+}
+
+/// The shell's link to the Core of one data directory, served by one engine executable.
+pub struct CoreLink {
+    data_dir: PathBuf,
+    engine: PathBuf,
+    started: Mutex<Option<StartedCore>>,
+}
+
+impl CoreLink {
+    /// `engine` is both the executable the server must be and the one started when no Core
+    /// runs.
+    pub fn new(data_dir: PathBuf, engine: PathBuf) -> CoreLink {
+        CoreLink {
+            data_dir,
+            engine,
+            started: Mutex::new(None),
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The process id of the last Core this link started, and whether it left the launcher's
+    /// job (the window says so when it could not).
+    pub async fn started_core(&self) -> Option<(u32, Detachment)> {
+        let started = self.started.lock().await;
+        started
+            .as_ref()
+            .map(|core| (core.child.id(), core.detachment))
+    }
+
+    /// A checked connection to Core. Starts Core when none holds the pipe, at most once per
+    /// call, and retries with backoff until Core answers or `WAIT_FOR_CORE` has passed.
+    pub async fn connect(&self) -> Result<NamedPipeClient, LinkError> {
+        let deadline = Instant::now() + WAIT_FOR_CORE;
+        let mut pause = FIRST_PAUSE;
+        let mut started_now = false;
+        loop {
+            let reason = match connect(&self.data_dir, &self.engine).await {
+                Ok(pipe) => return Ok(pipe),
+                Err(ConnectError::Refused(reason)) => return Err(LinkError::Refused(reason)),
+                Err(ConnectError::NotRunning(reason)) => {
+                    if !started_now {
+                        started_now = self.start_unless_starting().await?;
+                    }
+                    reason
+                }
+                Err(ConnectError::Failed(reason)) => reason,
+            };
+            if Instant::now() >= deadline {
+                return Err(LinkError::Unavailable(self.explain(reason).await));
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
+    }
+
+    /// Sends one request and returns the envelope that answers it.
+    pub async fn request(&self, message: Message) -> Result<Envelope, LinkError> {
+        let mut pipe = self.connect().await?;
+        let sent = request(message);
+        write_envelope(&mut pipe, &sent)
+            .await
+            .map_err(|error| LinkError::Wire(error.to_string()))?;
+        loop {
+            let answer = read_envelope(&mut pipe)
+                .await
+                .map_err(|error| LinkError::Wire(error.to_string()))?
+                .ok_or_else(|| LinkError::Wire("Core closed the connection".to_string()))?;
+            // A protocol error about an unreadable frame has no correlation id.
+            if answer.corr == sent.id || answer.corr.is_nil() {
+                return Ok(answer);
+            }
+        }
+    }
+
+    /// Starts Core unless a Core this link started is still running (it may still be setting
+    /// up its pipe). Returns whether it started one now.
+    async fn start_unless_starting(&self) -> Result<bool, LinkError> {
+        let mut started = self.started.lock().await;
+        if let Some(core) = started.as_mut()
+            && matches!(core.child.try_wait(), Ok(None))
+        {
+            return Ok(false);
+        }
+        let mut command = Command::new(&self.engine);
+        command
+            .arg("--role")
+            .arg("core")
+            .arg("--data-dir")
+            .arg(&self.data_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (child, detachment) = delego_win::spawn_detached(&mut command).map_err(|error| {
+            LinkError::Unavailable(format!(
+                "Core cannot be started from {}: {error}",
+                self.engine.display()
+            ))
+        })?;
+        *started = Some(StartedCore { child, detachment });
+        Ok(true)
+    }
+
+    /// Why Core is not reachable: the last connection error, and how the Core this link
+    /// started ended, if it did.
+    async fn explain(&self, reason: String) -> String {
+        let mut started = self.started.lock().await;
+        let Some(core) = started.as_mut() else {
+            return reason;
+        };
+        match core.child.try_wait() {
+            Ok(Some(status)) => format!(
+                "{reason}; the Core started for it stopped ({status}); its log is in {}",
+                self.data_dir.join("logs").display()
+            ),
+            _ => reason,
+        }
+    }
+}

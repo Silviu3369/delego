@@ -10,6 +10,8 @@ publish.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+delego-client = { path = "../../../crates/delego-client" }
+delego-protocol = { path = "../../../crates/delego-protocol" }
 tauri.workspace = true
 
 # Release profile settings belong in the workspace root; they are decided with packaging (M6).

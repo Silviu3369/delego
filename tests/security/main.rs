@@ -1,7 +1,9 @@
 //! Security gates with real processes (M1 T1.10): Q9 (pipe clients) and Q17 (pipe
 //! impersonation). Lower-level parts: the pipe's descriptor and squatting in
-//! crates/delego-win/tests/pipe.rs, and the client and server decisions (including the genuine
-//! executable run by another user, simulated) in apps/engine/src/verify.rs. Manual, once per
+//! crates/delego-win/tests/pipe.rs, Core's client decision in apps/engine/src/verify.rs, and the
+//! clients' server decision (including the genuine executable run by another user, simulated)
+//! in crates/delego-client/src/server.rs; the desktop shell's link in apps/engine/tests/link.rs.
+//! Manual, once per
 //! release: a second user account connecting, and the genuine engine run as server by another
 //! user (tests cannot create accounts).
 #![cfg(windows)]

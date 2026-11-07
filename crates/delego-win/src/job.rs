@@ -12,7 +12,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
-use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
+use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
 
 /// A job that kills every process in it when its last handle closes, so when Core exits, by
 /// any means, its worker goes with it.
@@ -78,11 +78,17 @@ pub enum Detachment {
 
 /// Starts `command` so that it leaves the launcher's job if the job allows it
 /// (`CREATE_BREAKAWAY_FROM_JOB`); otherwise starts it inside the job and says so.
+///
+/// The process gets no console window (`CREATE_NO_WINDOW`): Core is a console program started
+/// by the desktop shell, which has no console of its own, so Windows would otherwise open one.
 pub fn spawn_detached(command: &mut Command) -> io::Result<(Child, Detachment)> {
-    match command.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
+    match command
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW)
+        .spawn()
+    {
         Ok(child) => Ok((child, Detachment::Detached)),
         Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-            let child = command.creation_flags(0).spawn()?;
+            let child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
             Ok((child, Detachment::InsideLauncherJob))
         }
         Err(error) => Err(error),

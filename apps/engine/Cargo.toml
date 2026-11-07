@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 clap.workspace = true
 delego-artifacts = { path = "../../crates/delego-artifacts" }
+delego-client = { path = "../../crates/delego-client" }
 delego-domain = { path = "../../crates/delego-domain" }
 delego-ledger = { path = "../../crates/delego-ledger" }
 delego-models = { path = "../../crates/delego-models" }
@@ -55,6 +56,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 # Documents and skills through ctl, and a W1 run with a pinned skill (T2.16).
 [[test]]
 name = "library"
+required-features = ["dev-fakes"]
+
+# The desktop shell's link to Core, through `ctl link-probe` (T3.1).
+[[test]]
+name = "link"
 required-features = ["dev-fakes"]
 
 # W1 end to end through ctl on the fake server of every protocol family (T2.16).

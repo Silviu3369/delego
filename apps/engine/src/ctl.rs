@@ -3,10 +3,9 @@
 //! It checks Core before sending anything (security.md §6) and prints every answer as one line
 //! of JSON. `approval decide` exists only in development builds (`dev-approvals`, ADR-012).
 
-use crate::paths::{Paths, read_pipe_name};
-use crate::verify::check_server;
-use crate::wire::{read_envelope, request, to_json, write_envelope};
+use crate::paths::Paths;
 use clap::{Subcommand, ValueEnum};
+use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
     ApprovalList, DataPolicyGet, DataPolicySet, DocumentAdd, EventsVerify, HealthGet, Message,
     ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderModels, ProviderSetEnabled,
@@ -14,11 +13,7 @@ use delego_protocol::{
     TaskSubmit,
 };
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
-
-/// Windows: all instances of the pipe are busy.
-const ERROR_PIPE_BUSY: i32 = 231;
+use tokio::net::windows::named_pipe::NamedPipeClient;
 
 #[derive(Debug, Subcommand)]
 pub enum CtlCommand {
@@ -42,6 +37,11 @@ pub enum CtlCommand {
     Skill(SkillCommand),
     #[command(subcommand)]
     DataPolicy(DataPolicyCommand),
+    /// Development builds only: reads `health` lines from stdin and answers each, as one JSON
+    /// line, through the desktop shell's link (`delego_client::CoreLink`), which starts Core
+    /// when none runs. The link's tests drive it (T3.1).
+    #[cfg(feature = "dev-fakes")]
+    LinkProbe,
 }
 
 #[derive(Debug, Subcommand)]
@@ -184,36 +184,49 @@ pub enum EventsCommand {
 
 /// Opens the pipe and checks the server: the current user first, then this executable.
 pub async fn connect(paths: &Paths) -> Result<NamedPipeClient, String> {
-    let name = read_pipe_name(paths).map_err(|error| {
-        format!(
-            "Core is not running here (no pipe name in {}: {error})",
-            paths.pipe_name_file().display()
-        )
-    })?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let client = loop {
-        match ClientOptions::new().open(&name) {
-            Ok(client) => break client,
-            Err(error)
-                if error.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(error) => return Err(format!("cannot connect to Core: {error}")),
-        }
-    };
-    let pid =
-        delego_win::pipe_server_process_id(&client).map_err(|e| format!("server process: {e}"))?;
-    let own_sid = delego_win::current_user_sid().map_err(|e| format!("user: {e}"))?;
     let own_exe = std::env::current_exe().map_err(|e| format!("executable: {e}"))?;
-    check_server(
-        &own_sid,
-        &own_exe,
-        delego_win::process_user_sid(pid),
-        delego_win::process_image_path(pid),
-    )
-    .map_err(|reason| format!("refusing the server: {reason}"))?;
-    Ok(client)
+    delego_client::connect(&paths.data, &own_exe)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The desktop shell's link, driven from stdin (development builds only).
+#[cfg(feature = "dev-fakes")]
+async fn link_probe(paths: &Paths) -> Result<u8, String> {
+    use delego_protocol::HealthGet;
+    use std::io::BufRead;
+    let own_exe = std::env::current_exe().map_err(|e| format!("executable: {e}"))?;
+    let link = delego_client::CoreLink::new(paths.data.clone(), own_exe);
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|e| format!("stdin: {e}"))?;
+        if line.trim() != "health" {
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "error": "only `health` is known"})
+            );
+            continue;
+        }
+        let answer = link.request(Message::HealthGet(HealthGet {})).await;
+        let started = link.started_core().await;
+        let started_pid = started.map(|(pid, _)| pid);
+        let detachment = started.map(|(_, detachment)| format!("{detachment:?}"));
+        let line = match answer {
+            Ok(envelope) => serde_json::json!({
+                "ok": true,
+                "kind": envelope.message.kind(),
+                "started_pid": started_pid,
+                "detachment": detachment,
+            }),
+            Err(error) => serde_json::json!({
+                "ok": false,
+                "error": error.to_string(),
+                "started_pid": started_pid,
+                "detachment": detachment,
+            }),
+        };
+        println!("{line}");
+    }
+    Ok(0)
 }
 
 fn absolute(path: &std::path::Path) -> Result<String, String> {
@@ -247,6 +260,8 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::RunCancel(RunCancel { run_id: id.clone() })
         }
         CtlCommand::Approval(ApprovalCommand::List) => Message::ApprovalList(ApprovalList {}),
+        #[cfg(feature = "dev-fakes")]
+        CtlCommand::LinkProbe => return link_probe(&paths).await,
         #[cfg(feature = "dev-approvals")]
         CtlCommand::Approval(ApprovalCommand::Decide { id, decision }) => {
             use delego_protocol::{ApprovalAnswer, ApprovalDecide};

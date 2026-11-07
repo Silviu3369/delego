@@ -1,4 +1,5 @@
 //! Frames on a pipe: the 4-byte length prefix, then one envelope (architecture.md §10.2).
+//! Clients and Core use the same functions.
 
 use delego_protocol::{
     Envelope, HEADER_BYTES, Message, ProtocolError, decode_payload, encode_frame, payload_len,

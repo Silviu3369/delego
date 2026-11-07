@@ -55,6 +55,9 @@ Not adopted: Tauri's isolation pattern (the reason is in `sources.md`). Who star
 
 Done when: a test starts the shell's client against a real Core, survives a Core restart, and is refused by a Core of another executable.
 
+**Status (8 Nov 2026).** Done. `delego-client` holds the server check (with its `q17_*` unit tests, moved from the engine), the frames (Core uses them too), `connect`, and `CoreLink`, the shell's link: a checked connection per request; Core started from beside the shell when none holds the pipe, as an independent process without a console window, at most once per request; backoff from 50 ms to 1 s for at most 30 s; a refused server starts nothing. `ctl` and the worker connect through it. The shell starts its link at launch; it passes `--data-dir` to Core when given one. Tests on a real Core (`apps/engine/tests/link.rs`, driven through `ctl link-probe`, a development-only command running the same link): Core started when none runs and again after it stopped, and it outlives the shell; the link keeps working across a restart done by someone else, also one still under way when it asks; `q17_the_shell_link_refuses_a_server_that_is_not_the_engine_and_starts_no_core`. Tried with the real `delego-desktop.exe`: it started Core, Core accepted it, and Core kept running after the window closed.
+Found on the way and fixed: a second Core on the same data directory opened the database and ran the content store's start-up reconcile before it found the pipe taken, so it removed the running Core's writes in progress (seen in the new test). Core now takes the pipe first; a second Core exits with code 4 ("already running") and touches nothing (`a_second_core_on_the_same_data_directory_says_core_runs_and_touches_nothing`).
+
 ## T3.2 — The command surface
 
 - A short, explicit list of Tauri commands, each typed and validated in the shell, each mapped to one protocol message; the capability file grants exactly these and nothing else. The commands are listed in `AppManifest::commands` in `build.rs`, so the runtime rejects any command the capability does not grant (verified in the source, T3.0); the frontend calls them through `@tauri-apps/api`.
@@ -102,6 +105,7 @@ Done when: every M2 `ctl` step Silviu used has its screen, tested against a real
 
 - A native dialog of the shell takes a provider's key and stores it in Credential Manager (`delego/provider/<name>`), checks only its shape (length, expected prefix when the provider documents one) and never shows it; the WebView only asks for the dialog to open.
 - The dialog is the Windows credential prompt (`CredUIPromptForWindowsCredentialsW`, generic credentials); its output buffer is cleared and freed as Microsoft documents (T3.0).
+- `security.md` §6 (client side, rule 2) still says credential entry goes to Core; it changes with this task: the key goes from the prompt to Credential Manager inside the shell and never crosses the pipe.
 
 Done when: a test shows the key never crosses the WebView or the pipe, and a wrong-shaped value is reported before anything is stored.
 

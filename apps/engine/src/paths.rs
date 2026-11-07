@@ -21,7 +21,7 @@ impl Paths {
     }
 
     pub fn pipe_name_file(&self) -> PathBuf {
-        self.data.join("run").join("pipe-name")
+        delego_client::pipe_name_file(&self.data)
     }
 
     /// The effect log of the fake tools of a development worker.
@@ -33,8 +33,7 @@ impl Paths {
 
 /// The pipe name Core created, as `ctl` and the worker read it.
 pub fn read_pipe_name(paths: &Paths) -> io::Result<String> {
-    let text = std::fs::read_to_string(paths.pipe_name_file())?;
-    Ok(text.trim().to_string())
+    delego_client::read_pipe_name(&paths.data)
 }
 
 /// The pipe name: `\\.\pipe\delego-<user SID>-<random>`. The random part (two UUIDv4 from the

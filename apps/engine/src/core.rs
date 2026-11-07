@@ -16,7 +16,7 @@ use crate::clock::SystemClock;
 use crate::paths::{Paths, create_or_read_pipe_name};
 use crate::providers::{check_credential_ref, check_provider_id, echo_request, gateway_for};
 use crate::verify::check_client;
-use crate::wire::{WireError, read_envelope, reply, write_envelope};
+use delego_client::wire::{WireError, read_envelope, reply, write_envelope};
 use delego_domain::{
     Clock, EventId, Locality, RunId, SystemIds, TaskId, Timestamp, WaitingReason, WorkspaceId,
 };
@@ -59,6 +59,8 @@ pub enum CoreError {
         name: String,
         file: PathBuf,
     },
+    /// The genuine Core of this installation already serves this data directory.
+    AlreadyRunning,
     Other(String),
 }
 
@@ -116,6 +118,28 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         |what: &str, error: &dyn std::fmt::Display| CoreError::Other(format!("{what}: {error}"));
     let clock = SystemClock;
     std::fs::create_dir_all(&paths.data).map_err(|e| other("data directory", &e))?;
+    // The pipe first (T3.1): only the Core that holds it may touch the database and the content
+    // store. A second Core on the same data directory (the desktop starts Core when it finds
+    // none) stops here; otherwise its start-up reconcile would remove the running Core's writes
+    // in progress.
+    let own_sid = delego_win::current_user_sid().map_err(|e| other("user", &e))?;
+    let own_exe = std::env::current_exe().map_err(|e| other("executable", &e))?;
+    let name = create_or_read_pipe_name(&paths, &own_sid).map_err(|e| other("pipe name", &e))?;
+    let first = match delego_win::create_pipe_server(&name, true) {
+        Ok(server) => server,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            // Who holds it: the genuine Core of this installation, or something else. The check
+            // sends nothing.
+            return Err(match delego_client::connect(&paths.data, &own_exe).await {
+                Ok(_) => CoreError::AlreadyRunning,
+                Err(_) => CoreError::NameTaken {
+                    name,
+                    file: paths.pipe_name_file(),
+                },
+            });
+        }
+        Err(error) => return Err(other("pipe", &error)),
+    };
     // Where the user adds external files for `inbox.read`.
     std::fs::create_dir_all(paths.inbox()).map_err(|e| other("inbox", &e))?;
     let database =
@@ -138,19 +162,6 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     }
     // The skills shipped with Delego, before any task can name one (T2.16).
     crate::first_party::install(&database, workspace, clock.now());
-    let own_sid = delego_win::current_user_sid().map_err(|e| other("user", &e))?;
-    let own_exe = std::env::current_exe().map_err(|e| other("executable", &e))?;
-    let name = create_or_read_pipe_name(&paths, &own_sid).map_err(|e| other("pipe name", &e))?;
-    let first = match delego_win::create_pipe_server(&name, true) {
-        Ok(server) => server,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Err(CoreError::NameTaken {
-                name,
-                file: paths.pipe_name_file(),
-            });
-        }
-        Err(error) => return Err(other("pipe", &error)),
-    };
     tracing::info!(pipe = %name, "listening");
 
     let state = Arc::new(CoreState {
@@ -432,7 +443,7 @@ impl CoreState {
     }
 
     fn remember(&self, request: &Envelope, answer: &Envelope) {
-        let Ok(text) = crate::wire::to_json(answer) else {
+        let Ok(text) = delego_client::wire::to_json(answer) else {
             return;
         };
         let (id, kind, now) = (
@@ -1169,7 +1180,7 @@ impl CoreState {
         tracing::info!("worker connected");
         loop {
             self.wake.notified().await;
-            let wake = crate::wire::request(Message::WorkerWake(WorkerWake {}));
+            let wake = delego_client::wire::request(Message::WorkerWake(WorkerWake {}));
             if write_envelope(pipe, &wake).await.is_err() {
                 tracing::warn!("worker disconnected");
                 // Keep the wake-up for the next worker.

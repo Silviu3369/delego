@@ -5,6 +5,7 @@ members = [
     "apps/engine",
     "crates/delego-domain",
     "crates/delego-protocol",
+    "crates/delego-client",
     "crates/delego-policy",
     "crates/delego-ledger",
     "crates/delego-storage",

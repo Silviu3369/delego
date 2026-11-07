@@ -10,7 +10,6 @@ mod paths;
 mod providers;
 mod sealer;
 mod verify;
-mod wire;
 mod worker;
 
 use clap::{Parser, ValueEnum};
@@ -106,6 +105,13 @@ async fn main() -> ExitCode {
                 );
                 tracing::error!(%name, "pipe name taken; not starting");
                 ExitCode::from(3)
+            }
+            Err(core::CoreError::AlreadyRunning) => {
+                eprintln!(
+                    "delego-engine core: Core is already running for this data directory; this one does not start."
+                );
+                tracing::warn!("Core already running; not starting");
+                ExitCode::from(4)
             }
             Err(core::CoreError::Other(error)) => {
                 eprintln!("delego-engine core: {error}");

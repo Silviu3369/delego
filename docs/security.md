@@ -115,12 +115,12 @@ Pipe name: `\\.\pipe\delego-<user-SID>-<random>`, where `<random>` is 128 bits g
 Server side (Core), implemented in `delego-win`:
 
 1. Create the pipe with an explicit security descriptor: full access for the current user's SID only; an explicit deny for the NETWORK SID.
-2. Set the first-instance flag (`FILE_FLAG_FIRST_PIPE_INSTANCE`; in Tokio `ServerOptions::first_pipe_instance(true)`) so no other process can own the name first. If creation fails because the name exists, Core refuses to start, reports a possible squatter and offers to generate a new random name.
+2. Set the first-instance flag (`FILE_FLAG_FIRST_PIPE_INSTANCE`; in Tokio `ServerOptions::first_pipe_instance(true)`) so no other process can own the name first. If creation fails because the name exists, Core refuses to start: when the holder is the genuine Core of this installation it says Core is already running (exit code 4), otherwise it reports a possible squatter (exit code 3) and offers to generate a new random name. Core does this before it opens the database or the content store (T3.1), so a second Core changes nothing.
 3. Reject remote clients (`PIPE_REJECT_REMOTE_CLIENTS`; in Tokio `ServerOptions::reject_remote_clients(true)`).
 4. On each connection, get the client process id (`GetNamedPipeClientProcessId`) and check that its executable is `Delego.exe` or `delego-engine.exe` from the install directory (development builds: the workspace `target` directory). This guards against accidental clients. It is **not** a boundary against same-user code, which can start the real executable.
 5. Limit message size, rate and concurrent connections.
 
-Client side (Desktop shell and `ctl`):
+Client side (Desktop shell, `ctl` and the worker), implemented once in `delego-client` (T3.1):
 
 1. Before sending anything, get the server process id (`GetNamedPipeServerProcessId`) and check, in this order: (a) the server process's token user SID is the current user's SID (another user can run the same signed `delego-engine.exe`, so path and signature alone prove nothing about who runs it); (b) the executable is `delego-engine.exe` from the install directory; (c) in release builds, the Authenticode signature. A server whose token cannot be read is refused.
 2. Never send secrets over the pipe. Credential entry flows go to Core, which stores them; they never return.

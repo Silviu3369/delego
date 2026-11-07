@@ -55,6 +55,34 @@ fn ctl_without_core_says_so_and_logs_append_across_runs() {
 }
 
 #[test]
+fn a_second_core_on_the_same_data_directory_says_core_runs_and_touches_nothing() {
+    let dir = fresh_dir("engine-roles", "second-core");
+    let _core = Core::start(&dir);
+    // A write of the running Core still under way, as a starting Core's reconcile removes it.
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(&staging).expect("staging");
+    let unfinished = staging.join("in-progress");
+    std::fs::write(&unfinished, b"bytes being written").expect("file");
+    let output = engine()
+        .args(["--role", "core"])
+        .args(dir_args(&dir))
+        .output()
+        .expect("a second core runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("already running"), "{stderr}");
+    assert!(
+        unfinished.exists(),
+        "the second Core removed a write of the first"
+    );
+    assert_eq!(
+        ctl(&dir, &["health"]).0,
+        Some(0),
+        "the first Core still serves"
+    );
+}
+
+#[test]
 fn a_worker_without_core_stops() {
     let dir = fresh_dir("engine-roles", "lonely-worker");
     let output = engine()

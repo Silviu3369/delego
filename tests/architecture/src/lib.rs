@@ -75,6 +75,11 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
         Allowed::Only(&["delego-domain", "delego-win"]),
     ),
     ("delego-win", Allowed::Only(&["delego-domain"])),
+    // The pipe client of `ctl` and the desktop shell (T3.1); Core shares its frames.
+    (
+        "delego-client",
+        Allowed::Only(&["delego-protocol", "delego-win"]),
+    ),
     ("delego-observability", Allowed::Only(&["delego-domain"])),
     (
         "delego-skills",
@@ -145,6 +150,7 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
         Allowed::Only(&[
             "delego-domain",
             "delego-protocol",
+            "delego-client",
             "delego-policy",
             "delego-storage",
             "delego-ledger",
@@ -164,7 +170,7 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
     ),
     (
         "delego-desktop",
-        Allowed::Only(&["delego-protocol", "delego-win"]),
+        Allowed::Only(&["delego-client", "delego-protocol", "delego-win"]),
     ),
     ("delego-architecture-tests", Allowed::Only(&[])),
 ];
