@@ -284,6 +284,19 @@ async fn schedule(state: Arc<CoreState>) {
     }
 }
 
+/// Whether a run's event stream is complete, so a watch can end (architecture.md §10.4, T3.3):
+/// the run has finished and no worker still holds it. The worker records the end of a run and
+/// then, in its own transaction, releases the lease (`run.lease_released`); a watch that ended
+/// at the terminal state alone could miss that last event. A lease that has expired counts as
+/// released: its worker stopped and no worker claims a finished run again.
+fn stream_complete(terminal: bool, lease_expires_at: Option<Timestamp>, now: Timestamp) -> bool {
+    match lease_expires_at {
+        _ if !terminal => false,
+        None => true,
+        Some(expires_at) => expires_at <= now,
+    }
+}
+
 async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
     let verdict = delego_win::pipe_client_process_id(&pipe)
         .map_err(|e| e.to_string())
@@ -1230,7 +1243,8 @@ impl CoreState {
         }
     }
 
-    /// Pushes the run's events as they are recorded, until it finishes.
+    /// Pushes the run's events as they are recorded, until its stream is complete
+    /// ([`stream_complete`]).
     async fn watch(
         &self,
         pipe: &mut NamedPipeServer,
@@ -1254,14 +1268,17 @@ impl CoreState {
                 .reader()
                 .map_err(|e| e.to_string())
                 .and_then(|reader| {
+                    // The run and its lease before the events: every event committed by then
+                    // is in the events read after.
                     let record = ledger::run(&reader, run).map_err(|e| e.to_string())?;
+                    let lease = ledger::lease_holder(&reader, run).map_err(|e| e.to_string())?;
                     let events = ledger::stream_events(&reader, &StreamId::Run(run), after)
                         .map_err(|e| e.to_string())?;
-                    Ok((record, events))
+                    Ok((record, lease, events))
                 });
-            let (record, events) = match batch {
-                Ok((Some(record), events)) => (record, events),
-                Ok((None, _)) => {
+            let (record, lease, events) = match batch {
+                Ok((Some(record), lease, events)) => (record, lease, events),
+                Ok((None, _, _)) => {
                     let missing = Message::Error(ErrorBody {
                         code: ErrorCode::NotFound,
                         message: format!("no run `{text}`"),
@@ -1276,7 +1293,11 @@ impl CoreState {
                     return write_envelope(pipe, &reply(request, failed)).await;
                 }
             };
-            let finished = record.status.is_terminal();
+            let finished = stream_complete(
+                record.status.is_terminal(),
+                lease.map(|(_, expires_at)| expires_at),
+                self.now(),
+            );
             if let Some(last) = events.last() {
                 after = last.gseq;
             }
@@ -1301,6 +1322,46 @@ impl CoreState {
                 return Ok(());
             }
             tokio::time::sleep(WATCH_INTERVAL).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::stream_complete;
+    use delego_domain::Timestamp;
+
+    const NOW: Timestamp = Timestamp::from_unix_millis(1_794_000_000_000);
+
+    fn at(offset: i64) -> Option<Timestamp> {
+        Some(Timestamp::from_unix_millis(NOW.unix_millis() + offset))
+    }
+
+    #[test]
+    fn a_finished_run_whose_worker_still_holds_it_is_not_complete_yet() {
+        assert!(
+            !stream_complete(true, at(30_000), NOW),
+            "the lease release is still to come"
+        );
+    }
+
+    #[test]
+    fn a_finished_run_is_complete_once_released_or_its_lease_expired() {
+        assert!(stream_complete(true, None, NOW));
+        assert!(
+            stream_complete(true, at(0), NOW),
+            "expired at this very moment"
+        );
+        assert!(
+            stream_complete(true, at(-1), NOW),
+            "its worker stopped holding it"
+        );
+    }
+
+    #[test]
+    fn an_unfinished_run_is_never_complete() {
+        for lease in [None, at(30_000), at(-1)] {
+            assert!(!stream_complete(false, lease, NOW), "{lease:?}");
         }
     }
 }

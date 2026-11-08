@@ -9,7 +9,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | # | Idea | Decide when |
 | --- | --- | --- |
 | I-1 | Delego Gate: MCP proxy for existing agents | M1 gate passed |
-| I-2 | Plan approvals (first use of ADR-031) | Approval UX design in M3 |
+| I-2 | Plan approvals (first use of ADR-031) | Decided 8 Nov 2026: reasons in T3.6; plan approvals at the first workload with two or more R3 actions per run |
 | I-3 | Per-value provenance (CaMeL-style planner/quarantine split) | W3 design in M5 |
 | I-4 | Model report card from real runs ("can this run locally?") | M2 qualification suite works |
 | I-5 | Deterministic external naming and draft-first connectors | First connector choice in M4 |
@@ -29,9 +29,25 @@ A local MCP proxy, reached over stdio (no TCP port, consistent with ADR-001), th
 
 ## I-2 — Plan approvals
 
-First use of ADR-031 (capability intake), when the M3 task list is written: agentic coding assistants show a plan and act once it is approved.
+First use of ADR-031 (capability intake), written at M3 T3.5 (8 Nov 2026). Approve a list of N exact actions (N digests shown individually) in one decision, instead of N interruptions. Each digest is still consumed once. Pair with plain-language policy reasons ("needs approval because the run read a web page and this sends data to a new destination") and a preview or diff for every R3 tool.
 
-Approve a list of N exact actions (N digests shown individually) in one decision, instead of N interruptions. Each digest is still consumed once. Pair with plain-language policy reasons ("needs approval because the run read a web page and this sends data to a new destination") and a preview or diff for every R3 tool.
+- **Seen in.** Agentic coding assistants let the user approve a plan once and then act with fewer interruptions (`sources.md`, "Plan approvals"). In one, the assistant explores without editing, presents a written plan, and approving it switches the session's permission mode for what follows (for example accepting edits automatically, or still asking for each edit). In another, approvals are per action, some commands are allowed ahead of time by rules, and an approval request can be sent to a reviewer agent instead of the user. What the user gains: one decision about the intent, then work without a prompt for every step.
+- **Requirements** (each one a test):
+  1. One native confirmation lists N exact actions, each with tool, destination, account, payload summary, the start of its digest and the plain-language reason it needs approval; N is capped (10) and a longer list is refused, not shortened.
+  2. Each approved action authorises exactly one operation of the same run with exactly that digest, once, before the plan's expiry and under the same policy version; a second operation with the same digest needs a new approval.
+  3. An operation that differs in anything its digest covers (a destination, an argument, an artifact version) is not covered and waits for its own approval, as today.
+  4. Denying the plan denies every action in it; entries not used before expiry lapse and are recorded as lapsed.
+  5. The approver, the plan and each consumption are in the run's event chain, so the run bundle shows which approval each operation used.
+- **Translation** (product contract §1.1, non-goals §1.3, `security.md`, ADR-012, ADR-027):
+  - *Rejected:* approving a prose plan as authority for whatever follows. A plan in words binds to no digest; the model may do something else than it wrote, and ADR-012 allows an approval only for the exact digest it was given for, once. Also rejected: a reviewer model deciding approvals, because a model never authorises ("models propose, policy authorises", `architecture.md` §4).
+  - *Already covered differently:* commands allowed ahead of time by rules are Delego's standing grants (scoped by tool, operation, connection, destination, parameter bounds, data class and expiry; `architecture.md` §9), decided by the policy, not by the model.
+  - *Reshaped:* the plan is a list of exact actions that the run declares before acting; Delego canonicalises and digests each, the policy decides each, and only the actions that need approval are shown together in one native confirmation. The rule "one approval, one exact digest, once" stays; what changes is that an approval may exist before its operation does, so ADR-012 needs an amendment (its own ADR).
+  - *Taken as is:* the plain-language reason. The policy already records why an action needs approval (`SideEffect`, `TaintedEgress`, `crates/delego-policy`); the confirmation and the Approvals screen can say it in words, with no change to any rule.
+- **Already in Delego.** Digest-bound approvals consumed with the dispatch transition (ADR-012), the native confirmation rendered from Core's record (T3.4), standing grants, the policy's approval reason, the event chain and the run bundle.
+- **Cheapest way.** Two parts. (a) Plain-language reasons: a field in Core's approval record and a line in the confirmation and the Approvals screen; no new rule, fits T3.6. (b) Plan approvals: a runtime primitive (a plan the run declares, approvals created for its digests before their operations, consumption by digest), with its own ADR amending ADR-012. Not a skill: a skill cannot change who may authorise.
+- **When it pays.** Only when runs need several approvals each. W1 needs none (tools up to R2); W2 (M4) needs one per run (publish one artifact). Trigger: the first workload with two or more R3 actions in one run, or users reporting that approvals interrupt too often.
+- **Tested by.** Policy and ledger tests for requirements 2–4 (each digest once, a changed argument not covered, expiry, policy version, denial of the whole plan); the native confirmation listing every action, through the real window as in T3.4; skill evals with negative cases (a model that deviates from its declared plan waits for a normal approval and gains nothing).
+- **Decision** (Silviu, 8 Nov 2026): part (a), plain-language reasons, is built now, in M3 T3.6. Part (b), plan approvals, later, with its own ADR amending ADR-012, when the trigger above is met. The prose-plan form and approval by a reviewer model stay rejected.
 
 ## I-3 — Per-value provenance
 

@@ -33,6 +33,13 @@ impl Clock for FixedClock {
     }
 }
 
+/// How long the first write is held after its bytes are in place, and the time limit of the
+/// calls in the tests that use it. The hold is far longer than the limit, so the first call
+/// always runs out of time; the limit is long enough for the second call to finish under load
+/// (a new file, fsync and a SQLite commit; 200 ms was too short under `check-all`, T3.5).
+const HELD_FIRST_WRITE: Duration = Duration::from_millis(3_000);
+const TIME_LIMIT: Duration = Duration::from_millis(1_000);
+
 /// What the content store's hook does: optionally hold the first write after its bytes are in
 /// place (a write that outlives the time limit), and count finished writes.
 #[derive(Default)]
@@ -116,7 +123,7 @@ fn world(name: &str, limits: Limits, hold_first_write: bool) -> World {
     let hook = hold.clone();
     let store = ContentStore::new(&dir).with_hook(move |step| match step {
         Step::Renamed if hook.first.swap(false, Ordering::SeqCst) => {
-            std::thread::sleep(Duration::from_millis(1_000));
+            std::thread::sleep(HELD_FIRST_WRITE);
         }
         Step::Recorded => {
             hook.recorded.fetch_add(1, Ordering::SeqCst);
@@ -624,19 +631,19 @@ async fn artifact_write_records_versions_in_the_runs_workspace_and_refuses_bad_p
 #[tokio::test]
 async fn a_write_past_the_time_limit_is_unknown_and_reconciling_it_leaves_one_version() {
     let limits = Limits {
-        call_timeout: Duration::from_millis(200),
+        call_timeout: TIME_LIMIT,
         ..Limits::default()
     };
     let world = world("timeout", limits, true);
     let write = json!({"path": "report.md", "media_type": "text/markdown", "content": "# Report"});
 
-    // The first write is held for a second after its bytes are in place: no answer in time.
+    // The first write is held after its bytes are in place: no answer in time.
     let outcome = world.dispatch("w1", ArtifactWrite::ID, &write).await;
     assert!(matches!(outcome, Outcome::Unknown { .. }), "{outcome:?}");
     // Re-sent with the same key while the first write is still under way: one version either way.
     let settled = receipt(world.reconcile("w1", ArtifactWrite::ID, &write).await);
     assert_eq!(settled["version"], 1);
-    for _ in 0..100 {
+    for _ in 0..200 {
         if world.hold.recorded.load(Ordering::SeqCst) >= 2 {
             break;
         }
@@ -657,7 +664,7 @@ async fn a_write_past_the_time_limit_is_unknown_and_reconciling_it_leaves_one_ve
 #[tokio::test]
 async fn an_inbox_read_past_the_time_limit_is_reconciled_by_reading_again() {
     let limits = Limits {
-        call_timeout: Duration::from_millis(200),
+        call_timeout: TIME_LIMIT,
         ..Limits::default()
     };
     let world = world("inbox-timeout", limits, true);
@@ -667,7 +674,7 @@ async fn an_inbox_read_past_the_time_limit_is_reconciled_by_reading_again() {
     assert!(matches!(outcome, Outcome::Unknown { .. }), "{outcome:?}");
     let read = receipt(world.reconcile("t1", InboxRead::ID, &name).await);
     assert_eq!(read["text"], "slow disk");
-    for _ in 0..100 {
+    for _ in 0..200 {
         if world.hold.recorded.load(Ordering::SeqCst) >= 2 {
             break;
         }

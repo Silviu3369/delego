@@ -18,7 +18,7 @@ pub use events::{
     BrokenLink, ChainCheck, Ledger, LedgerError, NewEvent, StoredEvent, StreamId, events_after,
     verify_chain,
 };
-pub use leases::{Lease, claim, release, renew};
+pub use leases::{Lease, claim, lease_holder, release, renew};
 pub use operations::{
     Fence, NewOperation, OperationKind, OperationRecord, Proposal, ToolIdentity, idempotency_key,
     propose, transition,

@@ -110,11 +110,20 @@ impl Frontend {
 struct Desktop(Child);
 
 impl Desktop {
+    /// Each window gets its own WebView2 profile (`WEBVIEW2_USER_DATA_FOLDER`, sources.md):
+    /// windows that share one share a browser process, and killing one window (as these tests
+    /// do, or a test running in parallel does) could blank the page of another.
     fn open(exe: &Path, dir: &Path) -> Desktop {
+        static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Desktop(
             Command::new(exe)
                 .arg("--data-dir")
                 .arg(dir)
+                .env(
+                    "WEBVIEW2_USER_DATA_FOLDER",
+                    dir.join(format!("webview2-{n}")),
+                )
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

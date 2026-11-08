@@ -152,6 +152,27 @@ pub fn renew(
 }
 
 /// Gives a held lease back, so another worker can claim the run at once.
+/// Who holds the run's lease now, and until when; `None` when no worker holds it. A lease past
+/// its expiry is still returned: the caller decides with its own clock.
+pub fn lease_holder(
+    connection: &delego_storage::rusqlite::Connection,
+    run: RunId,
+) -> Result<Option<(String, Timestamp)>, LedgerError> {
+    let row: Option<(Option<String>, Option<i64>)> = connection
+        .query_row(
+            "SELECT lease_owner, lease_expires_at FROM runs WHERE id = ?1",
+            params![run.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((Some(owner), Some(expires_at))) => {
+            Some((owner, Timestamp::from_unix_millis(expires_at)))
+        }
+        _ => None,
+    })
+}
+
 pub fn release(
     database: &Database,
     lease: &Lease,

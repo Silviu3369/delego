@@ -20,7 +20,7 @@ Rules for this milestone:
 
 ## M2 left open (finished in parallel)
 
-- **W1 live on a second protocol family.** W1 succeeded live on DeepSeek (`anthropic-messages`, 7 Nov 2026). For `openai-chat`, `gemini-3.5-flash` qualifies over two or three days of Gemini's free quota (the qualification continues across sessions since 7 Nov). Each day the qualification is continued; when it is complete, W1 runs live on it, is checked with `ctl run check`, and the M2 gate item is ticked in `M2-model-gateway.md`. No spending beyond the $5 DeepSeek credit (Silviu).
+- **W1 live on a second protocol family.** W1 succeeded live on DeepSeek (`anthropic-messages`, 7 Nov 2026). For `openai-chat`, `gemini-3.5-flash` qualifies over two or three days of Gemini's free quota (the qualification continues across sessions since 7 Nov). Each day the qualification is continued; when it is complete, W1 runs live on it, is checked with `ctl run check`, and the M2 gate item is ticked in `M2-model-gateway.md`. No spending beyond the $5 DeepSeek credit (Silviu). Progress: 22 of 90 calls on 8 Nov 2026; a second attempt the same morning made none, so this model's free quota is about 20 calls a day: about four more days.
 
 ---
 
@@ -73,6 +73,7 @@ Done when: the Q8 test calls every command with hostile input, calls commands th
 Done when: the Q12 test kills the desktop during a run and reopens it: run state, pending approvals and events are reconstructed; the test joins a suite looped 20 times.
 
 **Status (8 Nov 2026).** Done. Core answers a new `run.list` (every unfinished run, however old, and the 20 latest finished; `ctl run list`), tested in the ledger. The shell's `run_watch` passes a run's events through a Tauri channel and resumes after a lost connection from the last event it passed on; `run_list` and `run_watch` joined the command surface and the Q8 tests. The window keeps nothing between openings: it lists the runs, and for each asks the state, the pending approvals and every event from the first, and follows the unfinished ones live. Tests: `the_shell_watch_resumes_after_core_stops_and_loses_or_repeats_no_event` (`apps/engine/tests/link.rs`, a real Core stopped mid-watch, started again by the link; the events passed on are exactly the run's, in order, none twice) and gate Q12, `q12_a_desktop_killed_during_a_run_and_opened_again_shows_the_run_as_core_has_it` (`tests/integration/main.rs`): the real development desktop, read through Windows UI Automation, killed while the run waits for an approval and opened again; it shows the run's status, event count and pending approval as Core has them, no terminal state, and then follows the run live to `SUCCEEDED` after an approval decided elsewhere. `ci/ui-suite.sh 20`: 20 consecutive runs passed. CI runs the test once with the other engine tests (the rust job now installs Node and builds the frontend first).
+Found later (T3.5): under the load of `check-all` the UI tests failed twice. First, every test window shared the app's one WebView2 profile, so killing one could blank the page of another; each window now gets its own (`WEBVIEW2_USER_DATA_FOLDER`). Second, a real gap: Core ended a watch at the run's terminal state, but the worker releases its lease in a later transaction (`run.lease_released`), so a live window could show one event fewer than Core had. Core now ends a watch only when the run has finished and no worker holds it, or its lease expired (`stream_complete`, tested on its own and seen to fail on the old rule); then two `check-all` runs and `ci/ui-suite.sh 20` passed.
 
 ## T3.4 — Approvals with the native confirmation
 
@@ -90,11 +91,14 @@ Done when: the Q8 part passes: a simulated compromised frontend cannot complete 
 
 Done when: the brief is in `ideas.md` and Silviu has decided build now, later, or not.
 
+**Status (8 Nov 2026).** Done. The brief is in `ideas.md` (I-2), from two public sources recorded in `sources.md` ("Plan approvals"). Translation: approving a plan written in words, which then permits what follows, is rejected (it binds to no digest, against ADR-012), and so is a reviewer model deciding approvals; rules that allow actions ahead of time are Delego's standing grants already; the compatible form is a declared list of exact actions approved together in one native confirmation, each digest still used once, which needs an approval to exist before its operation (an ADR amending ADR-012). Silviu decided: plain-language reasons now, in T3.6; plan approvals later, with their own ADR, at the first workload with two or more R3 actions in one run (W1 has none, W2 one per run).
+Also during T3.5: a timing test of M2 (`crates/delego-tools/tests/builtin.rs`, a write past the time limit, and the inbox read like it) failed once under `check-all`: its second call had 200 ms for a new file, fsync and a commit. By Silviu's decision the margins are wider (first write held 3 s, limit 1 s); what the tests check is unchanged.
+
 ## T3.6 — Home, Run and Approvals screens
 
 - Home: what needs the user (approvals, unknown outcomes), active and waiting runs with the reason in plain words, recent reports, engine health.
 - Run: goal, skill, provider and model, phase, limits, live timeline, tool operations, approvals, receipts, cost, the report with clickable citations, the `run check` result, cancel.
-- Approvals: the list and the decision flow of T3.4.
+- Approvals: the list and the decision flow of T3.4, each with the policy's reason in plain words, also in the native confirmation (T3.5, I-2 part a): an external side effect, or a run that read untrusted content sending data off the machine.
 
 Done when: each screen works from real Core data, keyboard-only use works, and Silviu has tried it.
 
