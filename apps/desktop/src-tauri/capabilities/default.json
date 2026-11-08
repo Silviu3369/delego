@@ -9,6 +9,8 @@
     "allow-run-get",
     "allow-run-cancel",
     "allow-run-check",
+    "allow-run-list",
+    "allow-run-watch",
     "allow-approval-list",
     "allow-events-verify",
     "allow-provider-list",

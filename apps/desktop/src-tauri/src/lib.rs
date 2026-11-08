@@ -18,6 +18,7 @@ use delego_protocol::{HealthGet, Message};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tauri::ipc::Channel;
 use tauri::{App, Builder, Runtime, State};
 
 include!("command_names.rs");
@@ -51,6 +52,18 @@ async fn run_cancel(link: Link<'_>, args: Value) -> Answer {
 #[tauri::command]
 async fn run_check(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "run_check", args).await
+}
+
+#[tauri::command]
+async fn run_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "run_list", args).await
+}
+
+/// The run's events go to `events`, a channel the WebView made, in order (T3.3); the command
+/// returns when the run has finished, when the window went away, or with a rejection.
+#[tauri::command]
+async fn run_watch(link: Link<'_>, args: Value, events: Channel<Value>) -> Answer {
+    shell::watch(link.inner(), args, &mut |item| events.send(item).is_ok()).await
 }
 
 #[tauri::command]
@@ -128,6 +141,8 @@ pub fn build<R: Runtime>(builder: Builder<R>, link: Arc<CoreLink>) -> tauri::Res
             run_get,
             run_cancel,
             run_check,
+            run_list,
+            run_watch,
             approval_list,
             events_verify,
             provider_list,

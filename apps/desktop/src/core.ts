@@ -2,7 +2,7 @@
 // of arguments, checked by the shell (delego_client::shell) and again by Core, and answers
 // `{kind, body}` of the expected kind or rejects with `{code, message}`. The list is
 // src-tauri/src/command_names.rs; the capability grants exactly these.
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type Command =
   | "health"
@@ -10,6 +10,7 @@ export type Command =
   | "run_get"
   | "run_cancel"
   | "run_check"
+  | "run_list"
   | "approval_list"
   | "events_verify"
   | "provider_list"
@@ -47,3 +48,56 @@ export function call<Body>(
 }
 
 export type HealthStatus = { version: string };
+
+export type RunSummary = {
+  run_id: string;
+  goal: string;
+  status: string;
+  waiting_reason: string | null;
+  cancel_requested: boolean;
+  created_at_ms: number;
+};
+
+export type RunState = {
+  run_id: string;
+  status: string;
+  waiting_reason: string | null;
+  cancel_requested: boolean;
+  detail: unknown;
+};
+
+export type EventView = { gseq: number; seq: number; kind: string; payload: unknown };
+
+export type ApprovalView = {
+  approval_id: string;
+  run_id: string;
+  operation_id: string;
+  expires_at_ms: number;
+  subject: unknown;
+};
+
+/** What a watch passes on, in order (delego_client::shell::watch). */
+export type WatchItem =
+  | { kind: "run.events"; body: { run_id: string; events: EventView[]; finished: boolean } }
+  | { kind: "link.lost"; body: { reason: string } }
+  | { kind: "link.resumed"; body: { after_gseq: number } };
+
+export type WatchEnd = { finished: boolean; after_gseq: number };
+
+/**
+ * Watches a run (T3.3): every event after `afterGseq`, then each new one, through a channel.
+ * Resolves when the run has finished; rejects when Core cannot be reached for a while, and the
+ * caller watches again from the last `gseq` it saw.
+ */
+export function watchRun(
+  runId: string,
+  afterGseq: number,
+  onItem: (item: WatchItem) => void,
+): Promise<WatchEnd> {
+  const events = new Channel<WatchItem>();
+  events.onmessage = onItem;
+  return invoke<WatchEnd>("run_watch", {
+    args: { run_id: runId, after_gseq: afterGseq },
+    events,
+  });
+}

@@ -551,6 +551,64 @@ pub fn runnable_runs(connection: &Connection) -> Result<Vec<String>, LedgerError
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// One run as a list shows it (M3 T3.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSummaryRecord {
+    pub id: String,
+    pub goal: String,
+    pub status: RunStatus,
+    pub waiting_reason: Option<WaitingReason>,
+    pub cancel_requested: bool,
+    pub created_at: Timestamp,
+}
+
+/// Every unfinished run, however old, and the `finished` most recent finished runs, newest
+/// first: what a window that opens shows (M3 T3.3). Unfinished runs are never left out, so a
+/// reopened window always finds the runs still going.
+pub fn recent_runs(
+    connection: &Connection,
+    finished: u32,
+) -> Result<Vec<RunSummaryRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT r.id, t.goal, r.status, r.waiting_reason, r.cancel_requested, r.created_at
+         FROM runs r JOIN tasks t ON t.id = r.task_id
+         WHERE r.status IN ('QUEUED', 'ACTIVE', 'WAITING')
+            OR r.id IN (SELECT id FROM runs
+                        WHERE status IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'EXPIRED')
+                        ORDER BY created_at DESC, id DESC LIMIT ?1)
+         ORDER BY r.created_at DESC, r.id DESC",
+    )?;
+    type Row = (String, String, String, Option<String>, i64, i64);
+    let rows = statement.query_map(params![finished], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })?;
+    let corrupt = |what: &str| LedgerError::InvalidOperation(format!("stored run {what}"));
+    let mut runs = Vec::new();
+    for row in rows {
+        let (id, goal, status, waiting, cancel, created): Row = row?;
+        runs.push(RunSummaryRecord {
+            id,
+            goal,
+            status: RunStatus::parse(&status).ok_or_else(|| corrupt("status"))?,
+            waiting_reason: waiting
+                .map(|reason| {
+                    WaitingReason::parse(&reason).ok_or_else(|| corrupt("waiting reason"))
+                })
+                .transpose()?,
+            cancel_requested: cancel == 1,
+            created_at: Timestamp::from_unix_millis(created),
+        });
+    }
+    Ok(runs)
+}
+
 /// Runs waiting for `reason`.
 pub fn runs_waiting(
     connection: &Connection,

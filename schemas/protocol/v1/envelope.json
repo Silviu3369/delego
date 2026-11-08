@@ -48,7 +48,9 @@
         "provider.models",
         "provider.model_list",
         "run.check",
-        "run.checked"
+        "run.checked",
+        "run.list",
+        "run.listing"
       ],
       "type": "string"
     }

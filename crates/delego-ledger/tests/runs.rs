@@ -7,7 +7,8 @@ use delego_domain::{
 use delego_ledger::{
     Fence, LedgerError, NewApproval, NewOperation, NewRun, OperationKind, StreamId, activate,
     claim, close, create_run, create_workspace, finish, input_for, operations_of, propose,
-    provide_input, record_decision, request_cancel, requeue, run, taint, verify_chain, wait,
+    provide_input, recent_runs, record_decision, request_cancel, requeue, run, taint, verify_chain,
+    wait,
 };
 use delego_policy::{ApprovalReason, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -324,4 +325,87 @@ fn user_input_is_accepted_only_while_the_run_waits_for_it() {
         Some("Use the Q3 numbers")
     );
     assert_eq!(input_for(&reader, fence.run, "ask-2").expect("read"), None);
+}
+
+/// A run created at `at` in `database`, claimed: its fence.
+fn run_at(database: &Database, workspace: WorkspaceId, goal: &str, at: Timestamp) -> Fence {
+    let id = RunId::new(&mut SystemIds);
+    create_run(
+        database,
+        NewRun {
+            workspace,
+            task: TaskId::new(&mut SystemIds),
+            run: id,
+            owner: "silviu".to_string(),
+            goal: goal.to_string(),
+            acceptance: json!({}),
+            pinned_config: json!({}),
+            deadline_at: None,
+        },
+        event(),
+        at,
+    )
+    .expect("run");
+    claim(database, id, "worker-a", at, 30_000, event())
+        .expect("claim")
+        .expect("free")
+        .fence()
+}
+
+#[test]
+fn the_run_list_has_every_unfinished_run_and_only_the_latest_finished_ones() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("runs-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let database = Database::open(&dir.join("delego.db"), &FixedClock).expect("open");
+    let workspace = WorkspaceId::new(&mut SystemIds);
+    create_workspace(&database, workspace, "w", event(), NOW).expect("workspace");
+    let at = |i: i64| Timestamp::from_unix_millis(NOW.unix_millis() + i);
+    // The oldest runs are unfinished: a list never loses them, however many runs finish later.
+    let queued = run_at(&database, workspace, "queued", at(1));
+    let waiting = run_at(&database, workspace, "waiting", at(2));
+    activate(&database, waiting, event(), at(2)).expect("activate");
+    wait(
+        &database,
+        waiting,
+        WaitingReason::Approval,
+        json!({}),
+        event(),
+        at(2),
+    )
+    .expect("wait");
+    let mut finished = Vec::new();
+    for i in 0..25 {
+        let fence = run_at(&database, workspace, &format!("finished {i}"), at(10 + i));
+        activate(&database, fence, event(), at(10 + i)).expect("activate");
+        finish(
+            &database,
+            fence,
+            RunStatus::Succeeded,
+            json!({}),
+            event(),
+            at(10 + i),
+        )
+        .expect("finish");
+        finished.push(fence.run.to_string());
+    }
+    let listed = recent_runs(&database.reader().expect("reader"), 20).expect("list");
+    let ids: Vec<&str> = listed.iter().map(|r| r.id.as_str()).collect();
+    let mut expected: Vec<String> = finished[5..].iter().rev().cloned().collect();
+    expected.push(waiting.run.to_string());
+    expected.push(queued.run.to_string());
+    assert_eq!(
+        ids, expected,
+        "newest first; the 5 oldest finished runs are left out"
+    );
+    let shown = listed
+        .iter()
+        .find(|r| r.id == waiting.run.to_string())
+        .expect("waiting");
+    assert_eq!(shown.goal, "waiting");
+    assert_eq!(shown.status, RunStatus::Waiting);
+    assert_eq!(shown.waiting_reason, Some(WaitingReason::Approval));
+    assert!(!shown.cancel_requested);
+    assert_eq!(shown.created_at, at(2));
 }

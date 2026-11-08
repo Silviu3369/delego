@@ -58,10 +58,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "library"
 required-features = ["dev-fakes"]
 
-# The desktop shell's link to Core, through `ctl link-probe` (T3.1).
+# The desktop shell's link to Core, through `ctl link-probe` (T3.1); its watch approves through
+# ctl (T3.3).
 [[test]]
 name = "link"
-required-features = ["dev-fakes"]
+required-features = ["dev-approvals", "dev-fakes"]
 
 # W1 end to end through ctl on the fake server of every protocol family (T2.16).
 [[test]]
@@ -78,6 +79,13 @@ required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 [[test]]
 name = "security"
 path = "../../tests/security/main.rs"
+
+# Gate Q12 with the real desktop window (T3.3): needs the development desktop beside the engine
+# and the built frontend; ci/ui-suite.sh builds both and runs it N times.
+[[test]]
+name = "ui"
+path = "../../tests/integration/main.rs"
+required-features = ["dev-approvals", "dev-fakes"]
 
 [lints]
 workspace = true

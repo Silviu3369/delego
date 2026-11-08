@@ -14,6 +14,13 @@ step() {
 
 step cargo fmt --all -- --check
 step cargo clippy --workspace --all-targets -- -D warnings
+# The frontend before the tests: gate Q12 (tests/integration, with the development engine below)
+# serves apps/desktop/dist on the development desktop's devUrl and reads the real window. The
+# build type-checks too (tsc). The window opens for a few seconds.
+if [ ! -d apps/desktop/node_modules ]; then
+  step npm --prefix apps/desktop ci
+fi
+step npm --prefix apps/desktop run build
 step cargo test --workspace
 # The development build of the engine (dev-approvals, dev-fakes, failpoints): clippy, the
 # end-to-end test through ctl and the recovery gates with real processes (tests/recovery).
@@ -25,9 +32,4 @@ step cargo audit
 step bash ci/test-check-gate-tests.sh
 step bash ci/test-scan-fixtures-for-secrets.sh
 step bash ci/scan-fixtures-for-secrets.sh fixtures
-if [ -d apps/desktop/node_modules ]; then
-  step npm --prefix apps/desktop run typecheck
-else
-  echo "== skipped desktop type check: run npm ci in apps/desktop first"
-fi
 echo "check-all: every check passed"

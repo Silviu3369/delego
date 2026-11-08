@@ -12,19 +12,26 @@
 //! message is at most [`MAX_ARGUMENT_BYTES`]. An answer reaches the WebView only if it is of the
 //! kind the command expects, or Core's typed error.
 //!
+//! Watching a run (T3.3) is the one subscription: [`watch`] passes the run's events to a sink
+//! (the desktop's Tauri channel) and resumes after a lost connection from the last event it
+//! passed on.
+//!
 //! Not on this surface, on purpose: deciding an approval (T3.4, completed in a native
-//! confirmation), anything that names a file (T3.7, chosen in a native dialog), watching a run
-//! (T3.3, a channel), anything with a key (T3.8), and the worker's messages.
+//! confirmation), anything that names a file (T3.7, chosen in a native dialog), anything with a
+//! key (T3.8), and the worker's messages.
 
+use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
 use delego_protocol::{
-    ApprovalList, DataPolicyGet, DataPolicySet, Envelope, EventsVerify, HealthGet, Message,
-    ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderModels, ProviderSetEnabled,
-    ProviderTest, RunCancel, RunCheck, RunGet, SkillEnable, SkillList, TaskSubmit,
+    ApprovalList, DataPolicyGet, DataPolicySet, Envelope, ErrorBody, EventsVerify, HealthGet,
+    Message, ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderModels,
+    ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch,
+    SkillEnable, SkillList, TaskSubmit,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::time::Duration;
 
 /// Every command the shell offers the WebView, in the order the screens use them. The desktop
 /// registers exactly these and its capability grants exactly these (the Q8 tests check both).
@@ -34,6 +41,8 @@ pub const COMMANDS: &[&str] = &[
     "run_get",
     "run_cancel",
     "run_check",
+    "run_list",
+    "run_watch",
     "approval_list",
     "events_verify",
     "provider_list",
@@ -133,6 +142,15 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let check: RunCheck = parse(args)?;
             check_identifier("run_id", &check.run_id)?;
             (Message::RunCheck(check), "run.checked")
+        }
+        "run_list" => (Message::RunList(parse::<RunList>(args)?), "run.listing"),
+        "run_watch" => {
+            let watch: RunWatch = parse(args)?;
+            check_identifier("run_id", &watch.run_id)?;
+            if watch.after_gseq < 0 {
+                return Err(Rejection::invalid("after_gseq must not be negative"));
+            }
+            (Message::RunWatch(watch), "run.events")
         }
         "approval_list" => (
             Message::ApprovalList(parse::<ApprovalList>(args)?),
@@ -234,14 +252,7 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
 /// Core's typed error as a rejection. Anything else is withheld.
 pub fn answer(prepared: &Prepared, answer: &Envelope) -> Result<Value, Rejection> {
     if let Message::Error(error) = &answer.message {
-        let code = serde_json::to_value(error.code)
-            .ok()
-            .and_then(|code| code.as_str().map(str::to_string))
-            .unwrap_or_else(|| "internal".to_string());
-        return Err(Rejection {
-            code,
-            message: error.message.clone(),
-        });
+        return Err(core_rejection(error));
     }
     if answer.message.kind() != prepared.answer_kind {
         return Err(Rejection::new(
@@ -261,12 +272,144 @@ pub fn answer(prepared: &Prepared, answer: &Envelope) -> Result<Value, Rejection
 
 /// One call, end to end: checked here, sent through the link, its answer checked.
 pub async fn call(link: &CoreLink, command: &str, args: Value) -> Result<Value, Rejection> {
+    if command == "run_watch" {
+        return Err(Rejection::new(
+            "unknown_command",
+            "`run_watch` is a subscription: it needs a channel for its events",
+        ));
+    }
     let prepared = prepare(command, args)?;
     let envelope = link
         .request(prepared.message.clone())
         .await
         .map_err(link_rejection)?;
     answer(&prepared, &envelope)
+}
+
+/// How many times in a row a watch may lose its connection before any event arrives, before it
+/// stops: a Core that accepts and closes at once must not make the shell spin.
+const MAX_LOSSES_IN_A_ROW: u32 = 10;
+const FIRST_RESUME_PAUSE: Duration = Duration::from_millis(100);
+const LONGEST_RESUME_PAUSE: Duration = Duration::from_secs(2);
+
+/// Passes a run's events to `sink`, in order, as they are recorded (T3.3, architecture.md
+/// §10.4): `run.events` batches (first the replay of every event after `after_gseq`, then each
+/// new batch), `link.lost` when the connection to Core breaks, and `link.resumed` when the
+/// watch continues, asking Core again from the last event it passed on, so no event is lost or
+/// passed on twice. The link starts Core again if it stopped.
+///
+/// Ends with `{"finished": true, "after_gseq"}` when the run has finished, with
+/// `{"finished": false, "after_gseq"}` when `sink` returns false (the window went away), or
+/// with a rejection: Core's error, a refused server, Core unreachable for longer than the link
+/// waits, or too many losses in a row. A window that gets a rejection watches again later with
+/// the last `after_gseq` it saw.
+pub async fn watch(
+    link: &CoreLink,
+    args: Value,
+    sink: &mut (dyn FnMut(Value) -> bool + Send),
+) -> Result<Value, Rejection> {
+    let prepared = prepare("run_watch", args)?;
+    let Message::RunWatch(asked) = prepared.message else {
+        return Err(Rejection::new(
+            "internal",
+            "run_watch prepared another message",
+        ));
+    };
+    let mut after = asked.after_gseq;
+    let mut losses = 0;
+    let mut pause = FIRST_RESUME_PAUSE;
+    loop {
+        let mut pipe = link.connect().await.map_err(link_rejection)?;
+        if losses > 0 && !sink(json!({"kind": "link.resumed", "body": {"after_gseq": after}})) {
+            return Ok(json!({"finished": false, "after_gseq": after}));
+        }
+        let sent = request(Message::RunWatch(RunWatch {
+            run_id: asked.run_id.clone(),
+            after_gseq: after,
+        }));
+        let mut connected = write_envelope(&mut pipe, &sent).await.is_ok();
+        while connected {
+            let envelope = match read_envelope(&mut pipe).await {
+                Ok(Some(envelope)) => envelope,
+                Ok(None) | Err(WireError::Io(_)) => {
+                    connected = false;
+                    continue;
+                }
+                Err(WireError::Protocol(error)) => {
+                    return Err(Rejection::new(
+                        "unexpected_answer",
+                        format!("unreadable answer: {error}"),
+                    ));
+                }
+            };
+            if envelope.corr != sent.id && !envelope.corr.is_nil() {
+                continue;
+            }
+            let batch = match envelope.message {
+                Message::RunEvents(batch) => batch,
+                Message::Error(error) => return Err(core_rejection(&error)),
+                other => {
+                    return Err(Rejection::new(
+                        "unexpected_answer",
+                        format!(
+                            "Core answered `{}` where `run.events` was expected",
+                            other.kind()
+                        ),
+                    ));
+                }
+            };
+            losses = 0;
+            pause = FIRST_RESUME_PAUSE;
+            // Core sends only events after `after`; anything else would be passed on twice.
+            let fresh: Vec<_> = batch
+                .events
+                .into_iter()
+                .filter(|e| e.gseq > after)
+                .collect();
+            if let Some(last) = fresh.last() {
+                after = last.gseq;
+            }
+            if !fresh.is_empty() || batch.finished {
+                let body = serde_json::to_value(RunEvents {
+                    run_id: batch.run_id,
+                    events: fresh,
+                    finished: batch.finished,
+                })
+                .map_err(|error| Rejection::new("internal", error.to_string()))?;
+                if !sink(json!({"kind": "run.events", "body": body})) {
+                    return Ok(json!({"finished": false, "after_gseq": after}));
+                }
+            }
+            if batch.finished {
+                return Ok(json!({"finished": true, "after_gseq": after}));
+            }
+        }
+        // The connection broke: say so, then reconnect and resume after the last event passed on.
+        losses += 1;
+        if losses > MAX_LOSSES_IN_A_ROW {
+            return Err(Rejection::new(
+                "connection_failed",
+                format!("the connection to Core broke {MAX_LOSSES_IN_A_ROW} times in a row"),
+            ));
+        }
+        if !sink(json!({"kind": "link.lost", "body": {"reason": "the connection to Core broke"}})) {
+            return Ok(json!({"finished": false, "after_gseq": after}));
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(LONGEST_RESUME_PAUSE);
+    }
+}
+
+/// Core's typed error, as the WebView receives it.
+fn core_rejection(error: &ErrorBody) -> Rejection {
+    let code = serde_json::to_value(error.code)
+        .ok()
+        .and_then(|code| code.as_str().map(str::to_string))
+        .unwrap_or_else(|| "internal".to_string());
+    Rejection {
+        code,
+        message: error.message.clone(),
+    }
 }
 
 fn link_rejection(error: LinkError) -> Rejection {

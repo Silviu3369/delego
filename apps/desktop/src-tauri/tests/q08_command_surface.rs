@@ -130,6 +130,14 @@ fn invoke(
     body: Value,
     url: &str,
 ) -> Result<Value, Value> {
+    // `run_watch` also takes the channel its events go to, as `@tauri-apps/api` sends it.
+    let mut body = body;
+    if command == "run_watch"
+        && let Some(object) = body.as_object_mut()
+        && !object.contains_key("events")
+    {
+        object.insert("events".to_string(), json!("__CHANNEL__:1"));
+    }
     get_ipc_response(
         webview,
         InvokeRequest {
@@ -169,6 +177,8 @@ fn valid(command: &str) -> (Value, &'static str) {
         "run_get" => (json!({"run_id": run}), "run.get"),
         "run_cancel" => (json!({"run_id": run}), "run.cancel"),
         "run_check" => (json!({"run_id": run}), "run.check"),
+        "run_list" => (json!({}), "run.list"),
+        "run_watch" => (json!({"run_id": run, "after_gseq": 0}), "run.watch"),
         "approval_list" => (json!({}), "approval.list"),
         "events_verify" => (json!({"stream": run}), "events.verify"),
         "provider_list" => (json!({}), "provider.list"),
@@ -383,7 +393,16 @@ fn q08_every_command_rejects_hostile_input_before_it_reaches_core() {
     let mut tried = 0;
     for command in delego_desktop::COMMANDS {
         let (args, _) = valid(command);
-        for (case, body) in hostile(&args) {
+        let mut cases = hostile(&args);
+        if *command == "run_watch" {
+            for channel in [json!("not a channel"), json!(7), json!("__CHANNEL__:x")] {
+                cases.push((
+                    format!("events = {channel}"),
+                    json!({"args": args, "events": channel}),
+                ));
+            }
+        }
+        for (case, body) in cases {
             let answer = invoke(&main, command, body, LOCAL);
             assert!(answer.is_err(), "{command}, {case}: accepted {answer:?}");
             tried += 1;

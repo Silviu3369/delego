@@ -2,7 +2,7 @@
 # Third-party actions are pinned to a full commit SHA; the tag is in the comment.
 #
 # Cost (6 Nov 2026, Silviu: keep CI free): the repository is private, and GitHub Free includes
-# $12 of runner time a month, about 1,200 Windows minutes; one run takes about 11. So: one push
+# $12 of runner time a month, about 1,200 Windows minutes; one run takes about 20 (M3). So: one push
 # per finished task (every check runs locally first, `ci/check-all.sh`), no run for changes to
 # documentation only (they cannot change a test; `*.md` matches files at the root only, so
 # skill files still run CI), and a manual run when wanted. See docs/quality-gates.md.
@@ -37,6 +37,19 @@ jobs:
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install
 
+      # Gate Q12 (tests/integration, in the development engine step) serves the built frontend on
+      # the development desktop's devUrl and reads the real window (T3.3).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Frontend for the Q12 test
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+
       - name: Cache cargo registry and build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -63,8 +76,8 @@ jobs:
           cargo install --locked cargo-deny --version ${{ env.CARGO_DENY_VERSION }}
           cargo install --locked cargo-audit --version ${{ env.CARGO_AUDIT_VERSION }}
 
-      # Debug builds of the desktop crate (clippy, test) use devUrl and do not need the built
-      # frontend (checked at T0.8); only release builds embed apps/desktop/dist.
+      # Debug builds of the desktop crate (clippy, test) use devUrl and embed nothing (checked at
+      # T0.8); only release builds embed apps/desktop/dist. The Q12 test serves it on devUrl.
       - name: cargo fmt
         run: cargo fmt --all -- --check
 

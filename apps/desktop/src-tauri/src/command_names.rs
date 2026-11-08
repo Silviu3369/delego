@@ -8,6 +8,8 @@ pub const COMMANDS: &[&str] = &[
     "run_get",
     "run_cancel",
     "run_check",
+    "run_list",
+    "run_watch",
     "approval_list",
     "events_verify",
     "provider_list",

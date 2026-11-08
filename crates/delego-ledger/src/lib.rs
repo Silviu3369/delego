@@ -30,8 +30,8 @@ pub use providers::{
     record_qualification, save_qualification_progress, set_data_policy, set_provider_enabled,
 };
 pub use runs::{
-    ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, activate, approval_state, close,
-    create_run, create_workspace, finish, first_workspace, input_for, last_stream_event,
-    operations_of, provide_input, record_run_event, request_cancel, requeue, run, runnable_runs,
-    runs_waiting, stream_events, taint, wait,
+    ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, RunSummaryRecord, activate,
+    approval_state, close, create_run, create_workspace, finish, first_workspace, input_for,
+    last_stream_event, operations_of, provide_input, recent_runs, record_run_event, request_cancel,
+    requeue, run, runnable_runs, runs_waiting, stream_events, taint, wait,
 };

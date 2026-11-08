@@ -26,7 +26,7 @@ pub use message::{
     ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView, PROTOCOL_VERSION,
     ProviderAdd, ProviderAdded, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
     ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunCancel,
-    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunState, RunWatch, SkillEnable,
-    SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, SkillView, TaskSubmit,
-    TaskSubmitted, WorkerHello, WorkerWake,
+    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
+    RunSummary, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList,
+    SkillListing, SkillView, TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
 };

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The UI process suite, N times in a row (default 20; M3 T3.3), stopping at the first failure:
+# gate Q12 with the real desktop window (tests/integration/main.rs). Builds what it needs first:
+# the frontend (apps/desktop/dist), the development desktop and the development engine.
+# Usage: bash ci/ui-suite.sh [runs]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+runs="${1:-20}"
+features="dev-approvals,dev-fakes"
+[ -d apps/desktop/node_modules ] || npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build
+cargo build -q -p delego-desktop
+cargo build -q -p delego-engine --features "$features" --tests
+for i in $(seq 1 "$runs"); do
+  echo "== UI suite run $i/$runs"
+  cargo test -q -p delego-engine --features "$features" --test ui
+done
+echo "UI suite: $runs consecutive runs passed"

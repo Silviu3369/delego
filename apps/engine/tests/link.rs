@@ -6,7 +6,10 @@
 //! Driven through `ctl link-probe` (development builds only), which runs the same
 //! `delego_client::CoreLink` and the same command surface (`delego_client::shell`) as the
 //! shell, from the engine's own directory, so Core accepts it as a client of this installation.
-//! The last test is the real-Core part of gate Q8: what the shell forwards, Core still checks.
+//! `q08_core_rejects_what_the_shell_forwards_when_it_is_invalid` is the real-Core part of gate
+//! Q8: what the shell forwards, Core still checks. The watch test (T3.3) stops Core while the
+//! shell watches a run: the watch resumes from the last event it passed on, losing and
+//! repeating none.
 #![cfg(windows)]
 
 mod common;
@@ -64,9 +67,19 @@ impl Probe {
         self.line(&format!("call {command} {args}"))
     }
 
+    /// Starts watching a run; its items come with `next`, then `{"done": ...}` or a rejection.
+    fn watch(&mut self, args: Value) {
+        writeln!(self.stdin, "watch {args}").expect("the probe reads");
+        self.stdin.flush().expect("flush");
+    }
+
     fn line(&mut self, line: &str) -> Value {
         writeln!(self.stdin, "{line}").expect("the probe reads");
         self.stdin.flush().expect("flush");
+        self.next()
+    }
+
+    fn next(&mut self) -> Value {
         let line = self
             .lines
             .recv_timeout(Duration::from_secs(60))
@@ -294,5 +307,106 @@ fn q08_core_rejects_what_the_shell_forwards_when_it_is_invalid() {
         probe.health()["started_pid"],
         Value::Null,
         "Core was running: nothing started"
+    );
+}
+
+/// A task whose run waits for an approval before its write (dev-fakes, as in e2e.rs).
+fn waiting_task() -> Value {
+    serde_json::json!({
+        "goal": "Send the Q3 report to ops",
+        "config": {
+            "system": ["You are a careful assistant."],
+            "tools": ["fake.read", "fake.write_idempotent"],
+            "max_class": "R3",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 5, "tool_calls": 5, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "model_script": [
+                {"tool_calls": [{"name": "fake.read", "arguments": {"path": "q3.txt"}}]},
+                {"tool_calls": [{"name": "fake.write_idempotent", "arguments": {"to": "ops@example.test", "body": "Q3 report"}}]},
+                {"text": "Done: the report was sent."}
+            ]
+        }
+    })
+}
+
+fn event_gseqs(item: &Value) -> Vec<i64> {
+    item["body"]["events"]
+        .as_array()
+        .map(|events| events.iter().filter_map(|e| e["gseq"].as_i64()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_shell_watch_resumes_after_core_stops_and_loses_or_repeats_no_event() {
+    let dir = fresh_dir("engine-link", "watch");
+    let mut started = Started(Vec::new());
+    let core = Core::start(&dir);
+    let run = common::submit(&dir, &waiting_task());
+    common::wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let mut probe = Probe::start(&dir);
+
+    let listed = probe.call("run_list", serde_json::json!({}));
+    assert_eq!(
+        listed["answer"]["body"]["runs"][0]["run_id"],
+        run.as_str(),
+        "{listed}"
+    );
+    assert_eq!(
+        listed["answer"]["body"]["runs"][0]["status"], "WAITING",
+        "{listed}"
+    );
+
+    probe.watch(serde_json::json!({"run_id": run, "after_gseq": 0}));
+    let replay = probe.next();
+    assert_eq!(replay["item"]["kind"], "run.events", "{replay}");
+    let mut seen = event_gseqs(&replay["item"]);
+    assert!(!seen.is_empty(), "the replay has the run's events so far");
+
+    // Core stops while the shell watches; the link starts it again (as the desktop does).
+    drop(core);
+    let lost = probe.next();
+    assert_eq!(lost["item"]["kind"], "link.lost", "{lost}");
+    let resumed = probe.next();
+    assert_eq!(resumed["item"]["kind"], "link.resumed", "{resumed}");
+    assert_eq!(
+        resumed["item"]["body"]["after_gseq"],
+        *seen.last().expect("gseq")
+    );
+
+    // The run goes on after the approval; the watch passes on what follows, until the end.
+    let (_, lines, stderr) = ctl(&dir, &["approval", "list"]);
+    let approval = lines[0]["body"]["approvals"][0]["approval_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an approval: {lines:?} {stderr}"))
+        .to_string();
+    assert_eq!(
+        ctl(&dir, &["approval", "decide", &approval, "approve"]).0,
+        Some(0)
+    );
+    let done = loop {
+        let line = probe.next();
+        if line.get("done").is_some() {
+            break line;
+        }
+        assert_eq!(line["item"]["kind"], "run.events", "{line}");
+        seen.extend(event_gseqs(&line["item"]));
+    };
+    assert_eq!(done["done"]["finished"], true, "{done}");
+    assert!(
+        seen.windows(2).all(|pair| pair[0] < pair[1]),
+        "in order, none twice: {seen:?}"
+    );
+
+    // Exactly the run's events: none lost while Core was down.
+    let (_, lines, _) = ctl(&dir, &["run", "watch", &run]);
+    let all: Vec<i64> = lines.iter().flat_map(event_gseqs).collect();
+    assert_eq!(seen, all);
+    assert_eq!(done["done"]["after_gseq"], *all.last().expect("events"));
+
+    let health = probe.health();
+    started.0.extend(health["started_pid"].as_u64());
+    assert!(
+        !started.0.is_empty(),
+        "the link started Core again: {health}"
     );
 }

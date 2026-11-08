@@ -9,9 +9,9 @@ use crate::message::{
     HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ProviderAdd,
     ProviderAdded, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
     ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunCancel,
-    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunState, RunWatch, SkillEnable,
-    SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, TaskSubmit, TaskSubmitted,
-    WorkerHello, WorkerWake,
+    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
+    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
+    TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -136,6 +136,10 @@ enum Kind {
     RunCheck,
     #[serde(rename = "run.checked")]
     RunChecked,
+    #[serde(rename = "run.list")]
+    RunList,
+    #[serde(rename = "run.listing")]
+    RunListing,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -203,5 +207,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ),
         ("run.check.json", value(schema_for!(RunCheck))),
         ("run.checked.json", value(schema_for!(RunChecked))),
+        ("run.list.json", value(schema_for!(RunList))),
+        ("run.listing.json", value(schema_for!(RunListing))),
     ]
 }

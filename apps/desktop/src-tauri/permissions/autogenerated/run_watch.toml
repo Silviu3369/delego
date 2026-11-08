@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-watch"
+description = "Enables the run_watch command without any pre-configured scope."
+commands.allow = ["run_watch"]
+
+[[permission]]
+identifier = "deny-run-watch"
+description = "Denies the run_watch command without any pre-configured scope."
+commands.deny = ["run_watch"]

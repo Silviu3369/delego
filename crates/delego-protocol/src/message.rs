@@ -115,11 +115,15 @@ pub enum Message {
     RunCheck(RunCheck),
     /// Whether the run passed, and every problem found.
     RunChecked(RunChecked),
+    /// Asks for the runs a window shows: every unfinished run and the latest finished ones.
+    RunList(RunList),
+    /// Those runs, newest first.
+    RunListing(RunListing),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 46] = [
+    pub const KINDS: [&'static str; 48] = [
         "error",
         "health.get",
         "health.status",
@@ -166,6 +170,8 @@ impl Message {
         "provider.model_list",
         "run.check",
         "run.checked",
+        "run.list",
+        "run.listing",
     ];
 
     /// The `kind` field for this message.
@@ -217,6 +223,8 @@ impl Message {
             Message::ProviderModelList(_) => "provider.model_list",
             Message::RunCheck(_) => "run.check",
             Message::RunChecked(_) => "run.checked",
+            Message::RunList(_) => "run.list",
+            Message::RunListing(_) => "run.listing",
         }
     }
 
@@ -269,6 +277,8 @@ impl Message {
             Message::ProviderModelList(body) => serde_json::to_value(body),
             Message::RunCheck(body) => serde_json::to_value(body),
             Message::RunChecked(body) => serde_json::to_value(body),
+            Message::RunList(body) => serde_json::to_value(body),
+            Message::RunListing(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -337,6 +347,8 @@ impl Message {
             }
             "run.check" => parse("run.check", body).map(Message::RunCheck),
             "run.checked" => parse("run.checked", body).map(Message::RunChecked),
+            "run.list" => parse("run.list", body).map(Message::RunList),
+            "run.listing" => parse("run.listing", body).map(Message::RunListing),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -865,4 +877,29 @@ pub struct RunChecked {
     pub run_id: String,
     pub passed: bool,
     pub problems: Vec<String>,
+}
+
+/// Body of `run.list` (M3 T3.3): no fields. A window that opens finds its runs with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunList {}
+
+/// One run as a list shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunSummary {
+    pub run_id: String,
+    pub goal: String,
+    pub status: String,
+    pub waiting_reason: Option<String>,
+    pub cancel_requested: bool,
+    /// Unix milliseconds.
+    pub created_at_ms: i64,
+}
+
+/// Body of `run.listing`: every unfinished run and the latest finished ones, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunListing {
+    pub runs: Vec<RunSummary>,
 }

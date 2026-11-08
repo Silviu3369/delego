@@ -256,6 +256,17 @@ fn round_trip_of_every_message_kind() {
             passed: false,
             problems: vec!["rubric: citation_not_read".to_string()],
         }),
+        Message::RunList(RunList {}),
+        Message::RunListing(RunListing {
+            runs: vec![RunSummary {
+                run_id: "r".to_string(),
+                goal: "Write the Q3 report".to_string(),
+                status: "WAITING".to_string(),
+                waiting_reason: Some("APPROVAL".to_string()),
+                cancel_requested: false,
+                created_at_ms: 1_794_086_826_616,
+            }],
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);

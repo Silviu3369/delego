@@ -32,7 +32,8 @@ use delego_protocol::{
     HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
     ProviderAdd, ProviderAdded, ProviderListing, ProviderModelList, ProviderModels,
     ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView,
-    RunCancelRequested, RunChecked, RunEvents, RunState, TaskSubmitted, WorkerWake, decode_payload,
+    RunCancelRequested, RunChecked, RunEvents, RunListing, RunState, RunSummary, TaskSubmitted,
+    WorkerWake, decode_payload,
 };
 use delego_runtime::{Acceptance, ModelPin, RunConfig};
 use delego_secrets::{CredentialStore, WindowsCredentials};
@@ -50,6 +51,8 @@ use uuid::Uuid;
 const MAX_CONNECTIONS: usize = 32;
 const MAX_REQUESTS_PER_SECOND: u32 = 200;
 const WATCH_INTERVAL: Duration = Duration::from_millis(200);
+/// How many finished runs `run.list` adds to the unfinished ones (T3.3).
+const LISTED_FINISHED_RUNS: u32 = 20;
 
 /// Why Core could not start.
 #[derive(Debug)]
@@ -386,6 +389,7 @@ impl CoreState {
             })),
             Message::TaskSubmit(task) => self.submit(request.id, task),
             Message::RunGet(get) => self.run_state(&get.run_id),
+            Message::RunList(_) => self.list_runs(),
             Message::RunCancel(cancel) => self.cancel(&cancel.run_id),
             Message::ApprovalList(_) => self.pending(),
             Message::ApprovalDecide(decide) => self.decide(decide),
@@ -1004,6 +1008,24 @@ impl CoreState {
             cancel_requested: record.cancel_requested,
             detail,
         }))
+    }
+
+    /// Every unfinished run and the latest finished ones, newest first (T3.3).
+    fn list_runs(&self) -> Result<Message, Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let runs = ledger::recent_runs(&reader, LISTED_FINISHED_RUNS)
+            .map_err(ledger_refusal)?
+            .into_iter()
+            .map(|run| RunSummary {
+                run_id: run.id,
+                goal: run.goal,
+                status: run.status.as_str().to_string(),
+                waiting_reason: run.waiting_reason.map(|reason| reason.as_str().to_string()),
+                cancel_requested: run.cancel_requested,
+                created_at_ms: run.created_at.unix_millis(),
+            })
+            .collect();
+        Ok(Message::RunListing(RunListing { runs }))
     }
 
     fn cancel(&self, text: &str) -> Result<Message, Refusal> {

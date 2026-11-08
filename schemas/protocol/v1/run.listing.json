@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "RunSummary": {
+      "additionalProperties": false,
+      "description": "One run as a list shows it.",
+      "properties": {
+        "cancel_requested": {
+          "type": "boolean"
+        },
+        "created_at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "waiting_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "run_id",
+        "goal",
+        "status",
+        "cancel_requested",
+        "created_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `run.listing`: every unfinished run and the latest finished ones, newest first.",
+  "properties": {
+    "runs": {
+      "items": {
+        "$ref": "#/$defs/RunSummary"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "runs"
+  ],
+  "title": "RunListing",
+  "type": "object"
+}

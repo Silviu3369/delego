@@ -9,8 +9,8 @@ use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
     ApprovalList, DataPolicyGet, DataPolicySet, DocumentAdd, EventsVerify, HealthGet, Message,
     ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderModels, ProviderSetEnabled,
-    ProviderTest, RunCancel, RunCheck, RunGet, RunWatch, SkillEnable, SkillImport, SkillList,
-    TaskSubmit,
+    ProviderTest, RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport,
+    SkillList, TaskSubmit,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -145,6 +145,8 @@ pub enum TaskCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum RunCommand {
+    /// Every unfinished run and the latest finished ones, newest first.
+    List,
     Show {
         id: String,
     },
@@ -200,6 +202,22 @@ async fn link_probe(paths: &Paths) -> Result<u8, String> {
     let link = delego_client::CoreLink::new(paths.data.clone(), own_exe);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| format!("stdin: {e}"))?;
+        // `watch <arguments as JSON>`: the shell's run subscription, one line per item, then the
+        // outcome.
+        if let Some(args) = line.strip_prefix("watch ") {
+            let args: serde_json::Value = serde_json::from_str(args)
+                .map_err(|e| format!("watch: the arguments are not JSON: {e}"))?;
+            let mut print = |item: serde_json::Value| {
+                println!("{}", serde_json::json!({ "item": item }));
+                true
+            };
+            let line = match delego_client::shell::watch(&link, args, &mut print).await {
+                Ok(done) => serde_json::json!({ "done": done }),
+                Err(rejection) => serde_json::json!({"ok": false, "rejection": rejection}),
+            };
+            println!("{line}");
+            continue;
+        }
         // `call <command> <arguments as JSON>`: through the shell's command surface.
         if let Some(rest) = line.strip_prefix("call ") {
             let (command, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
@@ -261,6 +279,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
             Message::TaskSubmit(task)
         }
+        CtlCommand::Run(RunCommand::List) => Message::RunList(RunList {}),
         CtlCommand::Run(RunCommand::Show { id }) => Message::RunGet(RunGet { run_id: id.clone() }),
         CtlCommand::Run(RunCommand::Watch { id }) => Message::RunWatch(RunWatch {
             run_id: id.clone(),

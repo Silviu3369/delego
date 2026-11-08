@@ -16,10 +16,13 @@ body {
   margin: 0;
 }
 
+.app {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
 .status {
-  min-height: 100vh;
-  display: grid;
-  place-content: center;
   text-align: center;
 }
 
@@ -44,4 +47,24 @@ body {
 .status button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
+}
+
+.runs h2 {
+  font-size: 1.25rem;
+}
+
+.run {
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0;
+}
+
+.run h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.1rem;
+}
+
+.run p {
+  margin: 0.2rem 0;
 }
