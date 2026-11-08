@@ -14,8 +14,11 @@
       {
         "label": "main",
         "title": "Delego",
-        "width": 800,
-        "height": 600
+        "width": 1280,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 600,
+        "center": true
       }
     ],
     "security": {

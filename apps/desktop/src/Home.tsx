@@ -1,12 +1,15 @@
+import { CircleCheck, CircleQuestionMark, FileText } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { call, type ApprovalView, type ArtifactSummary, type RunSummary } from "./core";
 import { ApprovalRow } from "./Approvals";
+import { DelegoCard, Glyph, PageHead, Pill } from "./ui";
 import { connectionText, useRun } from "./useRun";
-import { describe, localTime, statusText, waitingText } from "./words";
+import { TERMINAL, describe, eventWithKind, localTime, stateWords, statusText, waitingText } from "./words";
 
-// M3 T3.6, Home: what needs the user (approvals, unknown outcomes), the runs with the reason
-// they wait in plain words, the recent reports. All read from Core, nothing kept between
-// openings.
+// M3 T3.6, T3.6a: the Control room (ux.md §4.1). What needs the person (approvals, unknown
+// outcomes) always first, then the work in progress, what finished recently, the latest
+// outputs and the engine. All read from Core, nothing kept between openings. T3.6b adds the
+// agents and the Work board.
 
 const REFRESH_MS = 5000;
 
@@ -46,18 +49,24 @@ function RunCard({ summary, onOpen }: { summary: RunSummary; onOpen: () => void 
   const status = run.state ?? summary;
   const waiting = waitingText(status.waiting_reason);
   const last = run.events.length > 0 ? run.events[run.events.length - 1] : null;
+  const plain = stateWords(status.status, status.waiting_reason);
   return (
-    <article className="card" aria-label={`Run ${summary.run_id}`}>
-      <h3>{summary.goal}</h3>
+    <article className={`run-card tone-${plain.tone}`} aria-label={`Run ${summary.run_id}`}>
+      <div className="run-card-top">
+        <h4>{summary.goal}</h4>
+        <Pill tone={plain.tone}>{plain.words}</Pill>
+      </div>
+      {waiting && <p className={status.waiting_reason === "RECONCILIATION" ? "warning" : "muted"}>{waiting}</p>}
       {/* One text per line, so a screen reader (and the Q12 test) reads each as a whole. */}
-      <p>{`Run ${summary.run_id}`}</p>
-      <p>{`Status: ${statusText(status.status, status.waiting_reason)}`}</p>
-      {waiting && <p className={status.waiting_reason === "RECONCILIATION" ? "warning" : ""}>{waiting}</p>}
-      <p>{`Events: ${run.events.length}`}</p>
-      <p>{`Last event: ${last ? last.kind : "none yet"}`}</p>
-      <p>{`Pending approvals: ${run.approvals.length}`}</p>
-      <p>{`Connection: ${connectionText(run.connection)}`}</p>
-      <button type="button" onClick={onOpen} aria-label={`Open run ${summary.goal}`}>
+      <div className="run-facts">
+        <p>{`Run ${summary.run_id}`}</p>
+        <p>{`Status: ${statusText(status.status, status.waiting_reason)}`}</p>
+        <p>{`Events: ${run.events.length}`}</p>
+        <p>{`Last event: ${last ? eventWithKind(last.kind) : "none yet"}`}</p>
+        <p>{`Pending approvals: ${run.approvals.length}`}</p>
+        <p>{`Live updates: ${connectionText(run.connection)}`}</p>
+      </div>
+      <button type="button" className="btn" onClick={onOpen} aria-label={`Open run ${summary.goal}`}>
         Open
       </button>
     </article>
@@ -67,67 +76,116 @@ function RunCard({ summary, onOpen }: { summary: RunSummary; onOpen: () => void 
 export function Home({
   version,
   onOpenRun,
-  onOpenApprovals,
+  onOpenPermissions,
 }: {
   version: string;
   onOpenRun: (runId: string) => void;
-  onOpenApprovals: () => void;
+  onOpenPermissions: () => void;
 }) {
   const runs = usePolled<{ runs: RunSummary[] }>("run_list");
   const approvals = usePolled<{ approvals: ApprovalView[] }>("approval_list");
   const reports = usePolled<{ artifacts: ArtifactSummary[] }>("artifact_list");
   const pending = approvals.value?.approvals ?? [];
-  const unknown = (runs.value?.runs ?? []).filter((r) => r.waiting_reason === "RECONCILIATION");
+  const all = runs.value?.runs ?? [];
+  const unknown = all.filter((r) => r.waiting_reason === "RECONCILIATION");
+  const live = all.filter((r) => !TERMINAL.includes(r.status));
+  const finished = all.filter((r) => TERMINAL.includes(r.status));
+  const needs = pending.length + unknown.length;
 
   return (
-    <>
-      <section aria-labelledby="needs-title">
-        <h2 id="needs-title">Needs you</h2>
+    <section className="page" aria-labelledby="control-title">
+      <PageHead id="control-title" title="Control room" lead={`${new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })} · Personal workspace`}>
+        <span className="sys-chip">
+          <span className="dot dot-ok" aria-hidden="true" />
+          {`Engine ${version}`}
+        </span>
+      </PageHead>
+
+      <section className={needs ? "needs" : "needs needs-calm"} aria-labelledby="needs-title">
+        <h3 id="needs-title" className="block-title">
+          Needs you
+          {needs > 0 && <span className="count">{needs}</span>}
+        </h3>
         {approvals.problem && <p role="alert">{`The approvals could not be read: ${approvals.problem}`}</p>}
-        {pending.length === 0 && unknown.length === 0 && <p>Nothing needs you now.</p>}
-        {pending.map((approval) => (
-          <ApprovalRow
-            key={approval.approval_id}
-            approval={approval}
-            onDecided={() => {
-              approvals.reload();
-              runs.reload();
-            }}
-          />
-        ))}
-        {pending.length > 0 && (
-          <button type="button" className="link" onClick={onOpenApprovals}>
-            Every approval, in detail
-          </button>
-        )}
-        {unknown.map((run) => (
-          <p key={run.run_id} className="warning">
-            {`Unknown outcome in "${run.goal}": Delego is checking what really happened.`}
+        {needs === 0 && (
+          <p className="calm-line">
+            <Glyph icon={CircleCheck} />
+            Nothing needs you now.
           </p>
-        ))}
+        )}
+        <div className="stack">
+          {pending.map((approval) => (
+            <ApprovalRow
+              key={approval.approval_id}
+              approval={approval}
+              onOpenRun={onOpenRun}
+              onDecided={() => {
+                approvals.reload();
+                runs.reload();
+              }}
+            />
+          ))}
+          {pending.length > 0 && (
+            <button type="button" className="link" onClick={onOpenPermissions}>
+              Every approval, in detail
+            </button>
+          )}
+          {unknown.map((run) => (
+            <DelegoCard key={run.run_id} label="Outcome unknown" icon={CircleQuestionMark} tone="warn"
+              actions={
+                <button type="button" className="btn" onClick={() => onOpenRun(run.run_id)}>
+                  Open its run
+                </button>
+              }
+            >
+              <p className="warning">{`Unknown outcome in "${run.goal}": Delego is checking what really happened.`}</p>
+            </DelegoCard>
+          ))}
+        </div>
       </section>
 
-      <section aria-labelledby="runs-title">
-        <h2 id="runs-title">Runs</h2>
+      <section className="block" aria-labelledby="runs-title">
+        <h3 id="runs-title" className="block-title">
+          Work in progress
+          {live.length > 0 && <span className="count">{live.length}</span>}
+        </h3>
         {runs.problem && <p role="alert">{`The runs could not be read: ${runs.problem}`}</p>}
-        {runs.value === null && !runs.problem && <p>Reading the runs…</p>}
-        {runs.value !== null && runs.value.runs.length === 0 && <p>No runs yet.</p>}
-        {runs.value?.runs.map((run) => (
-          <RunCard key={run.run_id} summary={run} onOpen={() => onOpenRun(run.run_id)} />
-        ))}
+        {runs.value === null && !runs.problem && <p className="muted">Reading the runs…</p>}
+        {runs.value !== null && live.length === 0 && <p className="muted">No run is working now.</p>}
+        <div className="run-grid">
+          {live.map((run) => (
+            <RunCard key={run.run_id} summary={run} onOpen={() => onOpenRun(run.run_id)} />
+          ))}
+        </div>
       </section>
 
-      <section aria-labelledby="reports-title">
-        <h2 id="reports-title">Recent reports</h2>
-        {reports.value !== null && reports.value.artifacts.length === 0 && <p>No reports yet.</p>}
-        <ul>
+      {finished.length > 0 && (
+        <section className="block" aria-labelledby="finished-title">
+          <h3 id="finished-title" className="block-title">
+            Recently finished
+          </h3>
+          <div className="run-grid">
+            {finished.map((run) => (
+              <RunCard key={run.run_id} summary={run} onOpen={() => onOpenRun(run.run_id)} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section className="block" aria-labelledby="reports-title">
+        <h3 id="reports-title" className="block-title">
+          Latest outputs
+        </h3>
+        {reports.value !== null && reports.value.artifacts.length === 0 && <p className="muted">No reports yet.</p>}
+        <ul className="rows">
           {reports.value?.artifacts.slice(0, 5).map((artifact) => (
-            <li key={artifact.artifact_id}>
-              {`${artifact.path} (version ${artifact.version}, ${localTime(artifact.created_at_ms)})`}
+            <li key={artifact.artifact_id} className="row-item">
+              <Glyph icon={FileText} />
+              <span className="grow">{`${artifact.path} (version ${artifact.version}, ${localTime(artifact.created_at_ms)})`}</span>
               {artifact.run_id && (
                 <button
                   type="button"
-                  className="link"
+                  className="btn btn-quiet"
                   onClick={() => onOpenRun(artifact.run_id as string)}
                   aria-label={`Open the run that wrote ${artifact.path}`}
                 >
@@ -139,10 +197,12 @@ export function Home({
         </ul>
       </section>
 
-      <section aria-labelledby="engine-title">
-        <h2 id="engine-title">Engine</h2>
+      <section className="block" aria-labelledby="engine-title">
+        <h3 id="engine-title" className="block-title">
+          Engine
+        </h3>
         <p>{`Delego engine ${version}, connected.`}</p>
       </section>
-    </>
+    </section>
   );
 }

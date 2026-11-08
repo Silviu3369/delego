@@ -1,16 +1,27 @@
+import { Activity, ArrowLeft, ListChecks } from "lucide-react";
 import { useEffect, useState } from "react";
 import { call, type ArtifactContent, type PassageText } from "./core";
 import { ApprovalRow } from "./Approvals";
+import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill } from "./ui";
 import { connectionText, reportOf, stepsOf, usageOf, useRun } from "./useRun";
-import { TERMINAL, describe, eventText, statusText, waitingText } from "./words";
+import { TERMINAL, dataClassText, describe, eventWithKind, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
 
-// M3 T3.6, the Run screen: goal, skill, model, limits, live timeline, steps and receipts,
-// approvals, tokens used, the report with clickable citations, the code check, cancel. All
-// text is shown as text (React escapes it): no HTML from a run is ever rendered.
+// M3 T3.6, T3.6a: a run, on the task page of ux.md §4.3: goal, state, what it was given, the
+// limits used, live steps, approvals, the report with clickable citations, the code check,
+// cancel, the timeline. All text is shown as text (React escapes it): no HTML from a run is
+// ever rendered. T3.6b adds the assignment, the brief and the next steps.
 
 type Citation = { source_id: string; passage: number };
 type Finding = { claim: string; citations: Citation[] };
 type Report = { title?: string; question?: string; summary?: string; findings?: Finding[]; gaps?: string[] };
+
+/** What an action class means, in plain words (ux.md §2.11); the class stays beside it. */
+const EFFECT: Record<string, string> = {
+  R0: "no effect",
+  R1: "reads only",
+  R2: "writes inside Delego",
+  R3: "acts outside Delego",
+};
 
 function parseReport(text: string | null): Report | null {
   if (text === null) {
@@ -51,19 +62,19 @@ function ReportView({ artifactId }: { artifactId: string }) {
     return <p role="alert">{`The report could not be read: ${problem}`}</p>;
   }
   if (!content) {
-    return <p>Reading the report…</p>;
+    return <p className="muted">Reading the report…</p>;
   }
   const report = parseReport(content.text);
   return (
     <div className="report">
-      <p>{`${content.path}, version ${content.version}, ${content.bytes} bytes, sha256 ${content.sha256.slice(0, 16)}…`}</p>
+      <p className="small muted">{`${content.path}, version ${content.version}, ${content.bytes} bytes, sha256 ${content.sha256.slice(0, 16)}…`}</p>
       {report === null && <pre className="plain">{content.text ?? "(not text)"}</pre>}
       {report && (
-        <>
-          <h3>{report.title ?? "Report"}</h3>
+        <ModelText>
+          <h4 className="report-title">{report.title ?? "Report"}</h4>
           {report.question && <p>{`Question: ${report.question}`}</p>}
-          {report.summary && <p>{report.summary}</p>}
-          <ol>
+          {report.summary && <p className="report-summary">{report.summary}</p>}
+          <ol className="findings">
             {(report.findings ?? []).map((finding, index) => (
               <li key={index}>
                 <p>{finding.claim}</p>
@@ -83,7 +94,7 @@ function ReportView({ artifactId }: { artifactId: string }) {
           </ol>
           {(report.gaps ?? []).length > 0 && (
             <>
-              <h4>Gaps</h4>
+              <h5>Gaps</h5>
               <ul>
                 {(report.gaps ?? []).map((gap, index) => (
                   <li key={index}>{gap}</li>
@@ -91,13 +102,13 @@ function ReportView({ artifactId }: { artifactId: string }) {
               </ul>
             </>
           )}
-        </>
+        </ModelText>
       )}
       <div role="region" aria-live="polite" aria-label="Cited passage">
         {passageProblem && <p role="alert">{`The passage could not be read: ${passageProblem}`}</p>}
         {passage && (
-          <blockquote>
-            <p>{`From ${passage.name} (version ${passage.version}), passage ${passage.passage}:`}</p>
+          <blockquote className="quote">
+            <p className="small muted">{`From ${passage.name} (version ${passage.version}), passage ${passage.passage}:`}</p>
             <p className="plain">{passage.text}</p>
           </blockquote>
         )}
@@ -116,10 +127,17 @@ function CheckView({ runId }: { runId: string }) {
       .catch((error: unknown) => setProblem(describe(error)));
   };
   return (
-    <div>
-      <button type="button" onClick={check}>
-        Check the run by code
-      </button>
+    <DelegoCard
+      label="Check by code"
+      icon={ListChecks}
+      tone={result ? (result.passed ? "ok" : "bad") : "plain"}
+      actions={
+        <button type="button" className="btn" onClick={check}>
+          Check the run by code
+        </button>
+      }
+    >
+      <p className="small muted">The check proves every citation names a passage the run read; it does not prove the conclusions.</p>
       {problem && <p role="alert">{`The check could not run: ${problem}`}</p>}
       {result && result.passed && <p role="status">Check passed: the report and its citations hold.</p>}
       {result && !result.passed && (
@@ -132,7 +150,7 @@ function CheckView({ runId }: { runId: string }) {
           </ul>
         </div>
       )}
-    </div>
+    </DelegoCard>
   );
 }
 
@@ -146,6 +164,7 @@ export function RunView({ runId, onBack }: { runId: string; onBack: () => void }
   const pinned = state?.pinned;
   const budgets = pinned?.budgets ?? {};
   const finished = state ? TERMINAL.includes(state.status) : false;
+  const plain = state ? stateWords(state.status, state.waiting_reason) : null;
 
   const cancel = () => {
     call("run_cancel", { run_id: runId })
@@ -155,94 +174,120 @@ export function RunView({ runId, onBack }: { runId: string; onBack: () => void }
   };
 
   return (
-    <section aria-labelledby="run-title">
-      <button type="button" className="link" onClick={onBack}>
-        Back to Home
+    <section className="page" aria-labelledby="run-title">
+      <button type="button" className="link back" onClick={onBack}>
+        <Glyph icon={ArrowLeft} size={14} />
+        Back to the Control room
       </button>
-      <h2 id="run-title">{state?.goal ?? "Run"}</h2>
-      <p>{`Run ${runId}`}</p>
-      {state && <p>{`Status: ${statusText(state.status, state.waiting_reason)}`}</p>}
-      {state && waitingText(state.waiting_reason) && <p>{waitingText(state.waiting_reason)}</p>}
-      <p>{`Connection: ${connectionText(run.connection)}`}</p>
-      {state && !finished && (
-        <p>
-          <button type="button" onClick={cancel} disabled={state.cancel_requested}>
-            Cancel the run
-          </button>
-          {state.cancel_requested && " A cancel is requested."}
-          {cancelOutcome && <span role="status">{` ${cancelOutcome}`}</span>}
-        </p>
-      )}
+      <header className="task-head">
+        <div className="grow">
+          <h2 id="run-title" className="page-title">
+            {state?.goal ?? "Run"}
+          </h2>
+          <div className="task-lines">
+            <p>{`Run ${runId}`}</p>
+            {state && <p>{`Status: ${statusText(state.status, state.waiting_reason)}`}</p>}
+            <p>{`Live updates: ${connectionText(run.connection)}`}</p>
+          </div>
+        </div>
+        {plain && <Pill tone={plain.tone}>{plain.words}</Pill>}
+      </header>
+      {state && waitingText(state.waiting_reason) && <p className="muted">{waitingText(state.waiting_reason)}</p>}
 
-      <h3>What it was given</h3>
-      <dl>
-        <dt>Skill</dt>
-        <dd>
-          {pinned?.skill
-            ? `${pinned.skill.id} ${pinned.skill.version} (digest ${pinned.skill.digest.slice(0, 16)}…)`
-            : "none"}
-        </dd>
-        <dt>Model</dt>
-        <dd>{pinned?.model ? `${pinned.model.model} at ${pinned.model.provider} (${pinned.model.protocol})` : "none"}</dd>
-        <dt>Data class</dt>
-        <dd>{pinned?.data_class ?? "unknown"}</dd>
-        <dt>Highest action class</dt>
-        <dd>{pinned?.max_class ?? "unknown"}</dd>
-        <dt>Tools</dt>
-        <dd>{(pinned?.tools ?? []).join(", ") || "none"}</dd>
-      </dl>
+      <div className="task-cols">
+        <div className="task-main">
+          {run.approvals.length > 0 && (
+            <section className="block" aria-label="Waiting for your approval">
+              <h3 className="block-title">Waiting for your approval</h3>
+              <div className="stack">
+                {run.approvals.map((approval) => (
+                  <ApprovalRow key={approval.approval_id} approval={approval} onDecided={run.refresh} detailed />
+                ))}
+              </div>
+            </section>
+          )}
 
-      <h3>Used so far</h3>
-      <ul>
-        <li>{`Model calls: ${usage.modelCalls} of ${budgets.model_calls ?? "?"}`}</li>
-        <li>{`Tool calls: ${usage.toolCalls} of ${budgets.tool_calls ?? "?"}`}</li>
-        <li>{`Tokens: ${usage.tokens} of ${budgets.total_tokens ?? "?"}`}</li>
-        <li>Cost: not known (no price is configured for the model).</li>
-      </ul>
+          <DelegoCard label={finished ? "Steps" : "Steps so far"} icon={Activity} tone={finished ? "plain" : "live"} aside={`${steps.length} ${steps.length === 1 ? "step" : "steps"}`}>
+            {steps.length === 0 && <p className="muted">No step yet.</p>}
+            {steps.length > 0 && (
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th scope="col">Step</th>
+                    <th scope="col">What it may do</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {steps.map((step) => (
+                    <tr key={step.operationId}>
+                      <td>{stepName(step.kind, step.tool)}</td>
+                      <td>{step.kind === "MODEL" ? "sends context to the model, after the data policy allows it" : step.toolClass ? `${EFFECT[step.toolClass] ?? step.toolClass} (${step.toolClass})` : "—"}</td>
+                      <td>{stepStatusText(step.status) === step.status ? step.status : `${stepStatusText(step.status)} (${step.status})`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {!finished && <p className="small muted">The model chooses each next step; policy decides it before it runs.</p>}
+          </DelegoCard>
 
-      {run.approvals.length > 0 && (
-        <>
-          <h3>Waiting for your approval</h3>
-          {run.approvals.map((approval) => (
-            <ApprovalRow key={approval.approval_id} approval={approval} onDecided={run.refresh} detailed />
-          ))}
-        </>
-      )}
+          {report && (
+            <section className="block" aria-label="Report">
+              <h3 className="block-title">Report</h3>
+              <ReportView artifactId={report} />
+              {finished && <CheckView runId={runId} />}
+            </section>
+          )}
 
-      <h3>Steps</h3>
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">Step</th>
-            <th scope="col">Class</th>
-            <th scope="col">Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {steps.map((step) => (
-            <tr key={step.operationId}>
-              <td>{step.kind === "MODEL" ? "Model call" : step.tool ?? "Tool call"}</td>
-              <td>{step.toolClass ?? "—"}</td>
-              <td>{step.status}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+          <details className="block timeline-box">
+            <summary className="block-title">{`Timeline (${run.events.length} events)`}</summary>
+            <ol className="timeline">
+              {run.events.map((event) => (
+                <li key={event.gseq}>{`${event.seq}. ${eventWithKind(event.kind)}`}</li>
+              ))}
+            </ol>
+          </details>
+        </div>
 
-      {report && (
-        <>
-          <h3>Report</h3>
-          <ReportView artifactId={report} />
-          {finished && <CheckView runId={runId} />}
-        </>
-      )}
-
-      <h3>{`Timeline (${run.events.length} events)`}</h3>
-      <ol className="timeline">
-        {run.events.map((event) => (
-          <li key={event.gseq}>{`${event.seq}. ${eventText(event.kind)}`}</li>
-        ))}
-      </ol>
+        <aside className="task-side" aria-label="Details">
+          <section className="card">
+            <h3 className="block-title">What it was given</h3>
+            <Facts
+              rows={[
+                [
+                  "Skill",
+                  pinned?.skill ? `${pinned.skill.id}, version ${pinned.skill.version} (fingerprint ${pinned.skill.digest.slice(0, 16)}…)` : "none",
+                ],
+                ["Model", pinned?.model ? `${pinned.model.model}, from provider ${pinned.model.provider} (format ${pinned.model.protocol})` : "none"],
+                ["Data class", dataClassText(pinned?.data_class)],
+                ["Most it may do", pinned?.max_class ? `${EFFECT[pinned.max_class] ?? pinned.max_class} (${pinned.max_class})` : "unknown"],
+                ["Tools it may use", (pinned?.tools ?? []).join(", ") || "none"],
+              ]}
+            />
+          </section>
+          <section className="card">
+            <h3 className="block-title">Used so far</h3>
+            <Meter label="Model calls" used={usage.modelCalls} limit={budgets.model_calls} />
+            <Meter label="Tool calls" used={usage.toolCalls} limit={budgets.tool_calls} />
+            <Meter label="Tokens" used={usage.tokens} limit={budgets.total_tokens} />
+            <p className="small muted">Cost: not known. The provider reports tokens, not prices, and no price is configured for this model.</p>
+          </section>
+          {state && !finished && (
+            <section className="card">
+              <button type="button" className="btn btn-stop" onClick={cancel} disabled={state.cancel_requested}>
+                Cancel the run
+              </button>
+              {state.cancel_requested && <p className="small">A cancel is requested.</p>}
+              {cancelOutcome && (
+                <p className="small" role="status">
+                  {cancelOutcome}
+                </p>
+              )}
+            </section>
+          )}
+        </aside>
+      </div>
     </section>
   );
 }

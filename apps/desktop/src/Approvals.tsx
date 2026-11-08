@@ -1,10 +1,13 @@
+import { ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { call, type ApprovalView } from "./core";
+import { DelegoCard, Facts, PageHead, Planned } from "./ui";
 import { describe, reasonText } from "./words";
 
-// M3 T3.4, T3.6: the window asks; the shell decides. Approve opens the native confirmation
-// outside the WebView (ADR-012), which shows what Core recorded; only a confirmation there
-// approves. Each approval says why the policy asks for it, in plain words (T3.5).
+// M3 T3.4, T3.6, T3.6a: the window asks; the shell decides. Approve opens the native
+// confirmation outside the WebView (ADR-012), which shows what Core recorded; only a
+// confirmation there approves. Each approval says why the policy asks for it, in plain words
+// (T3.5). An approval is Delego's voice: a card drawn from Core's record (ux.md §2.2).
 
 type Subject = { tool?: unknown; destination?: unknown; arguments?: unknown; connection?: unknown };
 
@@ -30,10 +33,12 @@ function minutesLeft(approval: ApprovalView): number {
 export function ApprovalRow({
   approval,
   onDecided,
+  onOpenRun,
   detailed = false,
 }: {
   approval: ApprovalView;
   onDecided: () => void;
+  onOpenRun?: (runId: string) => void;
   detailed?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
@@ -51,30 +56,51 @@ export function ApprovalRow({
   };
   const subject = subjectOf(approval);
   return (
-    <div className="approval" role="group" aria-label={approvalText(approval)}>
-      <p>{approvalText(approval)}</p>
+    <DelegoCard
+      label="Delego asks you"
+      icon={ShieldAlert}
+      tone="auth"
+      aside={`expires in ${minutesLeft(approval)} min`}
+      actions={
+        <>
+          {onOpenRun && (
+            <button type="button" className="btn btn-quiet" onClick={() => onOpenRun(approval.run_id)}>
+              Open its run
+            </button>
+          )}
+          <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => decide("deny")}>
+            Deny
+          </button>
+          <button type="button" className="btn btn-auth" disabled={busy} onClick={() => decide("approve")}>
+            Approve
+          </button>
+        </>
+      }
+    >
+      <p className="ask-q">{approvalText(approval)}</p>
       <p>{`Why: ${reasonText(approval.reason)}`}</p>
       {detailed && (
-        <>
-          <p>{`Payload: ${JSON.stringify(subject.arguments ?? null)}`}</p>
-          <p>{`Account: ${typeof subject.connection === "string" ? subject.connection : "none"}`}</p>
-          <p>{`Digest: ${approval.digest.slice(0, 16)}…`}</p>
-          <p>{`Expires: in ${minutesLeft(approval)} min`}</p>
-        </>
+        <Facts
+          rows={[
+            ["Exactly what (payload)", <span className="code">{JSON.stringify(subject.arguments ?? null)}</span>],
+            ["On which account", typeof subject.connection === "string" ? subject.connection : "none"],
+            ["Fingerprint (digest)", <span className="code">{`${approval.digest.slice(0, 16)}…`}</span>],
+            ["Expires", `in ${minutesLeft(approval)} min`],
+          ]}
+        />
       )}
-      <button type="button" disabled={busy} onClick={() => decide("approve")}>
-        Approve
-      </button>
-      <button type="button" disabled={busy} onClick={() => decide("deny")}>
-        Deny
-      </button>
-      {outcome && <p role="status">{outcome}</p>}
-    </div>
+      <p className="small muted">Approving opens a Windows confirmation outside this window; only that confirmation approves.</p>
+      {outcome && (
+        <p role="status" className="outcome">
+          {outcome}
+        </p>
+      )}
+    </DelegoCard>
   );
 }
 
-/** The Approvals screen: every approval waiting for the user. */
-export function Approvals({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
+/** Permissions (ux.md §4.8): what waits for the person's answer; the rest arrives with T3.7. */
+export function Permissions({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const [approvals, setApprovals] = useState<ApprovalView[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
@@ -100,18 +126,34 @@ export function Approvals({ onOpenRun }: { onOpenRun: (runId: string) => void })
   }, [reads]);
 
   return (
-    <section aria-labelledby="approvals-title">
-      <h2 id="approvals-title">Approvals</h2>
-      {problem && <p role="alert">{`The approvals could not be read: ${problem}`}</p>}
-      {approvals !== null && approvals.length === 0 && <p>Nothing waits for your approval.</p>}
-      {approvals?.map((approval) => (
-        <article key={approval.approval_id} className="card">
-          <ApprovalRow approval={approval} onDecided={reload} detailed />
-          <button type="button" className="link" onClick={() => onOpenRun(approval.run_id)}>
-            Open its run
-          </button>
-        </article>
-      ))}
+    <section className="page" aria-labelledby="permissions-title">
+      <PageHead
+        id="permissions-title"
+        title="Permissions"
+        lead="What Delego and its agents may do. Each question is about one exact action, used once; approving happens only in the Windows confirmation, saying no works from here."
+      />
+      <section className="block" aria-labelledby="waiting-title">
+        <h3 id="waiting-title" className="block-title">
+          Waiting for your answer
+        </h3>
+        {problem && <p role="alert">{`The approvals could not be read: ${problem}`}</p>}
+        {approvals !== null && approvals.length === 0 && <p className="muted">Nothing waits for your approval.</p>}
+        <div className="stack">
+          {approvals?.map((approval) => (
+            <ApprovalRow key={approval.approval_id} approval={approval} onDecided={reload} onOpenRun={onOpenRun} detailed />
+          ))}
+        </div>
+      </section>
+      <section className="block" aria-labelledby="rules-title">
+        <h3 id="rules-title" className="block-title">
+          Where your documents may go, and what each agent may do
+        </h3>
+        <div className="later-box">
+          <p>
+            The data rules per class, each agent's limits and standing permissions get their screens in T3.7 and later. <Planned when="T3.7" />
+          </p>
+        </div>
+      </section>
     </section>
   );
 }

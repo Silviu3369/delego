@@ -28,7 +28,7 @@ Delego is an **agent platform**, not a chat assistant. A person builds agents, a
 
 Each principle is a rule for review. The sources are in `sources.md`, "UX research for the Command Center".
 
-1. **Work, not chat.** Work is assigned through a structured form (agent, objective, inputs, expected output, limits), with suggested starting points for the objective. Free text alone is hard for many people to write well (the "articulation barrier"); a hybrid of form and plain words is easier and more precise.
+1. **Work first, and you can talk to your agents.** Work is assigned through a structured form (agent, objective, inputs, expected output, limits) with suggested starting points, because free text alone is hard for many people to write well (the "articulation barrier"). Beside it, the person can **talk to an agent** at any time: tell it what to do, ask it to clarify or explain, and answer its questions (§4.3a). The conversation is how work is specified and clarified; it never replaces Delego's state (`architecture.md` §1.1), and no message creates authority.
 2. **Four voices, always distinct.** Your words; the agent's words (model text, labelled "written by the model", never carrying buttons); Delego's cards, drawn from Core's records and the only place with actions that change anything; untrusted content (inbox text, MCP output), marked "not verified" and quoted, never obeyed. A model or a document can write anything, including fake instructions to approve; only Core-drawn cards act.
 3. **Intent preview before anything runs.** Every task starts with a **brief** that Core composes and checks: inputs, where their data may go, what the agent may do without asking, what it must ask, what it never does, when the task is done (its acceptance criteria) and its limits. The person starts, changes or discards it. The brief shows authority, not an invented step plan: the model decides its steps as it works and policy checks each one.
 4. **Authority visible before, during and after.** Before: the brief. During: every step says, in plain words, why it was allowed. After: the technical record and the activity log.
@@ -38,7 +38,7 @@ Each principle is a rule for review. The sources are in `sources.md`, "UX resear
 8. **Trust grows step by step.** Every agent starts by asking. Standing permissions (grants) let one narrow kind of action happen without asking, with an end date and a revoke button. Delego may offer one after several identical approvals; it never creates one by itself.
 9. **Calm by default.** Colour carries meaning only: amber only when an agent needs the person, red only when something stopped. Windows notifications only for "an agent needs you" and "an agent finished", with a quiet mode, and a notification handled in the app is removed.
 10. **Grows without changing shape.** Every object (agent, task, output, document, skill, model, connection, workflow) has the same four forms: a row, a card, a page and a peek beside the page. A new capability adds objects, not new kinds of screens.
-11. **Plain words first.** "reads only / writes inside Delego / acts outside Delego" instead of R1 / R2 / R3; "on this computer / on your network / online" instead of LOCAL / LAN / REMOTE; "fingerprint" for digest. The technical terms stay in the record.
+11. **Clear words, still technical** (Silviu, 8 Nov 2026). The clear term first and Core's own term beside it, so the person learns both and can match the record: "reads only (R1)", "writes inside Delego (R2)", "acts outside Delego (R3)"; "Succeeded (SUCCEEDED)"; "fingerprint (digest)"; "Internal (INTERNAL): its text goes only where your data rules allow"; an event as "The worker released the run (run.lease_released)". Locality reads "on this computer / on your network / online (LOCAL / LAN / REMOTE)". Identifiers (run ids, hashes) stay visible but secondary.
 
 ## 3. Structure
 
@@ -90,6 +90,25 @@ Personalisation is a **watchlist**: any object can be pinned and stays visible w
 - Output card with its evidence line; the report opens in the Library reader, each citation opening its passage in the peek.
 - **Next steps**: a follow-up for the same agent (same inputs), or **hand the output to another agent** (for example the report to Courier). A hand-over passes an exact, immutable version.
 - Side panel: agent, skill, model, inputs, data class, limits used, the **technical record** (what was fixed at start, limits, event journal, chain check).
+
+### 4.3a Talking to agents
+
+Silviu's requirement (8 Nov 2026): the person must be able to talk to an agent or to several, to tell them to do something, to ask for clarifications, and to answer them.
+
+- **Where:** every task has a **Conversation** beside it (the assignment is its first message); every agent page has **Talk to {agent}**, which opens a new conversation; Assign work also accepts plain words.
+- **What a message can be, and what Delego does with it:**
+
+| The person writes | What happens | Status |
+| --- | --- | --- |
+| "Do this" (a new instruction) | Delego composes a brief from the message, the agent's settings and the rules; nothing runs before Start. The new task is linked to the conversation | T3.6b (brief check and link between tasks) |
+| "Why do you say X?", "What about Y?" (a question about the work) | A follow-up task for the same agent with the same inputs; its answer is model text with citations | T3.6b; with the report itself as an input once a skill may read artifacts (later) |
+| An answer to the agent's question | The run continues with the answer recorded (`run.input_provided`) | T3.6b: a `run.answer` command over Core's existing `provide_input` |
+| "Also check Z" while the agent works | Not in Core yet: a recorded note the next model call would include in its context manifest. Until then: Cancel and ask a follow-up | Later, with its own design (runtime change) |
+| Several agents at once | One conversation per task; a hand-over passes an exact output to another agent's task (§4.3) | T3.6b (follow-up), M4 (hand-over) |
+
+- **The agent asks the person:** a model may ask a question only when the run's configuration allows `delego.ask_user` (already in Core since M1). The question is model text, shown inside a Delego card "{agent} asks you" with an answer box; the answer is the person's words, recorded as an event. Answering never approves anything: approvals stay separate and complete only in the native confirmation.
+- **Voices:** the person's messages, the agent's replies (labelled "written by the model"), and Delego's cards (brief, steps, questions, approvals, outputs) stay distinct as in §2.2.
+- **Data:** a message is the person's input to the task: it goes to the model only under the same data rules as the task's documents.
 
 ### 4.4 Agents, Agent page, Agent Studio
 
@@ -207,6 +226,7 @@ MCP is a connector mechanism, not an authority system (ADR-014, `security.md` §
 | Steps and reasons | Run events (`operation.proposed`, policy decisions), rendered in plain words | Exists (T3.3, T3.6) |
 | Evidence line | `run check` result and the report's citations | Exists (T2.15, T3.6) |
 | Tasks of one conversation or hand-over | A link between tasks | **New** (§9) |
+| An agent's question and the person's answer | `run.waiting` with reason `USER_INPUT` and the question; `run.input_provided` | Core exists (M1); the command to answer is **new** (§9) |
 | Control room list | `run.list` with phase and last activity | **Change** (§9) |
 | Watchlist | A stored UI preference | **New** (§9) |
 | Agents | App presets in M3; agent definitions in M5 | M3 preset; M5 Core |
@@ -223,6 +243,9 @@ Each is its own task or ADR, proposed for Silviu's decision:
 | Brief check without starting a task | protocol, Core, shell command list, Q8 tests | M3 |
 | `RunSummary` with phase and last activity | protocol, Core | M3 |
 | Link between tasks (follow-up, hand-over) | schema, protocol | M3 (follow-up) / M4 (hand-over) |
+| Conversation on the task page and Talk to {agent} (§4.3a) | `apps/desktop`, on the link between tasks | M3 (T3.6b) |
+| `run.answer`: the person answers an agent's question (Core's `provide_input`); which runs may ask (`ask_user` in the pinned configuration) | protocol, shell command list, Core, Q8 and e2e tests with a scripted model that asks | M3 (T3.6b) |
+| Notes to a working agent, included in its next model call and its context manifest | runtime, ledger, design note or ADR | Later (decide) |
 | Watchlist storage | shell or Core preference | M3 |
 | Native confirmation buttons name the action | `delego-client` shell, `delego-win` dialog, T3.4 tests | M4 (first real action) |
 | Windows notifications and a tray icon | shell, `delego-win` | M3 or M6 (decide) |
