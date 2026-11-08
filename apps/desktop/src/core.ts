@@ -23,6 +23,9 @@ export type Command =
   | "model_qualify"
   | "skill_list"
   | "skill_enable"
+  | "artifact_list"
+  | "artifact_get"
+  | "passage_get"
   | "data_policy_get"
   | "data_policy_set";
 
@@ -59,12 +62,24 @@ export type RunSummary = {
   created_at_ms: number;
 };
 
+/** What a run pinned when it was created (Core's `pinned` view, no procedure text). */
+export type Pinned = {
+  skill: { id: string; version: string; digest: string } | null;
+  model: { provider: string; model: string; protocol: string } | null;
+  data_class: string | null;
+  max_class: string | null;
+  tools: string[] | null;
+  budgets: Record<string, number> | null;
+};
+
 export type RunState = {
   run_id: string;
+  goal: string;
   status: string;
   waiting_reason: string | null;
   cancel_requested: boolean;
   detail: unknown;
+  pinned: Pinned;
 };
 
 export type EventView = { gseq: number; seq: number; kind: string; payload: unknown };
@@ -75,7 +90,27 @@ export type ApprovalView = {
   operation_id: string;
   expires_at_ms: number;
   digest: string;
+  reason: string | null;
   subject: unknown;
+};
+
+export type ArtifactSummary = {
+  artifact_id: string;
+  run_id: string | null;
+  path: string;
+  version: number;
+  media_type: string;
+  created_at_ms: number;
+};
+
+export type ArtifactContent = ArtifactSummary & { sha256: string; bytes: number; text: string | null };
+
+export type PassageText = {
+  source_id: string;
+  version: number;
+  passage: number;
+  name: string;
+  text: string;
 };
 
 /** What a watch passes on, in order (delego_client::shell::watch). */

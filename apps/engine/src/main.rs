@@ -9,6 +9,7 @@ mod first_party;
 mod library;
 mod paths;
 mod providers;
+mod reports;
 mod sealer;
 mod verify;
 mod worker;

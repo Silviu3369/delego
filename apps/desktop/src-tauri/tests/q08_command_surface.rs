@@ -61,6 +61,7 @@ fn pending_approval() -> ApprovalView {
         operation_id: "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40bb".to_string(),
         expires_at_ms: now + 10 * 60_000,
         digest: DIGEST.to_string(),
+        reason: Some("SIDE_EFFECT".to_string()),
         subject: json!({
             "tool": "fake.write_idempotent", "operation": "send", "class": "R3",
             "destination": "ops@example.test", "connection": null,
@@ -275,6 +276,9 @@ fn valid(command: &str) -> (Value, &'static str) {
         ),
         "skill_list" => (json!({}), "skill.list"),
         "skill_enable" => (json!({"digest": "sha256:0123456789abcdef"}), "skill.enable"),
+        "artifact_list" => (json!({}), "artifact.list"),
+        "artifact_get" => (json!({"artifact_id": run}), "artifact.get"),
+        "passage_get" => (json!({"source_id": run, "passage": 1}), "passage.get"),
         "data_policy_get" => (json!({}), "data_policy.get"),
         "data_policy_set" => (
             json!({"data_class": "INTERNAL", "localities": ["LOCAL", "LAN"]}),

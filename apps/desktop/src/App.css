@@ -81,3 +81,93 @@ body {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
+
+nav {
+  display: flex;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+nav button,
+.card button,
+.report button,
+section > button,
+section p > button {
+  padding: 0.3rem 0.8rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+nav button[aria-current="page"] {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.card {
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0;
+}
+
+.card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1.05rem;
+}
+
+.card p {
+  margin: 0.2rem 0;
+}
+
+.warning {
+  font-weight: 600;
+}
+
+.warning::before {
+  content: "Warning: ";
+}
+
+button.link {
+  background: none;
+  border: none;
+  padding: 0.2rem 0;
+  text-decoration: underline;
+  color: inherit;
+}
+
+button.citation {
+  margin: 0 0.25rem;
+  padding: 0 0.3rem;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.2rem 0.75rem 0.2rem 0;
+}
+
+.plain {
+  white-space: pre-wrap;
+}
+
+blockquote {
+  border-left: 3px solid currentColor;
+  margin: 0.5rem 0;
+  padding-left: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

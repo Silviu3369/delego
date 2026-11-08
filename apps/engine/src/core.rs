@@ -284,6 +284,24 @@ async fn schedule(state: Arc<CoreState>) {
     }
 }
 
+/// What a run pinned, as a screen shows it (T3.6): the skill by id, version and digest (never
+/// its procedure text), the model by provider, id and protocol, the classes, tools and budgets.
+fn pinned_view(config: &Value) -> Value {
+    let object = |name: &str| config.get(name).filter(|value| value.is_object());
+    serde_json::json!({
+        "skill": object("skill").map(|skill| serde_json::json!({
+            "id": skill["id"], "version": skill["version"], "digest": skill["digest"]
+        })),
+        "model": object("model").map(|model| serde_json::json!({
+            "provider": model["provider"], "model": model["model"], "protocol": model["protocol"]
+        })),
+        "data_class": config["data_class"],
+        "max_class": config["max_class"],
+        "tools": config["tools"],
+        "budgets": config["budgets"],
+    })
+}
+
 /// Whether a run's event stream is complete, so a watch can end (architecture.md §10.4, T3.3):
 /// the run has finished and no worker still holds it. The worker records the end of a run and
 /// then, in its own transaction, releases the lease (`run.lease_released`); a watch that ended
@@ -407,6 +425,15 @@ impl CoreState {
             Message::TaskSubmit(task) => self.submit(request.id, task),
             Message::RunGet(get) => self.run_state(&get.run_id),
             Message::RunList(_) => self.list_runs(),
+            Message::ArtifactList(_) => {
+                crate::reports::list_artifacts(&self.database, self.workspace)
+            }
+            Message::ArtifactGet(get) => {
+                crate::reports::artifact_content(&self.database, self.workspace, &self.data, get)
+            }
+            Message::PassageGet(get) => {
+                crate::reports::passage_text(&self.database, self.workspace, get)
+            }
             Message::RunCancel(cancel) => self.cancel(&cancel.run_id),
             Message::ApprovalList(_) => self.pending(),
             Message::ApprovalDecide(decide) => self.decide(decide, client),
@@ -1016,8 +1043,11 @@ impl CoreState {
             .map_err(ledger_refusal)?
             .and_then(|(_, _, payload)| payload)
             .unwrap_or(Value::Null);
+        let pinned = pinned_view(&record.pinned_config);
         Ok(Message::RunState(RunState {
             run_id: record.id,
+            goal: record.goal,
+            pinned,
             status: record.status.as_str().to_string(),
             waiting_reason: record
                 .waiting_reason
@@ -1062,6 +1092,7 @@ impl CoreState {
             .map(|pending| ApprovalView {
                 approval_id: pending.approval_id,
                 digest: pending.digest,
+                reason: pending.reason,
                 run_id: pending.run_id,
                 operation_id: pending.operation_id,
                 expires_at_ms: pending.expires_at.unix_millis(),

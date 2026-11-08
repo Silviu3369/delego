@@ -50,7 +50,13 @@
         "run.check",
         "run.checked",
         "run.list",
-        "run.listing"
+        "run.listing",
+        "artifact.list",
+        "artifact.listing",
+        "artifact.get",
+        "artifact.content",
+        "passage.get",
+        "passage.text"
       ],
       "type": "string"
     }

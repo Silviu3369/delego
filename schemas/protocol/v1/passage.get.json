@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `passage.get`: one passage of a source, by its ordinal, as citations name it.",
+  "properties": {
+    "passage": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "source_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_id",
+    "passage"
+  ],
+  "title": "PassageGet",
+  "type": "object"
+}

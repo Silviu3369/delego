@@ -18,6 +18,14 @@
         "operation_id": {
           "type": "string"
         },
+        "reason": {
+          "default": null,
+          "description": "Why the policy asks for this approval: `SIDE_EFFECT` or `TAINTED_EGRESS` (T3.6).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "run_id": {
           "type": "string"
         },

@@ -10,7 +10,8 @@
 //! the protocol body of that command, which rejects unknown fields and wrong types; every text
 //! field passes its rule ([`check_identifier`], [`check_url`], [`check_free_text`]); the whole
 //! message is at most [`MAX_ARGUMENT_BYTES`]. An answer reaches the WebView only if it is of the
-//! kind the command expects, or Core's typed error.
+//! kind the command expects, or Core's typed error, and only after [`for_webview`] removed what
+//! the WebView must not receive (sealed provider state, full file paths).
 //!
 //! Watching a run (T3.3) is the one subscription: [`watch`] passes the run's events to a sink
 //! (the desktop's Tauri channel) and resumes after a lost connection from the last event it
@@ -28,10 +29,11 @@
 use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
 use delego_protocol::{
-    ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, DataPolicyGet, DataPolicySet,
-    Envelope, ErrorBody, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, ProviderAdd,
-    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunEvents,
-    RunGet, RunList, RunWatch, SkillEnable, SkillList, TaskSubmit,
+    ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
+    DataPolicyGet, DataPolicySet, Envelope, ErrorBody, EventsVerify, HealthGet, Message,
+    ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderList, ProviderModels,
+    ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch,
+    SkillEnable, SkillList, TaskSubmit,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -61,6 +63,9 @@ pub const COMMANDS: &[&str] = &[
     "model_qualify",
     "skill_list",
     "skill_enable",
+    "artifact_list",
+    "artifact_get",
+    "passage_get",
     "data_policy_get",
     "data_policy_set",
 ];
@@ -232,6 +237,20 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             Message::SkillList(parse::<SkillList>(args)?),
             "skill.listing",
         ),
+        "artifact_list" => (
+            Message::ArtifactList(parse::<ArtifactList>(args)?),
+            "artifact.listing",
+        ),
+        "artifact_get" => {
+            let get: ArtifactGet = parse(args)?;
+            check_identifier("artifact_id", &get.artifact_id)?;
+            (Message::ArtifactGet(get), "artifact.content")
+        }
+        "passage_get" => {
+            let get: PassageGet = parse(args)?;
+            check_identifier("source_id", &get.source_id)?;
+            (Message::PassageGet(get), "passage.text")
+        }
         "skill_enable" => {
             let enable: SkillEnable = parse(args)?;
             check_identifier("digest", &enable.digest)?;
@@ -288,7 +307,7 @@ pub fn answer(prepared: &Prepared, answer: &Envelope) -> Result<Value, Rejection
     let body = answer.message.body().map_err(|error| {
         Rejection::new("unexpected_answer", format!("unreadable answer: {error}"))
     })?;
-    Ok(serde_json::json!({"kind": answer.message.kind(), "body": body}))
+    Ok(serde_json::json!({"kind": answer.message.kind(), "body": for_webview(body)}))
 }
 
 /// One call, end to end: checked here, sent through the link, its answer checked.
@@ -403,7 +422,7 @@ pub async fn watch(
                     finished: batch.finished,
                 })
                 .map_err(|error| Rejection::new("internal", error.to_string()))?;
-                if !sink(json!({"kind": "run.events", "body": body})) {
+                if !sink(json!({"kind": "run.events", "body": for_webview(body)})) {
                     return Ok(json!({"finished": false, "after_gseq": after}));
                 }
             }
@@ -424,6 +443,41 @@ pub async fn watch(
         }
         tokio::time::sleep(pause).await;
         pause = (pause * 2).min(LONGEST_RESUME_PAUSE);
+    }
+}
+
+/// What the WebView may receive of an answer or an event (architecture.md §10.1, T3.6):
+/// provider state sealed for this machine (`opaque_sealed`, in model receipts) is removed, and a
+/// source's file is named by its file name only (`origin` values `file:<path>` become
+/// `file:<name>`), at any depth.
+pub fn for_webview(value: Value) -> Value {
+    match value {
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .filter(|(name, _)| name != "opaque_sealed")
+                .map(|(name, value)| {
+                    let value = match (name.as_str(), value) {
+                        ("origin", Value::String(origin)) => Value::String(origin_name(&origin)),
+                        (_, other) => for_webview(other),
+                    };
+                    (name, value)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(for_webview).collect()),
+        other => other,
+    }
+}
+
+/// `file:C:\docs\q3.md` → `file:q3.md`; anything else unchanged.
+fn origin_name(origin: &str) -> String {
+    match origin.strip_prefix("file:") {
+        Some(path) => format!(
+            "file:{}",
+            path.rsplit(['/', '\\']).next().unwrap_or_default()
+        ),
+        None => origin.to_string(),
     }
 }
 
@@ -473,6 +527,18 @@ pub fn shown(text: &str) -> String {
     clean.trim().to_string()
 }
 
+/// Why the policy asks for an approval, in plain words (T3.5, `ideas.md` I-2 part a), from the
+/// reason Core recorded with the decision.
+pub fn reason_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("SIDE_EFFECT") => "it changes something outside Delego",
+        Some("TAINTED_EGRESS") => {
+            "the run read content Delego cannot vouch for, and this sends data off this computer"
+        }
+        _ => "the policy asks for it",
+    }
+}
+
 fn field(subject: &Value, name: &str) -> String {
     match &subject[name] {
         Value::Null => "none".to_string(),
@@ -512,6 +578,7 @@ pub fn render_confirmation(
     let artifacts = subject["artifacts"].as_array().map_or(0, Vec::len);
     let content = format!(
         "Action: {tool} ({operation}, class {class})\n\
+         Why: {why}\n\
          Destination: {destination}\n\
          Account: {account}\n\
          Payload: {payload}\n\
@@ -522,6 +589,7 @@ pub fn render_confirmation(
         tool = field(subject, "tool"),
         operation = field(subject, "operation"),
         class = field(subject, "class"),
+        why = reason_text(approval.reason.as_deref()),
         destination = field(subject, "destination"),
         account = field(subject, "connection"),
         payload = field(subject, "arguments"),
@@ -773,6 +841,7 @@ mod tests {
             operation_id: "o1".to_string(),
             expires_at_ms: 1_000_000 + 10 * 60_000,
             digest: "4f1c".repeat(16),
+            reason: Some("SIDE_EFFECT".to_string()),
             subject,
         }
     }
@@ -795,6 +864,7 @@ mod tests {
         );
         for line in [
             "Action: fake.write_idempotent (send, class R3)",
+            "Why: it changes something outside Delego",
             "Destination: ops@example.test",
             "Account: none",
             "Artifacts: 0",
@@ -847,6 +917,40 @@ mod tests {
         assert_eq!(
             render_confirmation(&late, late.expires_at_ms).map_err(|r| r.code),
             Err("expired".to_string())
+        );
+    }
+
+    #[test]
+    fn the_webview_receives_no_sealed_state_and_no_full_file_path() {
+        let receipt = json!({
+            "events": [
+                {"kind": "operation.succeeded", "payload": {"receipt": {
+                    "finish": "STOP", "opaque_sealed": "0100000d08c9ddf", "usage": {"input_tokens": 3}
+                }}},
+                {"kind": "operation.succeeded", "payload": {"receipt": {
+                    "origin": "file:C:\\Users\\me\\docs\\q3.md", "text": "Revenue grew."
+                }}},
+                {"kind": "operation.succeeded", "payload": {"receipt": {"origin": "web:https://example.test/a"}}}
+            ]
+        });
+        let shown = for_webview(receipt);
+        let text = shown.to_string();
+        assert!(
+            !text.contains("opaque_sealed") && !text.contains("0100000d08c9ddf"),
+            "{text}"
+        );
+        assert!(!text.contains("Users"), "{text}");
+        assert_eq!(
+            shown["events"][1]["payload"]["receipt"]["origin"],
+            "file:q3.md"
+        );
+        assert_eq!(
+            shown["events"][0]["payload"]["receipt"]["usage"]["input_tokens"],
+            3
+        );
+        assert_eq!(
+            shown["events"][2]["payload"]["receipt"]["origin"],
+            "web:https://example.test/a"
         );
     }
 

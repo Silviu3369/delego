@@ -4,9 +4,10 @@
 //! drift. Regenerate them with `DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol`.
 
 use crate::message::{
-    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, DataPolicyGet, DataPolicySet,
-    DataPolicyState, DocumentAdd, DocumentAdded, ErrorBody, EventsVerified, EventsVerify,
-    HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ProviderAdd,
+    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet,
+    ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
+    DocumentAdded, ErrorBody, EventsVerified, EventsVerify, HealthGet, HealthStatus, ModelEnable,
+    ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd,
     ProviderAdded, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
     ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunCancel,
     RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
@@ -140,6 +141,18 @@ enum Kind {
     RunList,
     #[serde(rename = "run.listing")]
     RunListing,
+    #[serde(rename = "artifact.list")]
+    ArtifactList,
+    #[serde(rename = "artifact.listing")]
+    ArtifactListing,
+    #[serde(rename = "artifact.get")]
+    ArtifactGet,
+    #[serde(rename = "artifact.content")]
+    ArtifactContent,
+    #[serde(rename = "passage.get")]
+    PassageGet,
+    #[serde(rename = "passage.text")]
+    PassageText,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -209,5 +222,11 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("run.checked.json", value(schema_for!(RunChecked))),
         ("run.list.json", value(schema_for!(RunList))),
         ("run.listing.json", value(schema_for!(RunListing))),
+        ("artifact.list.json", value(schema_for!(ArtifactList))),
+        ("artifact.listing.json", value(schema_for!(ArtifactListing))),
+        ("artifact.get.json", value(schema_for!(ArtifactGet))),
+        ("artifact.content.json", value(schema_for!(ArtifactContent))),
+        ("passage.get.json", value(schema_for!(PassageGet))),
+        ("passage.text.json", value(schema_for!(PassageText))),
     ]
 }

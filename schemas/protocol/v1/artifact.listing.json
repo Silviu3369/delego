@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "ArtifactSummary": {
+      "additionalProperties": false,
+      "description": "One artifact as a list shows it.",
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "created_at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "media_type": {
+          "type": "string"
+        },
+        "path": {
+          "description": "The artifact's path in the workspace, such as `reports/q3.json`; not a file system path.",
+          "type": "string"
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "path",
+        "version",
+        "media_type",
+        "created_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `artifact.listing`: the latest artifacts, newest first.",
+  "properties": {
+    "artifacts": {
+      "items": {
+        "$ref": "#/$defs/ArtifactSummary"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "artifacts"
+  ],
+  "title": "ArtifactListing",
+  "type": "object"
+}

@@ -21,12 +21,14 @@ pub use frame::{
 };
 pub use message::{
     ApprovalAnswer, ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ApprovalView,
-    DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, Envelope, ErrorBody,
-    ErrorCode, EventView, EventsVerified, EventsVerify, HealthGet, HealthStatus, Message,
-    ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView, PROTOCOL_VERSION,
-    ProviderAdd, ProviderAdded, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunCancel,
-    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
-    RunSummary, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList,
-    SkillListing, SkillView, TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
+    ArtifactContent, ArtifactGet, ArtifactList, ArtifactListing, ArtifactSummary, DataPolicyGet,
+    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, Envelope, ErrorBody, ErrorCode,
+    EventView, EventsVerified, EventsVerify, HealthGet, HealthStatus, Message, ModelEnable,
+    ModelEnabled, ModelQualified, ModelQualify, ModelView, PROTOCOL_VERSION, PassageGet,
+    PassageText, ProviderAdd, ProviderAdded, ProviderList, ProviderListing, ProviderModelList,
+    ProviderModels, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated,
+    ProviderView, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
+    RunListing, RunState, RunSummary, RunWatch, SkillEnable, SkillEnabled, SkillImport,
+    SkillImported, SkillList, SkillListing, SkillView, TaskSubmit, TaskSubmitted, WorkerHello,
+    WorkerWake,
 };

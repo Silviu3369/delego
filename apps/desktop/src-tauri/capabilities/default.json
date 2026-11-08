@@ -23,6 +23,9 @@
     "allow-model-qualify",
     "allow-skill-list",
     "allow-skill-enable",
+    "allow-artifact-list",
+    "allow-artifact-get",
+    "allow-passage-get",
     "allow-data-policy-get",
     "allow-data-policy-set"
   ]

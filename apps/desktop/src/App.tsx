@@ -1,25 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import { call, isRejection, type HealthStatus } from "./core";
-import { Runs } from "./Runs";
+import { call, type HealthStatus } from "./core";
+import { Approvals } from "./Approvals";
+import { Home } from "./Home";
+import { RunView } from "./RunView";
+import { describe } from "./words";
 import "./App.css";
 
-// M3 T3.2: the window asks the shell for Core's health through the first command. The shell
-// starts Core when it is not running, so the first answer can take a few seconds. T3.3: once
-// connected, the runs, rebuilt from Core. The screens arrive with T3.6.
+// M3: the window asks the shell for Core's health first (T3.2); the shell starts Core when it
+// is not running, so the first answer can take a few seconds. Then the screens of T3.6: Home,
+// a run, the approvals. Nothing is kept between openings: every screen reads Core.
 type Engine =
   | { state: "checking" }
   | { state: "connected"; version: string }
   | { state: "unreachable"; reason: string };
 
-function describe(error: unknown): string {
-  if (isRejection(error)) {
-    return error.message;
-  }
-  return typeof error === "string" ? error : "unknown error";
-}
+type Screen = { name: "home" } | { name: "approvals" } | { name: "run"; runId: string };
 
 function App() {
   const [engine, setEngine] = useState<Engine>({ state: "checking" });
+  const [screen, setScreen] = useState<Screen>({ name: "home" });
 
   const check = useCallback(() => {
     setEngine({ state: "checking" });
@@ -29,6 +28,9 @@ function App() {
   }, []);
 
   useEffect(check, [check]);
+
+  const openRun = (runId: string) => setScreen({ name: "run", runId });
+  const goHome = () => setScreen({ name: "home" });
 
   return (
     <main className="app">
@@ -45,7 +47,31 @@ function App() {
           </button>
         )}
       </header>
-      {engine.state === "connected" && <Runs />}
+      {engine.state === "connected" && (
+        <>
+          <nav aria-label="Screens">
+            <button type="button" aria-current={screen.name === "home" ? "page" : undefined} onClick={goHome}>
+              Home
+            </button>
+            <button
+              type="button"
+              aria-current={screen.name === "approvals" ? "page" : undefined}
+              onClick={() => setScreen({ name: "approvals" })}
+            >
+              Approvals
+            </button>
+          </nav>
+          {screen.name === "home" && (
+            <Home
+              version={engine.version}
+              onOpenRun={openRun}
+              onOpenApprovals={() => setScreen({ name: "approvals" })}
+            />
+          )}
+          {screen.name === "approvals" && <Approvals onOpenRun={openRun} />}
+          {screen.name === "run" && <RunView runId={screen.runId} onBack={goHome} />}
+        </>
+      )}
     </main>
   );
 }

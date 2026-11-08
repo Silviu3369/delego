@@ -47,6 +47,8 @@ pub struct NewApproval {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingApproval {
     pub approval_id: String,
+    /// Why the policy asked for it (`SIDE_EFFECT`, `TAINTED_EGRESS`), from the decision.
+    pub reason: Option<String>,
     /// The action digest the approval binds to, lowercase hexadecimal.
     pub digest: String,
     pub run_id: String,
@@ -963,11 +965,17 @@ pub fn pending_approvals(
         let operation: OperationId = operation_id
             .parse()
             .map_err(|_| LedgerError::InvalidOperation("stored operation id".to_string()))?;
-        let subject = last_payload_of(connection, operation, "operation.awaiting_approval")?
+        let decided = last_payload_of(connection, operation, "operation.awaiting_approval")?;
+        let reason = decided
+            .as_ref()
+            .and_then(|payload| payload["reason"].as_str())
+            .map(str::to_string);
+        let subject = decided
             .map(|mut payload| payload["subject"].take())
             .unwrap_or(Value::Null);
         pending.push(PendingApproval {
             approval_id,
+            reason,
             digest: crate::digest::hex_lower(&digest),
             run_id,
             operation_id,

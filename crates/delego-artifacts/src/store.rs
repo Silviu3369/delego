@@ -173,6 +173,20 @@ impl ContentStore {
         self.root.join(kind.folder()).join(&name[..2]).join(name)
     }
 
+    /// The bytes with this hash, read back and checked: changed bytes are an error, never
+    /// returned (T3.6, the report a window shows).
+    pub fn read(&self, kind: Kind, sha256: &[u8; 32]) -> Result<Vec<u8>, StoreError> {
+        let bytes = std::fs::read(self.path_of(kind, sha256))?;
+        let found: [u8; 32] = Sha256::digest(&bytes).into();
+        if &found != sha256 {
+            return Err(StoreError::Corrupt(format!(
+                "the bytes stored for {} have changed",
+                hex(sha256)
+            )));
+        }
+        Ok(bytes)
+    }
+
     /// `staging → hash → validate → atomic rename`, without the row: the caller writes it.
     fn put(&self, kind: Kind, bytes: &[u8], media_type: &str) -> Result<Content, StoreError> {
         if bytes.len() > MAX_CONTENT_BYTES {

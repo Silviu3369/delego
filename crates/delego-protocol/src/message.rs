@@ -119,11 +119,23 @@ pub enum Message {
     RunList(RunList),
     /// Those runs, newest first.
     RunListing(RunListing),
+    /// Asks for the latest artifacts (reports) of the workspace.
+    ArtifactList(ArtifactList),
+    /// Those artifacts, newest first.
+    ArtifactListing(ArtifactListing),
+    /// Asks for one artifact's content.
+    ArtifactGet(ArtifactGet),
+    /// The artifact, with its text when it is text.
+    ArtifactContent(ArtifactContent),
+    /// Asks for one passage of a source, as a citation names it.
+    PassageGet(PassageGet),
+    /// The passage's text.
+    PassageText(PassageText),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 48] = [
+    pub const KINDS: [&'static str; 54] = [
         "error",
         "health.get",
         "health.status",
@@ -172,6 +184,12 @@ impl Message {
         "run.checked",
         "run.list",
         "run.listing",
+        "artifact.list",
+        "artifact.listing",
+        "artifact.get",
+        "artifact.content",
+        "passage.get",
+        "passage.text",
     ];
 
     /// The `kind` field for this message.
@@ -225,6 +243,12 @@ impl Message {
             Message::RunChecked(_) => "run.checked",
             Message::RunList(_) => "run.list",
             Message::RunListing(_) => "run.listing",
+            Message::ArtifactList(_) => "artifact.list",
+            Message::ArtifactListing(_) => "artifact.listing",
+            Message::ArtifactGet(_) => "artifact.get",
+            Message::ArtifactContent(_) => "artifact.content",
+            Message::PassageGet(_) => "passage.get",
+            Message::PassageText(_) => "passage.text",
         }
     }
 
@@ -279,6 +303,12 @@ impl Message {
             Message::RunChecked(body) => serde_json::to_value(body),
             Message::RunList(body) => serde_json::to_value(body),
             Message::RunListing(body) => serde_json::to_value(body),
+            Message::ArtifactList(body) => serde_json::to_value(body),
+            Message::ArtifactListing(body) => serde_json::to_value(body),
+            Message::ArtifactGet(body) => serde_json::to_value(body),
+            Message::ArtifactContent(body) => serde_json::to_value(body),
+            Message::PassageGet(body) => serde_json::to_value(body),
+            Message::PassageText(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -349,6 +379,12 @@ impl Message {
             "run.checked" => parse("run.checked", body).map(Message::RunChecked),
             "run.list" => parse("run.list", body).map(Message::RunList),
             "run.listing" => parse("run.listing", body).map(Message::RunListing),
+            "artifact.list" => parse("artifact.list", body).map(Message::ArtifactList),
+            "artifact.listing" => parse("artifact.listing", body).map(Message::ArtifactListing),
+            "artifact.get" => parse("artifact.get", body).map(Message::ArtifactGet),
+            "artifact.content" => parse("artifact.content", body).map(Message::ArtifactContent),
+            "passage.get" => parse("passage.get", body).map(Message::PassageGet),
+            "passage.text" => parse("passage.text", body).map(Message::PassageText),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -403,11 +439,19 @@ pub struct RunGet {
 #[serde(deny_unknown_fields)]
 pub struct RunState {
     pub run_id: String,
+    /// The task's goal, as the user wrote it (T3.6).
+    #[serde(default)]
+    pub goal: String,
     pub status: String,
     pub waiting_reason: Option<String>,
     pub cancel_requested: bool,
     /// The payload of the run's latest status event: what it waits for, or how it ended.
     pub detail: Value,
+    /// What the run pinned when it was created, as a screen shows it (T3.6): `skill` (`id`,
+    /// `version`, `digest`; never the procedure text), `model` (`provider`, `model`,
+    /// `protocol`), `data_class`, `max_class`, `tools`, `budgets`.
+    #[serde(default)]
+    pub pinned: Value,
 }
 
 /// Body of `run.watch`.
@@ -471,6 +515,9 @@ pub struct ApprovalView {
     /// The action digest the approval binds to, from the approval's own record: 64 lowercase
     /// hexadecimal characters (M3 T3.4).
     pub digest: String,
+    /// Why the policy asks for this approval: `SIDE_EFFECT` or `TAINTED_EGRESS` (T3.6).
+    #[serde(default)]
+    pub reason: Option<String>,
     /// Exactly what the approval authorises: tool, operation, class, destination, account,
     /// canonical arguments and action digest.
     pub subject: Value,
@@ -885,6 +932,75 @@ pub struct RunChecked {
     pub run_id: String,
     pub passed: bool,
     pub problems: Vec<String>,
+}
+
+/// Body of `artifact.list` (M3 T3.6): no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactList {}
+
+/// One artifact as a list shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactSummary {
+    pub artifact_id: String,
+    pub run_id: Option<String>,
+    /// The artifact's path in the workspace, such as `reports/q3.json`; not a file system path.
+    pub path: String,
+    pub version: u32,
+    pub media_type: String,
+    /// Unix milliseconds.
+    pub created_at_ms: i64,
+}
+
+/// Body of `artifact.listing`: the latest artifacts, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactListing {
+    pub artifacts: Vec<ArtifactSummary>,
+}
+
+/// Body of `artifact.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactGet {
+    pub artifact_id: String,
+}
+
+/// Body of `artifact.content`: the stored bytes, checked against their hash when read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactContent {
+    pub artifact_id: String,
+    pub run_id: Option<String>,
+    pub path: String,
+    pub version: u32,
+    pub media_type: String,
+    /// SHA-256 of the bytes, lowercase hexadecimal.
+    pub sha256: String,
+    pub bytes: u64,
+    /// The content when it is UTF-8 text (`text/*`, `application/json`) of at most 1 MiB.
+    pub text: Option<String>,
+}
+
+/// Body of `passage.get`: one passage of a source, by its ordinal, as citations name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PassageGet {
+    pub source_id: String,
+    pub passage: u32,
+}
+
+/// Body of `passage.text`. Never of secret data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PassageText {
+    pub source_id: String,
+    pub version: u32,
+    pub passage: u32,
+    /// The source's file name only, never a full path.
+    pub name: String,
+    pub text: String,
 }
 
 /// Body of `run.list` (M3 T3.3): no fields. A window that opens finds its runs with it.

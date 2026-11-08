@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `passage.text`. Never of secret data.",
+  "properties": {
+    "name": {
+      "description": "The source's file name only, never a full path.",
+      "type": "string"
+    },
+    "passage": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "source_id",
+    "version",
+    "passage",
+    "name",
+    "text"
+  ],
+  "title": "PassageText",
+  "type": "object"
+}

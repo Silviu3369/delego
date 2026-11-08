@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `artifact.content`: the stored bytes, checked against their hash when read.",
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "media_type": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sha256": {
+      "description": "SHA-256 of the bytes, lowercase hexadecimal.",
+      "type": "string"
+    },
+    "text": {
+      "description": "The content when it is UTF-8 text (`text/*`, `application/json`) of at most 1 MiB.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "path",
+    "version",
+    "media_type",
+    "sha256",
+    "bytes"
+  ],
+  "title": "ArtifactContent",
+  "type": "object"
+}

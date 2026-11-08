@@ -75,10 +75,12 @@ fn round_trip_of_every_message_kind() {
         }),
         Message::RunState(RunState {
             run_id: "r".to_string(),
+            goal: "Send the report".to_string(),
             status: "WAITING".to_string(),
             waiting_reason: Some("APPROVAL".to_string()),
             cancel_requested: false,
             detail: serde_json::json!({"approval": "a"}),
+            pinned: serde_json::json!({"data_class": "INTERNAL"}),
         }),
         Message::RunWatch(RunWatch {
             run_id: "r".to_string(),
@@ -104,6 +106,7 @@ fn round_trip_of_every_message_kind() {
         Message::ApprovalPending(ApprovalPending {
             approvals: vec![ApprovalView {
                 digest: "4f1c".repeat(16),
+                reason: Some("SIDE_EFFECT".to_string()),
                 approval_id: "a".to_string(),
                 run_id: "r".to_string(),
                 operation_id: "o".to_string(),
@@ -268,6 +271,41 @@ fn round_trip_of_every_message_kind() {
                 cancel_requested: false,
                 created_at_ms: 1_794_086_826_616,
             }],
+        }),
+        Message::ArtifactList(ArtifactList {}),
+        Message::ArtifactListing(ArtifactListing {
+            artifacts: vec![ArtifactSummary {
+                artifact_id: "a".to_string(),
+                run_id: Some("r".to_string()),
+                path: "reports/q3.json".to_string(),
+                version: 1,
+                media_type: "application/json".to_string(),
+                created_at_ms: 1_794_086_826_616,
+            }],
+        }),
+        Message::ArtifactGet(ArtifactGet {
+            artifact_id: "a".to_string(),
+        }),
+        Message::ArtifactContent(ArtifactContent {
+            artifact_id: "a".to_string(),
+            run_id: None,
+            path: "reports/q3.json".to_string(),
+            version: 1,
+            media_type: "application/json".to_string(),
+            sha256: "4f1c".repeat(16),
+            bytes: 2,
+            text: Some("{}".to_string()),
+        }),
+        Message::PassageGet(PassageGet {
+            source_id: "s".to_string(),
+            passage: 1,
+        }),
+        Message::PassageText(PassageText {
+            source_id: "s".to_string(),
+            version: 1,
+            passage: 1,
+            name: "q3.md".to_string(),
+            text: "Revenue grew 12%.".to_string(),
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();

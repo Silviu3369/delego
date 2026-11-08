@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `artifact.list` (M3 T3.6): no fields.",
+  "title": "ArtifactList",
+  "type": "object"
+}

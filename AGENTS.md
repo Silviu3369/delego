@@ -70,7 +70,7 @@ Exact commands, recorded at T0.9 and kept current. Prerequisites and explanation
 rustup toolchain install                       # the toolchain pinned in rust-toolchain.toml
 cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
-cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit <file>, run list, run show|watch|cancel|check <id>, approval list, events verify <run>
+cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit <file>, run list, run show|watch|cancel|check <id>, approval list, events verify <run>, artifact list|show <id>, passage show <source> <n>
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
 #   provider list | models <id> | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>;
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)

@@ -22,6 +22,9 @@ pub const COMMANDS: &[&str] = &[
     "model_qualify",
     "skill_list",
     "skill_enable",
+    "artifact_list",
+    "artifact_get",
+    "passage_get",
     "data_policy_get",
     "data_policy_set",
 ];

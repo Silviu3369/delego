@@ -364,3 +364,113 @@ fn run_check_refuses_a_run_that_wrote_no_report() {
     );
     assert_eq!(code, Some(1), "an unknown run");
 }
+
+#[test]
+fn a_finished_w1_run_is_shown_from_core_with_its_report_and_cited_passages() {
+    let dir = fresh_dir("engine-library", "shown");
+    let _core = Core::start(&dir);
+    let q3 = dir.join("q3.md");
+    std::fs::write(
+        &q3,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n\nCosts rose 4%.",
+    )
+    .expect("doc");
+    let source = ok(&dir, &["document", "add", q3.to_str().expect("p")])["source_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let report = json!({
+        "title": "Q3 revenue",
+        "question": "How did revenue develop in Q3?",
+        "summary": "Revenue grew 12%.",
+        "findings": [{"claim": "Revenue grew 12% in the third quarter.", "citations": [{"source_id": source, "passage": 1}]}],
+        "gaps": []
+    });
+    let script = json!([
+        {"tool_calls": [{"name": "workspace.search", "arguments": {"query": "revenue third quarter"}}]},
+        {"tool_calls": [{"name": "artifact.write", "arguments": {"path": "reports/q3.json", "media_type": "application/json", "content": report.to_string()}}]},
+        {"text": "The report is at reports/q3.json."}
+    ]);
+    let run = submit(&dir, &w1_task(script, json!([])));
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+
+    // The run as a screen shows it: its goal and what it pinned, without the procedure text.
+    let shown = ok(&dir, &["run", "show", &run]);
+    assert_eq!(
+        shown["goal"],
+        "How did revenue develop in Q3? Write an evidence report."
+    );
+    let pinned = &shown["pinned"];
+    assert_eq!(pinned["skill"]["id"], "delego/evidence-report");
+    assert_eq!(pinned["skill"]["version"], "1.0.0");
+    assert_eq!(pinned["skill"]["digest"].as_str().map(str::len), Some(64));
+    assert!(pinned["skill"].get("procedure").is_none(), "{pinned}");
+    assert_eq!(pinned["data_class"], "INTERNAL");
+    assert_eq!(pinned["max_class"], "R2");
+    assert_eq!(pinned["budgets"]["model_calls"], 16);
+    assert_eq!(pinned["tools"][0], "workspace.search");
+
+    // Its report, listed and read back exactly.
+    let listed = ok(&dir, &["artifact", "list"]);
+    let artifact = &listed["artifacts"][0];
+    assert_eq!(artifact["path"], "reports/q3.json", "{listed}");
+    assert_eq!(artifact["run_id"], run.as_str());
+    assert_eq!(artifact["version"], 1);
+    let id = artifact["artifact_id"].as_str().expect("id").to_string();
+    let content = ok(&dir, &["artifact", "show", &id]);
+    assert_eq!(content["media_type"], "application/json");
+    assert_eq!(content["sha256"].as_str().map(str::len), Some(64));
+    let text = content["text"].as_str().expect("the report as text");
+    assert_eq!(content["bytes"], text.len());
+    assert_eq!(serde_json::from_str::<Value>(text).expect("json"), report);
+    assert!(
+        refused(
+            &dir,
+            &["artifact", "show", "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001"]
+        )
+        .contains("no artifact")
+    );
+
+    // The passage a citation names, with the file's name only, never its full path.
+    let passage = ok(&dir, &["passage", "show", &source, "1"]);
+    assert!(
+        passage["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Revenue grew 12%")),
+        "{passage}"
+    );
+    assert_eq!(passage["name"], "q3.md");
+    assert_eq!(passage["version"], 1);
+    assert!(refused(&dir, &["passage", "show", &source, "99"]).contains("no passage"));
+
+    // Secret data never reaches a window. Core refuses secret documents when they are added;
+    // a source marked secret by any other way is still never shown.
+    let secret = dir.join("keys.md");
+    std::fs::write(
+        &secret,
+        "# Keys
+
+The vault code is 1234.",
+    )
+    .expect("doc");
+    assert!(
+        refused(
+            &dir,
+            &[
+                "document",
+                "add",
+                secret.to_str().expect("p"),
+                "--class",
+                "SECRET"
+            ]
+        )
+        .contains("data class")
+    );
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.execute(
+        "UPDATE sources SET data_class = 'SECRET' WHERE id = ?1",
+        params![source],
+    )
+    .expect("marked secret");
+    assert!(refused(&dir, &["passage", "show", &source, "1"]).contains("secret"));
+}

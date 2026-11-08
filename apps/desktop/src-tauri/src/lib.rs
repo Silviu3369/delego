@@ -190,6 +190,21 @@ async fn skill_enable(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
+async fn artifact_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "artifact_list", args).await
+}
+
+#[tauri::command]
+async fn artifact_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "artifact_get", args).await
+}
+
+#[tauri::command]
+async fn passage_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "passage_get", args).await
+}
+
+#[tauri::command]
 async fn data_policy_get(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "data_policy_get", args).await
 }
@@ -231,6 +246,9 @@ pub fn build<R: Runtime>(
             model_qualify,
             skill_list,
             skill_enable,
+            artifact_list,
+            artifact_get,
+            passage_get,
             data_policy_get,
             data_policy_set,
         ])

@@ -68,6 +68,9 @@ fn the_happy_path_runs_entirely_through_ctl() {
         .expect("list")
         .clone();
     assert_eq!(approvals.len(), 1);
+    // Why it needs approval, as the policy decided it (T3.6).
+    assert_eq!(approvals[0]["reason"], "SIDE_EFFECT");
+    assert_eq!(approvals[0]["digest"].as_str().map(str::len), Some(64));
     let subject = &approvals[0]["subject"];
     assert_eq!(subject["tool"], "fake.write_idempotent");
     assert_eq!(subject["destination"], "ops@example.test");

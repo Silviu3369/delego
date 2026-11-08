@@ -407,3 +407,28 @@ fn writing_the_bytes_a_path_already_holds_records_no_new_version() {
     assert!(written.iter().all(|record| record == &written[0]));
     assert_eq!(rows(&database, "artifacts"), 1);
 }
+
+#[test]
+fn bytes_are_read_back_only_when_they_match_their_hash() {
+    let (root, database, workspace) = fresh("read");
+    let store = ContentStore::new(&root);
+    let record = create_artifact(
+        &store,
+        &database,
+        new_artifact(workspace, "reports/q3.md"),
+        BYTES,
+        NOW,
+    )
+    .expect("artifact");
+    let read = store
+        .read(delego_artifacts::store::Kind::Artifact, &record.sha256)
+        .expect("read");
+    assert_eq!(read, BYTES);
+    let path = store.path_of(delego_artifacts::store::Kind::Artifact, &record.sha256);
+    std::fs::write(&path, b"tampered").expect("tamper");
+    let refused = store.read(delego_artifacts::store::Kind::Artifact, &record.sha256);
+    assert!(
+        matches!(refused, Err(StoreError::Corrupt(_))),
+        "changed bytes are refused: {refused:?}"
+    );
+}

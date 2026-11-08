@@ -7,10 +7,10 @@ use crate::paths::Paths;
 use clap::{Subcommand, ValueEnum};
 use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
-    ApprovalList, DataPolicyGet, DataPolicySet, DocumentAdd, EventsVerify, HealthGet, Message,
-    ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderModels, ProviderSetEnabled,
-    ProviderTest, RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport,
-    SkillList, TaskSubmit,
+    ApprovalList, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd,
+    EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd,
+    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunGet,
+    RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskSubmit,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -37,12 +37,30 @@ pub enum CtlCommand {
     Skill(SkillCommand),
     #[command(subcommand)]
     DataPolicy(DataPolicyCommand),
+    #[command(subcommand)]
+    Artifact(ArtifactCommand),
+    #[command(subcommand)]
+    Passage(PassageCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
     /// (`delego_client::shell`). The link's tests drive it (T3.1, T3.2).
     #[cfg(feature = "dev-fakes")]
     LinkProbe,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ArtifactCommand {
+    /// The latest artifacts (reports), newest first.
+    List,
+    /// One artifact with its content, checked against its hash.
+    Show { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PassageCommand {
+    /// One passage of a source, by its ordinal, as a citation names it.
+    Show { source_id: String, passage: u32 },
 }
 
 #[derive(Debug, Subcommand)]
@@ -380,6 +398,16 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }),
         CtlCommand::Skill(SkillCommand::List) => Message::SkillList(SkillList {}),
         CtlCommand::DataPolicy(DataPolicyCommand::Show) => Message::DataPolicyGet(DataPolicyGet {}),
+        CtlCommand::Artifact(ArtifactCommand::List) => Message::ArtifactList(ArtifactList {}),
+        CtlCommand::Artifact(ArtifactCommand::Show { id }) => Message::ArtifactGet(ArtifactGet {
+            artifact_id: id.clone(),
+        }),
+        CtlCommand::Passage(PassageCommand::Show { source_id, passage }) => {
+            Message::PassageGet(PassageGet {
+                source_id: source_id.clone(),
+                passage: *passage,
+            })
+        }
         CtlCommand::DataPolicy(DataPolicyCommand::Set { class, localities }) => {
             Message::DataPolicySet(DataPolicySet {
                 data_class: class.clone(),

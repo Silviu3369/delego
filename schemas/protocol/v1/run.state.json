@@ -9,6 +9,15 @@
     "detail": {
       "description": "The payload of the run's latest status event: what it waits for, or how it ended."
     },
+    "goal": {
+      "default": "",
+      "description": "The task's goal, as the user wrote it (T3.6).",
+      "type": "string"
+    },
+    "pinned": {
+      "default": null,
+      "description": "What the run pinned when it was created, as a screen shows it (T3.6): `skill` (`id`,\n`version`, `digest`; never the procedure text), `model` (`provider`, `model`,\n`protocol`), `data_class`, `max_class`, `tools`, `budgets`."
+    },
     "run_id": {
       "type": "string"
     },
