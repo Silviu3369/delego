@@ -41,6 +41,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 029 | Licence exceptions for transitive dependencies | Accepted |
 | 030 | Update mechanism | Open |
 | 031 | Capability intake from public sources | Accepted |
+| 032 | Command Center as an agent platform; watchlist instead of a fixed layout | Accepted |
 
 ---
 
@@ -278,3 +279,11 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 **Name.** Capability intake, not clean-room engineering: that is a legal procedure (separate teams, documented isolation) Delego does not run and cannot prove while AI assistants write the code. The method protects by its inputs, by provenance in `sources.md` and by its tests.
 **Consequences.** No architecture change. The translation step can reject: a capability that conflicts with the product contract is reshaped or refused. Patents and trademarks are not covered by the method; a lawyer reviews it before any public release (ADR-025). First use: planning M3, with I-2 (plan approvals). Not legal advice.
 **History.** 6 Nov 2026: accepted by Silviu.
+
+## ADR-032 — Command Center as an agent platform
+
+**Status.** Accepted.
+**Problem.** `architecture.md` §16 listed screens built around runs and said "Fixed responsive layout first; no widget editor in the pilot". Prototyping in M3 (6–8 Nov 2026) showed that a run-centred layout reads as an operations console, and a chat-centred one as a chat assistant; neither shows Delego as what it is: a platform where a person builds agents, gives them tools through skills, assigns them work, supervises it and governs it.
+**Decision** (Silviu, 8 Nov 2026). The desktop app follows `ux.md`: the structure Operate (Control room, Work, Workflows), Build (Agents with Skills and Agent Studio, Connections with Models, Tools, Tool servers and Accounts), Knowledge (Library), Govern (Permissions, Activity); work is assigned to agents through a structured form and a brief that Core composes and checks; agents get tools only through their skills, narrowed by the agent and the person's rules, and every tool is a governed object with its effect, origin, review and usage (`ux.md` §5); MCP tool servers appear as connections, remote first, local only after ADR-028; the four voices (person, model text, Core-drawn cards, untrusted content) stay visually distinct and only Core-drawn cards carry actions; personalisation is a watchlist of pinned objects, not a widget editor.
+**Consequences.** `architecture.md` §16 now points to `ux.md` and keeps what each place must show. New protocol pieces follow, each its own task with tests (`ux.md` §9): a brief check without starting a task, `RunSummary` with phase and last activity, a link between tasks, watchlist storage, a read-only tool catalogue with usage counts. Agents are app presets in M3 and agent definitions in Core from M5 (`architecture.md` §7). No change to ADR-008, ADR-012 or ADR-014: the WebView still holds no authority, approvals still complete only in the native confirmation, and MCP stays one connector mechanism behind the dispatcher.
+**History.** 8 Nov 2026: proposed after Silviu chose the agent-platform direction; accepted the same day, with tools for agents made explicit at his request.

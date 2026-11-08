@@ -650,20 +650,20 @@ A **run bundle** (export, M6) is a directory or archive holding the run's events
 
 Hierarchy: Workspace → Task → Run → (Evidence · Actions · Receipts · Artifacts).
 
-| Screen | Purpose |
-| --- | --- |
-| Home | Needs you (approvals, unknown outcomes), active and waiting runs, recent artifacts, next routine, engine health, spend |
-| Run | Goal, acceptance criteria, agent, provider/model, skill, phase, limits, timeline, sources, tool operations, approvals, receipts, errors, cost, cancel |
-| Approvals | Exact action, account, destination, payload or artifact hash, affected data, scope, expiry; Approve (completed in a native confirmation outside the WebView, ADR-012) / Edit (new proposal) / Deny |
-| Models | Providers, models, locality (local/LAN/remote), qualification status per capability, data policy per workspace |
-| Skills | Provenance, version, requested access, schemas, evaluations, required capabilities |
-| Knowledge | Sources and versions, indexing, memory candidates, corrections |
-| Artifacts | Versions, producing run, evidence, safe preview, export |
-| Connections | Account or endpoint, reviewed tools, scopes, health, revoke, reconnect |
-| Routines | Schedule, timezone, authority, last and next firing, pause |
-| Operations | Core and worker health, database, backups, diagnostics, event journal |
+The desktop app is the control surface of an agent platform: the person builds agents, assigns them work, supervises it and governs it (ADR-032). Its structure, screens, principles and visual rules are in `ux.md`; this section keeps what every screen must make visible.
 
-Fixed responsive layout first; no widget editor in the pilot. Unknown outcomes are shown as a distinct warning with a reconcile action. Cost shows its state. A closed window never implies a stopped run. Keyboard navigation, readable contrast, text labels besides colour, and reduced motion from the first version.
+| Place (`ux.md`) | What it must show |
+| --- | --- |
+| Control room | Needs you (approvals, unknown outcomes), each agent's state and current task, work in progress with phase and limits, recent outputs, next routine, engine health, spend |
+| Work and the task page | Assignment, brief (inputs, data rules, may / asks / never, acceptance criteria, limits), goal, agent, provider/model, skill, phase, limits, timeline, sources, tool operations, approvals, receipts, errors, cost, cancel, hand-over |
+| Approvals (Needs you, task page, Permissions) | Exact action, account, destination, payload or artifact hash, affected data, scope, expiry; Approve (completed in a native confirmation outside the WebView, ADR-012) / Edit (new proposal) / Deny |
+| Agents (Agents, Skills, Agent Studio) | Each agent's skill, model, tools, knowledge, limits, triggers, authority as derived by Core, record; skills with provenance, version, requested access, schemas, evaluations, required capabilities |
+| Connections | Models (providers, locality, qualification per capability); tools (effect, egress, origin, schema, review, usage); tool servers and accounts (endpoint, reviewed tools, scopes, health, revoke, reconnect) |
+| Workflows | Agents chained by checked artifacts and approvals; routines with schedule, timezone, authority, last and next firing, pause |
+| Library | Reports (versions, producing run, evidence, safe preview, export), documents (sources and versions, indexing), memory candidates and corrections |
+| Permissions, Activity, Settings | Data policy per workspace, grants, approval history, proof; event journal; Core and worker health, database, backups, diagnostics |
+
+Personalisation is a watchlist of pinned objects, not a widget editor (ADR-032). Only Core-drawn cards carry actions; model and document text never does. Unknown outcomes are shown as a distinct warning with a reconcile action. Cost shows its state. A closed window never implies a stopped run. Keyboard navigation, readable contrast, text labels besides colour, and reduced motion from the first version.
 
 ---
 

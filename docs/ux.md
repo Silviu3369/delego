@@ -1,0 +1,240 @@
+# Delego — User experience
+
+Version: 0.1 · 8 November 2026
+Status: **Accepted by Silviu (8 Nov 2026, ADR-032).** Nothing here is built until it is a milestone task.
+Companion documents: `architecture.md` §1.1 (product contract), §16 (Command Center), `security.md`, `decisions.md` (ADR-008, ADR-012, ADR-014, ADR-028, ADR-031, ADR-032), `sources.md` ("UX research for the Command Center").
+
+This document says what the desktop app is for, how it is organised, what each screen shows and which rules the interface must keep. It was reached through prototypes compared with Silviu (6–8 Nov 2026) and a pass over public research on human–AI interaction and agent interfaces. The prototypes are private Claude artifacts, kept outside the repository:
+
+| Prototype | What it shows | Link |
+| --- | --- | --- |
+| Delego Platform (chosen direction) | Control room, Work, Agents with Agent Studio, Workflows, Connections, Library, Permissions | https://claude.ai/artifact/4k8hkaJzGojvzPT4QWdY4r |
+| Delego Agents (research pass) | The four voices, the brief, evidence lines, the technical record, the global stop | https://claude.ai/artifact/VHHGoZdJXVpyRkndAyA9YZ |
+| Calm Control (first round) | The calm visual tone that was kept | https://claude.ai/artifact/CqMpEYgTrwb8iYes8QVEwg |
+
+The prototypes run on simulated data. Where a prototype computes something in the page (a policy verdict, an agent's authority), the real app gets it from Core (§9).
+
+---
+
+## 1. What the app is
+
+Delego is an **agent platform**, not a chat assistant. A person builds agents, assigns them work, supervises that work and governs what the agents may do. The app is the control surface for that: it renders state that Core owns, submits commands, and asks for the decisions only a person may take (ADR-008).
+
+- **The unit of work is a task assigned to an agent**, not a message. A task has an assignment, a brief, one or more runs, an output and a record. Typing a request in plain words is one way to fill in an assignment; it is never the state model (`architecture.md` §1.1).
+- **Users:** professionals whose documents matter (the positioning in `ideas.md` I-8), with Silviu as the first user. The interface speaks plain language and keeps the technical truth one click away.
+- **What the person must always be able to answer at a glance:** what needs me, what is each agent doing, what came back, and what may each agent do.
+
+## 2. Principles
+
+Each principle is a rule for review. The sources are in `sources.md`, "UX research for the Command Center".
+
+1. **Work, not chat.** Work is assigned through a structured form (agent, objective, inputs, expected output, limits), with suggested starting points for the objective. Free text alone is hard for many people to write well (the "articulation barrier"); a hybrid of form and plain words is easier and more precise.
+2. **Four voices, always distinct.** Your words; the agent's words (model text, labelled "written by the model", never carrying buttons); Delego's cards, drawn from Core's records and the only place with actions that change anything; untrusted content (inbox text, MCP output), marked "not verified" and quoted, never obeyed. A model or a document can write anything, including fake instructions to approve; only Core-drawn cards act.
+3. **Intent preview before anything runs.** Every task starts with a **brief** that Core composes and checks: inputs, where their data may go, what the agent may do without asking, what it must ask, what it never does, when the task is done (its acceptance criteria) and its limits. The person starts, changes or discards it. The brief shows authority, not an invented step plan: the model decides its steps as it works and policy checks each one.
+4. **Authority visible before, during and after.** Before: the brief. During: every step says, in plain words, why it was allowed. After: the technical record and the activity log.
+5. **Calibrated trust, not maximal trust.** Outputs say what the check proves and what it does not ("every citation is real and was read; the conclusions are not proved"), how many claims rest on untrusted text, and which gaps the documents leave. Agent records show failures as well as successes. No self-reported model confidence is shown: it is not calibrated.
+6. **Confirmations are rare, specific and safe by default.** Delego asks only for actions outside Delego and for untrusted data leaving the machine. The native confirmation names the exact action and destination, its buttons name the action ("Send to ops@example.test", "Not now"), and the safe button is the default (ADR-012).
+7. **A person can always stop the work.** A global "Stop all work" control stops every live task before its next step; nothing done is undone and waiting questions are withdrawn. Each task also has its own Cancel.
+8. **Trust grows step by step.** Every agent starts by asking. Standing permissions (grants) let one narrow kind of action happen without asking, with an end date and a revoke button. Delego may offer one after several identical approvals; it never creates one by itself.
+9. **Calm by default.** Colour carries meaning only: amber only when an agent needs the person, red only when something stopped. Windows notifications only for "an agent needs you" and "an agent finished", with a quiet mode, and a notification handled in the app is removed.
+10. **Grows without changing shape.** Every object (agent, task, output, document, skill, model, connection, workflow) has the same four forms: a row, a card, a page and a peek beside the page. A new capability adds objects, not new kinds of screens.
+11. **Plain words first.** "reads only / writes inside Delego / acts outside Delego" instead of R1 / R2 / R3; "on this computer / on your network / online" instead of LOCAL / LAN / REMOTE; "fingerprint" for digest. The technical terms stay in the record.
+
+## 3. Structure
+
+```
+Operate     Control room · Work · Workflows
+Build       Agents (Agents · Skills · Agent Studio) · Connections (Models · Tool servers · Tools · Accounts)
+Knowledge   Library (Reports · Documents · Memory)
+Govern      Permissions · Activity
+            Watchlist (pinned objects, live) · Stop all work · Settings
+            Assign work (Ctrl N) · Search and commands (Ctrl K)
+```
+
+How this maps to the screens of `architecture.md` §16:
+
+| §16 screen | Here |
+| --- | --- |
+| Home | Control room |
+| Run | Task page (assignment, brief, runs, output, record) |
+| Approvals | "Needs you" in the Control room and on the Work board, the task page, and Permissions → Waiting for your answer |
+| Models | Connections → Models |
+| Skills | Agents → Skills |
+| Knowledge, Artifacts | Library |
+| Connections | Connections → Tool servers, Accounts |
+| Routines | Workflows (a routine is a workflow with a schedule trigger, ADR-019) |
+| Operations | Settings → Engine, Activity |
+
+Personalisation is a **watchlist**: any object can be pinned and stays visible with its live state. It replaces a widget editor: it needs no widget per feature and works for every future object type.
+
+## 4. Screens
+
+### 4.1 Control room (home)
+
+- System status: Core and worker, models ready or in tests, approvals in Windows.
+- **Needs you**, always first and never hidden: questions from agents (approvals) and unclear outcomes with "Check what happened" (reconcile).
+- **Agents**: one tile per agent with its state (working, waiting for you, idle, planned), its current task, today's counts and an Assign button; a tile to build a new agent.
+- **Work in progress** across all agents: task, agent, phase, time, limits used.
+- **Today**: tasks finished and checked, stopped or refused, tokens (cost with its state), times an agent asked.
+- **Latest outputs**, each with its check line.
+
+### 4.2 Work
+
+- A board with the columns Not started, Working, Needs you, Done, Stopped; a filter per agent; search.
+- **Assign work**: agent; objective (with starters); inputs (documents with their class and an inbox warning); expected output, from the skill; a pre-check of the data rules; limits. "Prepare the brief" creates the task and opens it.
+
+### 4.3 Task page
+
+- Assignment (who asked, when, what).
+- Brief (§2.3), then each run: live steps with the reason each was allowed, questions, outcome.
+- Output card with its evidence line; the report opens in the Library reader, each citation opening its passage in the peek.
+- **Next steps**: a follow-up for the same agent (same inputs), or **hand the output to another agent** (for example the report to Courier). A hand-over passes an exact, immutable version.
+- Side panel: agent, skill, model, inputs, data class, limits used, the **technical record** (what was fixed at start, limits, event journal, chain check).
+
+### 4.4 Agents, Agent page, Agent Studio
+
+- **Agents**: the catalogue, as tiles.
+- **Agent page**: Overview (now, authority), Work, Configuration, Record (finished, stopped or denied, unclear, tokens).
+- **Skills**: list; import from a folder chosen in a Windows dialog; review (tools it requests, derived limit, needs, tests); run its tests; enable this exact version (T3.7).
+- **Agent page** also has a **Tools** tab (§5.4).
+- **Agent Studio**, in seven steps: identity (name, purpose, role icon, colour); skill; tools (the skill's tools, each of which can be switched off for this agent, §5.3); model (only models that passed the capabilities the skill needs); knowledge (documents per task, later collections); limits (capped by the skill); triggers (assignment; schedules in M5). The preview shows the agent's authority **as derived by Core** from the skill's tools and the person's rules; there is no field to type extra powers.
+- Agents are shown by role and icon, not with faces or emotions.
+- **M3:** agents are presets of the app (skill, qualified model, limits), labelled as such. **M5:** agent definitions stored in Core (`architecture.md` §7).
+- Agent names must not copy another product's: Investigator (evidence reports), Courier (sends an exact version, M4), Collator (tables, M5).
+
+### 4.5 Workflows
+
+- A canvas where agents are chained: trigger → agent → artifact (checked) → your approval → agent → receipt. Each node explains what it may do and what protects it.
+- Work passes between agents only as exact, checked artifacts; every action outside Delego still waits for the person or a grant.
+- **M4:** the person runs each step and hands over from the task page (W1 → W2). **M5:** workflow definitions and schedule triggers; a workflow creates ordinary tasks (ADR-019). The canvas shows real relations only; it never implies a model directs other agents.
+
+### 4.6 Connections
+
+Models (provider, where it runs, format, qualification per capability, a paused qualification and when it continues; adding a model with its key typed in the Windows credential prompt, T3.8), Tools (the catalogue, §5), Tool servers (MCP, §5.6), Accounts (connectors, M4).
+
+### 4.7 Library
+
+Reports (versions, producing task and agent, evidence, safe text preview), Documents (class, origin, version, passages; added through the Windows file dialog with a class chosen by the person, T3.7), Memory (M5: proposed facts with their passage, kept only on the person's yes).
+
+### 4.8 Permissions
+
+Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (planned screen, Core already evaluates grants); your answers; proof (check the record; export a verifiable record, M6).
+
+### 4.9 Activity and Settings
+
+Activity: every decision as recorded, filterable. Settings: appearance (like Windows, light, dark), notifications (pop up, quietly, off), engine (Core, worker, recovery, backups in M6).
+
+### 4.10 Native confirmation
+
+Drawn by the shell from Core's record, outside the WebView (ADR-012): the exact action, destination, account, payload with its hash, why Delego asks, the fingerprint and its expiry. Buttons: the action ("Send to …") and "Not now" (default). Saying no is possible from the app; saying yes never is.
+
+## 5. Tools for agents
+
+A tool is what lets an agent do something: search, read, write, send. Every external effect goes through the Tool Dispatcher after a policy decision (`architecture.md` §5), so the app shows tools as governed objects, not as plugins an agent picks up.
+
+### 5.1 Kinds of tools
+
+| Kind | Examples | When |
+| --- | --- | --- |
+| Built-in | `workspace.search`, `source.read`, `inbox.read`, `artifact.write` | Now (M2) |
+| Connector tools, acting on an account | publish or send one exact artifact version | M4 (W2) |
+| MCP tools, from a tool server | whatever a reviewed server exposes | M5 (§5.6) |
+| Sandboxed code | running code in an isolated sandbox | M7+ only; no host code execution in the pilot (ADR-018) |
+
+### 5.2 What the app shows for every tool
+
+What it does in plain words; its effect (reads only, writes inside Delego, acts outside Delego); whether it sends data off the machine; its origin (built-in, connector, MCP server) and version; its argument schema by digest; its review status and health; which skills request it and which agents can use it; its recent use from the ledger (calls, allowed, asked, refused).
+
+### 5.3 How an agent gets tools
+
+1. A **skill** requests tools by name. A skill requests authority, it never grants it (`architecture.md` §7).
+2. The **agent** may narrow that list (never widen it): in Agent Studio, the Tools step lists the skill's tools with a switch to turn one off for this agent. A tool the skill does not name is not offered.
+3. The **person's rules** narrow again: workspace data rules, standing permissions, connection scopes (`security.md` §4).
+4. Every **call** is decided by policy at the dispatcher, and the task shows the decision in plain words.
+
+To give an agent a new capability, the person chooses or imports a skill that requests the tool. From M5, a skill can be written in Agent Studio; it becomes a skill version like an imported one: pinned by digest, reviewed, tested, then enabled. Tools never come from model output or skill text alone.
+
+### 5.4 Where tools appear
+
+- **Connections → Tools:** the catalogue, filterable by kind and effect; each tool has a page (§5.2) and can be disabled, which Core enforces for every skill and agent.
+- **Agent page → Tools:** the tools this agent may use, with the effect of each and how often it was allowed, asked about or refused.
+- **Agent Studio → Tools:** the narrowing switches and the authority they produce.
+- **Task page:** each step names its tool and why it was allowed.
+- **Skill review:** the tools a skill requests and the limit they produce, before it is enabled.
+
+### 5.5 Adding tools
+
+Built-in tools come with Delego. Connector tools arrive when the person connects an account (M4). MCP tools arrive with a tool server (§5.6). In every case a tool whose effect is not yet reviewed is treated as "acts outside Delego" until the person reviews it.
+
+### 5.6 MCP servers
+
+MCP is a connector mechanism, not an authority system (ADR-014, `security.md` §10). Recommendation for how it appears in the app:
+
+1. **Where:** Connections → **Tool servers**. Each server is a connection with a Delego-assigned identity, its endpoint or package digest, protocol version, account, health, the tools it exposes with their schemas by digest, and a revoke button. The server's self-reported name is shown as a label, not as its identity.
+2. **Adding one is a person's action** in the app, never a model's. Remote servers sign in through the OAuth flow of ADR-022 where needed; each server gets only its own scoped credential.
+3. **Every tool is reviewed before use.** The review shows what the tool says it does (untrusted text), its arguments, and asks the person to confirm what it does in Delego's terms: reads only, writes inside Delego, acts outside Delego, and whether it sends data off the machine. The server's annotations (`readOnlyHint`, `destructiveHint` and others) are shown as hints, never applied as authority.
+4. **A changed tool list or schema is blocked until reviewed again** ("changes waiting for review" on the server and in Needs you).
+5. **Agents get MCP tools only through skills.** A skill names the tools it requests; an agent's envelope and the person's rules can only narrow them (`security.md` §4). In Agent Studio, MCP tools appear under the skill's tools, never as a free list to attach.
+6. **Order:** remote servers first (M5, through `delego-mcp` and the egress rules of `security.md` §11). **Local servers** run as the user and stay disabled in the app until ADR-028 decides their containment; until then the Tool servers screen says so plainly instead of offering them.
+7. **Output and metadata are untrusted:** shown with the "not verified" voice, quoted in model context, never obeyed, and they taint the run (`security.md` §3).
+8. **Delego as a gate for other MCP clients** (`ideas.md` I-1) is a separate decision. If accepted, it would appear under Connections → "Clients using Delego", with every call going through the same policy, approvals and record.
+
+## 6. Visual language
+
+- **Windows-native:** the system font (Segoe UI Variable), 8-point spacing, 10–14 px corner radii, depth only for overlays, light and dark themes following Windows.
+- **Colour:** spruce green (`#1d5c54` light, `#74c0b1` dark) for brand and primary actions; amber only for authority (questions, approvals, Needs you); red only for stops; status always with a text label, never colour alone.
+- **Agents:** a role icon on a muted hue (teal, indigo, plum, slate); never amber or red, which are reserved.
+- **Voices:** Delego cards have a tinted surface, a shield and the word "Delego"; agent text carries the agent icon and "written by the model"; untrusted text has a dashed amber edge and "not verified".
+- **Icons:** Lucide (ISC licence, no dependencies); it needs its `dependencies.md` entry when the app adopts it.
+- **Motion:** only a "working" pulse; reduced motion respected. Keyboard reaches everything; focus is visible.
+
+## 7. Rules the interface must keep
+
+- The WebView never decides policy, authority, approvals, run state or durable state (ADR-008). It displays Core's answers and sends commands.
+- Only Core-drawn cards carry actions that change state; model or document text never contains working controls.
+- Every "planned" or "preview" feature is labelled with its milestone; nothing simulated is presented as real.
+- No step counts that the engine cannot know; show steps so far, phase, time and limits used.
+- No silent model switch, no automatic grant, no blind retry; an unclear outcome is shown as unclear with a reconcile action.
+- No secrets, raw paths or sealed provider state in the WebView (`security.md` §7).
+
+## 8. Truth sources for each element
+
+| Element | Source in Delego | Status |
+| --- | --- | --- |
+| Brief verdict (data rules, may / asks / never) | A Core query that evaluates a task without starting it | **New** (§9) |
+| Agent authority | Derived by Core from the skill's tools, workspace rules, grants and agent envelope | Skill envelope exists (T2.16); agent envelope M5 |
+| Tool catalogue and tool pages | Tool descriptors (class, egress, schema) and the ledger's `operation.proposed` events and policy decisions | Descriptors exist (T2.14); a catalogue query and usage counts are **new** (§9) |
+| Steps and reasons | Run events (`operation.proposed`, policy decisions), rendered in plain words | Exists (T3.3, T3.6) |
+| Evidence line | `run check` result and the report's citations | Exists (T2.15, T3.6) |
+| Tasks of one conversation or hand-over | A link between tasks | **New** (§9) |
+| Control room list | `run.list` with phase and last activity | **Change** (§9) |
+| Watchlist | A stored UI preference | **New** (§9) |
+| Agents | App presets in M3; agent definitions in M5 | M3 preset; M5 Core |
+
+## 9. Changes this direction needs
+
+Each is its own task or ADR, proposed for Silviu's decision:
+
+| Change | Where | When |
+| --- | --- | --- |
+| ADR-032: Command Center structure (this document replaces "fixed responsive layout first; no widget editor in the pilot") | `decisions.md`, `architecture.md` §16 | Before the M3 UX task |
+| UX foundation: tokens, shell, navigation, the four voices, row/card/page/peek components | `apps/desktop` | M3, before T3.7 |
+| Control room, Work, task page on real Core data (rework of the T3.6 screens) | `apps/desktop` | M3 |
+| Brief check without starting a task | protocol, Core, shell command list, Q8 tests | M3 |
+| `RunSummary` with phase and last activity | protocol, Core | M3 |
+| Link between tasks (follow-up, hand-over) | schema, protocol | M3 (follow-up) / M4 (hand-over) |
+| Watchlist storage | shell or Core preference | M3 |
+| Native confirmation buttons name the action | `delego-client` shell, `delego-win` dialog, T3.4 tests | M4 (first real action) |
+| Windows notifications and a tray icon | shell, `delego-win` | M3 or M6 (decide) |
+| Tool catalogue query: descriptors, which skills request each tool, usage counts from the ledger; disabling a tool | protocol, Core, policy | M3 (catalogue, read-only) / M5 (disable, MCP) |
+| Agent definitions in Core, with their narrowed tool list; Agent Studio stores them | domain, schema, protocol | M5 |
+| Workflow definitions and schedule triggers | domain, ADR | M5 |
+| Tool servers (MCP), remote first | `delego-mcp`, Connections | M5; local after ADR-028 |
+
+## 10. Order in M3 (proposal)
+
+1. ADR-032 decided.
+2. UX foundation (tokens, shell, components, keyboard, themes), with the visual tests of Q12 kept green.
+3. Control room, Work and the task page on real Core data, with the brief check and `RunSummary` changes.
+4. T3.7 in the new structure: Agents → Skills, Connections → Models and Tools (read-only catalogue), Library, and the agent's Tools tab.
+5. T3.8 (key entry), T3.9 (W1 from the UI), T3.10 (gates and walkthrough).

@@ -12,6 +12,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 4. `docs/decisions.md` — accepted decisions (ADRs)
 5. `docs/quality-gates.md` — the tests that decide when a milestone is done
 6. **The current milestone file** in `docs/milestones/` — this is your work list
+7. `docs/ux.md` — the desktop app's structure, screens and UI rules (ADR-032), for any UI work
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 

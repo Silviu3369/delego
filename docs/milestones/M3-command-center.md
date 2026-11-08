@@ -104,8 +104,26 @@ Done when: each screen works from real Core data, keyboard-only use works, and S
 
 **Status (8 Nov 2026).** Built. Core gives what the screens need: `run.get` now carries the goal and what the run pinned (skill by id, version and digest, never the procedure text; model; classes; tools; budgets); `approval.pending` carries the policy's reason; new `artifact.list`, `artifact.get` (bytes read back and checked against their hash, `ContentStore::read`) and `passage.get` (the file's name only; secret data refused); `ctl artifact list|show`, `ctl passage show`. The shell filters every answer and event for the WebView (`for_webview`: no sealed provider state, no full file path). Screens: Home (what needs you, with Approve and Deny and the reason; unknown outcomes as a warning; the runs with their waiting reason in plain words; recent reports; the engine), Run (what it was given, model and tool calls and tokens against the budgets, cost marked unknown, the steps, the approvals, the report with each citation opening its passage, the code check, cancel, the timeline), Approvals (each with payload, account, digest start, expiry and reason). Every action is a button, so the keyboard reaches all of them; focus is outlined, reduced motion is honoured. The native confirmation says why too ("Why: …"). Tried on the live W1 run of M2 (DeepSeek): Home, the Run screen, a citation opening `analyst-note.md` passage 1, and the check passing, read through UI Automation. Found and fixed: a finished run showed "live" because a large batch reaches the channel after the command returned. Tests: the run view through `ctl` on a real W1 run (`a_finished_w1_run_is_shown_from_core_with_its_report_and_cited_passages`), the approval reason in the e2e path, the hash check of `ContentStore::read`, the WebView filter, the file name, and the new commands in the Q8 tests.
 
+## T3.6a — UX foundation (ADR-032)
+
+- The structure of `ux.md` §3: the rail (Operate, Build, Knowledge, Govern), Assign work, search and commands, the watchlist, Stop all work, Settings.
+- Design tokens (`ux.md` §6): the Windows system font, colour roles (spruce for actions, amber only for authority, red only for stops), light and dark following Windows; Lucide icons with their `dependencies.md` row and `npm audit`.
+- The four voices (`ux.md` §2.2) and the row, card, page and peek forms every object uses.
+- The T3.6 screens move into the new structure without losing a function or a test; Q8 and Q12 stay green; keyboard use and reduced motion as before.
+
+Done when: the shell and components are in place, every T3.6 test passes in the new structure, and Silviu has tried it.
+
+## T3.6b — Control room, Work and the task page
+
+- Control room, Work board, Assign work and the task page (`ux.md` §4.1–4.3) on real Core data; agents are app presets in M3 (`ux.md` §4.4).
+- Protocol, each with its schema, Core handler, shell command entry and Q8 test: a brief check that evaluates a task without starting it (the data rules, may / asks / never, acceptance criteria and limits come from Core, never from the WebView); `RunSummary` with phase and last activity; a link between tasks for follow-ups; watchlist storage.
+- Stop all work uses `run.cancel` for each live run; nothing new in Core.
+
+Done when: each screen works from real Core data, the new commands are tested like the others, and Silviu has tried it.
+
 ## T3.7 — Models, Skills, Documents and Reports screens
 
+- In the structure of `ux.md`: Agents → Skills, Connections → Models and Tools (a read-only tool catalogue with each tool's effect, origin, review and usage, `ux.md` §5), Library, and the agent page's Tools tab.
 - Models: providers, models, locality, each capability's qualification level, a qualification paused by a quota and how to continue it, the data policy per class.
 - Skills: list, import from a folder the user picks in a native dialog of the shell (never a path typed in the WebView), enable.
 - Documents and reports: add documents through the shell's native file dialog, with a data class; reports shown with HTML disabled.
