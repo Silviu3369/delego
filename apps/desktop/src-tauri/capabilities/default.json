@@ -12,6 +12,7 @@
     "allow-run-list",
     "allow-run-watch",
     "allow-approval-list",
+    "allow-approval-decide",
     "allow-events-verify",
     "allow-provider-list",
     "allow-provider-add",

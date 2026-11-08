@@ -5,6 +5,7 @@
 //! client check guards against accidental clients; it is not a boundary against code of the
 //! same user, which can start the real executable.
 
+use crate::approvals::Client;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -18,13 +19,14 @@ fn normalised(path: &Path) -> Option<String> {
 }
 
 /// Decides on a client: the current user, and an executable of this installation (the
-/// directory of `own_exe`).
+/// directory of `own_exe`). Says which one it is: approvals are decided only by the desktop
+/// (crate::approvals).
 pub fn check_client(
     own_sid: &str,
     own_exe: &Path,
     client_sid: io::Result<String>,
     client_exe: io::Result<PathBuf>,
-) -> Result<(), String> {
+) -> Result<Client, String> {
     match client_sid {
         Err(error) => return Err(format!("the client's token cannot be read ({error})")),
         Ok(sid) if sid != own_sid => {
@@ -49,7 +51,11 @@ pub fn check_client(
             client_exe.display()
         ));
     }
-    Ok(())
+    if name == "delego-engine.exe" {
+        Ok(Client::Engine)
+    } else {
+        Ok(Client::Desktop)
+    }
 }
 
 #[cfg(test)]

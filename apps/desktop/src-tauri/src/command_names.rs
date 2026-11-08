@@ -11,6 +11,7 @@ pub const COMMANDS: &[&str] = &[
     "run_list",
     "run_watch",
     "approval_list",
+    "approval_decide",
     "events_verify",
     "provider_list",
     "provider_add",

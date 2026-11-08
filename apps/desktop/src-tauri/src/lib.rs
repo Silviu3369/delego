@@ -13,13 +13,15 @@
 //! Core.
 
 use delego_client::CoreLink;
-use delego_client::shell::{self, Rejection};
+use delego_client::shell::{self, ConfirmationText, Rejection};
 use delego_protocol::{HealthGet, Message};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::Channel;
-use tauri::{App, Builder, Runtime, State};
+use tauri::{App, AppHandle, Builder, Manager, Runtime, State};
+use tokio::sync::oneshot;
 
 include!("command_names.rs");
 
@@ -69,6 +71,72 @@ async fn run_watch(link: Link<'_>, args: Value, events: Channel<Value>) -> Answe
 #[tauri::command]
 async fn approval_list(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "approval_list", args).await
+}
+
+/// Shows the native confirmation for `text`, modal to the window `owner` (0 for none), and says
+/// whether the user confirmed. The application's is [`native_confirmation`]; the Q8 tests give
+/// their own, so they run without a window.
+pub type ShowConfirmation = Arc<dyn Fn(&ConfirmationText, isize) -> bool + Send + Sync>;
+
+/// The Windows task dialog of `delego_win::dialog` (ADR-012): any failure counts as not
+/// confirmed.
+pub fn native_confirmation() -> ShowConfirmation {
+    Arc::new(|text: &ConfirmationText, owner: isize| {
+        let shown = delego_win::dialog::Confirmation {
+            title: &text.title,
+            instruction: &text.instruction,
+            content: &text.content,
+            confirm_label: &text.confirm_label,
+        };
+        delego_win::dialog::confirm(owner, &shown).unwrap_or(false)
+    })
+}
+
+/// The confirmation in use, and whether one is open: one at a time, so a compromised WebView
+/// cannot stack confirmations behind the one the user is reading.
+struct Confirmations {
+    show: ShowConfirmation,
+    open: Arc<AtomicBool>,
+}
+
+/// Decides an approval (T3.4): the WebView names it and says approve or deny. Approve shows the
+/// native confirmation on the main thread, from Core's own record (`delego_client::shell::decide`).
+#[tauri::command]
+async fn approval_decide<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    let ask = |text: ConfirmationText| -> Result<oneshot::Receiver<bool>, Rejection> {
+        if confirmations.open.swap(true, Ordering::SeqCst) {
+            return Err(Rejection {
+                code: "confirmation_open".to_string(),
+                message: "a confirmation is already open".to_string(),
+            });
+        }
+        let owner = app
+            .get_webview_window("main")
+            .and_then(|window| window.hwnd().ok())
+            .map_or(0, |handle| handle.0 as isize);
+        let (answer, answered) = oneshot::channel();
+        let show = confirmations.show.clone();
+        let open = confirmations.open.clone();
+        let shown = app.run_on_main_thread(move || {
+            let confirmed = show(&text, owner);
+            open.store(false, Ordering::SeqCst);
+            let _ = answer.send(confirmed);
+        });
+        if shown.is_err() {
+            confirmations.open.store(false, Ordering::SeqCst);
+            return Err(Rejection {
+                code: "internal".to_string(),
+                message: "the confirmation could not be shown".to_string(),
+            });
+        }
+        Ok(answered)
+    };
+    shell::decide(link.inner(), args, &ask).await
 }
 
 #[tauri::command]
@@ -132,9 +200,17 @@ async fn data_policy_set(link: Link<'_>, args: Value) -> Answer {
 }
 
 /// The app on any runtime: the real one in [`run`], the mock one in the Q8 tests.
-pub fn build<R: Runtime>(builder: Builder<R>, link: Arc<CoreLink>) -> tauri::Result<App<R>> {
+pub fn build<R: Runtime>(
+    builder: Builder<R>,
+    link: Arc<CoreLink>,
+    show_confirmation: ShowConfirmation,
+) -> tauri::Result<App<R>> {
     builder
         .manage(link)
+        .manage(Confirmations {
+            show: show_confirmation,
+            open: Arc::new(AtomicBool::new(false)),
+        })
         .invoke_handler(tauri::generate_handler![
             health,
             task_submit,
@@ -144,6 +220,7 @@ pub fn build<R: Runtime>(builder: Builder<R>, link: Arc<CoreLink>) -> tauri::Res
             run_list,
             run_watch,
             approval_list,
+            approval_decide,
             events_verify,
             provider_list,
             provider_add,
@@ -180,8 +257,8 @@ pub fn run() {
         .expect("the shell's own path")
         .with_file_name("delego-engine.exe");
     let link = Arc::new(CoreLink::new(data, engine));
-    let app =
-        build(Builder::default(), link.clone()).expect("the Tauri application failed to start");
+    let app = build(Builder::default(), link.clone(), native_confirmation())
+        .expect("the Tauri application failed to start");
     // Reaching Core starts it when it is not running; the screens (T3.6) show the outcome,
     // until then a development build prints it.
     tauri::async_runtime::spawn(async move {

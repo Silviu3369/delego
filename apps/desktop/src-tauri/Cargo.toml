@@ -18,8 +18,11 @@ tauri-build.workspace = true
 [dependencies]
 delego-client = { path = "../../../crates/delego-client" }
 delego-protocol = { path = "../../../crates/delego-protocol" }
+# `dialogs`: the native confirmation that completes an approval (ADR-012, T3.4).
+delego-win = { path = "../../../crates/delego-win", features = ["dialogs"] }
 serde_json.workspace = true
 tauri.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 delego-win = { path = "../../../crates/delego-win" }

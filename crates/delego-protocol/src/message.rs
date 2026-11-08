@@ -468,6 +468,9 @@ pub struct ApprovalView {
     pub run_id: String,
     pub operation_id: String,
     pub expires_at_ms: i64,
+    /// The action digest the approval binds to, from the approval's own record: 64 lowercase
+    /// hexadecimal characters (M3 T3.4).
+    pub digest: String,
     /// Exactly what the approval authorises: tool, operation, class, destination, account,
     /// canonical arguments and action digest.
     pub subject: Value,
@@ -493,6 +496,11 @@ pub enum ApprovalAnswer {
 #[serde(deny_unknown_fields)]
 pub struct ApprovalDecide {
     pub approval_id: String,
+    /// The digest the desktop's native confirmation showed for this approval (ADR-012, M3
+    /// T3.4). An approval is recorded only when it equals the approval's digest; a denial needs
+    /// none. Absent from `ctl` in development builds.
+    #[serde(default)]
+    pub confirmed_digest: Option<String>,
     pub decision: ApprovalAnswer,
 }
 

@@ -16,6 +16,14 @@
     "approval_id": {
       "type": "string"
     },
+    "confirmed_digest": {
+      "default": null,
+      "description": "The digest the desktop's native confirmation showed for this approval (ADR-012, M3\nT3.4). An approval is recorded only when it equals the approval's digest; a denial needs\nnone. Absent from `ctl` in development builds.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "decision": {
       "$ref": "#/$defs/ApprovalAnswer"
     }

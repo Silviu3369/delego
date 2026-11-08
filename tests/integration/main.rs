@@ -3,13 +3,17 @@
 //! events, pending approval), never a terminal state Core did not record, and keeps following
 //! it live.
 //!
+//! Gate Q8, the approval part with the real window (T3.4): pressing Approve in the WebView opens
+//! the native confirmation; cancelled there, nothing is decided; confirmed there, the run goes
+//! on.
+//!
 //! What the window shows is read through Windows UI Automation, the accessibility tree a screen
 //! reader reads, from a PowerShell helper. The development build of the desktop loads its pages
 //! from `devUrl` (http://localhost:1420), so the test serves the built frontend
 //! (`apps/desktop/dist`) there with Vite's preview server, from the project's own `node_modules`.
 //! Needs: `target/debug/delego-desktop.exe` (built by `cargo test --workspace` or `cargo build -p
 //! delego-desktop`), `npm ci` and `npm run build` in `apps/desktop`. `ci/ui-suite.sh` does all
-//! of it and runs this test N times in a row.
+//! of it and runs these tests N times in a row.
 #![cfg(windows)]
 
 #[path = "../../apps/engine/tests/common/mod.rs"]
@@ -21,6 +25,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const FRONTEND_PORT: &str = "1420";
@@ -46,8 +51,18 @@ fn desktop_exe() -> PathBuf {
     exe
 }
 
-/// Vite's preview server for `apps/desktop/dist` on the desktop's `devUrl`; stopped when dropped.
-struct Frontend(Child);
+/// Vite's preview server for `apps/desktop/dist` on the desktop's `devUrl`, once per test
+/// process: the tests run in parallel and share it. It is in a kill-on-close job held for the
+/// life of the process, so it stops with the test process however that ends.
+struct Frontend {
+    _job: delego_win::KillOnCloseJob,
+    _server: Child,
+}
+
+fn frontend() {
+    static SERVER: OnceLock<Mutex<Frontend>> = OnceLock::new();
+    SERVER.get_or_init(|| Mutex::new(Frontend::serve()));
+}
 
 impl Frontend {
     fn serve() -> Frontend {
@@ -79,17 +94,15 @@ impl Frontend {
                 }
             }
         });
+        let job = delego_win::KillOnCloseJob::new(false).expect("a job");
+        job.assign(&child).expect("the server joins the job");
         listening
             .recv_timeout(Duration::from_secs(30))
             .expect("the preview server listens on 1420 (is another server using it?)");
-        Frontend(child)
-    }
-}
-
-impl Drop for Frontend {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        Frontend {
+            _job: job,
+            _server: child,
+        }
     }
 }
 
@@ -141,6 +154,66 @@ foreach ($element in $all) { $name = $element.Current.Name; if ($name) { [Consol
             assert!(
                 Instant::now() < deadline,
                 "the window never showed {expected:?}; it showed:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// Presses the button named `button` in this process's top-level window named `window`
+    /// (the main window, or the native confirmation), through UI Automation. False when that
+    /// window or button is not there (yet).
+    fn press(&self, window: &str, button: &str) -> bool {
+        // The WebView's buttons offer UI Automation's Invoke; the task dialog's (class
+        // CCPushButton) do not, so they get the click message a mouse click sends (BM_CLICK).
+        const SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace DelegoTest -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);'
+$A = [System.Windows.Automation.AutomationElement]
+$byProcess = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, [int]$env:DELEGO_UI_PID)
+$button = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_BUTTON)
+$named = New-Object System.Windows.Automation.AndCondition(
+  (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)),
+  (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_WINDOW)))
+# The window itself is top-level, or (the native confirmation, owned by the main window) inside it.
+$candidates = @()
+foreach ($top in @($A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $byProcess))) {
+  if ($top.Current.Name -eq $env:DELEGO_UI_WINDOW) { $candidates += $top }
+  $candidates += @($top.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named))
+}
+foreach ($candidate in $candidates) {
+  # Only the candidate's own controls: the main window also contains the confirmation.
+  foreach ($found in @($candidate.FindAll([System.Windows.Automation.TreeScope]::Descendants, $button))) {
+    $owner = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($found)
+    while ($owner -and $owner.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window) {
+      $owner = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($owner)
+    }
+    if (-not $owner -or $owner.Current.Name -ne $env:DELEGO_UI_WINDOW) { continue }
+    $invoke = $null
+    if ($found.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke(); exit 0 }
+    $handle = $found.Current.NativeWindowHandle
+    if ($handle -ne 0) { [void][DelegoTest.Native]::PostMessageW([System.IntPtr]$handle, 0x00F5, [System.IntPtr]::Zero, [System.IntPtr]::Zero); exit 0 }
+  }
+}
+exit 2
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .env("DELEGO_UI_WINDOW", window)
+            .env("DELEGO_UI_BUTTON", button)
+            .status()
+            .expect("powershell runs")
+            .success()
+    }
+
+    /// Presses `button` in `window` as soon as it is there.
+    fn press_when_shown(&self, window: &str, button: &str) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.press(window, button) {
+            assert!(
+                Instant::now() < deadline,
+                "no button {button:?} in a window {window:?}; the main window showed:\n{}",
+                self.text()
             );
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -206,7 +279,7 @@ const TERMINAL: [&str; 4] = [
 #[test]
 fn q12_a_desktop_killed_during_a_run_and_opened_again_shows_the_run_as_core_has_it() {
     let desktop = desktop_exe();
-    let _frontend = Frontend::serve();
+    frontend();
     let dir = fresh_dir("ui", "q12");
     let _core = Core::start(&dir);
     let run = submit(&dir, &waiting_task());
@@ -242,6 +315,46 @@ fn q12_a_desktop_killed_during_a_run_and_opened_again_shows_the_run_as_core_has_
         ctl(&dir, &["approval", "decide", &approval, "approve"]).0,
         Some(0)
     );
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    window.wait_for(&as_core_has_it(&dir, &run, "SUCCEEDED", 0));
+}
+
+/// The title of the native confirmation (`delego_client::shell::render_confirmation`).
+const CONFIRMATION: &str = "Delego: approve an action";
+/// The main window's title (`tauri.conf.json`).
+const MAIN_WINDOW: &str = "Delego";
+
+#[test]
+fn q08_in_the_real_window_an_approval_completes_only_in_the_native_confirmation() {
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "q08");
+    let _core = Core::start(&dir);
+    let run = submit(&dir, &waiting_task());
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let window = Desktop::open(&desktop, &dir);
+    window.wait_for(&as_core_has_it(&dir, &run, "WAITING (APPROVAL)", 1));
+    window.wait_for(&["Approval needed: fake.write_idempotent to ops@example.test".to_string()]);
+
+    // Approve in the WebView opens the native confirmation; cancelled there, nothing happens.
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    window.press_when_shown(CONFIRMATION, "Cancel");
+    window.wait_for(&[
+        "Not decided: the approval was not confirmed in the native window; nothing was decided"
+            .to_string(),
+    ]);
+    let (_, lines, _) = ctl(&dir, &["approval", "list"]);
+    assert_eq!(
+        lines[0]["body"]["approvals"].as_array().map(Vec::len),
+        Some(1),
+        "{lines:?}"
+    );
+    let (_, lines, _) = ctl(&dir, &["run", "show", &run]);
+    assert_eq!(lines[0]["body"]["status"], "WAITING", "{lines:?}");
+
+    // Confirmed in the native window, the approval is recorded and the run goes on.
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    window.press_when_shown(CONFIRMATION, "Approve");
     wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
     window.wait_for(&as_core_has_it(&dir, &run, "SUCCEEDED", 0));
 }

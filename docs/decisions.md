@@ -117,7 +117,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 **Decision.** Approvals bind to the action digest, policy version and expiry, and are consumed atomically with the dispatch transition. Edits create new proposals.
 **Confirmation outside the WebView.** The WebView is untrusted (ADR-008), and an "approve" command is a legitimate request, so Core-side validation alone cannot stop a compromised WebView from approving. In release builds an approval decision therefore takes effect only after a native confirmation shown by the Rust shell. Its text comes from Core over the pipe, never from the WebView: action, account, destination, payload or artifact summary, digest prefix and expiry. Windows Hello user-presence verification is an optional addition. The WebView can request a decision; it cannot complete one.
 **`ctl`.** `ctl approval decide` exists only in builds with the `dev-approvals` cargo feature, which release builds never enable (same rule as failpoints). Otherwise any process of the user could approve by running the real, signed `ctl`.
-**History.** 1 Nov 2026: native confirmation and `dev-approvals` added.
+**History.** 1 Nov 2026: native confirmation and `dev-approvals` added. 8 Nov 2026 (M3 T3.4): built. `approval.decide` carries the digest the confirmation showed (`confirmed_digest`); Core records an approval only from the desktop executable and only for that exact digest (security.md §5.3).
 
 ## ADR-013 — Skills
 

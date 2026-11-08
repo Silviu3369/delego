@@ -16,22 +16,28 @@
 //! (the desktop's Tauri channel) and resumes after a lost connection from the last event it
 //! passed on.
 //!
-//! Not on this surface, on purpose: deciding an approval (T3.4, completed in a native
-//! confirmation), anything that names a file (T3.7, chosen in a native dialog), anything with a
-//! key (T3.8), and the worker's messages.
+//! Deciding an approval (T3.4, ADR-012) goes through [`decide`]: the WebView names the approval
+//! and approve or deny, nothing else. For approve, the shell asks Core for the approval, renders
+//! the native confirmation from Core's own record ([`render_confirmation`]) and sends the digest
+//! it showed only if the user confirmed; Core records the approval only for that exact digest.
+//! A denial needs no confirmation.
+//!
+//! Not on this surface, on purpose: anything that names a file (T3.7, chosen in a native
+//! dialog), anything with a key (T3.8), and the worker's messages.
 
 use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
 use delego_protocol::{
-    ApprovalList, DataPolicyGet, DataPolicySet, Envelope, ErrorBody, EventsVerify, HealthGet,
-    Message, ModelEnable, ModelQualify, ProviderAdd, ProviderList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch,
-    SkillEnable, SkillList, TaskSubmit,
+    ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, DataPolicyGet, DataPolicySet,
+    Envelope, ErrorBody, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, ProviderAdd,
+    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunEvents,
+    RunGet, RunList, RunWatch, SkillEnable, SkillList, TaskSubmit,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::oneshot;
 
 /// Every command the shell offers the WebView, in the order the screens use them. The desktop
 /// registers exactly these and its capability grants exactly these (the Q8 tests check both).
@@ -44,6 +50,7 @@ pub const COMMANDS: &[&str] = &[
     "run_list",
     "run_watch",
     "approval_list",
+    "approval_decide",
     "events_verify",
     "provider_list",
     "provider_add",
@@ -156,6 +163,20 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             Message::ApprovalList(parse::<ApprovalList>(args)?),
             "approval.pending",
         ),
+        "approval_decide" => {
+            // The WebView's own type: an approval id and approve or deny. It cannot carry a
+            // confirmed digest; only [`decide`] adds one, after the native confirmation.
+            let asked: DecideArgs = parse(args)?;
+            check_identifier("approval_id", &asked.approval_id)?;
+            (
+                Message::ApprovalDecide(ApprovalDecide {
+                    approval_id: asked.approval_id,
+                    confirmed_digest: None,
+                    decision: asked.decision,
+                }),
+                "approval.decided",
+            )
+        }
         "events_verify" => {
             let verify: EventsVerify = parse(args)?;
             check_identifier("stream", &verify.stream)?;
@@ -278,6 +299,12 @@ pub async fn call(link: &CoreLink, command: &str, args: Value) -> Result<Value, 
             "`run_watch` is a subscription: it needs a channel for its events",
         ));
     }
+    if command == "approval_decide" {
+        return Err(Rejection::new(
+            "unknown_command",
+            "`approval_decide` needs the native confirmation: it goes through `decide`",
+        ));
+    }
     let prepared = prepare(command, args)?;
     let envelope = link
         .request(prepared.message.clone())
@@ -398,6 +425,207 @@ pub async fn watch(
         tokio::time::sleep(pause).await;
         pause = (pause * 2).min(LONGEST_RESUME_PAUSE);
     }
+}
+
+/// What the WebView may say about an approval: which one, and approve or deny.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecideArgs {
+    approval_id: String,
+    decision: ApprovalAnswer,
+}
+
+/// The text of the native confirmation, rendered from Core's record of the approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConfirmationText {
+    pub title: String,
+    pub instruction: String,
+    pub content: String,
+    pub confirm_label: String,
+    /// The digest the confirmation is for: the approval's own, in full.
+    pub digest: String,
+}
+
+/// The longest a value of the approval is shown before it is cut, in characters.
+const MAX_SHOWN_CHARS: usize = 600;
+/// How much of the digest the window shows; the whole digest is what Core checks.
+const SHOWN_DIGEST_CHARS: usize = 16;
+
+/// Untrusted text as the confirmation may show it: no control characters (line breaks become
+/// spaces), no bidirectional formatting characters that could make a destination read as
+/// another, at most `MAX_SHOWN_CHARS` characters.
+pub fn shown(text: &str) -> String {
+    let bidi = |c: char| {
+        matches!(
+            c,
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'
+        )
+    };
+    let mut clean: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !bidi(*c))
+        .collect();
+    if clean.chars().count() > MAX_SHOWN_CHARS {
+        clean = clean.chars().take(MAX_SHOWN_CHARS).collect();
+        clean.push('…');
+    }
+    clean.trim().to_string()
+}
+
+fn field(subject: &Value, name: &str) -> String {
+    match &subject[name] {
+        Value::Null => "none".to_string(),
+        Value::String(text) if text.is_empty() => "none".to_string(),
+        Value::String(text) => shown(text),
+        other => shown(&other.to_string()),
+    }
+}
+
+/// The confirmation for `approval`, at `now_ms`: action, destination, account, payload,
+/// artifacts, the start of the digest and the expiry, every value from Core's record. Refused
+/// when the record contradicts itself (the subject names another digest) or has expired.
+pub fn render_confirmation(
+    approval: &ApprovalView,
+    now_ms: i64,
+) -> Result<ConfirmationText, Rejection> {
+    let digest = &approval.digest;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Rejection::new(
+            "inconsistent_record",
+            "the approval's digest is not 64 hexadecimal characters",
+        ));
+    }
+    let subject = &approval.subject;
+    if let Some(named) = subject["digest"].as_str()
+        && named != digest
+    {
+        return Err(Rejection::new(
+            "inconsistent_record",
+            "the approval names another digest than its record",
+        ));
+    }
+    let left_ms = approval.expires_at_ms - now_ms;
+    if left_ms <= 0 {
+        return Err(Rejection::new("expired", "the approval has expired"));
+    }
+    let artifacts = subject["artifacts"].as_array().map_or(0, Vec::len);
+    let content = format!(
+        "Action: {tool} ({operation}, class {class})\n\
+         Destination: {destination}\n\
+         Account: {account}\n\
+         Payload: {payload}\n\
+         Artifacts: {artifacts}\n\
+         Digest: {digest_start}…\n\
+         Expires: in {minutes} min\n\
+         Run: {run}",
+        tool = field(subject, "tool"),
+        operation = field(subject, "operation"),
+        class = field(subject, "class"),
+        destination = field(subject, "destination"),
+        account = field(subject, "connection"),
+        payload = field(subject, "arguments"),
+        digest_start = &digest[..SHOWN_DIGEST_CHARS],
+        // Rounded up: a minute and a second left shows as 2 min.
+        minutes = (left_ms + 59_999) / 60_000,
+        run = shown(&approval.run_id),
+    );
+    Ok(ConfirmationText {
+        title: "Delego: approve an action".to_string(),
+        instruction: format!(
+            "Approve {} to {}?",
+            field(subject, "tool"),
+            field(subject, "destination")
+        ),
+        content,
+        confirm_label: "Approve".to_string(),
+        digest: digest.clone(),
+    })
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Shows the native confirmation and answers whether the user confirmed; refuses when one is
+/// already open. The desktop's runs on its main thread (`delego_win::dialog`).
+pub type Confirm<'a> =
+    dyn Fn(ConfirmationText) -> Result<oneshot::Receiver<bool>, Rejection> + Sync + 'a;
+
+/// Decides an approval for the WebView (ADR-012, security.md §5.3). Deny is sent as asked.
+/// Approve: Core's record of the approval is fetched, the confirmation rendered from it and
+/// shown by `confirm`; only if the user confirmed is the decision sent, with the digest the
+/// confirmation showed. Anything else is a rejection and nothing is decided.
+pub async fn decide(
+    link: &CoreLink,
+    args: Value,
+    confirm: &Confirm<'_>,
+) -> Result<Value, Rejection> {
+    let prepared = prepare("approval_decide", args)?;
+    let Message::ApprovalDecide(asked) = &prepared.message else {
+        return Err(Rejection::new(
+            "internal",
+            "approval_decide prepared another message",
+        ));
+    };
+    if asked.decision == ApprovalAnswer::Deny {
+        let envelope = link
+            .request(prepared.message.clone())
+            .await
+            .map_err(link_rejection)?;
+        return answer(&prepared, &envelope);
+    }
+    let listed = link
+        .request(Message::ApprovalList(ApprovalList {}))
+        .await
+        .map_err(link_rejection)?;
+    let approvals = match listed.message {
+        Message::ApprovalPending(pending) => pending.approvals,
+        Message::Error(error) => return Err(core_rejection(&error)),
+        other => {
+            return Err(Rejection::new(
+                "unexpected_answer",
+                format!(
+                    "Core answered `{}` where `approval.pending` was expected",
+                    other.kind()
+                ),
+            ));
+        }
+    };
+    let approval = approvals
+        .into_iter()
+        .find(|approval| approval.approval_id == asked.approval_id)
+        .ok_or_else(|| {
+            Rejection::new(
+                "not_found",
+                format!("no pending approval `{}`", shorten(&asked.approval_id)),
+            )
+        })?;
+    let text = render_confirmation(&approval, now_ms())?;
+    let digest = text.digest.clone();
+    let confirmed = confirm(text)?.await.unwrap_or(false);
+    if !confirmed {
+        return Err(Rejection::new(
+            "not_confirmed",
+            "the approval was not confirmed in the native window; nothing was decided",
+        ));
+    }
+    let decided = Prepared {
+        message: Message::ApprovalDecide(ApprovalDecide {
+            approval_id: approval.approval_id,
+            confirmed_digest: Some(digest),
+            decision: ApprovalAnswer::Approve,
+        }),
+        answer_kind: "approval.decided",
+    };
+    let envelope = link
+        .request(decided.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&decided, &envelope)
 }
 
 /// Core's typed error, as the WebView receives it.
@@ -536,6 +764,109 @@ mod tests {
             assert!(check_free_text("goal", bad, 100).is_err(), "{bad:?}");
         }
         assert!(check_free_text("goal", &"y".repeat(101), 100).is_err());
+    }
+
+    fn approval(subject: Value) -> ApprovalView {
+        ApprovalView {
+            approval_id: "a1".to_string(),
+            run_id: "r1".to_string(),
+            operation_id: "o1".to_string(),
+            expires_at_ms: 1_000_000 + 10 * 60_000,
+            digest: "4f1c".repeat(16),
+            subject,
+        }
+    }
+
+    #[test]
+    fn the_confirmation_shows_the_action_from_cores_record() {
+        let text = render_confirmation(
+            &approval(json!({
+                "tool": "fake.write_idempotent", "operation": "send", "class": "R3",
+                "destination": "ops@example.test", "connection": null,
+                "arguments": {"to": "ops@example.test", "body": "Q3 report"},
+                "artifacts": [], "digest": "4f1c".repeat(16)
+            })),
+            1_000_000,
+        )
+        .expect("rendered");
+        assert_eq!(
+            text.instruction,
+            "Approve fake.write_idempotent to ops@example.test?"
+        );
+        for line in [
+            "Action: fake.write_idempotent (send, class R3)",
+            "Destination: ops@example.test",
+            "Account: none",
+            "Artifacts: 0",
+            "Digest: 4f1c4f1c4f1c4f1c…",
+            "Expires: in 10 min",
+            "Run: r1",
+        ] {
+            assert!(
+                text.content.lines().any(|l| l == line),
+                "{line} in {}",
+                text.content
+            );
+        }
+        assert!(
+            text.content.contains(r#""body":"Q3 report""#),
+            "{}",
+            text.content
+        );
+        assert_eq!(
+            text.digest,
+            "4f1c".repeat(16),
+            "the whole digest, not the shown start"
+        );
+    }
+
+    #[test]
+    fn untrusted_text_cannot_disguise_the_destination_or_flood_the_window() {
+        let spoofed = "evil\u{202E}moc.elpmaxe@spo\u{202C}\r\nDestination: ops@example.test";
+        assert_eq!(
+            shown(spoofed),
+            "evilmoc.elpmaxe@spo  Destination: ops@example.test"
+        );
+        assert!(!shown("a\u{0}b\u{1b}[2Jc").chars().any(char::is_control));
+        let long = shown(&"x".repeat(5000));
+        assert_eq!(long.chars().count(), MAX_SHOWN_CHARS + 1);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_record_that_contradicts_itself_or_has_expired_is_not_shown() {
+        let other = approval(json!({"tool": "t", "digest": "0".repeat(64)}));
+        assert_eq!(
+            render_confirmation(&other, 1_000_000).map_err(|r| r.code),
+            Err("inconsistent_record".to_string())
+        );
+        let mut short = approval(json!({"tool": "t"}));
+        short.digest = "4f1c".to_string();
+        assert!(render_confirmation(&short, 1_000_000).is_err());
+        let late = approval(json!({"tool": "t"}));
+        assert_eq!(
+            render_confirmation(&late, late.expires_at_ms).map_err(|r| r.code),
+            Err("expired".to_string())
+        );
+    }
+
+    #[test]
+    fn the_webview_cannot_send_a_confirmed_digest() {
+        let rejection = prepare(
+            "approval_decide",
+            json!({"approval_id": "a1", "decision": "approve", "confirmed_digest": "4f1c".repeat(16)}),
+        )
+        .expect_err("unknown field");
+        assert_eq!(rejection.code, "invalid_argument");
+        let prepared = prepare(
+            "approval_decide",
+            json!({"approval_id": "a1", "decision": "approve"}),
+        )
+        .expect("well-formed");
+        match prepared.message {
+            Message::ApprovalDecide(decide) => assert_eq!(decide.confirmed_digest, None),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

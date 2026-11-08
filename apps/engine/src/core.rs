@@ -12,6 +12,7 @@
 //!   is pinned to them when its run is created; `provider.test` makes one short call through
 //!   the model gateway, holding no database transaction while it waits.
 
+use crate::approvals::{Answer, Client, may_decide};
 use crate::clock::SystemClock;
 use crate::paths::{Paths, create_or_read_pipe_name};
 use crate::providers::{check_credential_ref, check_provider_id, echo_request, gateway_for};
@@ -294,10 +295,13 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 delego_win::process_image_path(pid),
             )
         });
-    if let Err(reason) = verdict {
-        tracing::warn!(%reason, "client rejected");
-        return;
-    }
+    let client = match verdict {
+        Ok(client) => client,
+        Err(reason) => {
+            tracing::warn!(%reason, "client rejected");
+            return;
+        }
+    };
     let mut window = (Instant::now(), 0u32);
     loop {
         let envelope = match read_envelope(&mut pipe).await {
@@ -351,7 +355,7 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 write_envelope(&mut pipe, &answer).await
             }
             _ => {
-                let answer = state.handle(&envelope);
+                let answer = state.handle(&envelope, client);
                 write_envelope(&mut pipe, &answer).await
             }
         };
@@ -366,7 +370,7 @@ impl CoreState {
         self.clock.now()
     }
 
-    fn handle(&self, request: &Envelope) -> Envelope {
+    fn handle(&self, request: &Envelope, client: Client) -> Envelope {
         let idempotent = matches!(
             request.message,
             Message::TaskSubmit(_)
@@ -392,7 +396,7 @@ impl CoreState {
             Message::RunList(_) => self.list_runs(),
             Message::RunCancel(cancel) => self.cancel(&cancel.run_id),
             Message::ApprovalList(_) => self.pending(),
-            Message::ApprovalDecide(decide) => self.decide(decide),
+            Message::ApprovalDecide(decide) => self.decide(decide, client),
             Message::EventsVerify(verify) => self.verify(&verify.stream),
             Message::ProviderAdd(add) => self.add_provider(add),
             Message::ProviderList(_) => self.list_providers(),
@@ -1044,6 +1048,7 @@ impl CoreState {
             .into_iter()
             .map(|pending| ApprovalView {
                 approval_id: pending.approval_id,
+                digest: pending.digest,
                 run_id: pending.run_id,
                 operation_id: pending.operation_id,
                 expires_at_ms: pending.expires_at.unix_millis(),
@@ -1053,8 +1058,14 @@ impl CoreState {
         Ok(Message::ApprovalPending(ApprovalPending { approvals }))
     }
 
-    #[cfg(feature = "dev-approvals")]
-    fn decide(&self, decide: &delego_protocol::ApprovalDecide) -> Result<Message, Refusal> {
+    /// Records the user's decision on an approval, if `crate::approvals::may_decide` allows it:
+    /// from the desktop, an approval only with the native confirmation of its own digest, a
+    /// denial always; from `ctl`, only in development builds (ADR-012, M3 T3.4).
+    fn decide(
+        &self,
+        decide: &delego_protocol::ApprovalDecide,
+        client: Client,
+    ) -> Result<Message, Refusal> {
         use delego_policy::ApprovalDecision;
         use delego_protocol::{ApprovalAnswer, ApprovalDecided};
         let not_found = || {
@@ -1069,20 +1080,37 @@ impl CoreState {
         let state = ledger::approval_state(&reader, approval)
             .map_err(ledger_refusal)?
             .ok_or_else(not_found)?;
+        drop(reader);
+        let answer = match decide.decision {
+            ApprovalAnswer::Approve => Answer::Approve,
+            ApprovalAnswer::Deny => Answer::Deny,
+        };
+        may_decide(
+            client,
+            answer,
+            decide.confirmed_digest.as_deref(),
+            &state.digest,
+            cfg!(feature = "dev-approvals"),
+        )
+        .map_err(|reason| (ErrorCode::Refused, reason))?;
         let run: RunId = state
             .run_id
             .parse()
             .map_err(|_| internal("stored run id"))?;
-        let decision = match decide.decision {
-            ApprovalAnswer::Approve => ApprovalDecision::Approved,
-            ApprovalAnswer::Deny => ApprovalDecision::Denied,
+        let decision = match answer {
+            Answer::Approve => ApprovalDecision::Approved,
+            Answer::Deny => ApprovalDecision::Denied,
+        };
+        let approver = match client {
+            Client::Desktop => "desktop (native confirmation)",
+            Client::Engine => "ctl (dev-approvals)",
         };
         delego_runtime::answer_approval(
             &self.database,
             run,
             approval,
             decision,
-            "ctl (dev-approvals)",
+            approver,
             self.now(),
         )
         .map_err(|error| match error {
@@ -1094,16 +1122,6 @@ impl CoreState {
             approval_id: decide.approval_id.clone(),
             decision: decide.decision,
         }))
-    }
-
-    /// Release builds complete approvals only in the native confirmation outside the WebView
-    /// (ADR-012), which arrives with the UI in M3.
-    #[cfg(not(feature = "dev-approvals"))]
-    fn decide(&self, _decide: &delego_protocol::ApprovalDecide) -> Result<Message, Refusal> {
-        Err((
-            ErrorCode::Refused,
-            "approval decisions are completed in the native confirmation (ADR-012); this build has no dev-approvals".to_string(),
-        ))
     }
 
     /// The run's acceptance by code (`delego_skills::acceptance`) and its event chain.

@@ -68,3 +68,16 @@ body {
 .run p {
   margin: 0.2rem 0;
 }
+
+.approval {
+  margin-top: 0.5rem;
+}
+
+.approval button {
+  margin-right: 0.5rem;
+}
+
+.approval button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

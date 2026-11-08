@@ -7,6 +7,8 @@
 
 #[cfg(windows)]
 pub mod credentials;
+#[cfg(all(windows, feature = "dialogs"))]
+pub mod dialog;
 #[cfg(windows)]
 pub mod dpapi;
 #[cfg(windows)]

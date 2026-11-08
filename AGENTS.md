@@ -84,7 +84,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 80%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gate Q12 with the real desktop window 20 times in a row (opens the window; needs Node)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals) with the real desktop window 20 times in a row (opens the window; needs Node)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)

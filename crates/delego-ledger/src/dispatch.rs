@@ -47,6 +47,8 @@ pub struct NewApproval {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingApproval {
     pub approval_id: String,
+    /// The action digest the approval binds to, lowercase hexadecimal.
+    pub digest: String,
     pub run_id: String,
     pub operation_id: String,
     pub expires_at: Timestamp,
@@ -941,7 +943,7 @@ pub fn pending_approvals(
     now: Timestamp,
 ) -> Result<Vec<PendingApproval>, LedgerError> {
     let mut statement = connection.prepare(
-        "SELECT a.id, o.run_id, o.id, a.expires_at FROM approvals a
+        "SELECT a.id, o.run_id, o.id, a.expires_at, a.digest FROM approvals a
          JOIN operations o ON o.id = a.operation_id
          WHERE a.decision IS NULL AND a.expires_at > ?1 AND o.status = 'AWAITING_APPROVAL'
          ORDER BY a.created_at, a.id",
@@ -952,11 +954,12 @@ pub fn pending_approvals(
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, i64>(3)?,
+            r.get::<_, Vec<u8>>(4)?,
         ))
     })?;
     let mut pending = Vec::new();
     for row in rows {
-        let (approval_id, run_id, operation_id, expires_at) = row?;
+        let (approval_id, run_id, operation_id, expires_at, digest) = row?;
         let operation: OperationId = operation_id
             .parse()
             .map_err(|_| LedgerError::InvalidOperation("stored operation id".to_string()))?;
@@ -965,6 +968,7 @@ pub fn pending_approvals(
             .unwrap_or(Value::Null);
         pending.push(PendingApproval {
             approval_id,
+            digest: crate::digest::hex_lower(&digest),
             run_id,
             operation_id,
             expires_at: Timestamp::from_unix_millis(expires_at),

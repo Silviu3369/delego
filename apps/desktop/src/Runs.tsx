@@ -43,12 +43,54 @@ function statusText(status: string, waitingReason: string | null): string {
   return waitingReason ? `${status} (${waitingReason})` : status;
 }
 
+/** What an approval authorises, in one line, from Core's record. */
+function approvalText(approval: ApprovalView): string {
+  const subject = (approval.subject ?? {}) as { tool?: unknown; destination?: unknown };
+  const tool = typeof subject.tool === "string" ? subject.tool : "an action";
+  const destination =
+    typeof subject.destination === "string" && subject.destination !== ""
+      ? ` to ${subject.destination}`
+      : "";
+  return `Approval needed: ${tool}${destination}`;
+}
+
+// T3.4: the window asks; the shell decides. Approve opens the native confirmation outside the
+// WebView (ADR-012), which shows what Core recorded; only a confirmation there approves.
+function ApprovalRow({ approval, onDecided }: { approval: ApprovalView; onDecided: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const decide = (decision: "approve" | "deny") => {
+    setBusy(true);
+    setOutcome(null);
+    call("approval_decide", { approval_id: approval.approval_id, decision })
+      .then(() => setOutcome(decision === "approve" ? "Approved" : "Denied"))
+      .catch((error: unknown) => setOutcome(`Not decided: ${describe(error)}`))
+      .finally(() => {
+        setBusy(false);
+        onDecided();
+      });
+  };
+  return (
+    <div className="approval">
+      <p>{approvalText(approval)}</p>
+      <button type="button" disabled={busy} onClick={() => decide("approve")}>
+        Approve
+      </button>
+      <button type="button" disabled={busy} onClick={() => decide("deny")}>
+        Deny
+      </button>
+      {outcome && <p role="status">{outcome}</p>}
+    </div>
+  );
+}
+
 function RunCard({ summary }: { summary: RunSummary }) {
   const runId = summary.run_id;
   const [state, setState] = useState<RunState | null>(null);
   const [approvals, setApprovals] = useState<ApprovalView[]>([]);
   const [events, setEvents] = useState<EventView[]>([]);
   const [connection, setConnection] = useState<Connection>("live");
+  const [refreshes, setRefreshes] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -112,6 +154,28 @@ function RunCard({ summary }: { summary: RunSummary }) {
     };
   }, [runId]);
 
+  // After a decision: the state and the approvals again, from Core.
+  useEffect(() => {
+    if (refreshes === 0) {
+      return;
+    }
+    let active = true;
+    Promise.all([
+      call<RunState>("run_get", { run_id: runId }),
+      call<{ approvals: ApprovalView[] }>("approval_list"),
+    ])
+      .then(([run, pending]) => {
+        if (active) {
+          setState(run.body);
+          setApprovals(pending.body.approvals.filter((a) => a.run_id === runId));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [refreshes, runId]);
+
   const status = state ?? summary;
   const last = events.length > 0 ? events[events.length - 1] : null;
   return (
@@ -124,6 +188,13 @@ function RunCard({ summary }: { summary: RunSummary }) {
       <p>{`Last event: ${last ? last.kind : "none yet"}`}</p>
       <p>{`Pending approvals: ${approvals.length}`}</p>
       <p>{`Connection: ${connectionText(connection)}`}</p>
+      {approvals.map((approval) => (
+        <ApprovalRow
+          key={approval.approval_id}
+          approval={approval}
+          onDecided={() => setRefreshes((n) => n + 1)}
+        />
+      ))}
     </article>
   );
 }

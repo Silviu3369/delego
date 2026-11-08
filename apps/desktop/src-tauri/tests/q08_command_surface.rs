@@ -7,16 +7,26 @@
 //! What it shows: commands that do not exist, plugins (none is enabled), Tauri's core commands
 //! and every call from a remote origin or another window are rejected; every shell command
 //! rejects hostile input before anything reaches Core; a well-formed call reaches Core as
-//! exactly one message of its kind; and only an answer of the expected kind reaches the WebView.
+//! exactly one message of its kind; only an answer of the expected kind reaches the WebView;
+//! and an approval the WebView asks for is completed only by the native confirmation, for the
+//! digest of Core's own record, one confirmation at a time (T3.4). The confirmation is a
+//! function the tests give the app instead of the task dialog, so no window is needed; that
+//! Core refuses any other digest is tested in `apps/engine/src/approvals.rs`.
 //! That Core itself rejects well-formed but invalid calls is shown against a real Core in
 //! `apps/engine/tests/link.rs`.
 #![cfg(windows)]
 
 use delego_client::CoreLink;
+use delego_client::shell::ConfirmationText;
 use delego_client::wire::{read_envelope, reply, write_envelope};
-use delego_protocol::{Envelope, ErrorBody, ErrorCode, HealthStatus, Message};
+use delego_desktop::ShowConfirmation;
+use delego_protocol::{
+    ApprovalDecided, ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, HealthStatus,
+    Message,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
@@ -32,6 +42,32 @@ enum Answer {
     NotFound,
     /// `health.status`, whatever was asked.
     Health,
+    /// One pending approval for `approval.list` (APPROVAL, with DIGEST); `approval.decided` for
+    /// `approval.decide`; `not_found` for anything else.
+    Approvals,
+}
+
+const APPROVAL: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40aa";
+const DIGEST: &str = "4f1c0de2b7a94a3e9d58e0c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5";
+
+fn pending_approval() -> ApprovalView {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    ApprovalView {
+        approval_id: APPROVAL.to_string(),
+        run_id: "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001".to_string(),
+        operation_id: "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40bb".to_string(),
+        expires_at_ms: now + 10 * 60_000,
+        digest: DIGEST.to_string(),
+        subject: json!({
+            "tool": "fake.write_idempotent", "operation": "send", "class": "R3",
+            "destination": "ops@example.test", "connection": null,
+            "arguments": {"to": "ops@example.test", "body": "Q3 report"},
+            "artifacts": [], "digest": DIGEST
+        }),
+    }
 }
 
 /// A pipe server in this process, at the name written in its data directory, that records
@@ -81,6 +117,23 @@ impl FakeCore {
                                 Answer::Health => Message::HealthStatus(HealthStatus {
                                     version: "fake".to_string(),
                                 }),
+                                Answer::Approvals => match &envelope.message {
+                                    Message::ApprovalList(_) => {
+                                        Message::ApprovalPending(ApprovalPending {
+                                            approvals: vec![pending_approval()],
+                                        })
+                                    }
+                                    Message::ApprovalDecide(decide) => {
+                                        Message::ApprovalDecided(ApprovalDecided {
+                                            approval_id: decide.approval_id.clone(),
+                                            decision: decide.decision,
+                                        })
+                                    }
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
                             };
                             if write_envelope(&mut connected, &reply(&envelope, message))
                                 .await
@@ -110,14 +163,26 @@ impl FakeCore {
     }
 }
 
+/// A confirmation that must not be shown: the tests that do not decide approvals use it.
+fn never_shown() -> ShowConfirmation {
+    Arc::new(|text: &ConfirmationText, _| panic!("a confirmation was shown: {text:?}"))
+}
+
 /// The app with the mock runtime, linked to `core`. The link expects this test binary as the
 /// server, which the fake Core is; it never starts anything, because the fake always listens.
 fn app(core: &FakeCore) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
+    app_confirming(core, never_shown())
+}
+
+fn app_confirming(
+    core: &FakeCore,
+    show: ShowConfirmation,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
     let link = Arc::new(CoreLink::new(
         core.dir.clone(),
         std::env::current_exe().expect("exe"),
     ));
-    let app = delego_desktop::build(mock_builder(), link.clone()).expect("the app builds");
+    let app = delego_desktop::build(mock_builder(), link.clone(), show).expect("the app builds");
     let main = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("main window");
@@ -180,6 +245,11 @@ fn valid(command: &str) -> (Value, &'static str) {
         "run_list" => (json!({}), "run.list"),
         "run_watch" => (json!({"run_id": run, "after_gseq": 0}), "run.watch"),
         "approval_list" => (json!({}), "approval.list"),
+        // A denial: it needs no confirmation, so the generic tests can send it.
+        "approval_decide" => (
+            json!({"approval_id": APPROVAL, "decision": "deny"}),
+            "approval.decide",
+        ),
         "events_verify" => (json!({"stream": run}), "events.verify"),
         "provider_list" => (json!({}), "provider.list"),
         "provider_add" => (
@@ -340,7 +410,7 @@ fn q08_unknown_commands_plugins_core_commands_remote_origins_and_other_windows_a
     let (app, main, link) = app(&core);
     let denied = [
         "does_not_exist",
-        "approval_decide",
+        "approval_approve",
         "document_add",
         "skill_import",
         "plugin:fs|read_file",
@@ -464,4 +534,133 @@ fn q08_only_an_answer_of_the_expected_kind_reaches_the_webview() {
             "{command}: {rejection}"
         );
     }
+}
+
+fn kinds(core: &FakeCore) -> Vec<&'static str> {
+    core.received().iter().map(|e| e.message.kind()).collect()
+}
+
+#[test]
+fn q08_an_approval_the_webview_asks_for_is_completed_only_by_the_native_confirmation() {
+    let core = FakeCore::start("approve");
+    core.answer_with(Answer::Approvals);
+    let shown: Arc<Mutex<Vec<ConfirmationText>>> = Arc::new(Mutex::new(Vec::new()));
+    let user_confirms = Arc::new(AtomicBool::new(false));
+    let (log, confirms) = (shown.clone(), user_confirms.clone());
+    let show: ShowConfirmation = Arc::new(move |text: &ConfirmationText, _owner| {
+        log.lock().expect("log").push(text.clone());
+        confirms.load(Ordering::SeqCst)
+    });
+    let (_app, main, _link) = app_confirming(&core, show);
+    let approve = json!({"args": {"approval_id": APPROVAL, "decision": "approve"}});
+
+    // The user cancels: nothing is decided.
+    let refused = invoke(&main, "approval_decide", approve.clone(), LOCAL).expect_err("cancelled");
+    assert_eq!(refused["code"], "not_confirmed", "{refused}");
+    assert_eq!(
+        kinds(&core),
+        ["approval.list"],
+        "only Core's record was read"
+    );
+    {
+        let shown = shown.lock().expect("log");
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].digest, DIGEST, "for Core's digest");
+        assert!(
+            shown[0].content.contains("Destination: ops@example.test"),
+            "{:?}",
+            shown[0]
+        );
+        assert!(
+            shown[0]
+                .content
+                .contains(&format!("Digest: {}…", &DIGEST[..16]))
+        );
+    }
+
+    // The user confirms: the decision goes to Core with the digest the window showed.
+    user_confirms.store(true, Ordering::SeqCst);
+    let decided = invoke(&main, "approval_decide", approve.clone(), LOCAL).expect("confirmed");
+    assert_eq!(decided["kind"], "approval.decided", "{decided}");
+    let received = core.received();
+    match &received.last().expect("a decision").message {
+        Message::ApprovalDecide(decide) => {
+            assert_eq!(decide.approval_id, APPROVAL);
+            assert_eq!(decide.confirmed_digest.as_deref(), Some(DIGEST));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A denial needs no confirmation and sends no digest.
+    let before = shown.lock().expect("log").len();
+    let denied = invoke(
+        &main,
+        "approval_decide",
+        json!({"args": {"approval_id": APPROVAL, "decision": "deny"}}),
+        LOCAL,
+    )
+    .expect("denied");
+    assert_eq!(denied["kind"], "approval.decided");
+    assert_eq!(
+        shown.lock().expect("log").len(),
+        before,
+        "no confirmation for a denial"
+    );
+    match &core.received().last().expect("a decision").message {
+        Message::ApprovalDecide(decide) => assert_eq!(decide.confirmed_digest, None),
+        other => panic!("{other:?}"),
+    }
+
+    // The WebView can neither bring its own digest nor approve what Core does not list.
+    let count = core.received().len();
+    let forged = json!({"args": {"approval_id": APPROVAL, "decision": "approve", "confirmed_digest": DIGEST}});
+    let refused =
+        invoke(&main, "approval_decide", forged, LOCAL).expect_err("no digest from the WebView");
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert_eq!(core.received().len(), count, "nothing reached Core");
+    let unknown = json!({"args": {"approval_id": "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40ff", "decision": "approve"}});
+    let refused = invoke(&main, "approval_decide", unknown, LOCAL).expect_err("not listed");
+    assert_eq!(refused["code"], "not_found", "{refused}");
+    assert_eq!(
+        kinds(&core).last(),
+        Some(&"approval.list"),
+        "no decision was sent"
+    );
+    assert_eq!(
+        shown.lock().expect("log").len(),
+        before,
+        "no confirmation for it"
+    );
+}
+
+#[test]
+fn q08_only_one_native_confirmation_is_open_at_a_time() {
+    let core = FakeCore::start("one-at-a-time");
+    core.answer_with(Answer::Approvals);
+    let (opened, is_open) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<bool>();
+    let released = Mutex::new(released);
+    let show: ShowConfirmation = Arc::new(move |_text: &ConfirmationText, _owner| {
+        opened.send(()).expect("opened");
+        released.lock().expect("lock").recv().unwrap_or(false)
+    });
+    let (_app, main, _link) = app_confirming(&core, show);
+    let approve = json!({"args": {"approval_id": APPROVAL, "decision": "approve"}});
+    let first = {
+        let (main, approve) = (main.clone(), approve.clone());
+        std::thread::spawn(move || invoke(&main, "approval_decide", approve, LOCAL))
+    };
+    is_open
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the first confirmation is open");
+    let second =
+        invoke(&main, "approval_decide", approve.clone(), LOCAL).expect_err("one at a time");
+    assert_eq!(second["code"], "confirmation_open", "{second}");
+    release.send(false).expect("release");
+    let first = first.join().expect("first").expect_err("cancelled");
+    assert_eq!(first["code"], "not_confirmed", "{first}");
+    assert!(
+        !kinds(&core).contains(&"approval.decide"),
+        "nothing was decided"
+    );
 }

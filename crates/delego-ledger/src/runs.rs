@@ -685,6 +685,9 @@ pub fn stream_events(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalState {
     pub run_id: String,
+    /// The action digest the approval binds to, lowercase hexadecimal. Set once when the
+    /// approval is created and never changed.
+    pub digest: String,
     pub decision: Option<String>,
     pub expires_at: Timestamp,
 }
@@ -696,12 +699,13 @@ pub fn approval_state(
 ) -> Result<Option<ApprovalState>, LedgerError> {
     Ok(connection
         .query_row(
-            "SELECT o.run_id, a.decision, a.expires_at FROM approvals a
+            "SELECT o.run_id, a.decision, a.expires_at, a.digest FROM approvals a
              JOIN operations o ON o.id = a.operation_id WHERE a.id = ?1",
             params![approval.to_string()],
             |r| {
                 Ok(ApprovalState {
                     run_id: r.get(0)?,
+                    digest: crate::digest::hex_lower(&r.get::<_, Vec<u8>>(3)?),
                     decision: r.get(1)?,
                     expires_at: Timestamp::from_unix_millis(r.get(2)?),
                 })

@@ -103,6 +103,7 @@ fn round_trip_of_every_message_kind() {
         Message::ApprovalList(ApprovalList {}),
         Message::ApprovalPending(ApprovalPending {
             approvals: vec![ApprovalView {
+                digest: "4f1c".repeat(16),
                 approval_id: "a".to_string(),
                 run_id: "r".to_string(),
                 operation_id: "o".to_string(),
@@ -111,6 +112,7 @@ fn round_trip_of_every_message_kind() {
             }],
         }),
         Message::ApprovalDecide(ApprovalDecide {
+            confirmed_digest: Some("4f1c".repeat(16)),
             approval_id: "a".to_string(),
             decision: ApprovalAnswer::Approve,
         }),

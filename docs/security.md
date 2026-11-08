@@ -97,6 +97,14 @@ The WebView is untrusted, and "approve" is a command it legitimately has, so Cor
 1. The WebView sends only "decide approval `<id>`: approve | deny". It never sends the text the user is shown.
 2. For **approve** in release builds, the Rust shell fetches the approval from Core over the pipe and shows a native confirmation window. The window shows action, account, destination, payload or artifact summary, the first characters of the digest and expiry, all rendered by Rust from Core's canonical record.
 3. Core accepts the decision only together with the shell's confirmation for that approval id and digest. Optional: Windows Hello user-presence verification before the confirmation counts.
+
+As built (M3 T3.4):
+
+- The WebView's `approval_decide` takes only an approval id and approve or deny; a digest it adds is refused as an unknown field (`delego_client::shell`).
+- For approve, the shell asks Core for the pending approvals, renders the confirmation from Core's record of that approval (`render_confirmation`: tool, operation and class, destination, account, payload, artifacts, the first 16 characters of the digest, the minutes left, the run), and refuses a record whose subject names another digest or that has expired. Untrusted values lose control characters and bidirectional formatting characters, so a destination cannot be made to read as another, and are cut at 600 characters.
+- The confirmation is a Windows task dialog (`delego_win::dialog`, feature `dialogs`, linked only into the desktop), modal to the main window, shown on the shell's main thread, one at a time; its default button and Escape cancel. Only its confirm button approves; anything else, and any failure, decides nothing.
+- Only then does the shell send `approval.decide` with `confirmed_digest`, the digest it showed. Core (`apps/engine/src/approvals.rs`, `may_decide`) records an approval only from the desktop executable and only when the confirmed digest equals the approval's own digest; a denial from the desktop needs none; the engine executable (`ctl`, the worker) decides nothing outside development builds. The approver recorded says which path was taken.
+- Tests: `may_decide` (`q08_an_approval_completes_only_with_the_native_confirmation_of_its_own_digest`, `q08_a_release_build_takes_no_decision_from_the_engine_executable`), the shell's rendering, the desktop's command through Tauri's IPC with a confirmation the test controls (`q08_an_approval_the_webview_asks_for_is_completed_only_by_the_native_confirmation`, `q08_only_one_native_confirmation_is_open_at_a_time`), and the real window with the real task dialog pressed through UI Automation (`q08_in_the_real_window_an_approval_completes_only_in_the_native_confirmation`).
 4. **Deny** needs no native confirmation; denying is always safe.
 5. `ctl approval decide` is compiled only with the `dev-approvals` feature, never in release builds.
 

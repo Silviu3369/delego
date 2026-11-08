@@ -12,6 +12,7 @@ export type Command =
   | "run_check"
   | "run_list"
   | "approval_list"
+  | "approval_decide"
   | "events_verify"
   | "provider_list"
   | "provider_add"
@@ -73,6 +74,7 @@ export type ApprovalView = {
   run_id: string;
   operation_id: string;
   expires_at_ms: number;
+  digest: string;
   subject: unknown;
 };
 

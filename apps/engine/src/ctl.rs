@@ -299,6 +299,8 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             use delego_protocol::{ApprovalAnswer, ApprovalDecide};
             Message::ApprovalDecide(ApprovalDecide {
                 approval_id: id.clone(),
+                // ctl shows no confirmation; development builds accept its decisions anyway.
+                confirmed_digest: None,
                 decision: match decision {
                     Answer::Approve => ApprovalAnswer::Approve,
                     Answer::Deny => ApprovalAnswer::Deny,

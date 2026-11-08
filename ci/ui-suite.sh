@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The UI process suite, N times in a row (default 20; M3 T3.3), stopping at the first failure:
-# gate Q12 with the real desktop window (tests/integration/main.rs). Builds what it needs first:
+# gates Q12 and Q8 (approvals) with the real desktop window (tests/integration/main.rs). Builds
+# what it needs first:
 # the frontend (apps/desktop/dist), the development desktop and the development engine.
 # Usage: bash ci/ui-suite.sh [runs]
 set -euo pipefail

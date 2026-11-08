@@ -18,6 +18,11 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Threading",
 ] }
 
+[features]
+# The desktop shell's native windows (M3 T3.4). Only the desktop enables it: the task dialog
+# needs Common Controls 6, which only the desktop's application manifest asks for.
+dialogs = ["windows-sys/Win32_UI_Controls", "windows-sys/Win32_UI_WindowsAndMessaging"]
+
 [target.'cfg(windows)'.dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "rt", "macros"] }
 
