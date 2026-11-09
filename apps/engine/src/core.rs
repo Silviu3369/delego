@@ -31,7 +31,7 @@ use delego_models::qualification::{
 use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
     HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
-    ProviderAdd, ProviderAdded, ProviderListing, ProviderModelList, ProviderModels,
+    ProviderAdd, ProviderAdded, ProviderGet, ProviderListing, ProviderModelList, ProviderModels,
     ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView,
     QualificationPause, RunAnswer, RunAnswered, RunCancelRequested, RunChecked, RunEvents,
     RunListing, RunState, RunSummary, TaskSubmitted, WatchedItem, WatchlistSet, WatchlistState,
@@ -462,6 +462,7 @@ impl CoreState {
             Message::EventsVerify(verify) => self.verify(&verify.stream),
             Message::ProviderAdd(add) => self.add_provider(add),
             Message::ProviderList(_) => self.list_providers(),
+            Message::ProviderGet(get) => self.get_provider(get),
             Message::ProviderSetEnabled(set) => self.set_provider_enabled(set),
             Message::ModelEnable(enable) => self.enable_model(enable),
             Message::DocumentAdd(add) => crate::library::add_document(
@@ -761,44 +762,70 @@ impl CoreState {
         }))
     }
 
+    /// A provider as clients see it: its record, and each model with its qualification and a
+    /// paused qualification. It names the provider's key, never holds it.
+    fn provider_view(
+        &self,
+        reader: &delego_storage::rusqlite::Connection,
+        provider: ledger::ProviderRecord,
+    ) -> Result<ProviderView, Refusal> {
+        let adapter_version = adapter_for(&provider.protocol).map(|a| a.version().to_string());
+        let mut models = Vec::new();
+        for profile in ledger::model_profiles(reader, &provider.id).map_err(ledger_refusal)? {
+            let paused = adapter_version.as_deref().and_then(|version| {
+                self.paused_qualification(reader, &provider.id, &profile.model_id, version)
+            });
+            models.push(ModelView {
+                model_id: profile.model_id,
+                enabled: profile.enabled,
+                profile_version: profile.version,
+                adapter_version: profile.adapter_version,
+                // An unqualified profile stores no capabilities: shown as none (`null`).
+                qualification: match profile.capabilities {
+                    Value::Object(fields) if fields.is_empty() => Value::Null,
+                    other => other,
+                },
+                paused,
+            });
+        }
+        Ok(ProviderView {
+            provider_id: provider.id,
+            protocol: provider.protocol,
+            base_url: provider.base_url,
+            auth: provider.auth.as_str().to_string(),
+            credential_ref: provider.credential_ref,
+            locality: provider.locality.map(|l| l.as_str().to_string()),
+            enabled: provider.enabled,
+            models,
+        })
+    }
+
     fn list_providers(&self) -> Result<Message, Refusal> {
         let reader = self.database.reader().map_err(internal)?;
         let mut providers = Vec::new();
         for provider in ledger::providers(&reader).map_err(ledger_refusal)? {
-            let adapter_version = adapter_for(&provider.protocol).map(|a| a.version().to_string());
-            let mut models = Vec::new();
-            for profile in ledger::model_profiles(&reader, &provider.id).map_err(ledger_refusal)? {
-                let paused = adapter_version.as_deref().and_then(|version| {
-                    self.paused_qualification(&reader, &provider.id, &profile.model_id, version)
-                });
-                models.push(ModelView {
-                    model_id: profile.model_id,
-                    enabled: profile.enabled,
-                    profile_version: profile.version,
-                    adapter_version: profile.adapter_version,
-                    // An unqualified profile stores no capabilities: shown as none (`null`).
-                    qualification: match profile.capabilities {
-                        Value::Object(fields) if fields.is_empty() => Value::Null,
-                        other => other,
-                    },
-                    paused,
-                });
-            }
-            providers.push(ProviderView {
-                provider_id: provider.id,
-                protocol: provider.protocol,
-                base_url: provider.base_url,
-                auth: provider.auth.as_str().to_string(),
-                credential_ref: provider.credential_ref,
-                locality: provider.locality.map(|l| l.as_str().to_string()),
-                enabled: provider.enabled,
-                models,
-            });
+            providers.push(self.provider_view(&reader, provider)?);
         }
         Ok(Message::ProviderListing(ProviderListing {
             providers,
             protocols: FAMILIES.iter().map(|family| family.to_string()).collect(),
         }))
+    }
+
+    /// One provider's record (T3.8): what the shell reads before it asks for that provider's key.
+    fn get_provider(&self, get: &ProviderGet) -> Result<Message, Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let provider = ledger::provider(&reader, &get.provider_id)
+            .map_err(ledger_refusal)?
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    format!("no provider `{}`", get.provider_id),
+                )
+            })?;
+        Ok(Message::ProviderState(
+            self.provider_view(&reader, provider)?,
+        ))
     }
 
     /// Enabling a provider queues again every run that waited for an unavailable provider;

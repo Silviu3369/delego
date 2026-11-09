@@ -35,4 +35,5 @@ pub const COMMANDS: &[&str] = &[
     "document_choose",
     "skill_choose",
     "tool_list",
+    "key_enter",
 ];

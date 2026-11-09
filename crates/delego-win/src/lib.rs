@@ -19,6 +19,8 @@ mod identity;
 mod job;
 #[cfg(windows)]
 mod pipe;
+#[cfg(all(windows, feature = "dialogs"))]
+pub mod prompt;
 
 #[cfg(windows)]
 pub use identity::{canonical_sid, current_user_sid, process_image_path, process_user_sid};

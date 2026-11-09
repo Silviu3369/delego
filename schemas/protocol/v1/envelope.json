@@ -30,6 +30,8 @@
         "provider.added",
         "provider.list",
         "provider.listing",
+        "provider.get",
+        "provider.state",
         "provider.set_enabled",
         "provider.updated",
         "provider.test",

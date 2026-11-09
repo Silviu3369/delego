@@ -31,10 +31,10 @@ use crate::{CoreLink, LinkError};
 use delego_protocol::{
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
     DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
-    HealthGet, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderList,
-    ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents,
-    RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit,
-    ToolList, WatchlistGet, WatchlistSet,
+    HealthGet, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
+    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
+    RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
+    TaskSubmit, ToolList, WatchlistGet, WatchlistSet,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,7 @@ pub const COMMANDS: &[&str] = &[
     "document_choose",
     "skill_choose",
     "tool_list",
+    "key_enter",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -332,6 +333,12 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         }
         "skill_choose" => {
             parse::<SkillImportArgs>(args)?;
+            return Err(dialog_command());
+        }
+        // The key is typed in the shell's Windows prompt and stored by the shell ([`enter_key`]);
+        // the WebView names only the provider.
+        "key_enter" => {
+            key_args(args)?;
             return Err(dialog_command());
         }
         "watchlist_set" => {
@@ -794,6 +801,153 @@ pub async fn import_skill(
     answer(&prepared, &envelope)
 }
 
+/// The longest key: Credential Manager holds 2,560 bytes, 1,280 UTF-16 characters.
+pub const MAX_KEY_CHARS: usize = 1280;
+/// The shortest key the shape check accepts.
+pub const MIN_KEY_CHARS: usize = 8;
+
+/// A key the person typed in the shell's prompt (T3.8), as UTF-8 bytes. Its bytes are
+/// overwritten with zeros when it is dropped; it is never logged, shown or sent to Core.
+pub struct EnteredKey(Vec<u8>);
+
+impl EnteredKey {
+    /// The key from the prompt's UTF-16, or `None` when it is not text.
+    pub fn from_utf16(units: &[u16]) -> Option<EnteredKey> {
+        let mut bytes = Vec::with_capacity(units.len());
+        for decoded in char::decode_utf16(units.iter().copied()) {
+            let Ok(character) = decoded else {
+                bytes.fill(0);
+                return None;
+            };
+            let mut buffer = [0u8; 4];
+            bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+            buffer.fill(0);
+        }
+        Some(EnteredKey(bytes))
+    }
+
+    /// The key as text, for the credential store only.
+    pub fn as_str(&self) -> &str {
+        // Built only from decoded characters, so always UTF-8.
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl Drop for EnteredKey {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
+/// Whether a key has the shape of a provider key: 8 to 1,280 printable ASCII characters, no
+/// space or line break (a pasted key often brings one). The reason never repeats the key.
+pub fn check_key_shape(key: &EnteredKey) -> Result<(), String> {
+    let text = key.as_str();
+    let chars = text.chars().count();
+    if !(MIN_KEY_CHARS..=MAX_KEY_CHARS).contains(&chars) {
+        return Err(format!(
+            "a key has {MIN_KEY_CHARS} to {MAX_KEY_CHARS} characters; this one has {chars}"
+        ));
+    }
+    if !text.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(
+            "a key has only printable ASCII characters, without spaces or line breaks".to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// What the shell's prompt asks for: the key of this provider, stored under this name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyPrompt {
+    pub provider_id: String,
+    pub credential_ref: String,
+}
+
+/// Shows the shell's Windows prompt for a key and answers, once it is closed, with what the
+/// person typed (`None` if they cancelled) or why the prompt failed. Given by the desktop; the
+/// Q8 tests give their own.
+pub type PromptKey<'a> = dyn Fn(KeyPrompt) -> Result<oneshot::Receiver<Result<Option<EnteredKey>, String>>, Rejection>
+    + Sync
+    + 'a;
+
+/// Stores a key under a credential name in Windows Credential Manager. Given by the desktop.
+pub type StoreKey<'a> = dyn Fn(&str, &EnteredKey) -> Result<(), String> + Sync + 'a;
+
+/// The WebView's arguments of `key_enter`: only the provider.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyArgs {
+    provider_id: String,
+}
+
+fn key_args(args: Value) -> Result<KeyArgs, Rejection> {
+    let asked: KeyArgs = parse(args)?;
+    check_identifier("provider_id", &asked.provider_id)?;
+    Ok(asked)
+}
+
+/// Enters a provider's key for the WebView (T3.8). The shell reads Core's record of the provider
+/// for the name its key is stored under, asks the person in the Windows prompt, checks the key's
+/// shape, and only then stores it in Credential Manager. The key goes neither to the WebView nor
+/// to Core: the answer names the provider and the credential, and Core receives only
+/// `provider.get`.
+pub async fn enter_key(
+    link: &CoreLink,
+    args: Value,
+    prompt: &PromptKey<'_>,
+    store: &StoreKey<'_>,
+) -> Result<Value, Rejection> {
+    let asked = key_args(args)?;
+    let message = Message::ProviderGet(ProviderGet {
+        provider_id: asked.provider_id.clone(),
+    });
+    let envelope = link.request(message).await.map_err(link_rejection)?;
+    let provider = match envelope.message {
+        Message::ProviderState(provider) => provider,
+        Message::Error(error) => return Err(core_rejection(&error)),
+        other => {
+            return Err(Rejection::new(
+                "unexpected_answer",
+                format!(
+                    "Core answered `{}` where `provider.state` was expected",
+                    other.kind()
+                ),
+            ));
+        }
+    };
+    let credential_ref = provider
+        .credential_ref
+        .filter(|name| name.starts_with("delego/provider/"))
+        .ok_or_else(|| {
+            Rejection::new(
+                "no_key",
+                format!(
+                    "the provider `{}` takes no key",
+                    shorten(&provider.provider_id)
+                ),
+            )
+        })?;
+    let entered = prompt(KeyPrompt {
+        provider_id: provider.provider_id.clone(),
+        credential_ref: credential_ref.clone(),
+    })?
+    .await
+    .unwrap_or(Ok(None))
+    .map_err(|reason| Rejection::new("prompt_failed", format!("{reason}; nothing was stored")))?;
+    let key = entered
+        .ok_or_else(|| Rejection::new("not_entered", "no key was entered; nothing was stored"))?;
+    check_key_shape(&key)
+        .map_err(|reason| Rejection::invalid(format!("{reason}; nothing was stored")))?;
+    store(&credential_ref, &key).map_err(|reason| {
+        Rejection::new("not_stored", format!("the key was not stored: {reason}"))
+    })?;
+    Ok(json!({
+        "kind": "key.stored",
+        "body": {"provider_id": provider.provider_id, "credential_ref": credential_ref}
+    }))
+}
+
 /// Decides an approval for the WebView (ADR-012, security.md §5.3). Deny is sent as asked.
 /// Approve: Core's record of the approval is fetched, the confirmation rendered from it and
 /// shown by `confirm`; only if the user confirmed is the decision sent, with the digest the
@@ -1003,6 +1157,37 @@ mod tests {
             assert!(check_free_text("goal", bad, 100).is_err(), "{bad:?}");
         }
         assert!(check_free_text("goal", &"y".repeat(101), 100).is_err());
+    }
+
+    #[test]
+    fn a_key_has_a_plain_shape_and_is_never_given_by_the_webview() {
+        let key = |text: &str| EnteredKey::from_utf16(&text.encode_utf16().collect::<Vec<_>>());
+        assert!(check_key_shape(&key("q08-test-key-0123456789").expect("text")).is_ok());
+        for bad in [
+            "short",
+            "has a space-0123456789",
+            "tab\tinside-0123456789",
+            "trailing-0123456789\n",
+            "é-not-ascii-0123456789",
+        ] {
+            let entered = key(bad).expect("text");
+            let reason = check_key_shape(&entered).expect_err(bad);
+            assert!(
+                !reason.contains(bad.trim()),
+                "the reason never repeats the key: {reason}"
+            );
+        }
+        assert!(check_key_shape(&key(&"k".repeat(MAX_KEY_CHARS + 1)).expect("text")).is_err());
+        // Unpaired UTF-16 is not text.
+        assert!(EnteredKey::from_utf16(&[0xD800]).is_none());
+
+        let refused = prepare("key_enter", json!({"provider_id": "local", "key": "x"}))
+            .expect_err("a key from the WebView");
+        assert_eq!(refused.code, "invalid_argument");
+        let refused = prepare("key_enter", json!({"provider_id": "a b"})).expect_err("bad id");
+        assert_eq!(refused.code, "invalid_argument");
+        let generic = prepare("key_enter", json!({"provider_id": "local"})).expect_err("prompt");
+        assert_eq!(generic.code, "dialog_command");
     }
 
     #[test]

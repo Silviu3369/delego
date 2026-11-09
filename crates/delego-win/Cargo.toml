@@ -32,6 +32,10 @@ windows = { version = "0.62.2", optional = true, features = [
 dialogs = [
     "windows-sys/Win32_UI_Controls",
     "windows-sys/Win32_UI_WindowsAndMessaging",
+    # The credential prompt (T3.8): its info struct holds a banner bitmap handle (Gdi), and its
+    # output buffer is freed with CoTaskMemFree (Com).
+    "windows-sys/Win32_Graphics_Gdi",
+    "windows-sys/Win32_System_Com",
     "dep:windows",
 ]
 

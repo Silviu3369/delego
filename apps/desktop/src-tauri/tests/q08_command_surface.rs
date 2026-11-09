@@ -18,12 +18,12 @@
 
 use delego_client::CoreLink;
 use delego_client::shell::ConfirmationText;
-use delego_client::shell::Pick;
+use delego_client::shell::{EnteredKey, KeyPrompt, Pick};
 use delego_client::wire::{read_envelope, reply, write_envelope};
-use delego_desktop::{ChoosePath, ShowConfirmation};
+use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
     ApprovalDecided, ApprovalPending, ApprovalView, DocumentAdded, Envelope, ErrorBody, ErrorCode,
-    HealthStatus, Message, SkillImported, SkillView,
+    HealthStatus, Message, ProviderView, SkillImported, SkillView,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -49,6 +49,9 @@ enum Answer {
     /// `document.added` for `document.add`, with Core's `file:` origin of the path it got, and
     /// `skill.imported` for `skill.import`; `not_found` for anything else (T3.7).
     Added,
+    /// `provider.state` for `provider.get` of `keyed` (its key named `delego/provider/keyed`) and
+    /// of `keyless` (no key); `not_found` for anything else (T3.8).
+    Providers,
 }
 
 const APPROVAL: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40aa";
@@ -122,6 +125,28 @@ impl FakeCore {
                                 Answer::Health => Message::HealthStatus(HealthStatus {
                                     version: "fake".to_string(),
                                 }),
+                                Answer::Providers => match &envelope.message {
+                                    Message::ProviderGet(get)
+                                        if get.provider_id == "keyed"
+                                            || get.provider_id == "keyless" =>
+                                    {
+                                        Message::ProviderState(ProviderView {
+                                            provider_id: get.provider_id.clone(),
+                                            protocol: "family-a".to_string(),
+                                            base_url: "https://models.example.test/v1".to_string(),
+                                            auth: "bearer".to_string(),
+                                            credential_ref: (get.provider_id == "keyed")
+                                                .then(|| "delego/provider/keyed".to_string()),
+                                            locality: None,
+                                            enabled: true,
+                                            models: Vec::new(),
+                                        })
+                                    }
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
                                 Answer::Added => match &envelope.message {
                                     Message::DocumentAdd(add) => {
                                         Message::DocumentAdded(DocumentAdded {
@@ -234,17 +259,36 @@ fn app_confirming(
     )
 }
 
+/// A key prompt that must not be shown, and a store that must not be used.
+fn never_prompted() -> PromptKey {
+    Arc::new(|asked: &KeyPrompt, _| panic!("a key prompt was shown: {asked:?}"))
+}
+
+fn never_stored() -> StoreKey {
+    Arc::new(|target: &str, _: &EnteredKey| panic!("a key was stored under {target}"))
+}
+
 fn app_with(
     core: &FakeCore,
     show: ShowConfirmation,
     choose: ChoosePath,
 ) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
+    app_with_keys(core, show, choose, never_prompted(), never_stored())
+}
+
+fn app_with_keys(
+    core: &FakeCore,
+    show: ShowConfirmation,
+    choose: ChoosePath,
+    prompt: PromptKey,
+    store: StoreKey,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
     let link = Arc::new(CoreLink::new(
         core.dir.clone(),
         std::env::current_exe().expect("exe"),
     ));
-    let app =
-        delego_desktop::build(mock_builder(), link.clone(), show, choose).expect("the app builds");
+    let app = delego_desktop::build(mock_builder(), link.clone(), show, choose, prompt, store)
+        .expect("the app builds");
     let main = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("main window");
@@ -355,6 +399,8 @@ fn valid(command: &str) -> (Value, &'static str) {
         ),
         "watchlist_get" => (json!({}), "watchlist.get"),
         "document_list" => (json!({}), "document.list"),
+        // The key is typed in the shell's prompt; Core is only asked for the provider's record.
+        "key_enter" => (json!({"provider_id": "local"}), "provider.get"),
         "tool_list" => (json!({}), "tool.list"),
         // The path comes from the shell's dialog (the tests' always chooses one), never from here.
         "document_choose" => (json!({"data_class": "CONFIDENTIAL"}), "document.add"),
@@ -812,4 +858,133 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
     let refused = invoke(&nothing, "skill_choose", json!({"args": {}}), LOCAL).expect_err("none");
     assert_eq!(refused["code"], "not_chosen", "{refused}");
     assert_eq!(core.received().len(), before, "nothing reached Core");
+}
+
+/// A prompt in which the person types `typed` (or cancels, with `None`), counting the prompts.
+fn typing(typed: Option<&'static str>, shown: Arc<Mutex<Vec<KeyPrompt>>>) -> PromptKey {
+    Arc::new(move |asked: &KeyPrompt, _owner| {
+        shown.lock().expect("log").push(asked.clone());
+        Ok(typed.map(|text| {
+            EnteredKey::from_utf16(&text.encode_utf16().collect::<Vec<_>>()).expect("text")
+        }))
+    })
+}
+
+/// A credential store that records what it was given.
+fn storing(stored: Arc<Mutex<Vec<(String, String)>>>) -> StoreKey {
+    Arc::new(move |target: &str, key: &EnteredKey| {
+        stored
+            .lock()
+            .expect("log")
+            .push((target.to_string(), key.as_str().to_string()));
+        Ok(())
+    })
+}
+
+/// T3.8: a provider's key goes from the shell's Windows prompt to Credential Manager only. The
+/// WebView names the provider and never sees the key; Core is asked only for the provider's
+/// record and never receives the key; a key of the wrong shape is reported, never stored.
+#[test]
+fn q08_a_key_goes_from_the_windows_prompt_to_the_credential_store_only() {
+    const KEY: &str = "q08-test-key-not-a-secret-0123456789";
+    let core = FakeCore::start("key");
+    core.answer_with(Answer::Providers);
+    let shown: Arc<Mutex<Vec<KeyPrompt>>> = Arc::new(Mutex::new(Vec::new()));
+    let stored: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let none: ChoosePath = Arc::new(|_, _| None);
+    let (_app, main, _link) = app_with_keys(
+        &core,
+        never_shown(),
+        none.clone(),
+        typing(Some(KEY), shown.clone()),
+        storing(stored.clone()),
+    );
+
+    // The WebView cannot give a key, and names a provider by a plain id.
+    for args in [
+        json!({"provider_id": "keyed", "key": KEY}),
+        json!({"provider_id": "a b"}),
+    ] {
+        let refused = invoke(&main, "key_enter", json!({"args": args}), LOCAL).expect_err("bad");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+    assert!(shown.lock().expect("log").is_empty() && core.received().is_empty());
+
+    // The person types the key: it is stored under the name in Core's record, and the answer
+    // names the provider and the credential only.
+    let answer = invoke(
+        &main,
+        "key_enter",
+        json!({"args": {"provider_id": "keyed"}}),
+        LOCAL,
+    )
+    .expect("stored");
+    assert_eq!(
+        answer,
+        json!({"kind": "key.stored", "body": {"provider_id": "keyed", "credential_ref": "delego/provider/keyed"}})
+    );
+    assert_eq!(
+        *stored.lock().expect("log"),
+        vec![("delego/provider/keyed".to_string(), KEY.to_string())]
+    );
+    assert_eq!(
+        shown.lock().expect("log")[0],
+        KeyPrompt {
+            provider_id: "keyed".to_string(),
+            credential_ref: "delego/provider/keyed".to_string()
+        }
+    );
+    // Nothing that crossed Core's pipe holds the key: only the provider's record was asked for.
+    assert_eq!(kinds(&core), ["provider.get"]);
+    for envelope in core.received() {
+        let sent = serde_json::to_string(&envelope.message.body().expect("body")).expect("json");
+        assert!(!sent.contains(KEY), "the key crossed the pipe: {sent}");
+    }
+
+    // A provider that takes no key, or one Core does not know: no prompt.
+    let before = shown.lock().expect("log").len();
+    for (provider, code) in [("keyless", "no_key"), ("nowhere", "not_found")] {
+        let refused = invoke(
+            &main,
+            "key_enter",
+            json!({"args": {"provider_id": provider}}),
+            LOCAL,
+        )
+        .expect_err("refused");
+        assert_eq!(refused["code"], code, "{refused}");
+    }
+    assert_eq!(shown.lock().expect("log").len(), before, "no prompt");
+
+    // A wrong shape is reported, without the value, and nothing is stored; so is a cancel.
+    for (typed, code) in [
+        (Some("too short"), "invalid_argument"),
+        (None, "not_entered"),
+    ] {
+        let wrong: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let (_app2, other, _link2) = app_with_keys(
+            &core,
+            never_shown(),
+            none.clone(),
+            typing(typed, Arc::new(Mutex::new(Vec::new()))),
+            storing(wrong.clone()),
+        );
+        let refused = invoke(
+            &other,
+            "key_enter",
+            json!({"args": {"provider_id": "keyed"}}),
+            LOCAL,
+        )
+        .expect_err("refused");
+        assert_eq!(refused["code"], code, "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("nothing was stored")
+        );
+        if let Some(value) = typed {
+            assert!(!refused.to_string().contains(value), "{refused}");
+        }
+        assert!(wrong.lock().expect("log").is_empty(), "nothing stored");
+    }
 }

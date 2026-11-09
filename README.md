@@ -114,6 +114,8 @@ npm ci
 npm run tauri dev
 ```
 
+A provider's key is entered in the app, never typed into its window: Connections → Models → "Enter the key…" on the provider opens the Windows credential prompt, and the shell stores what is typed there in Windows Credential Manager (T3.8).
+
 A release executable without an installer, at `target/release/delego-desktop.exe`:
 
 ```bash

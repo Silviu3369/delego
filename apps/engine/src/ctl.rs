@@ -9,9 +9,9 @@ use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
     ApprovalList, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd,
     DocumentList, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, PassageGet,
-    ProviderAdd, ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer,
-    RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
-    TaskSubmit, ToolList, WatchedItem, WatchlistGet, WatchlistSet,
+    ProviderAdd, ProviderGet, ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest,
+    RunAnswer, RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList,
+    TaskBrief, TaskSubmit, ToolList, WatchedItem, WatchlistGet, WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -147,6 +147,11 @@ pub enum ProviderCommand {
     },
     /// Providers, their models, and the protocol families this build has.
     List,
+    /// One provider's record: the key it names (never the key), its models and their
+    /// qualification (T3.8).
+    Show {
+        id: String,
+    },
     /// One short call to a model of a provider (it need not be enabled yet).
     Test {
         id: String,
@@ -391,6 +396,9 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             locality: locality.clone(),
         }),
         CtlCommand::Provider(ProviderCommand::List) => Message::ProviderList(ProviderList {}),
+        CtlCommand::Provider(ProviderCommand::Show { id }) => Message::ProviderGet(ProviderGet {
+            provider_id: id.clone(),
+        }),
         CtlCommand::Provider(ProviderCommand::Models { id }) => {
             Message::ProviderModels(ProviderModels {
                 provider_id: id.clone(),

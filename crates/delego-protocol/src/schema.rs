@@ -8,12 +8,13 @@ use crate::message::{
     ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
     DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
     HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet,
-    PassageText, ProviderAdd, ProviderAdded, ProviderList, ProviderListing, ProviderModelList,
-    ProviderModels, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunAnswer,
-    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
-    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
-    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
-    ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList, ProviderListing,
+    ProviderModelList, ProviderModels, ProviderSetEnabled, ProviderTest, ProviderTested,
+    ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel, RunCancelRequested, RunCheck,
+    RunChecked, RunEvents, RunGet, RunList, RunListing, RunState, RunWatch, SkillEnable,
+    SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, TaskBrief, TaskBriefed,
+    TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet, WatchlistSet, WatchlistState,
+    WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -100,6 +101,10 @@ enum Kind {
     ProviderList,
     #[serde(rename = "provider.listing")]
     ProviderListing,
+    #[serde(rename = "provider.get")]
+    ProviderGet,
+    #[serde(rename = "provider.state")]
+    ProviderState,
     #[serde(rename = "provider.set_enabled")]
     ProviderSetEnabled,
     #[serde(rename = "provider.updated")]
@@ -215,6 +220,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("provider.added.json", value(schema_for!(ProviderAdded))),
         ("provider.list.json", value(schema_for!(ProviderList))),
         ("provider.listing.json", value(schema_for!(ProviderListing))),
+        ("provider.get.json", value(schema_for!(ProviderGet))),
+        ("provider.state.json", value(schema_for!(ProviderView))),
         (
             "provider.set_enabled.json",
             value(schema_for!(ProviderSetEnabled)),

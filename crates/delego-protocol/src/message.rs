@@ -78,6 +78,10 @@ pub enum Message {
     ProviderList(ProviderList),
     /// The providers, their models, and the protocol families this build implements.
     ProviderListing(ProviderListing),
+    /// Asks for one provider's record (M3 T3.8).
+    ProviderGet(ProviderGet),
+    /// One provider's record: it names its key, never holds it.
+    ProviderState(ProviderView),
     /// Enables or disables a provider. Idempotent by envelope id.
     ProviderSetEnabled(ProviderSetEnabled),
     /// The provider's new state.
@@ -158,7 +162,7 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 65] = [
+    pub const KINDS: [&'static str; 67] = [
         "error",
         "health.get",
         "health.status",
@@ -186,6 +190,8 @@ impl Message {
         "provider.added",
         "provider.list",
         "provider.listing",
+        "provider.get",
+        "provider.state",
         "provider.set_enabled",
         "provider.updated",
         "provider.test",
@@ -256,6 +262,8 @@ impl Message {
             Message::ProviderAdded(_) => "provider.added",
             Message::ProviderList(_) => "provider.list",
             Message::ProviderListing(_) => "provider.listing",
+            Message::ProviderGet(_) => "provider.get",
+            Message::ProviderState(_) => "provider.state",
             Message::ProviderSetEnabled(_) => "provider.set_enabled",
             Message::ProviderUpdated(_) => "provider.updated",
             Message::ProviderTest(_) => "provider.test",
@@ -327,6 +335,8 @@ impl Message {
             Message::ProviderAdded(body) => serde_json::to_value(body),
             Message::ProviderList(body) => serde_json::to_value(body),
             Message::ProviderListing(body) => serde_json::to_value(body),
+            Message::ProviderGet(body) => serde_json::to_value(body),
+            Message::ProviderState(body) => serde_json::to_value(body),
             Message::ProviderSetEnabled(body) => serde_json::to_value(body),
             Message::ProviderUpdated(body) => serde_json::to_value(body),
             Message::ProviderTest(body) => serde_json::to_value(body),
@@ -412,6 +422,8 @@ impl Message {
             "provider.added" => parse("provider.added", body).map(Message::ProviderAdded),
             "provider.list" => parse("provider.list", body).map(Message::ProviderList),
             "provider.listing" => parse("provider.listing", body).map(Message::ProviderListing),
+            "provider.get" => parse("provider.get", body).map(Message::ProviderGet),
+            "provider.state" => parse("provider.state", body).map(Message::ProviderState),
             "provider.set_enabled" => {
                 parse("provider.set_enabled", body).map(Message::ProviderSetEnabled)
             }
@@ -896,6 +908,13 @@ pub struct ProviderView {
     pub locality: Option<String>,
     pub enabled: bool,
     pub models: Vec<ModelView>,
+}
+
+/// Body of `provider.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderGet {
+    pub provider_id: String,
 }
 
 /// Body of `provider.listing`.

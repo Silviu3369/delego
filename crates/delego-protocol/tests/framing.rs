@@ -221,6 +221,19 @@ fn round_trip_of_every_message_kind() {
             }],
             protocols: vec!["family-a".to_string()],
         }),
+        Message::ProviderGet(ProviderGet {
+            provider_id: "hosted".to_string(),
+        }),
+        Message::ProviderState(ProviderView {
+            provider_id: "hosted".to_string(),
+            protocol: "family-a".to_string(),
+            base_url: "https://models.example.test/v1".to_string(),
+            auth: "bearer".to_string(),
+            credential_ref: Some("delego/provider/hosted".to_string()),
+            locality: Some("REMOTE".to_string()),
+            enabled: true,
+            models: Vec::new(),
+        }),
         Message::ProviderSetEnabled(ProviderSetEnabled {
             provider_id: "hosted".to_string(),
             enabled: false,

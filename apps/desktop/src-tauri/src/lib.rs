@@ -13,7 +13,7 @@
 //! Core.
 
 use delego_client::CoreLink;
-use delego_client::shell::{self, ConfirmationText, Pick, Rejection};
+use delego_client::shell::{self, ConfirmationText, EnteredKey, KeyPrompt, Pick, Rejection};
 use delego_protocol::{HealthGet, Message};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -126,6 +126,98 @@ pub fn native_chooser() -> ChoosePath {
         };
         delego_win::files::choose(owner, &choice).ok().flatten()
     })
+}
+
+/// Shows the Windows credential prompt for a provider's key, modal to the window `owner`, and
+/// answers with what the person typed (`None` if they cancelled) or why the prompt failed. The
+/// application's is [`native_key_prompt`]; the Q8 tests give their own (T3.8).
+pub type PromptKey =
+    Arc<dyn Fn(&KeyPrompt, isize) -> Result<Option<EnteredKey>, String> + Send + Sync>;
+
+/// Stores a key under a credential name. The application's is [`native_key_store`].
+pub type StoreKey = Arc<dyn Fn(&str, &EnteredKey) -> Result<(), String> + Send + Sync>;
+
+/// The Windows credential prompt of `delego_win::prompt`; the key leaves it only as an
+/// [`EnteredKey`], and the prompt's own copy is zeroed when it is dropped here.
+pub fn native_key_prompt() -> PromptKey {
+    Arc::new(|prompt: &KeyPrompt, owner: isize| {
+        let message = format!(
+            "Type the key of the provider \"{}\" in the Password box; the user name box is not used. Delego stores it in Windows Credential Manager as {} and never shows it.",
+            prompt.provider_id, prompt.credential_ref
+        );
+        match delego_win::prompt::prompt_for_key(owner, "Delego: a provider's key", &message) {
+            Ok(Some(prompted)) => EnteredKey::from_utf16(prompted.units())
+                .map(Some)
+                .ok_or_else(|| "the key is not text".to_string()),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    })
+}
+
+/// Windows Credential Manager, a generic credential kept on this computer only, as Delego reads
+/// it (ADR-021).
+pub fn native_key_store() -> StoreKey {
+    Arc::new(|target: &str, key: &EnteredKey| {
+        delego_win::credentials::write_credential(target, key.as_str())
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// The key prompt and store in use, and whether a prompt is open: one at a time.
+struct KeyPrompts {
+    prompt: PromptKey,
+    store: StoreKey,
+    open: Arc<AtomicBool>,
+}
+
+/// Shows the key prompt on the main thread, modal to the main window, one at a time.
+fn ask_for_key<R: Runtime>(
+    app: &AppHandle<R>,
+    keys: &KeyPrompts,
+    asked: KeyPrompt,
+) -> Result<oneshot::Receiver<Result<Option<EnteredKey>, String>>, Rejection> {
+    if keys.open.swap(true, Ordering::SeqCst) {
+        return Err(Rejection {
+            code: "dialog_open".to_string(),
+            message: "a key prompt is already open".to_string(),
+        });
+    }
+    let owner = app
+        .get_webview_window("main")
+        .and_then(|window| window.hwnd().ok())
+        .map_or(0, |handle| handle.0 as isize);
+    let (answer, answered) = oneshot::channel();
+    let prompt = keys.prompt.clone();
+    let open = keys.open.clone();
+    let shown = app.run_on_main_thread(move || {
+        let entered = prompt(&asked, owner);
+        open.store(false, Ordering::SeqCst);
+        let _ = answer.send(entered);
+    });
+    if shown.is_err() {
+        keys.open.store(false, Ordering::SeqCst);
+        return Err(Rejection {
+            code: "internal".to_string(),
+            message: "the key prompt could not be shown".to_string(),
+        });
+    }
+    Ok(answered)
+}
+
+/// Enters a provider's key (T3.8): the WebView names the provider; the person types the key in
+/// the Windows prompt; the shell stores it in Credential Manager. The key reaches neither the
+/// WebView nor Core.
+#[tauri::command]
+async fn key_enter<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    keys: State<'_, KeyPrompts>,
+    args: Value,
+) -> Answer {
+    let ask = |asked: KeyPrompt| ask_for_key(&app, keys.inner(), asked);
+    let store = |target: &str, key: &EnteredKey| (keys.store)(target, key);
+    shell::enter_key(link.inner(), args, &ask, &store).await
 }
 
 /// The file dialog in use, and whether one is open: one at a time.
@@ -341,6 +433,8 @@ pub fn build<R: Runtime>(
     link: Arc<CoreLink>,
     show_confirmation: ShowConfirmation,
     choose_path: ChoosePath,
+    prompt_key: PromptKey,
+    store_key: StoreKey,
 ) -> tauri::Result<App<R>> {
     builder
         .manage(link)
@@ -350,6 +444,11 @@ pub fn build<R: Runtime>(
         })
         .manage(Choosers {
             choose: choose_path,
+            open: Arc::new(AtomicBool::new(false)),
+        })
+        .manage(KeyPrompts {
+            prompt: prompt_key,
+            store: store_key,
             open: Arc::new(AtomicBool::new(false)),
         })
         .invoke_handler(tauri::generate_handler![
@@ -385,6 +484,7 @@ pub fn build<R: Runtime>(
             document_choose,
             skill_choose,
             tool_list,
+            key_enter,
         ])
         .build(tauri::generate_context!())
 }
@@ -414,6 +514,8 @@ pub fn run() {
         link.clone(),
         native_confirmation(),
         native_chooser(),
+        native_key_prompt(),
+        native_key_store(),
     )
     .expect("the Tauri application failed to start");
     // Reaching Core starts it when it is not running; the screens (T3.6) show the outcome,

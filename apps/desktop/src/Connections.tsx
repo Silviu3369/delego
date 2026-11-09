@@ -208,6 +208,13 @@ function ProviderCard({ provider, onChanged }: { provider: ProviderView; onChang
       .then(onChanged)
       .catch((error: unknown) => setProblem(describe(error)));
   };
+  const [keyOutcome, setKeyOutcome] = useState<string | null>(null);
+  const enterKey = () => {
+    setKeyOutcome(null);
+    call<{ credential_ref: string }>("key_enter", { provider_id: provider.provider_id })
+      .then((answer) => setKeyOutcome(`Key stored in Windows Credential Manager as ${answer.body.credential_ref}. Delego never shows it.`))
+      .catch((error: unknown) => setKeyOutcome(`Not stored: ${describe(error)}`));
+  };
   const enable = (model: string) => {
     call("model_enable", { provider_id: provider.provider_id, model_id: model })
       .then(onChanged)
@@ -234,6 +241,19 @@ function ProviderCard({ provider, onChanged }: { provider: ProviderView; onChang
           ["Key", provider.credential_ref ? `${provider.credential_ref}, in Windows Credential Manager (never shown)` : `none (${provider.auth})`],
         ]}
       />
+      {provider.credential_ref && (
+        <div className="row">
+          <button type="button" className="btn" onClick={enterKey}>
+            Enter the key…
+          </button>
+          <span className="small muted">You type it in a Windows prompt; it goes straight to Windows Credential Manager and never passes through this window.</span>
+        </div>
+      )}
+      {keyOutcome && (
+        <p className="small" role="status">
+          {keyOutcome}
+        </p>
+      )}
       <div className="stack">
         {provider.models.map((model) => (
           <ModelRow key={model.model_id} provider={provider.provider_id} model={model} onChanged={onChanged} />
@@ -348,9 +368,7 @@ function AddProvider({ protocols, onAdded }: { protocols: string[]; onAdded: () 
           </select>
         </label>
       </div>
-      <p className="small muted">
-        The key itself is never typed in this window. Entering it in a Windows prompt arrives with T3.8; until then it is stored with the save-key script. <Planned when="T3.8" />
-      </p>
+      <p className="small muted">The key itself is never typed in this window: after adding the provider, use "Enter the key…" on its card, which opens a Windows prompt.</p>
       <div className="row form-foot">
         <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
           Cancel

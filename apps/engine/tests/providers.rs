@@ -788,3 +788,41 @@ fn a_full_qualification_stopped_by_a_quota_continues_with_the_next_command() {
         "{model}"
     );
 }
+
+/// T3.8: one provider's record, read alone (`provider.get`): what the shell reads before it
+/// asks the person for that provider's key. The record names the key, never holds it.
+#[test]
+fn one_providers_record_is_read_through_ctl() {
+    let dir = fresh_dir("engine-providers", "show");
+    let _core = Core::start(&dir);
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "keyed",
+            "--protocol",
+            family(),
+            "--base-url",
+            "https://models.example.test/v1",
+            "--auth",
+            "bearer",
+            "--credential",
+            "delego/provider/keyed",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+
+    let (code, lines, stderr) = ctl(&dir, &["provider", "show", "keyed"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "provider.state");
+    let shown = &lines[0]["body"];
+    assert_eq!(shown["provider_id"], "keyed");
+    assert_eq!(shown["auth"], "bearer");
+    assert_eq!(shown["credential_ref"], "delego/provider/keyed");
+    assert_eq!(shown["models"], json!([]));
+
+    let (code, lines, _) = ctl(&dir, &["provider", "show", "nowhere"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(lines[0]["body"]["code"], "not_found");
+}
