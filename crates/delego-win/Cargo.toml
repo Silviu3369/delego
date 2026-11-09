@@ -17,11 +17,23 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+# The Common Item Dialog (COM) for choosing files and folders (T3.7; accepted at T3.0). Only the
+# `dialogs` feature, which only the desktop enables, brings it in.
+windows = { version = "0.62.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
 
 [features]
 # The desktop shell's native windows (M3 T3.4). Only the desktop enables it: the task dialog
 # needs Common Controls 6, which only the desktop's application manifest asks for.
-dialogs = ["windows-sys/Win32_UI_Controls", "windows-sys/Win32_UI_WindowsAndMessaging"]
+dialogs = [
+    "windows-sys/Win32_UI_Controls",
+    "windows-sys/Win32_UI_WindowsAndMessaging",
+    "dep:windows",
+]
 
 [target.'cfg(windows)'.dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "rt", "macros"] }

@@ -1,0 +1,465 @@
+import { Cpu, Plus, ShieldCheck, Wrench } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { call, type ModelView, type ProviderView, type ToolView } from "./core";
+import { usePolled } from "./poll";
+import { Facts, Glyph, PageHead, Pill, Planned } from "./ui";
+import {
+  capabilityText,
+  dataClassText,
+  describe,
+  effectText,
+  levelText,
+  levelTone,
+  localTime,
+  localitiesText,
+  toolAbility,
+} from "./words";
+
+// M3 T3.7 (ux.md §4.6, §5): Connections. Models: where each class of your data may go, the
+// providers, and each model's qualification per capability, with a paused qualification and how
+// to continue it. Tools: the catalogue of this build's tools, read-only. Everything shown is
+// Core's answer; every change goes through a shell command that Core checks.
+
+type Tab = "models" | "tools" | "servers" | "accounts";
+
+const CLASSES = ["PUBLIC", "INTERNAL", "CONFIDENTIAL"];
+const LOCALITIES = ["LOCAL", "LAN", "REMOTE"];
+
+/** Where each data class may go for inference (security.md §9); SECRET never. */
+function DataRules() {
+  const policy = usePolled<{ policy: Record<string, string[]> }>("data_policy_get");
+  const [problem, setProblem] = useState<string | null>(null);
+  const toggle = (dataClass: string, locality: string, on: boolean) => {
+    const now = policy.value?.policy[dataClass] ?? [];
+    const localities = on ? [...new Set([...now, locality])] : now.filter((l) => l !== locality);
+    setProblem(null);
+    call("data_policy_set", { data_class: dataClass, localities })
+      .then(policy.reload)
+      .catch((error: unknown) => setProblem(`Not changed: ${describe(error)}`));
+  };
+  return (
+    <section className="card" aria-labelledby="rules-title">
+      <h3 id="rules-title" className="block-title">
+        <Glyph icon={ShieldCheck} size={14} />
+        Where your data may go
+      </h3>
+      <p className="small muted">For each class, the places a model may run to receive text of that class. A model call goes only where both this rule and the provider's address allow.</p>
+      {policy.problem && <p role="alert">{`The data rules could not be read: ${policy.problem}`}</p>}
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th scope="col">Data</th>
+            {LOCALITIES.map((l) => (
+              <th key={l} scope="col">
+                {localitiesText([l])}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {CLASSES.map((cls) => (
+            <tr key={cls}>
+              <td>{dataClassText(cls).split(":")[0]}</td>
+              {LOCALITIES.map((l) => (
+                <td key={l}>
+                  <input
+                    type="checkbox"
+                    checked={(policy.value?.policy[cls] ?? []).includes(l)}
+                    disabled={policy.value === null}
+                    onChange={(e) => toggle(cls, l, e.target.checked)}
+                    aria-label={`${cls} data may go ${localitiesText([l])}`}
+                  />
+                </td>
+              ))}
+            </tr>
+          ))}
+          <tr>
+            <td>Secret (SECRET)</td>
+            <td colSpan={3} className="muted">
+              Never, to any model.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+function Capabilities({ model }: { model: ModelView }) {
+  const capabilities = model.qualification?.capabilities ?? null;
+  if (!capabilities) {
+    return <p className="small muted">Not qualified yet: a run that needs a capability will not be given this model.</p>;
+  }
+  return (
+    <ul className="caps">
+      {Object.entries(capabilities).map(([name, result]) => (
+        <li key={name}>
+          <span className="grow">{capabilityText(name)}</span>
+          <Pill tone={levelTone(result.level)}>{`${levelText(result.level)} · ${result.passed} of ${result.runs}`}</Pill>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ModelRow({ provider, model, onChanged }: { provider: string; model: ModelView; onChanged: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const [pauseMs, setPauseMs] = useState(0);
+  const run = (what: string, command: "provider_test" | "model_qualify" | "model_enable", done: (body: Record<string, unknown>) => string) => {
+    setBusy(what);
+    setOutcome(null);
+    const args: Record<string, unknown> = { provider_id: provider, model_id: model.model_id };
+    if (command === "model_qualify" && pauseMs > 0) {
+      args.pause_ms = pauseMs;
+    }
+    call<Record<string, unknown>>(command, args)
+      .then((answer) => setOutcome(done(answer.body)))
+      .catch((error: unknown) => setOutcome(`${what}: ${describe(error)}`))
+      .finally(() => {
+        setBusy(null);
+        onChanged();
+      });
+  };
+  const paused = model.paused;
+  return (
+    <article className="model-row" aria-label={`Model ${model.model_id}`}>
+      <div className="model-head">
+        <h4 className="grow">{model.model_id}</h4>
+        <Pill tone={model.enabled ? "ok" : "plain"}>{model.enabled ? "Enabled" : "Not enabled"}</Pill>
+      </div>
+      <p className="small muted">{`Profile version ${model.profile_version} (runs pin it) · adapter ${model.adapter_version}${model.qualification?.model_identity ? ` · answers as ${model.qualification.model_identity}` : ""}`}</p>
+      <Capabilities model={model} />
+      {paused && (
+        <p className="small warning-text">
+          {`Qualification paused after ${paused.calls_done} of ${paused.calls_planned} calls (a provider limit, such as a daily quota). Continue it until ${localTime(paused.continue_until_ms)}; after that it starts again.`}
+        </p>
+      )}
+      <div className="row">
+        {!model.enabled && (
+          <button type="button" className="btn" disabled={busy !== null} onClick={() => run("Enable", "model_enable", () => "Enabled.")}>
+            Enable
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn btn-quiet"
+          disabled={busy !== null}
+          onClick={() =>
+            run("Test", "provider_test", (body) =>
+              body.ok
+                ? `Answered${body.reported_model ? ` as ${String(body.reported_model)}` : ""}${body.locality ? `, ${localitiesText([String(body.locality)])}` : ""}: "${String(body.answer ?? "")}"`
+                : `Failed: ${String(body.error ?? "unknown error")}`,
+            )
+          }
+        >
+          Test with one call
+        </button>
+        <button
+          type="button"
+          className="btn btn-quiet"
+          disabled={busy !== null}
+          onClick={() =>
+            run("Qualify", "model_qualify", (body) => `Qualified: profile version ${String(body.profile_version)}.`)
+          }
+        >
+          {paused ? "Continue the qualification" : "Qualify"}
+        </button>
+        <label className="small muted pause-pick">
+          Pause between calls
+          <select value={pauseMs} onChange={(e) => setPauseMs(Number(e.target.value))} disabled={busy !== null}>
+            <option value={0}>none</option>
+            <option value={5000}>5 s</option>
+            <option value={15000}>15 s (a provider with a per-minute limit)</option>
+          </select>
+        </label>
+      </div>
+      {busy === "Qualify" && (
+        <p className="small muted" role="status">
+          Qualifying: up to 90 calls to this provider, which it may bill. This can take several minutes; you can keep working.
+        </p>
+      )}
+      {busy && busy !== "Qualify" && (
+        <p className="small muted" role="status">
+          {`${busy}…`}
+        </p>
+      )}
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
+    </article>
+  );
+}
+
+function ProviderCard({ provider, onChanged }: { provider: ProviderView; onChanged: () => void }) {
+  const [offered, setOffered] = useState<string[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const list = () => {
+    setProblem(null);
+    call<{ models: string[]; error: string | null }>("provider_models", { provider_id: provider.provider_id })
+      .then((answer) => (answer.body.error ? setProblem(answer.body.error) : setOffered(answer.body.models)))
+      .catch((error: unknown) => setProblem(describe(error)));
+  };
+  const setEnabled = (enabled: boolean) => {
+    call("provider_set_enabled", { provider_id: provider.provider_id, enabled })
+      .then(onChanged)
+      .catch((error: unknown) => setProblem(describe(error)));
+  };
+  const enable = (model: string) => {
+    call("model_enable", { provider_id: provider.provider_id, model_id: model })
+      .then(onChanged)
+      .catch((error: unknown) => setProblem(describe(error)));
+  };
+  const known = new Set(provider.models.map((m) => m.model_id));
+  return (
+    <section className="card" aria-label={`Provider ${provider.provider_id}`}>
+      <div className="model-head">
+        <span className="agent-icon" aria-hidden="true">
+          <Glyph icon={Cpu} size={18} />
+        </span>
+        <h3 className="grow provider-name">{provider.provider_id}</h3>
+        <Pill tone={provider.enabled ? "ok" : "plain"}>{provider.enabled ? "Enabled" : "Disabled"}</Pill>
+        <button type="button" className="btn btn-quiet" onClick={() => setEnabled(!provider.enabled)}>
+          {provider.enabled ? "Disable" : "Enable"}
+        </button>
+      </div>
+      <Facts
+        rows={[
+          ["Address", <span className="code">{provider.base_url}</span>],
+          ["Format", provider.protocol],
+          ["Where it runs", provider.locality ? localitiesText([provider.locality]) : "not declared: decided from its address when it is called"],
+          ["Key", provider.credential_ref ? `${provider.credential_ref}, in Windows Credential Manager (never shown)` : `none (${provider.auth})`],
+        ]}
+      />
+      <div className="stack">
+        {provider.models.map((model) => (
+          <ModelRow key={model.model_id} provider={provider.provider_id} model={model} onChanged={onChanged} />
+        ))}
+        {provider.models.length === 0 && <p className="muted small">No model enabled from this provider yet.</p>}
+      </div>
+      <div className="row">
+        <button type="button" className="btn btn-quiet" onClick={list}>
+          Models this provider offers
+        </button>
+      </div>
+      {offered && (
+        <ul className="rows">
+          {offered.map((model) => (
+            <li key={model} className="row-item">
+              <span className="grow code">{model}</span>
+              {known.has(model) ? (
+                <span className="small muted">added</span>
+              ) : (
+                <button type="button" className="btn btn-quiet" onClick={() => enable(model)}>
+                  Enable
+                </button>
+              )}
+            </li>
+          ))}
+          {offered.length === 0 && <li className="row-item muted">The provider listed no model.</li>}
+        </ul>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+function AddProvider({ protocols, onAdded }: { protocols: string[]; onAdded: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [form, setForm] = useState({ provider_id: "", protocol: "", base_url: "", auth: "bearer", credential_ref: "", locality: "" });
+  const set = (name: keyof typeof form) => (event: { target: { value: string } }) => setForm((f) => ({ ...f, [name]: event.target.value }));
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    setProblem(null);
+    const args: Record<string, unknown> = {
+      provider_id: form.provider_id.trim(),
+      protocol: form.protocol || protocols[0],
+      base_url: form.base_url.trim(),
+      auth: form.auth,
+    };
+    if (form.credential_ref.trim()) {
+      args.credential_ref = form.credential_ref.trim();
+    }
+    if (form.locality) {
+      args.locality = form.locality;
+    }
+    call("provider_add", args)
+      .then(() => {
+        setOpen(false);
+        onAdded();
+      })
+      .catch((error: unknown) => setProblem(`Not added: ${describe(error)}`));
+  };
+  if (!open) {
+    return (
+      <button type="button" className="btn" onClick={() => setOpen(true)}>
+        <Glyph icon={Plus} />
+        Add a provider
+      </button>
+    );
+  }
+  return (
+    <form className="card" onSubmit={submit} aria-label="Add a provider">
+      <h3 className="block-title">Add a provider</h3>
+      <div className="assign-cols">
+        <label className="field">
+          <span>Name (an id you choose)</span>
+          <input value={form.provider_id} onChange={set("provider_id")} required maxLength={64} />
+        </label>
+        <label className="field">
+          <span>Format (protocol family)</span>
+          <select value={form.protocol || protocols[0]} onChange={set("protocol")}>
+            {protocols.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Address (base URL)</span>
+          <input value={form.base_url} onChange={set("base_url")} required maxLength={2048} placeholder="https://…/v1" />
+        </label>
+        <label className="field">
+          <span>Key sent as</span>
+          <select value={form.auth} onChange={set("auth")}>
+            <option value="bearer">bearer</option>
+            <option value="x-api-key">x-api-key</option>
+            <option value="none">no key</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Key's name in Credential Manager</span>
+          <input value={form.credential_ref} onChange={set("credential_ref")} maxLength={256} placeholder="delego/provider/<name>" />
+        </label>
+        <label className="field">
+          <span>Where it runs (optional)</span>
+          <select value={form.locality} onChange={set("locality")}>
+            <option value="">decide from its address</option>
+            {LOCALITIES.map((l) => (
+              <option key={l} value={l}>
+                {localitiesText([l])}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <p className="small muted">
+        The key itself is never typed in this window. Entering it in a Windows prompt arrives with T3.8; until then it is stored with the save-key script. <Planned when="T3.8" />
+      </p>
+      <div className="row form-foot">
+        <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        <button type="submit" className="btn btn-primary">
+          Add the provider
+        </button>
+      </div>
+      {problem && <p role="alert">{problem}</p>}
+    </form>
+  );
+}
+
+function Models() {
+  const listing = usePolled<{ providers: ProviderView[]; protocols: string[] }>("provider_list");
+  return (
+    <div className="stack">
+      <DataRules />
+      {listing.problem && <p role="alert">{`The providers could not be read: ${listing.problem}`}</p>}
+      {listing.value?.providers.map((provider) => (
+        <ProviderCard key={provider.provider_id} provider={provider} onChanged={listing.reload} />
+      ))}
+      {listing.value && listing.value.providers.length === 0 && <p className="muted">No provider yet.</p>}
+      {listing.value && <AddProvider protocols={listing.value.protocols} onAdded={listing.reload} />}
+    </div>
+  );
+}
+
+/** The arguments of a tool, by name and type, from its schema. */
+function argumentsText(tool: ToolView): string {
+  const properties = tool.schema?.properties ?? {};
+  const required = new Set(tool.schema?.required ?? []);
+  const names = Object.entries(properties).map(([name, p]) => `${name}${required.has(name) ? "" : "?"}: ${p.type ?? "any"}`);
+  return names.length ? names.join(", ") : "none";
+}
+
+export function ToolsCatalogue({ only }: { only?: string | null }) {
+  const listing = usePolled<{ tools: ToolView[] }>("tool_list");
+  const tools = (listing.value?.tools ?? []).filter((tool) => !only || tool.requested_by.includes(only));
+  return (
+    <div className="stack">
+      {listing.problem && <p role="alert">{`The tools could not be read: ${listing.problem}`}</p>}
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th scope="col">Tool</th>
+            <th scope="col">What it may do</th>
+            <th scope="col">Off this computer</th>
+            <th scope="col">Origin</th>
+            <th scope="col">Requested by</th>
+            <th scope="col">Use: calls · allowed · asked · refused</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tools.map((tool) => (
+            <tr key={tool.tool_id}>
+              <td>
+                {toolAbility(tool.tool_id)}
+                <span className="small muted block">{`version ${tool.version} · arguments: ${argumentsText(tool)}`}</span>
+              </td>
+              <td>{effectText(tool.class)}</td>
+              <td>{tool.egress ? "Yes: the request leaves" : "No"}</td>
+              <td>{tool.origin === "built-in" ? "Built in" : "Development build only"}</td>
+              <td>{tool.requested_by.length ? tool.requested_by.join(", ") : "no skill"}</td>
+              <td>{`${tool.calls} · ${tool.allowed} · ${tool.asked} · ${tool.refused}`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {listing.value && tools.length === 0 && <p className="muted">No tool.</p>}
+      <p className="small muted">Read-only: a tool is offered to an agent only through a skill that requests it, and every call is decided again by the policy. Turning a tool off arrives with M5.</p>
+    </div>
+  );
+}
+
+export function ConnectionsPlace() {
+  const [tab, setTab] = useState<Tab>("models");
+  const tabs: [Tab, string][] = [
+    ["models", "Models"],
+    ["tools", "Tools"],
+    ["servers", "Tool servers"],
+    ["accounts", "Accounts"],
+  ];
+  return (
+    <section className="page" aria-labelledby="connections-title">
+      <PageHead id="connections-title" title="Connections" lead="The parts Delego works with: the models it may call, the tools agents may use, and later tool servers and accounts." />
+      <div className="tabs" role="tablist" aria-label="Connections">
+        {tabs.map(([name, label]) => (
+          <button key={name} type="button" role="tab" aria-selected={tab === name} className="tab" onClick={() => setTab(name)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "models" && <Models />}
+      {tab === "tools" && <ToolsCatalogue />}
+      {tab === "servers" && (
+        <div className="later-box">
+          <p>
+            <Glyph icon={Wrench} size={14} /> Tool servers (MCP): remote servers first, each reviewed tool by tool before an agent may use it; local servers after ADR-028. <Planned when="M5" />
+          </p>
+        </div>
+      )}
+      {tab === "accounts" && (
+        <div className="later-box">
+          <p>
+            Accounts Delego may act on, each with its scope and a revoke button. <Planned when="M4" />
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}

@@ -85,6 +85,25 @@ fn documents_and_skills_are_managed_through_ctl() {
         (Some("FIRST_PARTY"), Some("ENABLED"))
     );
     let first_party = skills[0]["digest"].as_str().expect("digest").to_string();
+    // T3.7: what a review needs, from the validated package: what it is for, the tools it
+    // requests, the capabilities it needs and its limits.
+    assert!(
+        skills[0]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("report")),
+        "{listing}"
+    );
+    assert_eq!(
+        skills[0]["tools"],
+        json!([
+            "workspace.search",
+            "source.read",
+            "inbox.read",
+            "artifact.write"
+        ])
+    );
+    assert_eq!(skills[0]["requires"], json!(["tool_calling"]));
+    assert_eq!(skills[0]["limits"]["model_calls"], 16);
 
     // Documents: indexed, versioned only when they change, classes checked.
     let docs = dir.join("docs");
@@ -119,6 +138,29 @@ fn documents_and_skills_are_managed_through_ctl() {
     assert_eq!(confidential["data_class"], "CONFIDENTIAL");
     assert!(
         refused(&dir, &["document", "add", q3_path, "--class", "SECRET"]).contains("data class")
+    );
+    // T3.7: the document list shows each document once, at its latest version, by its file
+    // name only: no folder of the person's disk reaches a client.
+    let listed = ok(&dir, &["document", "list"]);
+    let documents = listed["documents"].as_array().expect("documents").clone();
+    assert_eq!(documents.len(), 2, "{listed}");
+    let q3_doc = documents
+        .iter()
+        .find(|doc| doc["name"] == "q3.md")
+        .expect("q3.md listed");
+    assert_eq!(q3_doc["version"], 2);
+    assert_eq!(q3_doc["data_class"], "INTERNAL");
+    assert_eq!(q3_doc["from_inbox"], false);
+    assert!(q3_doc["passages"].as_u64().is_some_and(|n| n >= 1));
+    let board_doc = documents
+        .iter()
+        .find(|doc| doc["name"] == "board.txt")
+        .expect("board.txt listed");
+    assert_eq!(board_doc["data_class"], "CONFIDENTIAL");
+    // The test's folder name is in every path of its files (JSON escapes the separators).
+    assert!(
+        !listed.to_string().contains("engine-library"),
+        "no path in the list: {listed}"
     );
     let tool = docs.join("tool.exe");
     std::fs::write(&tool, "MZ").expect("exe");

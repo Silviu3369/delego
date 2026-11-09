@@ -32,9 +32,10 @@ use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
     HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
     ProviderAdd, ProviderAdded, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
-    RunAnswered, RunCancelRequested, RunChecked, RunEvents, RunListing, RunState, RunSummary,
-    TaskSubmitted, WatchedItem, WatchlistSet, WatchlistState, WorkerWake, decode_payload,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView,
+    QualificationPause, RunAnswer, RunAnswered, RunCancelRequested, RunChecked, RunEvents,
+    RunListing, RunState, RunSummary, TaskSubmitted, WatchedItem, WatchlistSet, WatchlistState,
+    WorkerWake, decode_payload,
 };
 use delego_runtime::{Acceptance, ModelPin, RunConfig};
 use delego_secrets::{CredentialStore, WindowsCredentials};
@@ -73,6 +74,9 @@ type Refusal = (ErrorCode, String);
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
 }
+
+/// How long a paused full qualification is kept to be continued: seven days from its start.
+const KEPT_PROGRESS_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The person's answer to an agent's question: text a person wrote, as long as a goal can be.
 const MAX_ANSWER_CHARS: usize = 8000;
@@ -118,8 +122,11 @@ struct CoreState {
     own_exe: PathBuf,
     /// Read only by the gateway of `provider.test`, right before its request.
     credentials: Arc<dyn CredentialStore>,
-    /// The descriptors of this build's tools, for briefs (T3.6b); Core calls no tool.
+    /// The descriptors of this build's tools, for briefs (T3.6b) and the catalogue (T3.7);
+    /// Core calls no tool.
     tools: std::collections::BTreeMap<String, delego_tools::ToolDescriptor>,
+    /// Which of them are built in; the others are development fakes.
+    builtin_tools: std::collections::BTreeSet<String>,
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -173,6 +180,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     crate::first_party::install(&database, workspace, clock.now());
     let tool_clock: Arc<dyn delego_domain::Clock> = Arc::new(SystemClock);
     let tools = crate::tools::descriptors(&paths, &database, &tool_clock);
+    let builtin_tools = crate::tools::builtin_ids(&paths, &database, &tool_clock);
     tracing::info!(pipe = %name, "listening");
 
     let state = Arc::new(CoreState {
@@ -185,6 +193,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         own_exe,
         credentials: Arc::new(WindowsCredentials),
         tools,
+        builtin_tools,
     });
     let supervised = paths.clone();
     std::thread::spawn(move || supervise_worker(&supervised));
@@ -474,6 +483,12 @@ impl CoreState {
                 crate::library::data_policy(&self.database, self.workspace)
             }
             Message::WatchlistGet(_) => self.watchlist(),
+            Message::DocumentList(_) => {
+                crate::library::list_documents(&self.database, self.workspace)
+            }
+            Message::ToolList(_) => self.database.reader().map_err(internal).and_then(|reader| {
+                crate::catalogue::tools(&reader, &self.tools, &self.builtin_tools)
+            }),
             Message::WatchlistSet(set) => self.set_watchlist(set),
             Message::DataPolicySet(set) => {
                 crate::library::set_data_policy(&self.database, self.workspace, set, self.now())
@@ -750,16 +765,25 @@ impl CoreState {
         let reader = self.database.reader().map_err(internal)?;
         let mut providers = Vec::new();
         for provider in ledger::providers(&reader).map_err(ledger_refusal)? {
-            let models = ledger::model_profiles(&reader, &provider.id)
-                .map_err(ledger_refusal)?
-                .into_iter()
-                .map(|profile| ModelView {
+            let adapter_version = adapter_for(&provider.protocol).map(|a| a.version().to_string());
+            let mut models = Vec::new();
+            for profile in ledger::model_profiles(&reader, &provider.id).map_err(ledger_refusal)? {
+                let paused = adapter_version.as_deref().and_then(|version| {
+                    self.paused_qualification(&reader, &provider.id, &profile.model_id, version)
+                });
+                models.push(ModelView {
                     model_id: profile.model_id,
                     enabled: profile.enabled,
                     profile_version: profile.version,
                     adapter_version: profile.adapter_version,
-                })
-                .collect();
+                    // An unqualified profile stores no capabilities: shown as none (`null`).
+                    qualification: match profile.capabilities {
+                        Value::Object(fields) if fields.is_empty() => Value::Null,
+                        other => other,
+                    },
+                    paused,
+                });
+            }
             providers.push(ProviderView {
                 provider_id: provider.id,
                 protocol: provider.protocol,
@@ -936,6 +960,30 @@ impl CoreState {
     /// Runs the qualification scenarios live against an enabled or disabled model with a
     /// profile, stores the report and raises the profile version. Provider trouble stops it
     /// and records nothing. The database is not touched while the calls run.
+    /// A paused qualification as the provider list shows it (T3.7): how far it got and until
+    /// when it can be continued, if `kept_progress` would continue it. Reading discards nothing.
+    fn paused_qualification(
+        &self,
+        reader: &delego_storage::rusqlite::Connection,
+        provider_id: &str,
+        model_id: &str,
+        adapter_version: &str,
+    ) -> Option<QualificationPause> {
+        let kept = ledger::qualification_progress(reader, provider_id, model_id).ok()??;
+        let started = kept.started_at.unix_millis();
+        let fresh = self.now().unix_millis() - started < KEPT_PROGRESS_MAX_AGE_MS;
+        if !fresh || kept.adapter_version != adapter_version {
+            return None;
+        }
+        let progress = Progress::from_json(&kept.progress).ok()?;
+        Some(QualificationPause {
+            calls_done: u32::try_from(progress.calls_done()).unwrap_or(u32::MAX),
+            calls_planned: u32::try_from(Plan::full().calls().len()).unwrap_or(u32::MAX),
+            started_at_ms: started,
+            continue_until_ms: started + KEPT_PROGRESS_MAX_AGE_MS,
+        })
+    }
+
     /// The kept progress of a full qualification, if it may be continued: same adapter version,
     /// begun less than seven days ago. Anything else is discarded.
     fn kept_progress(
@@ -944,7 +992,7 @@ impl CoreState {
         model_id: &str,
         adapter_version: &str,
     ) -> Option<(Progress, Timestamp)> {
-        const MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+        const MAX_AGE_MS: i64 = KEPT_PROGRESS_MAX_AGE_MS;
         let reader = self.database.reader().ok()?;
         let kept = ledger::qualification_progress(&reader, provider_id, model_id).ok()??;
         let fresh = self.now().unix_millis() - kept.started_at.unix_millis() < MAX_AGE_MS;

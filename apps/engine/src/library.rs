@@ -19,16 +19,18 @@ use delego_domain::Locality;
 use delego_domain::{DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::record_workspace_event;
 use delego_protocol::{
-    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, ErrorCode, Message, SkillEnable,
-    SkillEnabled, SkillImport, SkillImported, SkillListing, SkillView,
+    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentListing, DocumentView,
+    ErrorCode, Message, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillListing,
+    SkillView,
 };
 use delego_retrieval::index_source;
 use delego_runtime::{RunConfig, SkillPin};
 use delego_skills::store::{self, SkillRecord, SkillStoreError, Trust};
 use delego_skills::{read_package, validate};
 use delego_storage::Database;
+use delego_storage::rusqlite::{Connection, params};
 use delego_tools::builtin::text_media_type;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub type Refusal = (ErrorCode, String);
@@ -56,7 +58,32 @@ fn event() -> EventId {
     EventId::new(&mut SystemIds)
 }
 
-fn view(record: SkillRecord) -> SkillView {
+/// A stored package as clients see it; a validated one also says what a review needs (T3.7):
+/// what it is for, the tools it requests, the capabilities it needs and its limits.
+fn view(reader: &Connection, record: SkillRecord) -> SkillView {
+    let validated = record
+        .skill_id
+        .as_ref()
+        .and_then(|_| store::load(reader, &record.digest).ok())
+        .and_then(|package| validate(&package).ok());
+    let (description, tools, requires, limits) = match validated {
+        Some(skill) => (
+            Some(skill.description),
+            skill.tools,
+            skill
+                .requires
+                .iter()
+                .map(|capability| capability.as_str().to_string())
+                .collect(),
+            json!({
+                "model_calls": skill.limits.model_calls,
+                "tool_calls": skill.limits.tool_calls,
+                "total_tokens": skill.limits.total_tokens,
+                "max_output_tokens": skill.limits.max_output_tokens,
+            }),
+        ),
+        None => (None, Vec::new(), Vec::new(), Value::Null),
+    };
     SkillView {
         digest: record.digest,
         name: record.name,
@@ -65,6 +92,10 @@ fn view(record: SkillRecord) -> SkillView {
         skill_id: record.skill_id,
         version: record.version,
         problems: record.problems,
+        description,
+        tools,
+        requires,
+        limits,
     }
 }
 
@@ -124,6 +155,73 @@ pub fn add_document(
     }))
 }
 
+/// The workspace's documents, each once at its latest version, newest first (T3.7). A document
+/// is named by its file name only; the folder it came from stays in Core.
+pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let mut statement = reader
+        .prepare(
+            "SELECT s.id, s.origin, s.version, s.data_class, s.media_type, s.size, s.taint,
+                    s.fetched_at, (SELECT COUNT(*) FROM passages p WHERE p.source_id = s.id)
+             FROM sources s
+             WHERE s.workspace_id = ?1
+               AND s.version = (SELECT MAX(t.version) FROM sources t
+                                WHERE t.workspace_id = s.workspace_id AND t.origin = s.origin)
+             ORDER BY s.fetched_at DESC, s.id DESC",
+        )
+        .map_err(internal)?;
+    let rows = statement
+        .query_map(params![workspace.to_string()], |r| {
+            Ok(DocumentRow {
+                source_id: r.get(0)?,
+                origin: r.get(1)?,
+                version: r.get(2)?,
+                data_class: r.get(3)?,
+                media_type: r.get(4)?,
+                size: r.get(5)?,
+                taint: r.get(6)?,
+                fetched_at: r.get(7)?,
+                passages: r.get(8)?,
+            })
+        })
+        .map_err(internal)?;
+    let mut documents = Vec::new();
+    for row in rows {
+        let row = row.map_err(internal)?;
+        documents.push(DocumentView {
+            name: file_name(&row.origin),
+            source_id: row.source_id,
+            data_class: row.data_class,
+            version: u32::try_from(row.version).unwrap_or(0),
+            passages: u32::try_from(row.passages).unwrap_or(0),
+            media_type: row.media_type,
+            bytes: u64::try_from(row.size).unwrap_or(0),
+            added_at_ms: row.fetched_at,
+            from_inbox: row.taint == 1,
+        });
+    }
+    Ok(Message::DocumentListing(DocumentListing { documents }))
+}
+
+/// One row of [`list_documents`], as read.
+struct DocumentRow {
+    source_id: String,
+    origin: String,
+    version: i64,
+    data_class: String,
+    media_type: String,
+    size: i64,
+    taint: i64,
+    fetched_at: i64,
+    passages: i64,
+}
+
+/// The file name of a source's origin (`file:<path>`), without its folder.
+fn file_name(origin: &str) -> String {
+    let path = origin.strip_prefix("file:").unwrap_or(origin);
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
+}
+
 pub fn import_skill(
     database: &Database,
     workspace: WorkspaceId,
@@ -137,7 +235,8 @@ pub fn import_skill(
     // and shown in the answer, and it cannot be enabled.
     let _validated =
         store::validate_stored(database, &stored.digest, now).map_err(skill_refusal)?;
-    let record = store::skill(&database.reader().map_err(internal)?, &stored.digest)
+    let reader = database.reader().map_err(internal)?;
+    let record = store::skill(&reader, &stored.digest)
         .map_err(skill_refusal)?
         .ok_or_else(|| internal("the imported package is gone"))?;
     record_workspace_event(
@@ -152,7 +251,7 @@ pub fn import_skill(
     )
     .map_err(internal)?;
     Ok(Message::SkillImported(SkillImported {
-        skill: view(record),
+        skill: view(&reader, record),
     }))
 }
 
@@ -160,7 +259,10 @@ pub fn list_skills(database: &Database) -> Result<Message, Refusal> {
     let reader = database.reader().map_err(internal)?;
     let skills = store::skills(&reader).map_err(skill_refusal)?;
     Ok(Message::SkillListing(SkillListing {
-        skills: skills.into_iter().map(view).collect(),
+        skills: skills
+            .into_iter()
+            .map(|record| view(&reader, record))
+            .collect(),
     }))
 }
 
@@ -198,7 +300,7 @@ pub fn enable_skill(
     )
     .map_err(internal)?;
     Ok(Message::SkillEnabled(SkillEnabled {
-        skill: view(record),
+        skill: view(&reader, record),
     }))
 }
 

@@ -286,3 +286,54 @@ export function phaseText(phase: string): string {
 export function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
+
+const LEVEL_WORDS: Record<string, string> = {
+  NATIVE: "Passed the full test",
+  PARTIAL: "Passed only part of the test",
+  SMOKE: "Smoke test only: proves nothing",
+  UNSUPPORTED: "Not supported",
+  UNTESTED: "Not tested",
+};
+
+/** A qualification level in words, with Core's level beside it. */
+export function levelText(level: string): string {
+  return `${LEVEL_WORDS[level] ?? level} (${level})`;
+}
+
+/** The tone of a qualification level: only the full test counts. */
+export function levelTone(level: string): "ok" | "warn" | "bad" | "plain" {
+  if (level === "NATIVE") {
+    return "ok";
+  }
+  if (level === "PARTIAL" || level === "SMOKE") {
+    return "warn";
+  }
+  if (level === "UNSUPPORTED") {
+    return "bad";
+  }
+  return "plain";
+}
+
+const CAPABILITY_WORDS: Record<string, string> = {
+  text: "Answers in text",
+  streaming: "Streams its answer",
+  tool_calling: "Calls tools correctly",
+  structured_output: "Returns JSON in a given shape",
+};
+
+/** A model capability in words, with its name beside it. */
+export function capabilityText(capability: string): string {
+  const words = CAPABILITY_WORDS[capability];
+  return words ? `${words} (${capability})` : capability;
+}
+
+/** A size in bytes, as a person reads it. */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} bytes`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

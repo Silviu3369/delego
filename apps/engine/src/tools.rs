@@ -1,12 +1,12 @@
 //! The tools of this build (T2.14; dev builds add the fake tools). The worker's dispatcher
-//! calls them; Core reads only their descriptors, for a task's brief (T3.6b), and never calls a
-//! tool: every external effect goes through the dispatcher.
+//! calls them; Core reads only their descriptors, for a task's brief (T3.6b) and the tool
+//! catalogue (T3.7), and never calls a tool: every external effect goes through the dispatcher.
 
 use crate::paths::Paths;
 use delego_domain::Clock;
 use delego_storage::Database;
 use delego_tools::{Registry, ToolDescriptor};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The tools a run's dispatcher may call: the built-in tools (T2.14), and in development
@@ -56,5 +56,24 @@ pub fn descriptors(
         .ids()
         .filter_map(|id| registry.descriptor(id))
         .map(|descriptor| (descriptor.id.clone(), descriptor.clone()))
+        .collect()
+}
+
+/// The ids of the built-in tools; any other tool of this build is a development fake.
+pub fn builtin_ids(
+    paths: &Paths,
+    database: &Arc<Database>,
+    clock: &Arc<dyn Clock>,
+) -> BTreeSet<String> {
+    let builtins = delego_tools::builtin::Builtins {
+        database: database.clone(),
+        store: Arc::new(delego_artifacts::store::ContentStore::new(&paths.data)),
+        inbox: paths.inbox(),
+        clock: clock.clone(),
+    };
+    builtins
+        .tools()
+        .iter()
+        .map(|tool| tool.descriptor().id)
         .collect()
 }

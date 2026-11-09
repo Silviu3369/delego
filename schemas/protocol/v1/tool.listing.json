@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "ToolView": {
+      "additionalProperties": false,
+      "description": "One tool of this build, as the catalogue shows it (T3.7, ux.md §5.2). Read-only: what may\ncall it is decided by skills, the run's envelope and the policy, never here.",
+      "properties": {
+        "allowed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "asked": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "calls": {
+          "description": "Its use, from the record: every proposed call, the calls the policy let run (directly\nor after an approval), the calls that waited for the person, and the calls it refused.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "class": {
+          "description": "`R0`…`R4`.",
+          "type": "string"
+        },
+        "egress": {
+          "description": "The request itself leaves the machine.",
+          "type": "boolean"
+        },
+        "idempotent": {
+          "description": "Repeating a call with the same key has no second effect.",
+          "type": "boolean"
+        },
+        "operation": {
+          "description": "What it does, as grants name it (`search`, `read`, `write`, `send`).",
+          "type": "string"
+        },
+        "origin": {
+          "description": "`built-in`, or `development` for the fake tools of a development build.",
+          "type": "string"
+        },
+        "refused": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requested_by": {
+          "description": "The skills (`<namespace>/<name>`) of the validated packages that request it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "description": "The JSON Schema of its arguments."
+        },
+        "tool_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id",
+        "version",
+        "operation",
+        "class",
+        "egress",
+        "idempotent",
+        "origin",
+        "schema",
+        "requested_by",
+        "calls",
+        "allowed",
+        "asked",
+        "refused"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool.listing`, by tool id.",
+  "properties": {
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tools"
+  ],
+  "title": "ToolListing",
+  "type": "object"
+}

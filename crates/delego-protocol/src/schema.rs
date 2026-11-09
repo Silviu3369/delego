@@ -6,14 +6,14 @@
 use crate::message::{
     ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet,
     ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
-    DocumentAdded, ErrorBody, EventsVerified, EventsVerify, HealthGet, HealthStatus, ModelEnable,
-    ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd,
-    ProviderAdded, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunAnswer, RunAnswered,
-    RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing,
-    RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList,
-    SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, WatchlistGet, WatchlistSet,
-    WatchlistState, WorkerHello, WorkerWake,
+    DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
+    HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet,
+    PassageText, ProviderAdd, ProviderAdded, ProviderList, ProviderListing, ProviderModelList,
+    ProviderModels, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunAnswer,
+    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
+    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
+    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
+    ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -120,6 +120,10 @@ enum Kind {
     DocumentAdd,
     #[serde(rename = "document.added")]
     DocumentAdded,
+    #[serde(rename = "document.list")]
+    DocumentList,
+    #[serde(rename = "document.listing")]
+    DocumentListing,
     #[serde(rename = "skill.import")]
     SkillImport,
     #[serde(rename = "skill.imported")]
@@ -144,6 +148,10 @@ enum Kind {
     WatchlistSet,
     #[serde(rename = "watchlist.state")]
     WatchlistState,
+    #[serde(rename = "tool.list")]
+    ToolList,
+    #[serde(rename = "tool.listing")]
+    ToolListing,
     #[serde(rename = "provider.models")]
     ProviderModels,
     #[serde(rename = "provider.model_list")]
@@ -220,6 +228,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("model.qualified.json", value(schema_for!(ModelQualified))),
         ("document.add.json", value(schema_for!(DocumentAdd))),
         ("document.added.json", value(schema_for!(DocumentAdded))),
+        ("document.list.json", value(schema_for!(DocumentList))),
+        ("document.listing.json", value(schema_for!(DocumentListing))),
         ("skill.import.json", value(schema_for!(SkillImport))),
         ("skill.imported.json", value(schema_for!(SkillImported))),
         ("skill.list.json", value(schema_for!(SkillList))),
@@ -235,6 +245,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("watchlist.get.json", value(schema_for!(WatchlistGet))),
         ("watchlist.set.json", value(schema_for!(WatchlistSet))),
         ("watchlist.state.json", value(schema_for!(WatchlistState))),
+        ("tool.list.json", value(schema_for!(ToolList))),
+        ("tool.listing.json", value(schema_for!(ToolListing))),
         ("provider.models.json", value(schema_for!(ProviderModels))),
         (
             "provider.model_list.json",

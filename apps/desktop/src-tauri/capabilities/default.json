@@ -31,6 +31,10 @@
     "allow-data-policy-get",
     "allow-data-policy-set",
     "allow-watchlist-get",
-    "allow-watchlist-set"
+    "allow-watchlist-set",
+    "allow-document-list",
+    "allow-document-choose",
+    "allow-skill-choose",
+    "allow-tool-list"
   ]
 }

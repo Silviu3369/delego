@@ -75,7 +75,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
 #   provider list | models <id> | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>;
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
-# documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL]; skill import <folder> | list | enable <digest>
+# documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL] | list; skill import <folder> | list | enable <digest>; tool list (T3.7)
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -85,7 +85,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 80%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals) and answering an agent (T3.6b) with the real desktop window 20 times in a row (opens the window; needs Node)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) with the real desktop window 20 times in a row (opens the window; needs Node)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)

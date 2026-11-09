@@ -11,6 +11,8 @@ pub mod credentials;
 pub mod dialog;
 #[cfg(windows)]
 pub mod dpapi;
+#[cfg(all(windows, feature = "dialogs"))]
+pub mod files;
 #[cfg(windows)]
 mod identity;
 #[cfg(windows)]

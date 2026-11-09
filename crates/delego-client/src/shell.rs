@@ -30,10 +30,11 @@ use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
 use delego_protocol::{
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
-    DataPolicyGet, DataPolicySet, Envelope, ErrorBody, EventsVerify, HealthGet, Message,
-    ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList,
-    RunWatch, SkillEnable, SkillList, TaskBrief, TaskSubmit, WatchlistGet, WatchlistSet,
+    DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
+    HealthGet, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderList,
+    ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents,
+    RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit,
+    ToolList, WatchlistGet, WatchlistSet,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -72,6 +73,10 @@ pub const COMMANDS: &[&str] = &[
     "data_policy_set",
     "watchlist_get",
     "watchlist_set",
+    "document_list",
+    "document_choose",
+    "skill_choose",
+    "tool_list",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -313,6 +318,22 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             Message::WatchlistGet(parse::<WatchlistGet>(args)?),
             "watchlist.state",
         ),
+        "document_list" => (
+            Message::DocumentList(parse::<DocumentList>(args)?),
+            "document.listing",
+        ),
+        "tool_list" => (Message::ToolList(parse::<ToolList>(args)?), "tool.listing"),
+        // The file or folder is chosen by the person in the shell's native dialog
+        // ([`add_document`], [`import_skill`]); the WebView's arguments never name a path, and
+        // these commands are never sent as they come.
+        "document_choose" => {
+            document_args(args)?;
+            return Err(dialog_command());
+        }
+        "skill_choose" => {
+            parse::<SkillImportArgs>(args)?;
+            return Err(dialog_command());
+        }
         "watchlist_set" => {
             // The shell checks the shape; Core checks the kinds and that nothing is pinned twice.
             let set: WatchlistSet = parse(args)?;
@@ -677,6 +698,102 @@ fn now_ms() -> i64 {
 pub type Confirm<'a> =
     dyn Fn(ConfirmationText) -> Result<oneshot::Receiver<bool>, Rejection> + Sync + 'a;
 
+/// What the shell asks the person to choose in its native dialog (T3.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// One document file (`.md`, `.txt`, `.csv`, `.json`).
+    Document,
+    /// One skill's folder.
+    SkillFolder,
+}
+
+/// Shows the native dialog for a `Pick` and answers, once the person has closed it, with the
+/// path they chose or `None`. Given by the desktop; the Q8 tests give their own.
+pub type Choose<'a> =
+    dyn Fn(Pick) -> Result<oneshot::Receiver<Option<std::path::PathBuf>>, Rejection> + Sync + 'a;
+
+/// The WebView's arguments of `document_choose`: only the class the person chose.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentArgs {
+    #[serde(default)]
+    data_class: Option<String>,
+}
+
+/// The WebView's arguments of `skill_choose`: none.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillImportArgs {}
+
+fn document_args(args: Value) -> Result<DocumentArgs, Rejection> {
+    let asked: DocumentArgs = parse(args)?;
+    if let Some(class) = &asked.data_class {
+        check_identifier("data_class", class)?;
+    }
+    Ok(asked)
+}
+
+fn dialog_command() -> Rejection {
+    Rejection::new(
+        "dialog_command",
+        "this command opens the shell's file dialog; it is not sent as it comes",
+    )
+}
+
+/// The path the person chose, as Core's protocol carries it, or why there is none.
+fn chosen(choice: Option<std::path::PathBuf>, nothing: &str) -> Result<String, Rejection> {
+    let path = choice.ok_or_else(|| Rejection::new("not_chosen", nothing))?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| Rejection::invalid("the chosen path is not Unicode text"))
+}
+
+/// Adds a document for the WebView (T3.7): the arguments are checked, then the person chooses
+/// the file in the shell's native dialog, and only then is `document.add` sent with that path.
+/// Core answers with the file's name only (`for_webview`).
+pub async fn add_document(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    let asked = document_args(args)?;
+    let choice = choose(Pick::Document)?.await.unwrap_or(None);
+    let path = chosen(choice, "no file was chosen; nothing was added")?;
+    let prepared = Prepared {
+        message: Message::DocumentAdd(DocumentAdd {
+            path,
+            data_class: asked.data_class,
+        }),
+        answer_kind: "document.added",
+    };
+    let envelope = link
+        .request(prepared.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&prepared, &envelope)
+}
+
+/// Imports a skill for the WebView (T3.7): the person chooses its folder in the shell's native
+/// dialog, and only then is `skill.import` sent with that path.
+pub async fn import_skill(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    parse::<SkillImportArgs>(args)?;
+    let choice = choose(Pick::SkillFolder)?.await.unwrap_or(None);
+    let path = chosen(choice, "no folder was chosen; nothing was imported")?;
+    let prepared = Prepared {
+        message: Message::SkillImport(SkillImport { path }),
+        answer_kind: "skill.imported",
+    };
+    let envelope = link
+        .request(prepared.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&prepared, &envelope)
+}
+
 /// Decides an approval for the WebView (ADR-012, security.md §5.3). Deny is sent as asked.
 /// Approve: Core's record of the approval is fetched, the confirmation rendered from it and
 /// shown by `confirm`; only if the user confirmed is the decision sent, with the digest the
@@ -886,6 +1003,25 @@ mod tests {
             assert!(check_free_text("goal", bad, 100).is_err(), "{bad:?}");
         }
         assert!(check_free_text("goal", &"y".repeat(101), 100).is_err());
+    }
+
+    #[test]
+    fn a_file_or_folder_is_chosen_in_the_shell_never_named_by_the_webview() {
+        for command in ["document_choose", "skill_choose"] {
+            let named = prepare(command, json!({"path": "C:\\Users\\me\\q3.md"}))
+                .expect_err("a path from the WebView");
+            assert_eq!(named.code, "invalid_argument", "{command}");
+            // Well-formed: still never sent as such; the shell opens its dialog first.
+            let generic = prepare(command, json!({})).expect_err("needs the dialog");
+            assert_eq!(generic.code, "dialog_command", "{command}");
+        }
+        let class = prepare("document_choose", json!({"data_class": "CONFIDENTIAL"}))
+            .expect_err("needs the dialog");
+        assert_eq!(class.code, "dialog_command");
+        let bad = prepare("document_choose", json!({"data_class": "TOP SECRET"})).expect_err("bad");
+        assert_eq!(bad.code, "invalid_argument");
+        let bad = prepare("document_choose", json!({"data_class": 3})).expect_err("bad");
+        assert_eq!(bad.code, "invalid_argument");
     }
 
     #[test]

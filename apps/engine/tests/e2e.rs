@@ -440,6 +440,92 @@ fn the_watchlist_is_kept_by_core_through_ctl() {
     assert_eq!(items(&dir), json!([]));
 }
 
+/// T3.7: the tool catalogue lists this build's tools with what they may do, where they come
+/// from, the skills that request them, and their use as Core recorded it.
+#[test]
+fn the_tool_catalogue_shows_each_tool_and_its_use() {
+    let dir = fresh_dir("engine-e2e", "tools");
+    let _core = Core::start(&dir);
+    // A read and an approved write.
+    let approved = submit(&dir, &task(happy_script(), json!({})));
+    wait_for_run(&dir, &approved, |body| body["waiting_reason"] == "APPROVAL");
+    let (_, lines, _) = ctl(&dir, &["approval", "list"]);
+    let approval = lines[0]["body"]["approvals"][0]["approval_id"]
+        .as_str()
+        .expect("approval")
+        .to_string();
+    let (code, _, _) = ctl(&dir, &["approval", "decide", &approval, "approve"]);
+    assert_eq!(code, Some(0));
+    wait_for_run(&dir, &approved, |body| body["status"] == "SUCCEEDED");
+    // A write above the run's highest class: refused by the policy.
+    let mut narrow = task(
+        json!([
+            {"tool_calls": [{"name": "fake.write_idempotent", "arguments": {"to": "ops@example.test", "body": "Q3 report"}}]},
+            {"text": "I may not send it."}
+        ]),
+        json!({}),
+    );
+    narrow["config"]["max_class"] = json!("R1");
+    let refused = submit(&dir, &narrow);
+    wait_for_run(&dir, &refused, |body| {
+        ["SUCCEEDED", "FAILED"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+
+    let (code, lines, stderr) = ctl(&dir, &["tool", "list"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "tool.listing");
+    let tools = lines[0]["body"]["tools"].as_array().expect("tools").clone();
+    let tool = |id: &str| -> Value {
+        tools
+            .iter()
+            .find(|tool| tool["tool_id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} in {tools:?}"))
+    };
+    let search = tool("workspace.search");
+    assert_eq!(search["origin"], "built-in");
+    assert_eq!(search["class"], "R1");
+    assert_eq!(search["egress"], false);
+    assert!(search["schema"].is_object());
+    assert!(
+        search["requested_by"]
+            .as_array()
+            .expect("skills")
+            .iter()
+            .any(|skill| skill == "delego/evidence-report"),
+        "{search}"
+    );
+    assert_eq!(search["calls"], 0);
+
+    let read = tool("fake.read");
+    assert_eq!(read["origin"], "development");
+    assert_eq!(
+        (
+            &read["calls"],
+            &read["allowed"],
+            &read["asked"],
+            &read["refused"]
+        ),
+        (&json!(1), &json!(1), &json!(0), &json!(0)),
+        "{read}"
+    );
+    let write = tool("fake.write_idempotent");
+    assert_eq!(
+        (&write["class"], &write["egress"]),
+        (&json!("R3"), &json!(true))
+    );
+    assert_eq!(
+        (
+            &write["calls"],
+            &write["allowed"],
+            &write["asked"],
+            &write["refused"]
+        ),
+        (&json!(2), &json!(1), &json!(1), &json!(1)),
+        "{write}"
+    );
+}
+
 /// Every file under `dir` (database, its WAL, logs) is searched for `needle` as UTF-8 and UTF-16.
 fn appears_anywhere(dir: &std::path::Path, needle: &str) -> Vec<String> {
     let utf16: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();

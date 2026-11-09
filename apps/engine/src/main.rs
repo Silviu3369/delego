@@ -3,6 +3,7 @@
 
 mod approvals;
 mod brief;
+mod catalogue;
 mod clock;
 mod core;
 mod ctl;

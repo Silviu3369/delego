@@ -222,7 +222,7 @@ MCP is a connector mechanism, not an authority system (ADR-014, `security.md` §
 | --- | --- | --- |
 | Brief verdict (data rules, may / asks / never) | `task.brief`: Core resolves the task as `task.submit` would and asks the data policy and the policy decision, creating nothing | Exists (T3.6b) |
 | Agent authority | Derived by Core from the skill's tools, workspace rules, grants and agent envelope | Skill envelope exists (T2.16); agent envelope M5 |
-| Tool catalogue and tool pages | Tool descriptors (class, egress, schema) and the ledger's `operation.proposed` events and policy decisions | Descriptors exist (T2.14); a catalogue query and usage counts are **new** (§9) |
+| Tool catalogue and tool pages | Tool descriptors (class, egress, schema) and the ledger's `operation.proposed` events and policy decisions | `tool.list` (T3.7): read-only catalogue with usage counts; disabling a tool M5 |
 | Steps and reasons | Run events (`operation.proposed`, policy decisions), rendered in plain words | Exists (T3.3, T3.6) |
 | Evidence line | `run check` result and the report's citations | Exists (T2.15, T3.6) |
 | Tasks of one conversation or hand-over | A link between tasks (`follows`, `follow_ups`) | Follow-up exists (T3.6b); hand-over M4 |

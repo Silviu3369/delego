@@ -18,11 +18,12 @@
 
 use delego_client::CoreLink;
 use delego_client::shell::ConfirmationText;
+use delego_client::shell::Pick;
 use delego_client::wire::{read_envelope, reply, write_envelope};
-use delego_desktop::ShowConfirmation;
+use delego_desktop::{ChoosePath, ShowConfirmation};
 use delego_protocol::{
-    ApprovalDecided, ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, HealthStatus,
-    Message,
+    ApprovalDecided, ApprovalPending, ApprovalView, DocumentAdded, Envelope, ErrorBody, ErrorCode,
+    HealthStatus, Message, SkillImported, SkillView,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -45,6 +46,9 @@ enum Answer {
     /// One pending approval for `approval.list` (APPROVAL, with DIGEST); `approval.decided` for
     /// `approval.decide`; `not_found` for anything else.
     Approvals,
+    /// `document.added` for `document.add`, with Core's `file:` origin of the path it got, and
+    /// `skill.imported` for `skill.import`; `not_found` for anything else (T3.7).
+    Added,
 }
 
 const APPROVAL: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40aa";
@@ -118,6 +122,41 @@ impl FakeCore {
                                 Answer::Health => Message::HealthStatus(HealthStatus {
                                     version: "fake".to_string(),
                                 }),
+                                Answer::Added => match &envelope.message {
+                                    Message::DocumentAdd(add) => {
+                                        Message::DocumentAdded(DocumentAdded {
+                                            source_id: "s".to_string(),
+                                            origin: format!("file:{}", add.path),
+                                            version: 1,
+                                            data_class: add
+                                                .data_class
+                                                .clone()
+                                                .unwrap_or_else(|| "INTERNAL".to_string()),
+                                            passages: 1,
+                                        })
+                                    }
+                                    Message::SkillImport(_) => {
+                                        Message::SkillImported(SkillImported {
+                                            skill: SkillView {
+                                                digest: "ab".repeat(32),
+                                                name: "evidence-report".to_string(),
+                                                trust: "IMPORTED".to_string(),
+                                                status: "VALIDATED".to_string(),
+                                                skill_id: None,
+                                                version: None,
+                                                problems: Vec::new(),
+                                                description: None,
+                                                tools: Vec::new(),
+                                                requires: Vec::new(),
+                                                limits: Value::Null,
+                                            },
+                                        })
+                                    }
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
                                 Answer::Approvals => match &envelope.message {
                                     Message::ApprovalList(_) => {
                                         Message::ApprovalPending(ApprovalPending {
@@ -171,6 +210,14 @@ fn never_shown() -> ShowConfirmation {
 
 /// The app with the mock runtime, linked to `core`. The link expects this test binary as the
 /// server, which the fake Core is; it never starts anything, because the fake always listens.
+/// A file dialog in which the person always chooses `path`, counting how often it was shown.
+fn choosing(path: PathBuf, shown: Arc<Mutex<Vec<Pick>>>) -> ChoosePath {
+    Arc::new(move |pick: Pick, _owner| {
+        shown.lock().expect("log").push(pick);
+        Some(path.clone())
+    })
+}
+
 fn app(core: &FakeCore) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
     app_confirming(core, never_shown())
 }
@@ -179,11 +226,25 @@ fn app_confirming(
     core: &FakeCore,
     show: ShowConfirmation,
 ) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
+    let chosen = core.dir.join("chosen").join("q3.md");
+    app_with(
+        core,
+        show,
+        choosing(chosen, Arc::new(Mutex::new(Vec::new()))),
+    )
+}
+
+fn app_with(
+    core: &FakeCore,
+    show: ShowConfirmation,
+    choose: ChoosePath,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
     let link = Arc::new(CoreLink::new(
         core.dir.clone(),
         std::env::current_exe().expect("exe"),
     ));
-    let app = delego_desktop::build(mock_builder(), link.clone(), show).expect("the app builds");
+    let app =
+        delego_desktop::build(mock_builder(), link.clone(), show, choose).expect("the app builds");
     let main = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("main window");
@@ -293,6 +354,11 @@ fn valid(command: &str) -> (Value, &'static str) {
             "data_policy.set",
         ),
         "watchlist_get" => (json!({}), "watchlist.get"),
+        "document_list" => (json!({}), "document.list"),
+        "tool_list" => (json!({}), "tool.list"),
+        // The path comes from the shell's dialog (the tests' always chooses one), never from here.
+        "document_choose" => (json!({"data_class": "CONFIDENTIAL"}), "document.add"),
+        "skill_choose" => (json!({}), "skill.import"),
         "watchlist_set" => (
             json!({"items": [{"kind": "run", "id": run}, {"kind": "agent", "id": "investigator"}]}),
             "watchlist.set",
@@ -680,4 +746,70 @@ fn q08_only_one_native_confirmation_is_open_at_a_time() {
         !kinds(&core).contains(&"approval.decide"),
         "nothing was decided"
     );
+}
+
+/// T3.7: a document or a skill is added only from what the person chose in the shell's own
+/// dialog. The WebView cannot name a path; when the person chooses nothing, nothing reaches
+/// Core; the answer names the file, never its folder.
+#[test]
+fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
+    let core = FakeCore::start("choose");
+    core.answer_with(Answer::Added);
+    let shown: Arc<Mutex<Vec<Pick>>> = Arc::new(Mutex::new(Vec::new()));
+    let folder = core.dir.join("private-folder");
+    let (_app, main, _link) = app_with(
+        &core,
+        never_shown(),
+        choosing(folder.join("q3.md"), shown.clone()),
+    );
+
+    // A path from the WebView is refused before any dialog opens.
+    for (command, args) in [
+        ("document_choose", json!({"path": "C:\\Windows\\win.ini"})),
+        ("skill_choose", json!({"path": "C:\\skills\\x"})),
+        ("document_choose", json!({"data_class": "TOP SECRET"})),
+    ] {
+        let refused = invoke(&main, command, json!({"args": args}), LOCAL).expect_err("refused");
+        assert_eq!(refused["code"], "invalid_argument", "{command} {refused}");
+    }
+    assert!(
+        shown.lock().expect("log").is_empty(),
+        "no dialog for bad arguments"
+    );
+    assert!(core.received().is_empty(), "nothing reached Core");
+
+    // The person chose a file: its path goes to Core with the class, and the answer names the
+    // file only.
+    let added = invoke(
+        &main,
+        "document_choose",
+        json!({"args": {"data_class": "CONFIDENTIAL"}}),
+        LOCAL,
+    )
+    .expect("added");
+    assert_eq!(*shown.lock().expect("log"), vec![Pick::Document]);
+    match &core.received().last().expect("sent").message {
+        Message::DocumentAdd(add) => {
+            assert_eq!(add.path, folder.join("q3.md").to_str().expect("path"));
+            assert_eq!(add.data_class.as_deref(), Some("CONFIDENTIAL"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(added["body"]["origin"], "file:q3.md", "{added}");
+    assert!(!added.to_string().contains("private-folder"), "{added}");
+
+    let imported = invoke(&main, "skill_choose", json!({"args": {}}), LOCAL).expect("imported");
+    assert_eq!(imported["kind"], "skill.imported");
+    assert_eq!(shown.lock().expect("log").last(), Some(&Pick::SkillFolder));
+
+    // The person closed the dialog without choosing: nothing reaches Core.
+    let before = core.received().len();
+    let none: ChoosePath = Arc::new(|_, _| None);
+    let (_app2, nothing, _link2) = app_with(&core, never_shown(), none);
+    let refused =
+        invoke(&nothing, "document_choose", json!({"args": {}}), LOCAL).expect_err("none");
+    assert_eq!(refused["code"], "not_chosen", "{refused}");
+    let refused = invoke(&nothing, "skill_choose", json!({"args": {}}), LOCAL).expect_err("none");
+    assert_eq!(refused["code"], "not_chosen", "{refused}");
+    assert_eq!(core.received().len(), before, "nothing reached Core");
 }

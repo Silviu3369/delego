@@ -3,7 +3,9 @@ import { AgentPage, AgentsPlace } from "./Agents";
 import { Permissions } from "./Approvals";
 import { AssignWork } from "./Assign";
 import { call, type ApprovalView, type HealthStatus } from "./core";
+import { ConnectionsPlace } from "./Connections";
 import { Home } from "./Home";
+import { LibraryPlace } from "./Library";
 import { LaterPlace } from "./Later";
 import { RunView } from "./RunView";
 import { Palette, Rail, placeLabel, type Place } from "./Shell";
@@ -169,7 +171,9 @@ function App() {
             )}
             {place.name === "permissions" && <Permissions onOpenRun={openRun} />}
             {place.name === "settings" && <SettingsPlace version={engine.version} />}
-            {["workflows", "connections", "library", "activity"].includes(place.name) && <LaterPlace name={place.name} />}
+            {place.name === "connections" && <ConnectionsPlace />}
+            {place.name === "library" && <LibraryPlace onOpenRun={openRun} />}
+            {["workflows", "activity"].includes(place.name) && <LaterPlace name={place.name} />}
           </>
         )}
       </main>

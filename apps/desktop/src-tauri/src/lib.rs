@@ -13,7 +13,7 @@
 //! Core.
 
 use delego_client::CoreLink;
-use delego_client::shell::{self, ConfirmationText, Rejection};
+use delego_client::shell::{self, ConfirmationText, Pick, Rejection};
 use delego_protocol::{HealthGet, Message};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -102,6 +102,38 @@ pub fn native_confirmation() -> ShowConfirmation {
     })
 }
 
+/// Shows the native file or folder dialog for `pick`, modal to the window `owner` (0 for none),
+/// and answers with the path the person chose, or `None`. The application's is
+/// [`native_chooser`]; the Q8 tests give their own (T3.7).
+pub type ChoosePath = Arc<dyn Fn(Pick, isize) -> Option<PathBuf> + Send + Sync>;
+
+/// The Windows Common Item Dialog of `delego_win::files`: a document file of the types Core
+/// reads, or a skill's folder. Any failure counts as nothing chosen.
+pub fn native_chooser() -> ChoosePath {
+    Arc::new(|pick: Pick, owner: isize| {
+        let documents = [(
+            "Documents Delego reads (*.md, *.txt, *.csv, *.json)",
+            "*.md;*.txt;*.csv;*.json",
+        )];
+        let choice = match pick {
+            Pick::Document => delego_win::files::Choice::File {
+                title: "Delego: add a document",
+                filters: &documents,
+            },
+            Pick::SkillFolder => delego_win::files::Choice::Folder {
+                title: "Delego: choose a skill's folder to import",
+            },
+        };
+        delego_win::files::choose(owner, &choice).ok().flatten()
+    })
+}
+
+/// The file dialog in use, and whether one is open: one at a time.
+struct Choosers {
+    choose: ChoosePath,
+    open: Arc<AtomicBool>,
+}
+
 /// The confirmation in use, and whether one is open: one at a time, so a compromised WebView
 /// cannot stack confirmations behind the one the user is reading.
 struct Confirmations {
@@ -147,6 +179,75 @@ async fn approval_decide<R: Runtime>(
         Ok(answered)
     };
     shell::decide(link.inner(), args, &ask).await
+}
+
+/// Shows the file dialog on the main thread, modal to the main window, one at a time.
+fn ask_to_choose<R: Runtime>(
+    app: &AppHandle<R>,
+    choosers: &Choosers,
+    pick: Pick,
+) -> Result<oneshot::Receiver<Option<PathBuf>>, Rejection> {
+    if choosers.open.swap(true, Ordering::SeqCst) {
+        return Err(Rejection {
+            code: "dialog_open".to_string(),
+            message: "a file dialog is already open".to_string(),
+        });
+    }
+    let owner = app
+        .get_webview_window("main")
+        .and_then(|window| window.hwnd().ok())
+        .map_or(0, |handle| handle.0 as isize);
+    let (answer, answered) = oneshot::channel();
+    let choose = choosers.choose.clone();
+    let open = choosers.open.clone();
+    let shown = app.run_on_main_thread(move || {
+        let chosen = choose(pick, owner);
+        open.store(false, Ordering::SeqCst);
+        let _ = answer.send(chosen);
+    });
+    if shown.is_err() {
+        choosers.open.store(false, Ordering::SeqCst);
+        return Err(Rejection {
+            code: "internal".to_string(),
+            message: "the file dialog could not be shown".to_string(),
+        });
+    }
+    Ok(answered)
+}
+
+/// Adds a document (T3.7): the WebView gives only the class; the person chooses the file in
+/// the native dialog, and the shell sends its path to Core.
+#[tauri::command]
+async fn document_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::add_document(link.inner(), args, &ask).await
+}
+
+/// Imports a skill (T3.7): the person chooses its folder in the native dialog.
+#[tauri::command]
+async fn skill_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::import_skill(link.inner(), args, &ask).await
+}
+
+#[tauri::command]
+async fn document_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "document_list", args).await
+}
+
+#[tauri::command]
+async fn tool_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "tool_list", args).await
 }
 
 #[tauri::command]
@@ -239,11 +340,16 @@ pub fn build<R: Runtime>(
     builder: Builder<R>,
     link: Arc<CoreLink>,
     show_confirmation: ShowConfirmation,
+    choose_path: ChoosePath,
 ) -> tauri::Result<App<R>> {
     builder
         .manage(link)
         .manage(Confirmations {
             show: show_confirmation,
+            open: Arc::new(AtomicBool::new(false)),
+        })
+        .manage(Choosers {
+            choose: choose_path,
             open: Arc::new(AtomicBool::new(false)),
         })
         .invoke_handler(tauri::generate_handler![
@@ -275,6 +381,10 @@ pub fn build<R: Runtime>(
             data_policy_set,
             watchlist_get,
             watchlist_set,
+            document_list,
+            document_choose,
+            skill_choose,
+            tool_list,
         ])
         .build(tauri::generate_context!())
 }
@@ -299,8 +409,13 @@ pub fn run() {
         .expect("the shell's own path")
         .with_file_name("delego-engine.exe");
     let link = Arc::new(CoreLink::new(data, engine));
-    let app = build(Builder::default(), link.clone(), native_confirmation())
-        .expect("the Tauri application failed to start");
+    let app = build(
+        Builder::default(),
+        link.clone(),
+        native_confirmation(),
+        native_chooser(),
+    )
+    .expect("the Tauri application failed to start");
     // Reaching Core starts it when it is not running; the screens (T3.6) show the outcome,
     // until then a development build prints it.
     tauri::async_runtime::spawn(async move {

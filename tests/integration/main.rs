@@ -259,6 +259,106 @@ exit 2
             .success()
     }
 
+    /// Selects the tab named `tab` in the main window (UI Automation's SelectionItem pattern).
+    /// False when it is not there (yet).
+    fn select_tab(&self, tab: &str) -> bool {
+        const SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]
+$process = Get-Process -Id $env:DELEGO_UI_PID -ErrorAction SilentlyContinue
+if (-not $process -or $process.MainWindowHandle -eq 0) { exit 2 }
+$root = $A::FromHandle($process.MainWindowHandle)
+$named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_TAB)
+foreach ($found in @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named))) {
+  $item = $null
+  if ($found.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$item)) {
+    $item.Select()
+    exit 0
+  }
+}
+exit 2
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .env("DELEGO_UI_TAB", tab)
+            .status()
+            .expect("powershell runs")
+            .success()
+    }
+
+    /// In the open file dialog titled `title`, puts `path` in its file-name box and sends the
+    /// command its Open button sends (`IDOK`), or its Cancel button's (`IDCANCEL`) when `path`
+    /// is `None`. The dialog's controls offer no UI Automation patterns, so this uses the
+    /// dialog's own Win32 messages; a posted command does not depend on which window is active.
+    /// False when the dialog is not there (yet).
+    fn choose_in_file_dialog(&self, title: &str, path: Option<&Path>) -> bool {
+        const SCRIPT: &str = r#"
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class Dlg {
+  public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int max);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr w, string l);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
+  public static IntPtr FileNameEdit(IntPtr dialog) {
+    IntPtr found = IntPtr.Zero;
+    EnumChildWindows(dialog, (h, l) => {
+      var cls = new StringBuilder(64);
+      GetClassNameW(h, cls, 64);
+      if (cls.ToString() == "Edit") {
+        var parent = new StringBuilder(64);
+        GetClassNameW(GetParent(h), parent, 64);
+        if (parent.ToString() == "ComboBox") { found = h; return false; }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@
+$dialog = [Dlg]::FindWindowW('#32770', $env:DELEGO_UI_DIALOG)
+if ($dialog -eq [IntPtr]::Zero) { exit 2 }
+if (-not $env:DELEGO_UI_PATH) {
+  [void][Dlg]::PostMessageW($dialog, 0x0111, [IntPtr]2, [IntPtr]::Zero)
+  exit 0
+}
+$edit = [Dlg]::FileNameEdit($dialog)
+if ($edit -eq [IntPtr]::Zero) { exit 2 }
+[void][Dlg]::SendMessageW($edit, 0x000C, [IntPtr]::Zero, $env:DELEGO_UI_PATH)
+[void][Dlg]::PostMessageW($dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero)
+exit 0
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_DIALOG", title)
+            .env(
+                "DELEGO_UI_PATH",
+                path.map(|p| p.as_os_str().to_owned()).unwrap_or_default(),
+            )
+            .status()
+            .expect("powershell runs")
+            .success()
+    }
+
+    /// Waits until `act` succeeds, for up to 60 s.
+    fn when_shown(&self, what: &str, act: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !act() {
+            assert!(
+                Instant::now() < deadline,
+                "never shown: {what}; the main window showed:\n{}",
+                self.text()
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
     /// Presses `button` in `window` as soon as it is there.
     fn press_when_shown(&self, window: &str, button: &str) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -477,4 +577,52 @@ fn t36b_an_agents_question_is_answered_in_the_real_window() {
         .collect();
     assert_eq!(answers.len(), 1, "one answer recorded");
     assert_eq!(answers[0]["payload"]["answer"], "The calendar quarter.");
+}
+
+/// T3.7 in the real window: a document is added from the file the person chose in the shell's
+/// Windows file dialog, with the class they chose; closing the dialog without choosing adds
+/// nothing. The WebView never names the path.
+#[test]
+fn t37_a_document_is_added_from_the_windows_file_dialog() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "document");
+    let _core = Core::start(&dir);
+    let file = dir.join("to-add").join("meeting-notes.md");
+    std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+    std::fs::write(
+        &file,
+        "# Meeting notes\n\nThe supplier contract is renewed for one year.\n\nThe Q4 budget review moves to December.",
+    )
+    .expect("document");
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Library");
+    window.when_shown("the Documents tab", || window.select_tab("Documents"));
+
+    // Closed without choosing: nothing is added.
+    window.press_when_shown(MAIN_WINDOW, "Add a document…");
+    window.when_shown("the file dialog", || {
+        window.choose_in_file_dialog("Delego: add a document", None)
+    });
+    window.wait_for(&["Not added: no file was chosen; nothing was added".to_string()]);
+    let (_, lines, _) = ctl(&dir, &["document", "list"]);
+    assert_eq!(lines[0]["body"]["documents"], json!([]), "{lines:?}");
+
+    // Chosen: added with the class shown, and listed by its name only.
+    window.press_when_shown(MAIN_WINDOW, "Add a document…");
+    window.when_shown("the file dialog", || {
+        window.choose_in_file_dialog("Delego: add a document", Some(&file))
+    });
+    window.wait_for(&[
+        "Added meeting-notes.md as Internal (INTERNAL): version 1, 3 passages indexed.".to_string(),
+    ]);
+    let (_, lines, _) = ctl(&dir, &["document", "list"]);
+    let documents = lines[0]["body"]["documents"]
+        .as_array()
+        .expect("documents")
+        .clone();
+    assert_eq!(documents.len(), 1, "{lines:?}");
+    assert_eq!(documents[0]["name"], "meeting-notes.md");
+    assert_eq!(documents[0]["data_class"], "INTERNAL");
 }

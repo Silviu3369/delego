@@ -98,6 +98,10 @@ pub enum Message {
     DocumentAdd(DocumentAdd),
     /// The document's source version and how many passages were indexed.
     DocumentAdded(DocumentAdded),
+    /// Asks for the workspace's documents (M3 T3.7).
+    DocumentList(DocumentList),
+    /// Each document once, at its latest version.
+    DocumentListing(DocumentListing),
     /// Imports a skill package from a folder and validates it. Idempotent by envelope id.
     SkillImport(SkillImport),
     /// The stored package: digest, status and any problems.
@@ -122,6 +126,10 @@ pub enum Message {
     WatchlistSet(WatchlistSet),
     /// The watchlist, in its order.
     WatchlistState(WatchlistState),
+    /// Asks for the tool catalogue (M3 T3.7).
+    ToolList(ToolList),
+    /// This build's tools, what each may do, which skills request it and its use.
+    ToolListing(ToolListing),
     /// Asks a provider for the models it lists, with its credential.
     ProviderModels(ProviderModels),
     /// The model ids the provider listed, or why it could not.
@@ -150,7 +158,7 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 61] = [
+    pub const KINDS: [&'static str; 65] = [
         "error",
         "health.get",
         "health.status",
@@ -188,6 +196,8 @@ impl Message {
         "model.qualified",
         "document.add",
         "document.added",
+        "document.list",
+        "document.listing",
         "skill.import",
         "skill.imported",
         "skill.list",
@@ -200,6 +210,8 @@ impl Message {
         "watchlist.get",
         "watchlist.set",
         "watchlist.state",
+        "tool.list",
+        "tool.listing",
         "provider.models",
         "provider.model_list",
         "run.check",
@@ -254,6 +266,8 @@ impl Message {
             Message::ModelQualified(_) => "model.qualified",
             Message::DocumentAdd(_) => "document.add",
             Message::DocumentAdded(_) => "document.added",
+            Message::DocumentList(_) => "document.list",
+            Message::DocumentListing(_) => "document.listing",
             Message::SkillImport(_) => "skill.import",
             Message::SkillImported(_) => "skill.imported",
             Message::SkillList(_) => "skill.list",
@@ -266,6 +280,8 @@ impl Message {
             Message::WatchlistGet(_) => "watchlist.get",
             Message::WatchlistSet(_) => "watchlist.set",
             Message::WatchlistState(_) => "watchlist.state",
+            Message::ToolList(_) => "tool.list",
+            Message::ToolListing(_) => "tool.listing",
             Message::ProviderModels(_) => "provider.models",
             Message::ProviderModelList(_) => "provider.model_list",
             Message::RunCheck(_) => "run.check",
@@ -321,6 +337,8 @@ impl Message {
             Message::ModelQualified(body) => serde_json::to_value(body),
             Message::DocumentAdd(body) => serde_json::to_value(body),
             Message::DocumentAdded(body) => serde_json::to_value(body),
+            Message::DocumentList(body) => serde_json::to_value(body),
+            Message::DocumentListing(body) => serde_json::to_value(body),
             Message::SkillImport(body) => serde_json::to_value(body),
             Message::SkillImported(body) => serde_json::to_value(body),
             Message::SkillList(body) => serde_json::to_value(body),
@@ -333,6 +351,8 @@ impl Message {
             Message::WatchlistGet(body) => serde_json::to_value(body),
             Message::WatchlistSet(body) => serde_json::to_value(body),
             Message::WatchlistState(body) => serde_json::to_value(body),
+            Message::ToolList(body) => serde_json::to_value(body),
+            Message::ToolListing(body) => serde_json::to_value(body),
             Message::ProviderModels(body) => serde_json::to_value(body),
             Message::ProviderModelList(body) => serde_json::to_value(body),
             Message::RunCheck(body) => serde_json::to_value(body),
@@ -404,6 +424,8 @@ impl Message {
             "model.qualified" => parse("model.qualified", body).map(Message::ModelQualified),
             "document.add" => parse("document.add", body).map(Message::DocumentAdd),
             "document.added" => parse("document.added", body).map(Message::DocumentAdded),
+            "document.list" => parse("document.list", body).map(Message::DocumentList),
+            "document.listing" => parse("document.listing", body).map(Message::DocumentListing),
             "skill.import" => parse("skill.import", body).map(Message::SkillImport),
             "skill.imported" => parse("skill.imported", body).map(Message::SkillImported),
             "skill.list" => parse("skill.list", body).map(Message::SkillList),
@@ -416,6 +438,8 @@ impl Message {
             "watchlist.get" => parse("watchlist.get", body).map(Message::WatchlistGet),
             "watchlist.set" => parse("watchlist.set", body).map(Message::WatchlistSet),
             "watchlist.state" => parse("watchlist.state", body).map(Message::WatchlistState),
+            "tool.list" => parse("tool.list", body).map(Message::ToolList),
+            "tool.listing" => parse("tool.listing", body).map(Message::ToolListing),
             "provider.models" => parse("provider.models", body).map(Message::ProviderModels),
             "provider.model_list" => {
                 parse("provider.model_list", body).map(Message::ProviderModelList)
@@ -838,6 +862,26 @@ pub struct ModelView {
     /// The profile version a run pins.
     pub profile_version: u32,
     pub adapter_version: String,
+    /// What the latest qualification recorded: per capability its `level`, `passed` and `runs`,
+    /// the model identity, and each scenario's results; `null` before any (T3.7).
+    #[serde(default)]
+    pub qualification: Value,
+    /// A full qualification that stopped part-way, by a provider quota for example, and that
+    /// `model.qualify` continues (T3.7).
+    #[serde(default)]
+    pub paused: Option<QualificationPause>,
+}
+
+/// How far a paused qualification got, and until when it can be continued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QualificationPause {
+    pub calls_done: u32,
+    pub calls_planned: u32,
+    /// Unix milliseconds.
+    pub started_at_ms: i64,
+    /// After this, the next qualification starts again from the beginning.
+    pub continue_until_ms: i64,
 }
 
 /// One provider.
@@ -1005,6 +1049,19 @@ pub struct SkillView {
     pub version: Option<String>,
     /// What the last validation found, if it failed.
     pub problems: Vec<String>,
+    /// What the skill is for, from its `SKILL.md`; once validated (T3.7).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The tools it requests; it grants nothing (T3.7).
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// The capabilities its model must have qualified (`tool_calling`, ...).
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// The limits it caps a run at (`model_calls`, `tool_calls`, `total_tokens`,
+    /// `max_output_tokens`); `null` before validation.
+    #[serde(default)]
+    pub limits: Value,
 }
 
 /// Body of `skill.imported`.
@@ -1085,6 +1142,80 @@ pub struct WatchedItem {
 #[serde(deny_unknown_fields)]
 pub struct WatchlistSet {
     pub items: Vec<WatchedItem>,
+}
+
+/// Body of `document.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentList {}
+
+/// One document of the workspace, at its latest version (T3.7). It is named by its file name
+/// only: no folder of the person's disk reaches a client.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentView {
+    pub source_id: String,
+    /// The file name, without its folder.
+    pub name: String,
+    /// `PUBLIC`, `INTERNAL` or `CONFIDENTIAL`.
+    pub data_class: String,
+    pub version: u32,
+    /// Passages indexed for search.
+    pub passages: u32,
+    pub media_type: String,
+    pub bytes: u64,
+    /// Unix milliseconds.
+    pub added_at_ms: i64,
+    /// Added through the inbox: content Delego cannot vouch for.
+    pub from_inbox: bool,
+}
+
+/// Body of `document.listing`, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentListing {
+    pub documents: Vec<DocumentView>,
+}
+
+/// Body of `tool.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolList {}
+
+/// One tool of this build, as the catalogue shows it (T3.7, ux.md §5.2). Read-only: what may
+/// call it is decided by skills, the run's envelope and the policy, never here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolView {
+    pub tool_id: String,
+    pub version: String,
+    /// What it does, as grants name it (`search`, `read`, `write`, `send`).
+    pub operation: String,
+    /// `R0`…`R4`.
+    pub class: String,
+    /// The request itself leaves the machine.
+    pub egress: bool,
+    /// Repeating a call with the same key has no second effect.
+    pub idempotent: bool,
+    /// `built-in`, or `development` for the fake tools of a development build.
+    pub origin: String,
+    /// The JSON Schema of its arguments.
+    pub schema: Value,
+    /// The skills (`<namespace>/<name>`) of the validated packages that request it.
+    pub requested_by: Vec<String>,
+    /// Its use, from the record: every proposed call, the calls the policy let run (directly
+    /// or after an approval), the calls that waited for the person, and the calls it refused.
+    pub calls: u32,
+    pub allowed: u32,
+    pub asked: u32,
+    pub refused: u32,
+}
+
+/// Body of `tool.listing`, by tool id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolListing {
+    pub tools: Vec<ToolView>,
 }
 
 /// Body of `watchlist.state`.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skill-choose"
+description = "Enables the skill_choose command without any pre-configured scope."
+commands.allow = ["skill_choose"]
+
+[[permission]]
+identifier = "deny-skill-choose"
+description = "Denies the skill_choose command without any pre-configured scope."
+commands.deny = ["skill_choose"]

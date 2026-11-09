@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "DocumentView": {
+      "additionalProperties": false,
+      "description": "One document of the workspace, at its latest version (T3.7). It is named by its file name\nonly: no folder of the person's disk reaches a client.",
+      "properties": {
+        "added_at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "data_class": {
+          "description": "`PUBLIC`, `INTERNAL` or `CONFIDENTIAL`.",
+          "type": "string"
+        },
+        "from_inbox": {
+          "description": "Added through the inbox: content Delego cannot vouch for.",
+          "type": "boolean"
+        },
+        "media_type": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The file name, without its folder.",
+          "type": "string"
+        },
+        "passages": {
+          "description": "Passages indexed for search.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_id",
+        "name",
+        "data_class",
+        "version",
+        "passages",
+        "media_type",
+        "bytes",
+        "added_at_ms",
+        "from_inbox"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `document.listing`, newest first.",
+  "properties": {
+    "documents": {
+      "items": {
+        "$ref": "#/$defs/DocumentView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "documents"
+  ],
+  "title": "DocumentListing",
+  "type": "object"
+}

@@ -31,7 +31,11 @@ export type Command =
   | "data_policy_get"
   | "data_policy_set"
   | "watchlist_get"
-  | "watchlist_set";
+  | "watchlist_set"
+  | "document_list"
+  | "document_choose"
+  | "skill_choose"
+  | "tool_list";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -144,7 +148,20 @@ export type TaskBriefed = {
   follows: string | null;
 };
 
-export type ModelView = { model_id: string; enabled: boolean; profile_version: number; adapter_version: string };
+/** A capability's result in the latest qualification. */
+export type CapabilityResult = { level: string; passed: number; runs: number };
+
+export type QualificationPause = { calls_done: number; calls_planned: number; started_at_ms: number; continue_until_ms: number };
+
+export type ModelView = {
+  model_id: string;
+  enabled: boolean;
+  profile_version: number;
+  adapter_version: string;
+  /** T3.7: the latest qualification (null before any) and a paused one. */
+  qualification: { capabilities?: Record<string, CapabilityResult>; model_identity?: string | null; protocol?: string } | null;
+  paused: QualificationPause | null;
+};
 
 export type ProviderView = {
   provider_id: string;
@@ -215,3 +232,48 @@ export function watchRun(
     events,
   });
 }
+
+/** One document of the workspace, at its latest version, by file name (T3.7). */
+export type DocumentView = {
+  source_id: string;
+  name: string;
+  data_class: string;
+  version: number;
+  passages: number;
+  media_type: string;
+  bytes: number;
+  added_at_ms: number;
+  from_inbox: boolean;
+};
+
+/** One stored skill package; a validated one says what a review needs (T3.7). */
+export type SkillView = {
+  digest: string;
+  name: string;
+  trust: string;
+  status: string;
+  skill_id: string | null;
+  version: string | null;
+  problems: string[];
+  description: string | null;
+  tools: string[];
+  requires: string[];
+  limits: Record<string, number | null> | null;
+};
+
+/** One tool of this build, as the catalogue shows it (T3.7). */
+export type ToolView = {
+  tool_id: string;
+  version: string;
+  operation: string;
+  class: string;
+  egress: boolean;
+  idempotent: boolean;
+  origin: string;
+  schema: { properties?: Record<string, { type?: string; description?: string }>; required?: string[] } | null;
+  requested_by: string[];
+  calls: number;
+  allowed: number;
+  asked: number;
+  refused: number;
+};

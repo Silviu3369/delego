@@ -31,7 +31,7 @@ function parseReport(text: string | null): Report | null {
   }
 }
 
-function ReportView({ artifactId }: { artifactId: string }) {
+export function ReportView({ artifactId }: { artifactId: string }) {
   const [content, setContent] = useState<ArtifactContent | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [passage, setPassage] = useState<PassageText | null>(null);

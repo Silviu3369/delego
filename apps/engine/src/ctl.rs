@@ -8,10 +8,10 @@ use clap::{Subcommand, ValueEnum};
 use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
     ApprovalList, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd,
-    EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd,
-    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
-    RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit,
-    WatchedItem, WatchlistGet, WatchlistSet,
+    DocumentList, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, PassageGet,
+    ProviderAdd, ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer,
+    RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
+    TaskSubmit, ToolList, WatchedItem, WatchlistGet, WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -40,6 +40,8 @@ pub enum CtlCommand {
     DataPolicy(DataPolicyCommand),
     #[command(subcommand)]
     Watchlist(WatchlistCommand),
+    #[command(subcommand)]
+    Tool(ToolCommand),
     #[command(subcommand)]
     Artifact(ArtifactCommand),
     #[command(subcommand)]
@@ -97,6 +99,15 @@ pub enum DocumentCommand {
         #[arg(long)]
         class: Option<String>,
     },
+    /// Each document once, at its latest version, by its file name (T3.7).
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ToolCommand {
+    /// The tools of this build: what each may do, its origin, the skills that request it and
+    /// its use from the record (T3.7).
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -421,6 +432,8 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             pause_ms: *pause_ms,
         }),
         // Paths go to Core whole: Core does not share this process's working directory.
+        CtlCommand::Document(DocumentCommand::List) => Message::DocumentList(DocumentList {}),
+        CtlCommand::Tool(ToolCommand::List) => Message::ToolList(ToolList {}),
         CtlCommand::Document(DocumentCommand::Add { path, class }) => {
             Message::DocumentAdd(DocumentAdd {
                 path: absolute(path)?,

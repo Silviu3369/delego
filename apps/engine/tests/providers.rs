@@ -725,10 +725,22 @@ fn a_full_qualification_stopped_by_a_quota_continues_with_the_next_command() {
         .to_string();
     assert!(message.contains("paused after 44 of 90 calls"), "{message}");
     let (_, listed, _) = ctl(&dir, &["provider", "list"]);
+    let model = &listed[0]["body"]["providers"][0]["models"][0];
     assert_eq!(
-        listed[0]["body"]["providers"][0]["models"][0]["profile_version"], 1,
+        model["profile_version"], 1,
         "nothing recorded before the plan is complete"
     );
+    // T3.7: the list says the qualification is paused, how far it got and until when the next
+    // command continues it (seven days after it began).
+    let paused = &model["paused"];
+    assert_eq!(paused["calls_done"], 44, "{model}");
+    assert_eq!(paused["calls_planned"], 90);
+    let started = paused["started_at_ms"].as_i64().expect("started");
+    assert_eq!(
+        paused["continue_until_ms"].as_i64(),
+        Some(started + 7 * 24 * 60 * 60 * 1000)
+    );
+    assert_eq!(model["qualification"], Value::Null, "not qualified yet");
 
     let (code, lines, stderr) = ctl(&dir, &["model", "qualify", "quota", FAKE_MODEL]);
     assert_eq!(code, Some(0), "{stderr} {lines:?}");
@@ -756,4 +768,23 @@ fn a_full_qualification_stopped_by_a_quota_continues_with_the_next_command() {
         })
         .expect("count");
     assert_eq!(kept, 0, "the completed qualification ended its progress");
+
+    // The list now shows each capability's level from the recorded profile, and no pause.
+    let (_, listed, _) = ctl(&dir, &["provider", "list"]);
+    let model = &listed[0]["body"]["providers"][0]["models"][0];
+    assert_eq!(model["paused"], Value::Null);
+    assert_eq!(model["profile_version"], 2);
+    let tool_calling = &model["qualification"]["capabilities"]["tool_calling"];
+    assert_eq!(tool_calling["level"], "NATIVE", "{model}");
+    assert_eq!(
+        (
+            tool_calling["passed"].as_u64(),
+            tool_calling["runs"].as_u64()
+        ),
+        (Some(40), Some(40))
+    );
+    assert!(
+        model["qualification"]["model_identity"].is_string(),
+        "{model}"
+    );
 }

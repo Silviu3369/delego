@@ -13,11 +13,27 @@
         "model_id": {
           "type": "string"
         },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualificationPause"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A full qualification that stopped part-way, by a provider quota for example, and that\n`model.qualify` continues (T3.7)."
+        },
         "profile_version": {
           "description": "The profile version a run pins.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "qualification": {
+          "default": null,
+          "description": "What the latest qualification recorded: per capability its `level`, `passed` and `runs`,\nthe model identity, and each scenario's results; `null` before any (T3.7)."
         }
       },
       "required": [
@@ -73,6 +89,39 @@
         "auth",
         "enabled",
         "models"
+      ],
+      "type": "object"
+    },
+    "QualificationPause": {
+      "additionalProperties": false,
+      "description": "How far a paused qualification got, and until when it can be continued.",
+      "properties": {
+        "calls_done": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "calls_planned": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "continue_until_ms": {
+          "description": "After this, the next qualification starts again from the beginning.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "started_at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "calls_done",
+        "calls_planned",
+        "started_at_ms",
+        "continue_until_ms"
       ],
       "type": "object"
     }

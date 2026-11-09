@@ -959,6 +959,7 @@ name = "delego-win"
 version = "0.0.0"
 dependencies = [
  "tokio",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

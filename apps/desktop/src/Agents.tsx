@@ -2,6 +2,8 @@ import { ArrowLeft, MessageSquare, Pin, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AGENTS, agentById, agentState, presetConfig, type AgentPreset } from "./presets";
 import { Authority } from "./Brief";
+import { ToolsCatalogue } from "./Connections";
+import { SkillsList } from "./Skills";
 import { call, type RunSummary, type TaskBriefed } from "./core";
 import { usePolled } from "./poll";
 import { Facts, Glyph, PageHead, Pill, Planned } from "./ui";
@@ -57,6 +59,7 @@ export function AgentTile({
 export function AgentsPlace({ onOpenAgent, onAssign }: { onOpenAgent: (id: string) => void; onAssign: (agentId?: string) => void }) {
   const listed = usePolled<{ runs: RunSummary[] }>("run_list");
   const runs = listed.value?.runs ?? [];
+  const [tab, setTab] = useState<"agents" | "skills" | "studio">("agents");
   return (
     <section className="page" aria-labelledby="agents-title">
       <PageHead
@@ -64,7 +67,29 @@ export function AgentsPlace({ onOpenAgent, onAssign }: { onOpenAgent: (id: strin
         title="Agents"
         lead="Each agent is a skill, a model you choose per task, its limits and what it reads. What it may do comes from its skill's tools and your rules, as Core decides it."
       />
-      {listed.problem && <p role="alert">{`The tasks could not be read: ${listed.problem}`}</p>}
+      <div className="tabs" role="tablist" aria-label="Agents">
+        {(
+          [
+            ["agents", "Agents"],
+            ["skills", "Skills"],
+            ["studio", "Agent Studio"],
+          ] as const
+        ).map(([name, label]) => (
+          <button key={name} type="button" role="tab" aria-selected={tab === name} className="tab" onClick={() => setTab(name)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "skills" && <SkillsList />}
+      {tab === "studio" && (
+        <div className="later-box">
+          <p>
+            Building an agent in seven steps: identity, skill, tools, model, knowledge, limits and triggers, with the authority Core derives. <Planned when="M5" />
+          </p>
+        </div>
+      )}
+      {tab === "agents" && listed.problem && <p role="alert">{`The tasks could not be read: ${listed.problem}`}</p>}
+      {tab === "agents" && (
       <div className="agent-grid">
         {AGENTS.map((agent) => (
           <AgentTile key={agent.id} agent={agent} runs={runs} onOpen={() => onOpenAgent(agent.id)} onAssign={() => onAssign(agent.id)} />
@@ -82,12 +107,13 @@ export function AgentsPlace({ onOpenAgent, onAssign }: { onOpenAgent: (id: strin
           </div>
         </article>
       </div>
-      <p className="small muted">In M3 the agents are presets of this app. Skills get their own screen with T3.7. <Planned when="T3.7" /></p>
+      )}
+      {tab === "agents" && <p className="small muted">In M3 the agents are presets of this app; their definitions move into Core in M5.</p>}
     </section>
   );
 }
 
-type Tab = "overview" | "work" | "configuration" | "record";
+type Tab = "overview" | "work" | "tools" | "configuration" | "record";
 
 /** What the agent may do, as Core derives it for a task with internal data and no model yet. */
 function useAuthority(agent: AgentPreset) {
@@ -180,7 +206,7 @@ export function AgentPage({
       )}
 
       <div className="tabs" role="tablist" aria-label="Agent">
-        {(["overview", "work", "configuration", "record"] as Tab[]).map((name) => (
+        {(["overview", "work", "tools", "configuration", "record"] as Tab[]).map((name) => (
           <button key={name} type="button" role="tab" aria-selected={tab === name} className="tab" onClick={() => setTab(name)}>
             {name[0].toUpperCase() + name.slice(1)}
           </button>
@@ -246,6 +272,20 @@ export function AgentPage({
             ]}
           />
           <p className="small muted">Changing an agent arrives with Agent Studio. <Planned when="M5" /></p>
+        </section>
+      )}
+
+      {tab === "tools" && (
+        <section className="card">
+          <h3 className="block-title">Its tools</h3>
+          {agent.skill ? (
+            <>
+              <p className="small muted">{`The tools its skill (${agent.skill}) requests, with what each may do and how often it was called, allowed, asked about or refused.`}</p>
+              <ToolsCatalogue only={agent.skill} />
+            </>
+          ) : (
+            <p className="muted">{`Its tools arrive with its skill (${agent.planned}).`}</p>
+          )}
         </section>
       )}
 

@@ -1,6 +1,6 @@
 import { PageHead, Planned } from "./ui";
 
-// M3 T3.6a, T3.6b: places the rail lists before the task that builds them. Each says what it will hold
+// M3 T3.6a, T3.6b, T3.7: places the rail lists before the task that builds them. Each says what it will hold
 // and which task builds it (ux.md §4, §9); none shows invented data.
 
 const LATER: Record<string, { title: string; lead: string; when: string; holds: string[] }> = {
@@ -11,27 +11,6 @@ const LATER: Record<string, { title: string; lead: string; when: string; holds: 
     holds: [
       "M4: hand a checked report from one agent to another, from the task page",
       "M5: workflow definitions and schedules; a workflow creates ordinary tasks",
-    ],
-  },
-  connections: {
-    title: "Connections",
-    lead: "The parts Delego works with: models, tools, tool servers and accounts.",
-    when: "T3.7, M4, M5",
-    holds: [
-      "T3.7: models with their qualification per capability, and the tool catalogue (effect, origin, review, usage)",
-      "M4: accounts Delego may act on",
-      "M5: MCP tool servers, remote first; local ones after ADR-028",
-    ],
-  },
-  library: {
-    title: "Library",
-    lead: "What agents may read and what they gave back.",
-    when: "T3.7",
-    holds: [
-      "Reports with their versions, producing run and evidence",
-      "Documents added through the Windows file dialog, each with a class you choose",
-      "Memory arrives with M5",
-      "Until then, recent reports are in the Control room",
     ],
   },
   activity: {

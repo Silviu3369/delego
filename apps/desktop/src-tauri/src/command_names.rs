@@ -31,4 +31,8 @@ pub const COMMANDS: &[&str] = &[
     "data_policy_set",
     "watchlist_get",
     "watchlist_set",
+    "document_list",
+    "document_choose",
+    "skill_choose",
+    "tool_list",
 ];
