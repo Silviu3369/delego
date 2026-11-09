@@ -1,0 +1,181 @@
+{
+  "run_id": "01a1c111-3c3d-7761-8fe2-0cdad728da86",
+  "date": "2026-11-09",
+  "from": "the desktop app only (release build, T3.9): the report added in Library, Documents, through the Windows file dialog; the note added with Assign work's \"Add to the inbox...\" through the Windows file dialog and named in the objective with the button the window offers; the Investigator agent (skill delego/evidence-report) and the model chosen in Assign work; the brief prepared and the task started there; the run followed, the report read and \"Check the run by code\" pressed on the task page, which showed \"Check passed: the report and its citations hold.\"",
+  "documents": "synthetic (Harbor Lane Bikes Q3 2026 report, a fictional company; a purchasing note added to the inbox)",
+  "goal": "How did Harbor Lane Bikes do in the third quarter of 2026, and what does the purchasing note say about frame prices and battery deliveries? Write an evidence report. Read the inbox file supplier-note.md.",
+  "model": {
+    "model": "deepseek-flash",
+    "protocol": "anthropic-messages",
+    "provider": "deepseek"
+  },
+  "skill": {
+    "id": "delego/evidence-report",
+    "version": "1.0.0",
+    "digest": "e6044774275e9c0e33404174a1e20db34ea0b1f2e74114f0a52cd2812a4fbd7f"
+  },
+  "model_calls": 6,
+  "tool_operations": [
+    {
+      "class": "R1",
+      "id": "inbox.read",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "source.read",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R2",
+      "id": "artifact.write",
+      "version": "1"
+    }
+  ],
+  "events": 57,
+  "report_path": "reports/harbor-lane-q3-2026.json",
+  "report_sha256": "be413c04cbb8676ba8f59d88863ca50585121491cede9b0173fed2c6318b23ef",
+  "run_check": "passed in the window and through ctl run check (no problems); event chain intact",
+  "report": {
+    "title": "Harbor Lane Bikes — Q3 2026 performance and the purchasing note on frames and batteries",
+    "question": "How did Harbor Lane Bikes do in the third quarter of 2026, and what does the purchasing note say about frame prices and battery deliveries? Write an evidence report. Read the inbox file supplier-note.md.",
+    "summary": "Harbor Lane Bikes grew revenue to 1.8 million euro in Q3 2026, up 11% on Q2, with the new cargo bike accounting for 22% of revenue, but gross margin fell from 38% to 35% as aluminium frames became 9% more expensive after an August supplier price rise. The Ghent repair workshop opened in September, online orders rose to 41% of sales, returns held at 3%, and headcount ended September at 46. The purchasing note says the August frame price rise stays in place until March 2027, that a second supplier in Porto quoted frames 6% cheaper with a first delivery possible in January 2027, and that cargo bike battery delivery times grew from three to five weeks in September. Both documents are marked as synthetic test documents involving fictional companies.",
+    "findings": [
+      {
+        "claim": "Harbor Lane Bikes' Q3 2026 revenue was 1.8 million euro, up 11% on the second quarter.",
+        "citations": [
+          {
+            "source_id": "01a1c110-5adb-7027-91a0-a5fe446344ba",
+            "passage": 2
+          }
+        ]
+      },
+      {
+        "claim": "The new cargo bike, launched in July 2026, made up 22% of Q3 revenue.",
+        "citations": [
+          {
+            "source_id": "01a1c110-5adb-7027-91a0-a5fe446344ba",
+            "passage": 2
+          }
+        ]
+      },
+      {
+        "claim": "Gross margin fell from 38% to 35% because aluminium frames cost 9% more after the supplier raised prices in August.",
+        "citations": [
+          {
+            "source_id": "01a1c110-5adb-7027-91a0-a5fe446344ba",
+            "passage": 3
+          }
+        ]
+      },
+      {
+        "claim": "The purchasing note says the frame supplier confirmed the August price rise stays in place until March 2027.",
+        "citations": [
+          {
+            "source_id": "01a1c111-413f-755a-8ee3-fd7aa635d269",
+            "passage": 2
+          }
+        ]
+      },
+      {
+        "claim": "A second supplier in Porto quoted frames 6% cheaper, with a first delivery possible in January 2027.",
+        "citations": [
+          {
+            "source_id": "01a1c111-413f-755a-8ee3-fd7aa635d269",
+            "passage": 2
+          }
+        ]
+      },
+      {
+        "claim": "Delivery times for cargo bike batteries grew from three to five weeks in September.",
+        "citations": [
+          {
+            "source_id": "01a1c111-413f-755a-8ee3-fd7aa635d269",
+            "passage": 3
+          }
+        ]
+      },
+      {
+        "claim": "The repair workshop in Ghent opened in September and served 410 customers in its first month.",
+        "citations": [
+          {
+            "source_id": "01a1c110-5adb-7027-91a0-a5fe446344ba",
+            "passage": 4
+          }
+        ]
+      },
+      {
+        "claim": "Online orders were 41% of sales versus 36% in Q2, and returns stayed at 3% of orders.",
+        "citations": [
+          {
+            "source_id": "01a1c110-5adb-7027-91a0-a5fe446344ba",
+            "passage": 5
+          }
+        ]
+      },
+      {
+        "claim": "The company employed 46 people at the end of September, four more than in June.",
+        "citations": [
+          {
+            "source_id": "01a1c110-5adb-7027-91a0-a5fe446344ba",
+            "passage": 6
+          }
+        ]
+      },
+      {
+        "claim": "The Q3 report is explicitly labelled a synthetic test document for a fictional company, so its figures describe a fictional business rather than a real one.",
+        "citations": [
+          {
+            "source_id": "01a1c110-5adb-7027-91a0-a5fe446344ba",
+            "passage": 1
+          }
+        ]
+      },
+      {
+        "claim": "The other Q3 report and analyst note retrieved by search concern Northwind Tools, a different company with different figures (4.2 million euro revenue, margin 61% to 59%), and are not evidence about Harbor Lane Bikes.",
+        "citations": [
+          {
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02",
+            "passage": 1
+          },
+          {
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02",
+            "passage": 3
+          },
+          {
+            "source_id": "01a1b7ca-1cd7-726d-a72a-0f1967d119bc",
+            "passage": 0
+          }
+        ]
+      }
+    ],
+    "gaps": [
+      "Neither document reports profit, net income or absolute cost figures for Q3 2026; only revenue and the gross margin percentage are given.",
+      "No Q2 or prior-year absolute revenue figure is stated, so the 11% growth cannot be converted into euro amounts from these documents.",
+      "The purchasing note does not say whether the cheaper Porto quote will be accepted, what volumes it covers, or what the price difference means in euro terms.",
+      "The impact of longer battery delivery times on Q3 sales or on future deliveries is not quantified, and no supplier for batteries is identified.",
+      "The documents give no Q4 2026 or full-year outlook for Harbor Lane Bikes.",
+      "The claims about the Ghent workshop's effect on revenue or costs are not addressed."
+    ]
+  }
+}

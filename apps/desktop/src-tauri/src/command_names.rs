@@ -36,4 +36,5 @@ pub const COMMANDS: &[&str] = &[
     "skill_choose",
     "tool_list",
     "key_enter",
+    "inbox_choose",
 ];

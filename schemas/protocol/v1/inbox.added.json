@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `inbox.added`.",
+  "properties": {
+    "bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "name": {
+      "description": "The file's name in the inbox: what a task names for `inbox.read`.",
+      "type": "string"
+    },
+    "outcome": {
+      "description": "`ADDED` (no file of that name before), `REPLACED` (a different file of that name was\nreplaced) or `UNCHANGED` (the same content was already there; nothing was written).",
+      "type": "string"
+    },
+    "sha256": {
+      "description": "SHA-256 of the content, lowercase hex.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "bytes",
+    "sha256",
+    "outcome"
+  ],
+  "title": "InboxAdded",
+  "type": "object"
+}

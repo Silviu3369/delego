@@ -19,6 +19,7 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::WindowsAndMessaging::IDCANCEL;
 
 /// The id of the one button that confirms. Any other result is "not confirmed".
+// The real-window tests press this button by its id (`tests/integration`, `confirmation_button_id`).
 const CONFIRM_BUTTON: i32 = 1000;
 
 /// What the dialog says. Every text is shown as plain text; the caller renders it from Core's

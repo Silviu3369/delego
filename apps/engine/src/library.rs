@@ -12,6 +12,9 @@
 //! - The data policy (security.md §9) is changed one class at a time; `delego-policy` refuses
 //!   any policy that would send secret data anywhere. A change applies to the next model call
 //!   of every run, which reads the policy again.
+//! - A file the user adds to the inbox (`inbox.add`, M3 T3.9) is copied into the inbox folder
+//!   only if `inbox.read` would read it; it stays external content, ingested untrusted only when
+//!   a run reads it.
 //! - Each change is recorded as an event in the workspace's stream.
 
 use delego_artifacts::store::{ContentStore, DocumentFile, Kind, ingest_file};
@@ -20,17 +23,19 @@ use delego_domain::{DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::record_workspace_event;
 use delego_protocol::{
     DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentListing, DocumentView,
-    ErrorCode, Message, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillListing,
-    SkillView,
+    ErrorCode, InboxAdd, InboxAdded, Message, SkillEnable, SkillEnabled, SkillImport,
+    SkillImported, SkillListing, SkillView,
 };
 use delego_retrieval::index_source;
 use delego_runtime::{RunConfig, SkillPin};
 use delego_skills::store::{self, SkillRecord, SkillStoreError, Trust};
 use delego_skills::{read_package, validate};
 use delego_storage::Database;
+use delego_storage::paths::{check_logical_path, resolve_under};
 use delego_storage::rusqlite::{Connection, params};
-use delego_tools::builtin::text_media_type;
+use delego_tools::builtin::{INBOX_MAX_BYTES, text_media_type};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub type Refusal = (ErrorCode, String);
@@ -153,6 +158,96 @@ pub fn add_document(
         data_class: data_class.as_str().to_string(),
         passages,
     }))
+}
+
+/// Copies a file the user chose into the inbox (M3 T3.9), where `inbox.read` finds it by name.
+///
+/// Invariants:
+/// - Only a file `inbox.read` would read is copied: a `.md`, `.txt`, `.csv` or `.json` file of
+///   at most `INBOX_MAX_BYTES`, UTF-8 text, whose name passes the path rules, with no reparse
+///   point on the way to it or into the inbox. Anything else is refused before anything is
+///   written.
+/// - The inbox file is replaced in one rename from a staging file whose name `inbox.read`
+///   refuses (`.partial`), so a run never reads half a file.
+/// - The same content again writes nothing and records nothing.
+/// - The event names the file and its hash, never the folder it came from.
+pub fn add_to_inbox(
+    database: &Database,
+    workspace: WorkspaceId,
+    inbox: &Path,
+    add: &InboxAdd,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let path = Path::new(&add.path);
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return Err(invalid("an inbox file is a file path"));
+    };
+    if text_media_type(name).is_none() {
+        return Err(invalid(
+            "only .md, .txt, .csv and .json files go to the inbox",
+        ));
+    }
+    let logical = check_logical_path(name).map_err(|e| invalid(format!("refused name: {e}")))?;
+    let from = resolve_under(folder, &logical)
+        .map_err(|e| invalid(e.to_string()))?
+        .map_err(|e| invalid(format!("refused path: {e}")))?;
+    let metadata = std::fs::metadata(&from).map_err(|e| invalid(e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(invalid("an inbox file is a file, not a folder"));
+    }
+    let too_large = || {
+        invalid(format!(
+            "larger than {INBOX_MAX_BYTES} bytes, the most the inbox accepts"
+        ))
+    };
+    if metadata.len() > INBOX_MAX_BYTES {
+        return Err(too_large());
+    }
+    let bytes = std::fs::read(&from).map_err(|e| invalid(e.to_string()))?;
+    // The file may have grown since its size was read.
+    if bytes.len() as u64 > INBOX_MAX_BYTES {
+        return Err(too_large());
+    }
+    if std::str::from_utf8(&bytes).is_err() {
+        return Err(invalid("the file is not UTF-8 text"));
+    }
+    let to = resolve_under(inbox, &logical)
+        .map_err(internal)?
+        .map_err(|e| invalid(format!("refused path in the inbox: {e}")))?;
+    let sha256 = delego_skills::package::hex(&Sha256::digest(&bytes));
+    let outcome = match std::fs::read(&to) {
+        Ok(existing) if existing == bytes => "UNCHANGED",
+        Ok(_) => "REPLACED",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "ADDED",
+        Err(error) => return Err(internal(error)),
+    };
+    let added = InboxAdded {
+        name: name.to_string(),
+        bytes: bytes.len() as u64,
+        sha256,
+        outcome: outcome.to_string(),
+    };
+    if outcome == "UNCHANGED" {
+        return Ok(Message::InboxAdded(added));
+    }
+    let staging = inbox.join(format!(".{}.partial", uuid::Uuid::new_v4()));
+    let written = std::fs::write(&staging, &bytes).and_then(|()| std::fs::rename(&staging, &to));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&staging);
+        return Err(internal(error));
+    }
+    record_workspace_event(
+        database,
+        workspace,
+        "inbox.file_added",
+        &json!({"name": added.name, "bytes": added.bytes, "sha256": added.sha256,
+                "outcome": added.outcome}),
+        event(),
+        now,
+    )
+    .map_err(internal)?;
+    Ok(Message::InboxAdded(added))
 }
 
 /// The workspace's documents, each once at its latest version, newest first (T3.7). A document

@@ -806,6 +806,7 @@ dependencies = [
  "delego-tools",
  "delego-win",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "tracing",
  "uuid",

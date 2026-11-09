@@ -1,4 +1,4 @@
-import { FilePlus, FileText } from "lucide-react";
+import { FileInput, FilePlus, FileText } from "lucide-react";
 import { useState } from "react";
 import { call, type ArtifactSummary, type DocumentView, type RunSummary } from "./core";
 import { usePolled } from "./poll";
@@ -11,6 +11,8 @@ import { dataClassText, describe, localTime, sizeText } from "./words";
 // and its agent, opened in the reader with its citations (shown as text, never as HTML).
 // Documents, each once at its latest version, by file name; adding one takes a file the person
 // chooses in the shell's Windows dialog, with a class they choose. Memory arrives with M5.
+// T3.9: a file for the inbox, chosen in the same kind of dialog; an agent reads it only when the
+// task names it, and its text stays content Delego cannot vouch for.
 
 type Tab = "reports" | "documents" | "memory";
 
@@ -59,6 +61,59 @@ function Reports({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
 
 const CLASSES = ["PUBLIC", "INTERNAL", "CONFIDENTIAL"];
 
+type InboxAdded = { name: string; bytes: number; sha256: string; outcome: "ADDED" | "REPLACED" | "UNCHANGED" };
+
+function inboxOutcomeText(added: InboxAdded): string {
+  if (added.outcome === "UNCHANGED") {
+    return `${added.name} is already in the inbox with the same content; nothing changed.`;
+  }
+  const verb = added.outcome === "REPLACED" ? "Replaced in the inbox" : "Added to the inbox";
+  return `${verb}: ${added.name} (${sizeText(added.bytes)}).`;
+}
+
+/** Adding a file to the inbox (T3.9): the person chooses it in the shell's Windows dialog. */
+export function useInboxAdd(onAdded?: () => void) {
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const [name, setName] = useState<string | null>(null);
+  const add = () => {
+    setBusy(true);
+    setOutcome(null);
+    call<InboxAdded>("inbox_choose", {})
+      .then((answer) => {
+        setOutcome(inboxOutcomeText(answer.body));
+        setName(answer.body.name);
+        onAdded?.();
+      })
+      .catch((error: unknown) => setOutcome(`Not added: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  return { add, busy, outcome, name };
+}
+
+export const INBOX_NOTE =
+  "A file from outside, such as a note someone sent you: .md, .txt, .csv or .json, at most 1 MiB. An agent reads it only when the task's objective names it, and its text is marked as not verified.";
+
+function InboxCard() {
+  const inbox = useInboxAdd();
+  return (
+    <section className="card" aria-label="Add a file to the inbox">
+      <div className="row">
+        <button type="button" className="btn" onClick={inbox.add} disabled={inbox.busy}>
+          <Glyph icon={FileInput} />
+          Add to the inbox…
+        </button>
+      </div>
+      <p className="small muted">{INBOX_NOTE}</p>
+      {inbox.outcome && (
+        <p className="small" role="status">
+          {inbox.outcome}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function Documents() {
   const listing = usePolled<{ documents: DocumentView[] }>("document_list");
   const [dataClass, setDataClass] = useState("INTERNAL");
@@ -104,6 +159,7 @@ function Documents() {
           </p>
         )}
       </section>
+      <InboxCard />
       {listing.problem && <p role="alert">{`The documents could not be read: ${listing.problem}`}</p>}
       {listing.value && documents.length === 0 && <p className="muted">No document yet.</p>}
       {documents.length > 0 && (

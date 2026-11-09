@@ -430,6 +430,7 @@ impl CoreState {
                 | Message::ProviderSetEnabled(_)
                 | Message::ModelEnable(_)
                 | Message::DocumentAdd(_)
+                | Message::InboxAdd(_)
                 | Message::SkillImport(_)
                 | Message::SkillEnable(_)
                 | Message::DataPolicySet(_)
@@ -469,6 +470,14 @@ impl CoreState {
                 &self.database,
                 self.workspace,
                 &self.data,
+                add,
+                self.now(),
+            ),
+            // The inbox of `Paths::inbox`.
+            Message::InboxAdd(add) => crate::library::add_to_inbox(
+                &self.database,
+                self.workspace,
+                &self.data.join("inbox"),
                 add,
                 self.now(),
             ),
@@ -703,8 +712,8 @@ impl CoreState {
             (
                 ErrorCode::Refused,
                 format!(
-                    "the model `{}` of `{}` cannot be assigned: {reason}; qualify it with \
-                     `ctl model qualify {} {}`",
+                    "the model `{}` of `{}` cannot be assigned: {reason}; qualify it in \
+                     Connections, Models, or with `ctl model qualify {} {}`",
                     profile.model_id, provider.id, provider.id, profile.model_id
                 ),
             )

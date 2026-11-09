@@ -291,6 +291,15 @@ fn round_trip_of_every_message_kind() {
             data_class: "INTERNAL".to_string(),
             passages: 4,
         }),
+        Message::InboxAdd(InboxAdd {
+            path: r"C:\docs\analyst-note.md".to_string(),
+        }),
+        Message::InboxAdded(InboxAdded {
+            name: "analyst-note.md".to_string(),
+            bytes: 812,
+            sha256: "ab".repeat(32),
+            outcome: "ADDED".to_string(),
+        }),
         Message::DocumentList(DocumentList {}),
         Message::DocumentListing(DocumentListing {
             documents: vec![DocumentView {

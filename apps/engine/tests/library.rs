@@ -517,3 +517,129 @@ The vault code is 1234.",
     .expect("marked secret");
     assert!(refused(&dir, &["passage", "show", &source, "1"]).contains("secret"));
 }
+
+/// T3.9: a file the user chose is copied into the inbox, where `inbox.read` finds it by name;
+/// the same content again changes nothing, new content replaces it, and every file the inbox
+/// would refuse to read is refused before anything is written there.
+#[test]
+fn a_file_is_added_to_the_inbox_through_ctl_and_read_by_a_run() {
+    let dir = fresh_dir("engine-library", "inbox");
+    let _core = Core::start(&dir);
+    let chosen = dir.join("to-add");
+    std::fs::create_dir_all(&chosen).expect("folder");
+    let note = chosen.join("analyst-note.md");
+    std::fs::write(&note, "# Analyst note\n\nChurn rose to 4% in Q3.").expect("note");
+    let path = note.to_str().expect("p");
+    let inbox = dir.join("inbox");
+
+    let added = ok(&dir, &["inbox", "add", path]);
+    assert_eq!(added["name"], "analyst-note.md");
+    assert_eq!(added["outcome"], "ADDED");
+    assert_eq!(added["bytes"], 39);
+    assert_eq!(added["sha256"].as_str().map(str::len), Some(64));
+    assert_eq!(
+        std::fs::read(inbox.join("analyst-note.md")).expect("in the inbox"),
+        std::fs::read(&note).expect("chosen")
+    );
+    assert_eq!(
+        ok(&dir, &["inbox", "add", path])["outcome"],
+        "UNCHANGED",
+        "the same content again writes nothing"
+    );
+    std::fs::write(&note, "# Analyst note\n\nChurn rose to 5% in Q3.").expect("changed");
+    let replaced = ok(&dir, &["inbox", "add", path]);
+    assert_eq!(replaced["outcome"], "REPLACED");
+    assert_ne!(replaced["sha256"], added["sha256"]);
+    assert_eq!(
+        std::fs::read_to_string(inbox.join("analyst-note.md")).expect("replaced"),
+        "# Analyst note\n\nChurn rose to 5% in Q3."
+    );
+
+    // Refused, each before anything is written: what `inbox.read` would not read.
+    let pdf = chosen.join("scan.pdf");
+    std::fs::write(&pdf, "%PDF-1.7").expect("pdf");
+    assert!(refused(&dir, &["inbox", "add", pdf.to_str().expect("p")]).contains(".md"));
+    let large = chosen.join("large.txt");
+    std::fs::write(&large, vec![b'a'; 1024 * 1024 + 1]).expect("large");
+    assert!(
+        refused(&dir, &["inbox", "add", large.to_str().expect("p")]).contains("1048576"),
+        "larger than the inbox accepts"
+    );
+    let binary = chosen.join("binary.txt");
+    std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x41]).expect("binary");
+    assert!(refused(&dir, &["inbox", "add", binary.to_str().expect("p")]).contains("UTF-8"));
+    let folder = chosen.join("folder.md");
+    std::fs::create_dir_all(&folder).expect("folder");
+    assert!(refused(&dir, &["inbox", "add", folder.to_str().expect("p")]).contains("file"));
+    let missing = chosen.join("missing.md");
+    refused(&dir, &["inbox", "add", missing.to_str().expect("p")]);
+    let mut names: Vec<String> = std::fs::read_dir(&inbox)
+        .expect("inbox")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .into_string()
+                .expect("name")
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["analyst-note.md"],
+        "nothing refused reached the inbox"
+    );
+
+    // Each change of the inbox is an event of the workspace; an unchanged add is not.
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    let changes: Vec<String> = db
+        .prepare(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'inbox.file_added' ORDER BY e.gseq",
+        )
+        .expect("query")
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("rows")
+        .map(|text| text.expect("text"))
+        .collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    let first: Value = serde_json::from_str(&changes[0]).expect("json");
+    assert_eq!(first["name"], "analyst-note.md");
+    assert_eq!(first["outcome"], "ADDED");
+    assert_eq!(first["sha256"], added["sha256"]);
+    assert!(
+        !changes[0].contains("to-add"),
+        "the event names the file, not the folder it came from"
+    );
+
+    // A run reads it by name with `inbox.read`; it becomes a document from the inbox.
+    let task = json!({
+        "goal": "What does the analyst note say about churn?",
+        "acceptance": {},
+        "config": {
+            "system": [],
+            "tools": ["inbox.read"],
+            "max_class": "R1",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 4, "tool_calls": 4, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 1},
+            "model_script": [
+                {"tool_calls": [{"name": "inbox.read", "arguments": {"name": "analyst-note.md"}}]},
+                {"text": "Churn rose to 5% in Q3."}
+            ]
+        }
+    });
+    let run = submit(&dir, &task);
+    let done = wait_for_run(&dir, &run, |body| {
+        body["status"] != "QUEUED" && body["status"] != "ACTIVE"
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    let documents = ok(&dir, &["document", "list"]);
+    let from_inbox = documents["documents"]
+        .as_array()
+        .expect("documents")
+        .iter()
+        .find(|document| document["name"] == "analyst-note.md")
+        .unwrap_or_else(|| panic!("the inbox file was read: {documents}"))
+        .clone();
+    assert_eq!(from_inbox["from_inbox"], true);
+}

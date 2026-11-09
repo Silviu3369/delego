@@ -23,6 +23,7 @@ delego-storage = { path = "../../crates/delego-storage" }
 delego-tools = { path = "../../crates/delego-tools" }
 delego-win = { path = "../../crates/delego-win" }
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }

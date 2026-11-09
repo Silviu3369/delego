@@ -36,7 +36,8 @@ export type Command =
   | "document_choose"
   | "skill_choose"
   | "tool_list"
-  | "key_enter";
+  | "key_enter"
+  | "inbox_choose";
 
 export type Answer<Body> = { kind: string; body: Body };
 

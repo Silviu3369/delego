@@ -24,7 +24,7 @@ mod search;
 mod source;
 
 pub use artifact::ArtifactWrite;
-pub use inbox::InboxRead;
+pub use inbox::{INBOX_MAX_BYTES, InboxRead};
 pub use search::WorkspaceSearch;
 pub use source::SourceRead;
 

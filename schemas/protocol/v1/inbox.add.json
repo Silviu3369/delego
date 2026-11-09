@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `inbox.add` (M3 T3.9): a file the user chose, which Core copies into the inbox\nfolder of its data directory, where the `inbox.read` tool finds it by name. The file stays\nexternal content: it is ingested, untrusted, only when a run reads it.",
+  "properties": {
+    "path": {
+      "description": "The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`, at most 1 MiB, UTF-8).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "InboxAdd",
+  "type": "object"
+}

@@ -102,6 +102,11 @@ pub enum Message {
     DocumentAdd(DocumentAdd),
     /// The document's source version and how many passages were indexed.
     DocumentAdded(DocumentAdded),
+    /// Copies a file the user chose into the inbox, where `inbox.read` finds it (M3 T3.9).
+    InboxAdd(InboxAdd),
+    /// The file's name in the inbox, its size and hash, and whether it was new, replaced or
+    /// unchanged.
+    InboxAdded(InboxAdded),
     /// Asks for the workspace's documents (M3 T3.7).
     DocumentList(DocumentList),
     /// Each document once, at its latest version.
@@ -162,7 +167,7 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 67] = [
+    pub const KINDS: [&'static str; 69] = [
         "error",
         "health.get",
         "health.status",
@@ -202,6 +207,8 @@ impl Message {
         "model.qualified",
         "document.add",
         "document.added",
+        "inbox.add",
+        "inbox.added",
         "document.list",
         "document.listing",
         "skill.import",
@@ -274,6 +281,8 @@ impl Message {
             Message::ModelQualified(_) => "model.qualified",
             Message::DocumentAdd(_) => "document.add",
             Message::DocumentAdded(_) => "document.added",
+            Message::InboxAdd(_) => "inbox.add",
+            Message::InboxAdded(_) => "inbox.added",
             Message::DocumentList(_) => "document.list",
             Message::DocumentListing(_) => "document.listing",
             Message::SkillImport(_) => "skill.import",
@@ -347,6 +356,8 @@ impl Message {
             Message::ModelQualified(body) => serde_json::to_value(body),
             Message::DocumentAdd(body) => serde_json::to_value(body),
             Message::DocumentAdded(body) => serde_json::to_value(body),
+            Message::InboxAdd(body) => serde_json::to_value(body),
+            Message::InboxAdded(body) => serde_json::to_value(body),
             Message::DocumentList(body) => serde_json::to_value(body),
             Message::DocumentListing(body) => serde_json::to_value(body),
             Message::SkillImport(body) => serde_json::to_value(body),
@@ -436,6 +447,8 @@ impl Message {
             "model.qualified" => parse("model.qualified", body).map(Message::ModelQualified),
             "document.add" => parse("document.add", body).map(Message::DocumentAdd),
             "document.added" => parse("document.added", body).map(Message::DocumentAdded),
+            "inbox.add" => parse("inbox.add", body).map(Message::InboxAdd),
+            "inbox.added" => parse("inbox.added", body).map(Message::InboxAdded),
             "document.list" => parse("document.list", body).map(Message::DocumentList),
             "document.listing" => parse("document.listing", body).map(Message::DocumentListing),
             "skill.import" => parse("skill.import", body).map(Message::SkillImport),
@@ -1042,6 +1055,30 @@ pub struct DocumentAdded {
     pub data_class: String,
     /// Passages indexed for search.
     pub passages: u32,
+}
+
+/// Body of `inbox.add` (M3 T3.9): a file the user chose, which Core copies into the inbox
+/// folder of its data directory, where the `inbox.read` tool finds it by name. The file stays
+/// external content: it is ingested, untrusted, only when a run reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxAdd {
+    /// The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`, at most 1 MiB, UTF-8).
+    pub path: String,
+}
+
+/// Body of `inbox.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxAdded {
+    /// The file's name in the inbox: what a task names for `inbox.read`.
+    pub name: String,
+    pub bytes: u64,
+    /// SHA-256 of the content, lowercase hex.
+    pub sha256: String,
+    /// `ADDED` (no file of that name before), `REPLACED` (a different file of that name was
+    /// replaced) or `UNCHANGED` (the same content was already there; nothing was written).
+    pub outcome: String,
 }
 
 /// Body of `skill.import` (M2 T2.15, T2.16).

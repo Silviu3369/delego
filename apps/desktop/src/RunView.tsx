@@ -1,7 +1,7 @@
 import { Activity, ArrowLeft, ListChecks, Pin } from "lucide-react";
 import { useEffect, useState } from "react";
 import { agentName } from "./presets";
-import { call, type ArtifactContent, type PassageText } from "./core";
+import { call, type ArtifactContent, type DocumentView, type PassageText } from "./core";
 import { ApprovalRow } from "./Approvals";
 import { Conversation } from "./Conversation";
 import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill } from "./ui";
@@ -36,12 +36,17 @@ export function ReportView({ artifactId }: { artifactId: string }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [passage, setPassage] = useState<PassageText | null>(null);
   const [passageProblem, setPassageProblem] = useState<string | null>(null);
+  // T3.9: each citation names its document, so citations of different documents are told apart.
+  const [names, setNames] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let active = true;
     call<ArtifactContent>("artifact_get", { artifact_id: artifactId })
       .then((answer) => active && setContent(answer.body))
       .catch((error: unknown) => active && setProblem(describe(error)));
+    call<{ documents: DocumentView[] }>("document_list")
+      .then((answer) => active && setNames(Object.fromEntries(answer.body.documents.map((doc) => [doc.source_id, doc.name]))))
+      .catch(() => undefined);
     return () => {
       active = false;
     };
@@ -82,7 +87,7 @@ export function ReportView({ artifactId }: { artifactId: string }) {
                     onClick={() => open(citation)}
                     aria-label={`Open the cited passage ${citation.passage} of finding ${index + 1}`}
                   >
-                    {`[passage ${citation.passage}]`}
+                    {`[${names[citation.source_id] ?? "a document"}, passage ${citation.passage}]`}
                   </button>
                 ))}
               </li>

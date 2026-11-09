@@ -23,7 +23,7 @@ use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
     ApprovalDecided, ApprovalPending, ApprovalView, DocumentAdded, Envelope, ErrorBody, ErrorCode,
-    HealthStatus, Message, ProviderView, SkillImported, SkillView,
+    HealthStatus, InboxAdded, Message, ProviderView, SkillImported, SkillView,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -160,6 +160,16 @@ impl FakeCore {
                                             passages: 1,
                                         })
                                     }
+                                    Message::InboxAdd(add) => Message::InboxAdded(InboxAdded {
+                                        name: std::path::Path::new(&add.path)
+                                            .file_name()
+                                            .and_then(|name| name.to_str())
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                        bytes: 12,
+                                        sha256: "cd".repeat(32),
+                                        outcome: "ADDED".to_string(),
+                                    }),
                                     Message::SkillImport(_) => {
                                         Message::SkillImported(SkillImported {
                                             skill: SkillView {
@@ -405,6 +415,7 @@ fn valid(command: &str) -> (Value, &'static str) {
         // The path comes from the shell's dialog (the tests' always chooses one), never from here.
         "document_choose" => (json!({"data_class": "CONFIDENTIAL"}), "document.add"),
         "skill_choose" => (json!({}), "skill.import"),
+        "inbox_choose" => (json!({}), "inbox.add"),
         "watchlist_set" => (
             json!({"items": [{"kind": "run", "id": run}, {"kind": "agent", "id": "investigator"}]}),
             "watchlist.set",
@@ -542,6 +553,7 @@ fn q08_unknown_commands_plugins_core_commands_remote_origins_and_other_windows_a
         "approval_approve",
         "document_add",
         "skill_import",
+        "inbox_add",
         "plugin:fs|read_file",
         "plugin:fs|write_file",
         "plugin:shell|execute",
@@ -796,7 +808,8 @@ fn q08_only_one_native_confirmation_is_open_at_a_time() {
 
 /// T3.7: a document or a skill is added only from what the person chose in the shell's own
 /// dialog. The WebView cannot name a path; when the person chooses nothing, nothing reaches
-/// Core; the answer names the file, never its folder.
+/// Core; the answer names the file, never its folder. T3.9: the same for a file added to the
+/// inbox.
 #[test]
 fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
     let core = FakeCore::start("choose");
@@ -814,6 +827,8 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
         ("document_choose", json!({"path": "C:\\Windows\\win.ini"})),
         ("skill_choose", json!({"path": "C:\\skills\\x"})),
         ("document_choose", json!({"data_class": "TOP SECRET"})),
+        ("inbox_choose", json!({"path": "C:\\Users\\me\\note.md"})),
+        ("inbox_choose", json!({"name": "note.md"})),
     ] {
         let refused = invoke(&main, command, json!({"args": args}), LOCAL).expect_err("refused");
         assert_eq!(refused["code"], "invalid_argument", "{command} {refused}");
@@ -848,6 +863,18 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
     assert_eq!(imported["kind"], "skill.imported");
     assert_eq!(shown.lock().expect("log").last(), Some(&Pick::SkillFolder));
 
+    let inboxed = invoke(&main, "inbox_choose", json!({"args": {}}), LOCAL).expect("inboxed");
+    assert_eq!(shown.lock().expect("log").last(), Some(&Pick::InboxFile));
+    match &core.received().last().expect("sent").message {
+        Message::InboxAdd(add) => {
+            assert_eq!(add.path, folder.join("q3.md").to_str().expect("path"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(inboxed["kind"], "inbox.added", "{inboxed}");
+    assert_eq!(inboxed["body"]["name"], "q3.md", "{inboxed}");
+    assert!(!inboxed.to_string().contains("private-folder"), "{inboxed}");
+
     // The person closed the dialog without choosing: nothing reaches Core.
     let before = core.received().len();
     let none: ChoosePath = Arc::new(|_, _| None);
@@ -856,6 +883,8 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
         invoke(&nothing, "document_choose", json!({"args": {}}), LOCAL).expect_err("none");
     assert_eq!(refused["code"], "not_chosen", "{refused}");
     let refused = invoke(&nothing, "skill_choose", json!({"args": {}}), LOCAL).expect_err("none");
+    assert_eq!(refused["code"], "not_chosen", "{refused}");
+    let refused = invoke(&nothing, "inbox_choose", json!({"args": {}}), LOCAL).expect_err("none");
     assert_eq!(refused["code"], "not_chosen", "{refused}");
     assert_eq!(core.received().len(), before, "nothing reached Core");
 }

@@ -2,7 +2,9 @@ import { ArrowLeft, Inbox, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import { AGENTS, agentById, presetConfig, type AgentPreset } from "./presets";
 import { BriefCard } from "./Brief";
-import { call, type ProviderView, type Task, type TaskBriefed } from "./core";
+import { call, type DocumentView, type ProviderView, type Task, type TaskBriefed } from "./core";
+import { INBOX_NOTE, useInboxAdd } from "./Library";
+import { usePolled } from "./poll";
 import { Glyph, PageHead, Planned } from "./ui";
 import { dataClassText, describe, localitiesText } from "./words";
 
@@ -123,6 +125,9 @@ export function AssignWork({
   const [budgets, setBudgets] = useState(agent.budgets);
   const { models, problem: modelProblem, loaded } = useModels();
   const flow = useBriefFlow(onOpenRun);
+  const documents = usePolled<{ documents: DocumentView[] }>("document_list");
+  const inbox = useInboxAdd();
+  const documentCount = documents.value?.documents.length ?? null;
 
   useEffect(() => {
     if (!modelKey && models.length > 0) {
@@ -216,9 +221,31 @@ export function AssignWork({
                 <Glyph icon={Inbox} />
                 <span className="grow">{agent.reads}</span>
               </p>
-              <p className="small muted">
-                Adding documents with a class you choose, through the Windows file dialog, arrives with the Library. <Planned when="T3.7" />
-              </p>
+              {documentCount !== null && (
+                <p className="small muted">
+                  {`${documentCount === 0 ? "No document" : documentCount === 1 ? "1 document" : `${documentCount} documents`} in the workspace. Documents are added in the Library, with the class you choose.`}
+                </p>
+              )}
+              <div className="row">
+                <button type="button" className="btn" onClick={inbox.add} disabled={inbox.busy}>
+                  Add to the inbox…
+                </button>
+              </div>
+              <p className="small muted">{INBOX_NOTE}</p>
+              {inbox.outcome && (
+                <p className="small" role="status">
+                  {inbox.outcome}
+                </p>
+              )}
+              {inbox.name && !goal.includes(inbox.name) && (
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() => setGoal((current) => `${current.trim()}${current.trim() ? " " : ""}Read the inbox file ${inbox.name}.`)}
+                >
+                  {`Name ${inbox.name} in the objective`}
+                </button>
+              )}
               <p>{`Expected output: ${agent.output}`}</p>
             </fieldset>
 

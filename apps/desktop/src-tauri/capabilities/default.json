@@ -36,6 +36,7 @@
     "allow-document-choose",
     "allow-skill-choose",
     "allow-tool-list",
-    "allow-key-enter"
+    "allow-key-enter",
+    "allow-inbox-choose"
   ]
 }

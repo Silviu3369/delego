@@ -31,7 +31,7 @@ use crate::{CoreLink, LinkError};
 use delego_protocol::{
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
     DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
-    HealthGet, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
+    HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
     ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
     RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
     TaskSubmit, ToolList, WatchlistGet, WatchlistSet,
@@ -78,6 +78,7 @@ pub const COMMANDS: &[&str] = &[
     "skill_choose",
     "tool_list",
     "key_enter",
+    "inbox_choose",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -333,6 +334,10 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         }
         "skill_choose" => {
             parse::<SkillImportArgs>(args)?;
+            return Err(dialog_command());
+        }
+        "inbox_choose" => {
+            parse::<InboxArgs>(args)?;
             return Err(dialog_command());
         }
         // The key is typed in the shell's Windows prompt and stored by the shell ([`enter_key`]);
@@ -712,6 +717,8 @@ pub enum Pick {
     Document,
     /// One skill's folder.
     SkillFolder,
+    /// One file for the inbox (`.md`, `.txt`, `.csv`, `.json`; T3.9).
+    InboxFile,
 }
 
 /// Shows the native dialog for a `Pick` and answers, once the person has closed it, with the
@@ -731,6 +738,11 @@ struct DocumentArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SkillImportArgs {}
+
+/// The WebView's arguments of `inbox_choose`: none.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InboxArgs {}
 
 fn document_args(args: Value) -> Result<DocumentArgs, Rejection> {
     let asked: DocumentArgs = parse(args)?;
@@ -793,6 +805,28 @@ pub async fn import_skill(
     let prepared = Prepared {
         message: Message::SkillImport(SkillImport { path }),
         answer_kind: "skill.imported",
+    };
+    let envelope = link
+        .request(prepared.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&prepared, &envelope)
+}
+
+/// Adds a file to the inbox for the WebView (T3.9): the person chooses it in the shell's native
+/// dialog, and only then is `inbox.add` sent with that path. Core answers with the file's name
+/// in the inbox, never the folder it came from.
+pub async fn add_to_inbox(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    parse::<InboxArgs>(args)?;
+    let choice = choose(Pick::InboxFile)?.await.unwrap_or(None);
+    let path = chosen(choice, "no file was chosen; nothing was added to the inbox")?;
+    let prepared = Prepared {
+        message: Message::InboxAdd(InboxAdd { path }),
+        answer_kind: "inbox.added",
     };
     let envelope = link
         .request(prepared.message.clone())
@@ -1192,7 +1226,7 @@ mod tests {
 
     #[test]
     fn a_file_or_folder_is_chosen_in_the_shell_never_named_by_the_webview() {
-        for command in ["document_choose", "skill_choose"] {
+        for command in ["document_choose", "skill_choose", "inbox_choose"] {
             let named = prepare(command, json!({"path": "C:\\Users\\me\\q3.md"}))
                 .expect_err("a path from the WebView");
             assert_eq!(named.code, "invalid_argument", "{command}");

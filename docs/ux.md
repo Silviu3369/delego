@@ -81,7 +81,7 @@ Personalisation is a **watchlist**: any object can be pinned and stays visible w
 ### 4.2 Work
 
 - A board with the columns Not started, Working, Needs you, Done, Stopped; a filter per agent; search.
-- **Assign work**: agent; objective (with starters); inputs (documents with their class and an inbox warning); expected output, from the skill; a pre-check of the data rules; limits. "Prepare the brief" creates the task and opens it.
+- **Assign work**: agent; objective (with starters); inputs (documents with their class and an inbox warning; "Add to the inbox…" takes a file through the Windows dialog and offers to name it in the objective, T3.9); expected output, from the skill; a pre-check of the data rules; limits. "Prepare the brief" creates the task and opens it.
 
 ### 4.3 Task page
 
@@ -133,7 +133,7 @@ Models (provider, where it runs, format, qualification per capability, a paused 
 
 ### 4.7 Library
 
-Reports (versions, producing task and agent, evidence, safe text preview), Documents (class, origin, version, passages; added through the Windows file dialog with a class chosen by the person, T3.7), Memory (M5: proposed facts with their passage, kept only on the person's yes).
+Reports (versions, producing task and agent, evidence, safe text preview), Documents (class, origin, version, passages; added through the Windows file dialog with a class chosen by the person, T3.7; a file for the inbox added the same way, T3.9, marked not verified once a run has read it), Memory (M5: proposed facts with their passage, kept only on the person's yes).
 
 ### 4.8 Permissions
 

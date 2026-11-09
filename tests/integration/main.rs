@@ -3,6 +3,8 @@
 //! events, pending approval), never a terminal state Core did not record, and keeps following
 //! it live.
 //!
+//! T3.9: W1 from the window only, on a fake provider of a qualified model.
+//!
 //! Gate Q8, the approval part with the real window (T3.4): pressing Approve in the WebView opens
 //! the native confirmation; cancelled there, nothing is decided; confirmed there, the run goes
 //! on.
@@ -20,12 +22,16 @@
 mod common;
 
 use common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use delego_models::adapters::{FAMILIES, ToolNames};
+use delego_models::fake_provider::{FakeProvider, FakeReply};
+use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
+use delego_models::qualification::{IdealReply, Plan};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const FRONTEND_PORT: &str = "1420";
@@ -33,7 +39,9 @@ const FRONTEND_PORT: &str = "1420";
 /// The window tests run one at a time (Silviu, 9 Nov 2026). A window that opens or closes takes
 /// the foreground, and a click posted to a button of a native confirmation that is not the
 /// active window can be lost (Microsoft documents this for BM_CLICK): with a third window test
-/// beside them, Q8's Cancel was sometimes lost and its confirmation stayed open.
+/// beside them, Q8's Cancel was sometimes lost and its confirmation stayed open. Since T3.9 the
+/// confirmation's buttons are pressed with TDM_CLICK_BUTTON, which does not depend on which
+/// window is active ([`Desktop::press`]).
 static ONE_WINDOW_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// Held for a whole window test; a test that failed does not block the others.
@@ -119,6 +127,17 @@ impl Frontend {
     }
 }
 
+/// The task dialog id of a native confirmation's button, as `delego_win::dialog` builds it:
+/// Cancel is the common button `IDCANCEL` (2), Approve the confirmation's own button
+/// (`CONFIRM_BUTTON`, 1000); 0 for any other name. Checked against the real dialog (T3.9).
+fn confirmation_button_id(button: &str) -> i32 {
+    match button {
+        "Cancel" => 2,
+        "Approve" => 1000,
+        _ => 0,
+    }
+}
+
 /// The desktop app on `dir`; killed when dropped.
 struct Desktop(Child);
 
@@ -186,10 +205,18 @@ foreach ($element in $all) { $name = $element.Current.Name; if ($name) { [Consol
     /// window or button is not there (yet).
     fn press(&self, window: &str, button: &str) -> bool {
         // The WebView's buttons offer UI Automation's Invoke; the task dialog's (class
-        // CCPushButton) do not, so they get the click message a mouse click sends (BM_CLICK).
+        // CCPushButton) do not. They are pressed with the task dialog's own message for a
+        // button click, TDM_CLICK_BUTTON (WM_USER + 102, the button's id in wParam), posted to
+        // the dialog: unlike BM_CLICK to the button, which Microsoft documents may fail when the
+        // dialog is not active (it failed so once in check-all, 9 Nov 2026), it does not depend
+        // on which window is active. The button windows have control id 0 (they sit in a
+        // CtrlNotifySink, observed), so the id is the one the dialog was built with.
         const SCRIPT: &str = r#"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -Namespace DelegoTest -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);'
+Add-Type -Namespace DelegoTest -Name Native -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);
+[DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr hWnd, uint flags);
+'@
 $A = [System.Windows.Automation.AutomationElement]
 $byProcess = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, [int]$env:DELEGO_UI_PID)
 $button = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_BUTTON)
@@ -212,8 +239,14 @@ foreach ($candidate in $candidates) {
     if (-not $owner -or $owner.Current.Name -ne $env:DELEGO_UI_WINDOW) { continue }
     $invoke = $null
     if ($found.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke(); exit 0 }
-    $handle = $found.Current.NativeWindowHandle
-    if ($handle -ne 0) { [void][DelegoTest.Native]::PostMessageW([System.IntPtr]$handle, 0x00F5, [System.IntPtr]::Zero, [System.IntPtr]::Zero); exit 0 }
+    $handle = [System.IntPtr]$found.Current.NativeWindowHandle
+    if ($handle -eq [System.IntPtr]::Zero) { continue }
+    # The dialog is the button's root window (GA_ROOT).
+    $id = [int]$env:DELEGO_UI_TASK_BUTTON_ID
+    $dialog = [DelegoTest.Native]::GetAncestor($handle, 2)
+    if ($id -eq 0 -or $dialog -eq [System.IntPtr]::Zero) { exit 3 }
+    [void][DelegoTest.Native]::PostMessageW($dialog, 0x0466, [System.IntPtr]$id, [System.IntPtr]::Zero)
+    exit 0
   }
 }
 exit 2
@@ -223,6 +256,10 @@ exit 2
             .env("DELEGO_UI_PID", self.0.id().to_string())
             .env("DELEGO_UI_WINDOW", window)
             .env("DELEGO_UI_BUTTON", button)
+            .env(
+                "DELEGO_UI_TASK_BUTTON_ID",
+                confirmation_button_id(button).to_string(),
+            )
             .status()
             .expect("powershell runs")
             .success()
@@ -625,4 +662,232 @@ fn t37_a_document_is_added_from_the_windows_file_dialog() {
     assert_eq!(documents.len(), 1, "{lines:?}");
     assert_eq!(documents[0]["name"], "meeting-notes.md");
     assert_eq!(documents[0]["data_class"], "INTERNAL");
+}
+
+/// A fake provider kept running on its own thread for the rest of the test process (as in
+/// `apps/engine/tests/w1.rs`).
+fn fake_provider(replies: Vec<FakeReply>) -> Arc<FakeProvider> {
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let provider = Arc::new(
+            runtime
+                .block_on(FakeProvider::start(replies))
+                .expect("start"),
+        );
+        sender.send(provider).expect("send");
+        runtime.block_on(std::future::pending::<()>());
+    });
+    receiver.recv().expect("provider")
+}
+
+/// A model that answers every qualification call as written (as in `w1.rs`).
+fn qualification(family: &str) -> Vec<FakeReply> {
+    Plan::full()
+        .calls()
+        .iter()
+        .enumerate()
+        .map(|(n, call)| {
+            let answer = match &call.ideal {
+                IdealReply::Text(text) => Script::Text(text.clone()),
+                IdealReply::ToolCall { name, arguments } => Script::ToolCall {
+                    call_id: format!("call_q_{n}"),
+                    wire_name: ToolNames::new([name.as_str()])
+                        .expect("names")
+                        .to_wire(name),
+                    arguments: arguments.clone(),
+                },
+            };
+            render(family, &answer, call.stream).expect("rendered")
+        })
+        .collect()
+}
+
+/// The W1 turns of a model following the evidence-report skill: it searches the documents,
+/// reads the inbox file the objective names, writes the report and answers.
+fn w1_turns(family: &str, source: &str) -> Vec<FakeReply> {
+    let names = ToolNames::new([
+        "workspace.search",
+        "source.read",
+        "inbox.read",
+        "artifact.write",
+    ])
+    .expect("names");
+    let call = |id: &str, tool: &str, arguments: Value| Script::ToolCall {
+        call_id: id.to_string(),
+        wire_name: names.to_wire(tool),
+        arguments,
+    };
+    let report = json!({
+        "title": "Q3 revenue",
+        "question": "How did revenue develop in Q3?",
+        "summary": "Revenue grew 12% in the third quarter; the analyst note adds that churn rose.",
+        "findings": [{"claim": "Revenue grew 12% in the third quarter.",
+                      "citations": [{"source_id": source, "passage": 1}]}],
+        "gaps": ["The document does not split revenue by region."]
+    });
+    [
+        call(
+            "call_1",
+            "workspace.search",
+            json!({"query": "revenue third quarter"}),
+        ),
+        call("call_2", "inbox.read", json!({"name": "analyst-note.md"})),
+        call(
+            "call_3",
+            "artifact.write",
+            json!({"path": "reports/q3.json", "media_type": "application/json",
+                   "content": report.to_string()}),
+        ),
+        Script::Text("The report is at reports/q3.json.".to_string()),
+    ]
+    .iter()
+    .map(|script| render(family, script, true).expect("rendered"))
+    .collect()
+}
+
+/// `ctl` must answer; its body.
+fn answered(dir: &Path, args: &[&str]) -> Value {
+    let (code, lines, stderr) = ctl(dir, args);
+    assert_eq!(code, Some(0), "{args:?}: {stderr} {lines:?}");
+    lines[0]["body"].clone()
+}
+
+/// Waits until `ctl` shows what `found` looks for, for up to 60 s.
+fn until_ctl<T>(dir: &Path, args: &[&str], found: impl Fn(&Value) -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let body = answered(dir, args);
+        if let Some(value) = found(&body) {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{args:?} never showed it: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// T3.9 in the real window: W1 from the UI only. The document is added from the Library's
+/// Windows dialog, the inbox file from Assign work's, and named in the objective there; the
+/// agent (its skill) and the qualified model are chosen there, the brief prepared and the task
+/// started; the window follows the run to its end, shows the report, opens a cited passage and
+/// shows the check by code, which `ctl run check` confirms. Only the model is set up through
+/// `ctl` (adding and qualifying one from the window is T3.7's).
+#[test]
+fn t39_w1_runs_from_the_window_and_passes_its_check() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "w1");
+    let _core = Core::start(&dir);
+    let files = dir.join("to-add");
+    std::fs::create_dir_all(&files).expect("folder");
+    let q3 = files.join("q3.md");
+    std::fs::write(
+        &q3,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n\nCosts rose 4%.",
+    )
+    .expect("document");
+    let note = files.join("analyst-note.md");
+    std::fs::write(&note, "# Analyst note\n\nChurn rose to 4% in Q3.").expect("note");
+    let window = Desktop::open(&desktop, &dir);
+
+    // The document, from the Library's Windows dialog.
+    window.press_when_shown(MAIN_WINDOW, "Library");
+    window.when_shown("the Documents tab", || window.select_tab("Documents"));
+    window.press_when_shown(MAIN_WINDOW, "Add a document…");
+    window.when_shown("the file dialog", || {
+        window.choose_in_file_dialog("Delego: add a document", Some(&q3))
+    });
+    let source = until_ctl(&dir, &["document", "list"], |body| {
+        body["documents"][0]["source_id"]
+            .as_str()
+            .map(str::to_string)
+    });
+
+    // A qualified model (set up through ctl).
+    let family = FAMILIES[0];
+    let mut replies = qualification(family);
+    replies.extend(w1_turns(family, &source));
+    let provider = fake_provider(replies);
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    let qualified = answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+    assert_eq!(
+        qualified["report"]["capabilities"]["tool_calling"]["level"],
+        "NATIVE"
+    );
+
+    // Assign work: the objective; the inbox file from the shell's dialog, named in the
+    // objective; the brief; Start.
+    window.press_when_shown(MAIN_WINDOW, "Assign work Ctrl N");
+    window.when_shown("the objective", || {
+        window.fill(
+            "Objective",
+            "How did revenue develop in Q3? Write an evidence report.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Add to the inbox…");
+    window.when_shown("the inbox dialog", || {
+        window.choose_in_file_dialog("Delego: add a file to the inbox", Some(&note))
+    });
+    window.press_when_shown(MAIN_WINDOW, "Name analyst-note.md in the objective");
+    window.press_when_shown(MAIN_WINDOW, "Prepare the brief");
+    window.press_when_shown(MAIN_WINDOW, "Start");
+    let run = until_ctl(&dir, &["run", "list"], |body| {
+        body["runs"][0]["run_id"].as_str().map(str::to_string)
+    });
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+
+    // The window follows it to its end and shows the report and the check by code.
+    window.wait_for(&[format!("Run {run}"), "Status: SUCCEEDED".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Check the run by code");
+    window.wait_for(&["Check passed: the report and its citations hold.".to_string()]);
+    let checked = answered(&dir, &["run", "check", &run]);
+    assert_eq!(checked["passed"], true, "{checked}");
+    window.press_when_shown(MAIN_WINDOW, "Open the cited passage 1 of finding 1");
+    window.wait_for(&["From q3.md (version 1), passage 1:".to_string()]);
+
+    // What the run was given came from the window: the skill, the model, the objective that
+    // names the inbox file; and it read that file.
+    let shown = answered(&dir, &["run", "show", &run]);
+    assert_eq!(
+        shown["goal"],
+        "How did revenue develop in Q3? Write an evidence report. Read the inbox file analyst-note.md."
+    );
+    assert_eq!(shown["pinned"]["skill"]["id"], "delego/evidence-report");
+    assert_eq!(shown["pinned"]["model"]["provider"], "fake");
+    let documents = answered(&dir, &["document", "list"]);
+    assert!(
+        documents["documents"]
+            .as_array()
+            .expect("documents")
+            .iter()
+            .any(|document| document["name"] == "analyst-note.md"
+                && document["from_inbox"] == true),
+        "{documents}"
+    );
 }

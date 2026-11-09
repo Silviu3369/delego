@@ -42,6 +42,8 @@
         "model.qualified",
         "document.add",
         "document.added",
+        "inbox.add",
+        "inbox.added",
         "document.list",
         "document.listing",
         "skill.import",

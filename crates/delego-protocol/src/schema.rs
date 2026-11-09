@@ -7,14 +7,14 @@ use crate::message::{
     ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet,
     ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
     DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
-    HealthGet, HealthStatus, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet,
-    PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList, ProviderListing,
-    ProviderModelList, ProviderModels, ProviderSetEnabled, ProviderTest, ProviderTested,
-    ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel, RunCancelRequested, RunCheck,
-    RunChecked, RunEvents, RunGet, RunList, RunListing, RunState, RunWatch, SkillEnable,
-    SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, TaskBrief, TaskBriefed,
-    TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet, WatchlistSet, WatchlistState,
-    WorkerHello, WorkerWake,
+    HealthGet, HealthStatus, InboxAdd, InboxAdded, ModelEnable, ModelEnabled, ModelQualified,
+    ModelQualify, PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList,
+    ProviderListing, ProviderModelList, ProviderModels, ProviderSetEnabled, ProviderTest,
+    ProviderTested, ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel,
+    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
+    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
+    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet,
+    WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -125,6 +125,10 @@ enum Kind {
     DocumentAdd,
     #[serde(rename = "document.added")]
     DocumentAdded,
+    #[serde(rename = "inbox.add")]
+    InboxAdd,
+    #[serde(rename = "inbox.added")]
+    InboxAdded,
     #[serde(rename = "document.list")]
     DocumentList,
     #[serde(rename = "document.listing")]
@@ -235,6 +239,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("model.qualified.json", value(schema_for!(ModelQualified))),
         ("document.add.json", value(schema_for!(DocumentAdd))),
         ("document.added.json", value(schema_for!(DocumentAdded))),
+        ("inbox.add.json", value(schema_for!(InboxAdd))),
+        ("inbox.added.json", value(schema_for!(InboxAdded))),
         ("document.list.json", value(schema_for!(DocumentList))),
         ("document.listing.json", value(schema_for!(DocumentListing))),
         ("skill.import.json", value(schema_for!(SkillImport))),

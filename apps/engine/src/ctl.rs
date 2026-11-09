@@ -8,10 +8,11 @@ use clap::{Subcommand, ValueEnum};
 use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
     ApprovalList, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd,
-    DocumentList, EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, PassageGet,
-    ProviderAdd, ProviderGet, ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest,
-    RunAnswer, RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList,
-    TaskBrief, TaskSubmit, ToolList, WatchedItem, WatchlistGet, WatchlistSet,
+    DocumentList, EventsVerify, HealthGet, InboxAdd, Message, ModelEnable, ModelQualify,
+    PassageGet, ProviderAdd, ProviderGet, ProviderList, ProviderModels, ProviderSetEnabled,
+    ProviderTest, RunAnswer, RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable,
+    SkillImport, SkillList, TaskBrief, TaskSubmit, ToolList, WatchedItem, WatchlistGet,
+    WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -34,6 +35,8 @@ pub enum CtlCommand {
     Model(ModelCommand),
     #[command(subcommand)]
     Document(DocumentCommand),
+    #[command(subcommand)]
+    Inbox(InboxCommand),
     #[command(subcommand)]
     Skill(SkillCommand),
     #[command(subcommand)]
@@ -60,6 +63,13 @@ pub enum ArtifactCommand {
     List,
     /// One artifact with its content, checked against its hash.
     Show { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InboxCommand {
+    /// Copies a file (.md, .txt, .csv or .json, at most 1 MiB, UTF-8) into the inbox, where a
+    /// run reads it by name with `inbox.read` (T3.9). Its content stays external.
+    Add { path: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -448,6 +458,9 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 data_class: class.clone(),
             })
         }
+        CtlCommand::Inbox(InboxCommand::Add { path }) => Message::InboxAdd(InboxAdd {
+            path: absolute(path)?,
+        }),
         CtlCommand::Skill(SkillCommand::Import { path }) => Message::SkillImport(SkillImport {
             path: absolute(path)?,
         }),

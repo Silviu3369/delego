@@ -108,7 +108,8 @@ pub fn native_confirmation() -> ShowConfirmation {
 pub type ChoosePath = Arc<dyn Fn(Pick, isize) -> Option<PathBuf> + Send + Sync>;
 
 /// The Windows Common Item Dialog of `delego_win::files`: a document file of the types Core
-/// reads, or a skill's folder. Any failure counts as nothing chosen.
+/// reads, a file for the inbox (the same types), or a skill's folder. Any failure counts as
+/// nothing chosen.
 pub fn native_chooser() -> ChoosePath {
     Arc::new(|pick: Pick, owner: isize| {
         let documents = [(
@@ -122,6 +123,10 @@ pub fn native_chooser() -> ChoosePath {
             },
             Pick::SkillFolder => delego_win::files::Choice::Folder {
                 title: "Delego: choose a skill's folder to import",
+            },
+            Pick::InboxFile => delego_win::files::Choice::File {
+                title: "Delego: add a file to the inbox",
+                filters: &documents,
             },
         };
         delego_win::files::choose(owner, &choice).ok().flatten()
@@ -320,6 +325,19 @@ async fn document_choose<R: Runtime>(
     shell::add_document(link.inner(), args, &ask).await
 }
 
+/// Adds a file to the inbox (T3.9): the WebView gives nothing; the person chooses the file in
+/// the native dialog, and the shell sends its path to Core.
+#[tauri::command]
+async fn inbox_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::add_to_inbox(link.inner(), args, &ask).await
+}
+
 /// Imports a skill (T3.7): the person chooses its folder in the native dialog.
 #[tauri::command]
 async fn skill_choose<R: Runtime>(
@@ -485,6 +503,7 @@ pub fn build<R: Runtime>(
             skill_choose,
             tool_list,
             key_enter,
+            inbox_choose,
         ])
         .build(tauri::generate_context!())
 }
