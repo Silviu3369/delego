@@ -20,7 +20,7 @@ Rules for this milestone:
 
 ## M2 left open (finished in parallel)
 
-- **W1 live on a second protocol family.** W1 succeeded live on DeepSeek (`anthropic-messages`, 7 Nov 2026). For `openai-chat`, `gemini-3.5-flash` qualifies over two or three days of Gemini's free quota (the qualification continues across sessions since 7 Nov). Each day the qualification is continued; when it is complete, W1 runs live on it, is checked with `ctl run check`, and the M2 gate item is ticked in `M2-model-gateway.md`. No spending beyond the $5 DeepSeek credit (Silviu). Progress: 22 of 90 calls on 8 Nov 2026; a second attempt the same morning made none, so this model's free quota is about 20 calls a day: about four more days.
+- **W1 live on a second protocol family.** W1 succeeded live on DeepSeek (`anthropic-messages`, 7 Nov 2026). For `openai-chat`, `gemini-3.5-flash` qualifies over two or three days of Gemini's free quota (the qualification continues across sessions since 7 Nov). Each day the qualification is continued; when it is complete, W1 runs live on it, is checked with `ctl run check`, and the M2 gate item is ticked in `M2-model-gateway.md`. No spending beyond the $5 DeepSeek credit (Silviu). Progress: 22 of 90 calls on 8 Nov 2026; a second attempt the same morning made none, so this model's free quota is about 20 calls a day. 44 of 90 on 9 Nov 2026 (22 more calls, then `RateLimited`, kept). About three more days; the kept progress expires on 14 Nov 2026 at 21:27 UTC, seven days after it began.
 
 ---
 
@@ -164,14 +164,16 @@ Done when: W1 succeeds end to end from the UI on a qualified live model, checked
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
+**Status (9 Nov 2026).** Done. Every Q8 and Q12 test is named after its gate (`q08_*`, `q12_*`; `ci/check-gate-tests.sh` counts 111 gate tests); the Q8 row of `quality-gates.md` now also names the dialog and key tests of T3.7 to T3.9. Windows CI ran all of them, the real-window ones included, on the T3.9 push (run 42662865259, green), and T3.10 changes no code. The process-level suite of M3, `ci/ui-suite.sh`, passed 20 consecutive local runs of its five window tests on 9 Nov 2026 (T3.9). `docs/review/M3-command-center.md` walks through the three layers, the command surface, the native confirmation, the shell's file and key windows, the event replay and W1 from the window, each rule linked to its code and tests, and lists what is not done; every test it names and every link was checked to exist. Silviu reads it later (9 Nov 2026); the gate item waits for his confirmation.
+
 ---
 
 ## M3 exit gate
 
-- [ ] Q8 and Q12 pass on Windows CI
+- [x] Q8 and Q12 pass on Windows CI (9 Nov 2026: every `q08_*` and `q12_*` test, the real-window ones included, in run 42662865259 on `windows-latest`)
 - [x] W1 succeeds end to end from the UI (9 Nov 2026, T3.9: `deepseek-flash`, `anthropic-messages`; [evidence](evidence/M3-W1-from-the-ui-deepseek-flash-anthropic-messages.json))
-- [ ] The UI process suite passes 20 consecutive local runs
-- [ ] The WebView has no filesystem, shell, HTTP or opener permission (capability file and test)
+- [x] The UI process suite passes 20 consecutive local runs (9 Nov 2026, `ci/ui-suite.sh 20`, five window tests each run)
+- [x] The WebView has no filesystem, shell, HTTP or opener permission (capability file and test: `apps/desktop/src-tauri/capabilities/default.json` grants only Delego's commands; `q08_the_capability_grants_exactly_the_shell_commands_and_nothing_else`, `q08_unknown_commands_plugins_core_commands_remote_origins_and_other_windows_are_rejected`)
 - [ ] `docs/review/M3-command-center.md` written, and Silviu confirms he can follow it
 - [ ] The M2 item left open is closed
 
