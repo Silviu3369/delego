@@ -1,27 +1,23 @@
-import { Activity, ArrowLeft, ListChecks } from "lucide-react";
+import { Activity, ArrowLeft, ListChecks, Pin } from "lucide-react";
 import { useEffect, useState } from "react";
+import { agentName } from "./presets";
 import { call, type ArtifactContent, type PassageText } from "./core";
 import { ApprovalRow } from "./Approvals";
+import { Conversation } from "./Conversation";
 import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill } from "./ui";
 import { connectionText, reportOf, stepsOf, usageOf, useRun } from "./useRun";
-import { TERMINAL, dataClassText, describe, eventWithKind, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
+import { useWatchlist } from "./Watchlist";
+import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
 
 // M3 T3.6, T3.6a: a run, on the task page of ux.md §4.3: goal, state, what it was given, the
 // limits used, live steps, approvals, the report with clickable citations, the code check,
 // cancel, the timeline. All text is shown as text (React escapes it): no HTML from a run is
-// ever rendered. T3.6b adds the assignment, the brief and the next steps.
+// ever rendered. T3.6b: the conversation with the agent beside the work (its words, its
+// questions and your answers, follow-ups), the agent's name and pinning to the watchlist.
 
 type Citation = { source_id: string; passage: number };
 type Finding = { claim: string; citations: Citation[] };
 type Report = { title?: string; question?: string; summary?: string; findings?: Finding[]; gaps?: string[] };
-
-/** What an action class means, in plain words (ux.md §2.11); the class stays beside it. */
-const EFFECT: Record<string, string> = {
-  R0: "no effect",
-  R1: "reads only",
-  R2: "writes inside Delego",
-  R3: "acts outside Delego",
-};
 
 function parseReport(text: string | null): Report | null {
   if (text === null) {
@@ -154,8 +150,20 @@ function CheckView({ runId }: { runId: string }) {
   );
 }
 
-export function RunView({ runId, onBack }: { runId: string; onBack: () => void }) {
+export function RunView({
+  runId,
+  onBack,
+  backLabel,
+  onOpenRun,
+}: {
+  runId: string;
+  onBack: () => void;
+  backLabel: string;
+  onOpenRun: (runId: string) => void;
+}) {
   const run = useRun(runId);
+  const watch = useWatchlist();
+  const pinnedToWatch = watch.has({ kind: "run", id: runId });
   const [cancelOutcome, setCancelOutcome] = useState<string | null>(null);
   const steps = stepsOf(run.events);
   const usage = usageOf(steps);
@@ -177,10 +185,11 @@ export function RunView({ runId, onBack }: { runId: string; onBack: () => void }
     <section className="page" aria-labelledby="run-title">
       <button type="button" className="link back" onClick={onBack}>
         <Glyph icon={ArrowLeft} size={14} />
-        Back to the Control room
+        {backLabel}
       </button>
       <header className="task-head">
         <div className="grow">
+          <p className="eyebrow">{`Task for ${agentName(pinned?.skill?.id)}`}</p>
           <h2 id="run-title" className="page-title">
             {state?.goal ?? "Run"}
           </h2>
@@ -191,11 +200,17 @@ export function RunView({ runId, onBack }: { runId: string; onBack: () => void }
           </div>
         </div>
         {plain && <Pill tone={plain.tone}>{plain.words}</Pill>}
+        <button type="button" className="btn btn-quiet" aria-pressed={pinnedToWatch} onClick={() => watch.toggle({ kind: "run", id: runId })}>
+          <Glyph icon={Pin} size={14} />
+          {pinnedToWatch ? "Pinned" : "Pin to watchlist"}
+        </button>
       </header>
       {state && waitingText(state.waiting_reason) && <p className="muted">{waitingText(state.waiting_reason)}</p>}
 
       <div className="task-cols">
         <div className="task-main">
+          <Conversation run={run} onOpenRun={onOpenRun} />
+
           {run.approvals.length > 0 && (
             <section className="block" aria-label="Waiting for your approval">
               <h3 className="block-title">Waiting for your approval</h3>

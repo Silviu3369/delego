@@ -162,6 +162,284 @@ fn a_waiting_run_is_cancelled_through_ctl() {
     assert_eq!(lines[0]["body"]["code"], "conflict");
 }
 
+/// T3.6b: the agent asks the person a question (`delego.ask_user`), the run waits for the answer,
+/// and the answer given through `ctl run answer` lets it go on. An answer to another question, or
+/// to a run that no longer waits, is refused and changes nothing.
+#[test]
+fn a_question_from_the_agent_is_answered_through_ctl() {
+    let dir = fresh_dir("engine-e2e", "answer");
+    let _core = Core::start(&dir);
+    let mut spec = task(
+        json!([
+            {"tool_calls": [{"name": "delego.ask_user", "arguments": {"question": "Which quarter?"}}]},
+            {"text": "Done: the Q3 report."}
+        ]),
+        json!({}),
+    );
+    spec["config"]["ask_user"] = json!(true);
+    let run = submit(&dir, &spec);
+
+    let waiting = wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    assert_eq!(waiting["waiting_reason"], "USER_INPUT");
+    let asked = &waiting["detail"]["detail"];
+    assert_eq!(asked["question"], "Which quarter?");
+    let step = asked["step_key"].as_str().expect("step key").to_string();
+
+    let (code, lines, _) = ctl(&dir, &["run", "answer", &run, "tool-9-0", "Q3"]);
+    assert_eq!(code, Some(1), "an answer to another question is refused");
+    assert_eq!(lines[0]["body"]["code"], "conflict");
+    let still = wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    assert_eq!(still["waiting_reason"], "USER_INPUT");
+
+    let (code, lines, stderr) = ctl(&dir, &["run", "answer", &run, &step, "Q3"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "run.answered");
+    assert_eq!(lines[0]["body"]["run_id"], run.as_str());
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+
+    let (code, lines, _) = ctl(&dir, &["run", "watch", &run]);
+    assert_eq!(code, Some(0));
+    let answers: Vec<Value> = lines
+        .iter()
+        .flat_map(|line| {
+            line["body"]["events"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|event| event["kind"] == "run.input_provided")
+        .collect();
+    assert_eq!(answers.len(), 1, "one answer recorded");
+
+    let (code, lines, _) = ctl(&dir, &["run", "answer", &run, &step, "Q4"]);
+    assert_eq!(code, Some(1), "a finished run takes no answer");
+    assert_eq!(lines[0]["body"]["code"], "conflict");
+}
+
+/// `ctl task brief` on a task in a file: the exit code and the answer.
+fn brief(dir: &std::path::Path, name: &str, task: &Value) -> (Option<i32>, Value) {
+    let file = dir.join(format!("brief-{name}.json"));
+    std::fs::write(&file, task.to_string()).expect("task file");
+    let (code, lines, stderr) = ctl(dir, &["task", "brief", file.to_str().expect("path")]);
+    assert!(!lines.is_empty(), "{stderr}");
+    (code, lines[0].clone())
+}
+
+/// T3.6b: Core composes a task's brief from the same rules a run meets, and creates nothing.
+#[test]
+fn a_brief_shows_what_the_task_may_do_and_creates_no_run() {
+    let dir = fresh_dir("engine-e2e", "brief");
+    let _core = Core::start(&dir);
+    let mut spec = task(
+        happy_script(),
+        json!({"required_receipts": ["fake.write_idempotent"]}),
+    );
+    spec["config"]["tools"] = json!(["fake.read", "fake.write_idempotent", "nope.missing"]);
+    spec["config"]["ask_user"] = json!(true);
+
+    let (code, answer) = brief(&dir, "happy", &spec);
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(answer["kind"], "task.briefed");
+    let body = &answer["body"];
+    assert_eq!(body["goal"], "Send the Q3 report to ops");
+    assert_eq!(body["data_class"], "INTERNAL");
+    assert_eq!(body["max_class"], "R3");
+    assert_eq!(body["asks_user"], true);
+    assert_eq!(body["model"]["scripted"], true);
+    assert_eq!(body["model"]["localities"], json!([]));
+    assert_eq!(
+        body["acceptance"]["required_receipts"],
+        json!(["fake.write_idempotent"])
+    );
+    assert_eq!(body["budgets"]["tool_calls"], 5);
+    let tools = body["tools"].as_array().expect("tools");
+    let decision = |id: &str, field: &str| -> Value {
+        tools
+            .iter()
+            .find(|tool| tool["tool_id"] == id)
+            .map(|tool| tool[field].clone())
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(decision("fake.read", "class"), "R1");
+    assert_eq!(decision("fake.read", "decision")["decision"], "ALLOW");
+    assert_eq!(
+        decision("fake.write_idempotent", "decision")["decision"],
+        "REQUIRE_APPROVAL"
+    );
+    assert_eq!(
+        decision("fake.write_idempotent", "decision")["reason"],
+        "SIDE_EFFECT"
+    );
+    assert_eq!(
+        decision("fake.write_idempotent", "decision_untrusted")["decision"],
+        "REQUIRE_APPROVAL"
+    );
+    assert_eq!(decision("nope.missing", "version"), Value::Null);
+    assert_eq!(decision("nope.missing", "decision"), Value::Null);
+
+    // Above the run's highest class: never, whatever the person approves.
+    let mut narrow = spec.clone();
+    narrow["config"]["max_class"] = json!("R1");
+    let (code, answer) = brief(&dir, "narrow", &narrow);
+    assert_eq!(code, Some(0), "{answer}");
+    let denied = answer["body"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["tool_id"] == "fake.write_idempotent")
+        .map(|tool| tool["decision"].clone())
+        .expect("write tool");
+    assert_eq!(denied["decision"], "DENY");
+    assert_eq!(denied["reason"], "OUTSIDE_ENVELOPE");
+
+    // A task Core would refuse gets the error `task.submit` would give.
+    let mut unknown = spec.clone();
+    unknown["config"]["model"] = json!({"provider": "nowhere", "model": "m"});
+    unknown["config"]["model_script"] = Value::Null;
+    let (code, answer) = brief(&dir, "unknown", &unknown);
+    assert_eq!(code, Some(1));
+    assert_eq!(answer["body"]["code"], "not_found");
+    let (code, answer) = brief(
+        &dir,
+        "empty",
+        &json!({"goal": " ", "config": spec["config"]}),
+    );
+    assert_eq!(code, Some(1));
+    assert_eq!(answer["body"]["code"], "invalid_body");
+
+    let (code, lines, _) = ctl(&dir, &["run", "list"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        lines[0]["body"]["runs"],
+        json!([]),
+        "a brief creates no run"
+    );
+}
+
+/// T3.6b: a follow-up task names the run it follows; both runs show the link, and only a run
+/// that exists can be followed.
+#[test]
+fn a_follow_up_task_is_linked_to_the_run_it_follows() {
+    let dir = fresh_dir("engine-e2e", "follow-up");
+    let _core = Core::start(&dir);
+    let first = submit(
+        &dir,
+        &task(json!([{"text": "The Q3 margin fell 2 points."}]), json!({})),
+    );
+    wait_for_run(&dir, &first, |body| body["status"] == "SUCCEEDED");
+
+    let mut question = task(json!([{"text": "Because of shipping costs."}]), json!({}));
+    question["goal"] = json!("Why did the margin fall?");
+    question["follows"] = json!(first);
+    let (code, answer) = brief(&dir, "follow-up", &question);
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(answer["body"]["follows"], first.as_str());
+    let second = submit(&dir, &question);
+    wait_for_run(&dir, &second, |body| body["status"] == "SUCCEEDED");
+
+    let (code, lines, _) = ctl(&dir, &["run", "show", &second]);
+    assert_eq!(code, Some(0));
+    assert_eq!(lines[0]["body"]["follows"], first.as_str());
+    let (code, lines, _) = ctl(&dir, &["run", "show", &first]);
+    assert_eq!(code, Some(0));
+    assert_eq!(lines[0]["body"]["follows"], Value::Null);
+    assert_eq!(lines[0]["body"]["follow_ups"], json!([second]));
+    let (code, lines, _) = ctl(&dir, &["run", "list"]);
+    assert_eq!(code, Some(0));
+    let listed = lines[0]["body"]["runs"].as_array().expect("runs").clone();
+    let shown = listed
+        .iter()
+        .find(|run| run["run_id"] == second.as_str())
+        .expect("listed");
+    assert_eq!(shown["follows"], first.as_str());
+    // What it did last and the steps so far, from Core's records.
+    assert_eq!(
+        (shown["model_calls"].as_u64(), shown["tool_calls"].as_u64()),
+        (Some(1), Some(0))
+    );
+    assert_eq!(
+        (
+            shown["model_call_limit"].as_u64(),
+            shown["tool_call_limit"].as_u64()
+        ),
+        (Some(5), Some(5))
+    );
+    assert!(
+        shown["last_event_kind"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("run.")),
+        "{shown}"
+    );
+    assert!(shown["last_activity_at_ms"].as_i64() >= shown["created_at_ms"].as_i64());
+    assert_eq!(shown["phase"], "ACTING");
+
+    // Only an existing run can be followed, and a refused task creates no run.
+    let mut stray = question.clone();
+    stray["follows"] = json!("0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001");
+    let (code, answer) = brief(&dir, "stray", &stray);
+    assert_eq!(code, Some(1));
+    assert_eq!(answer["body"]["code"], "not_found");
+    let file = dir.join("stray.json");
+    std::fs::write(&file, stray.to_string()).expect("task file");
+    let (code, lines, _) = ctl(&dir, &["task", "submit", file.to_str().expect("path")]);
+    assert_eq!(code, Some(1));
+    assert_eq!(lines[0]["body"]["code"], "not_found");
+    stray["follows"] = json!("not a run");
+    std::fs::write(&file, stray.to_string()).expect("task file");
+    let (code, lines, _) = ctl(&dir, &["task", "submit", file.to_str().expect("path")]);
+    assert_eq!(
+        code,
+        Some(1),
+        "as for any command naming a run that does not exist"
+    );
+    assert_eq!(lines[0]["body"]["code"], "not_found");
+    let (_, lines, _) = ctl(&dir, &["run", "list"]);
+    assert_eq!(lines[0]["body"]["runs"].as_array().map(Vec::len), Some(2));
+}
+
+/// T3.6b: Core keeps the watchlist, replaced as a whole and kept across a restart; a list it
+/// refuses changes nothing.
+#[test]
+fn the_watchlist_is_kept_by_core_through_ctl() {
+    let dir = fresh_dir("engine-e2e", "watchlist");
+    let core = Core::start(&dir);
+    let items = |dir: &std::path::Path| {
+        let (code, lines, stderr) = ctl(dir, &["watchlist", "show"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(lines[0]["kind"], "watchlist.state");
+        lines[0]["body"]["items"].clone()
+    };
+    assert_eq!(items(&dir), json!([]));
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "watchlist",
+            "set",
+            "agent:investigator",
+            "skill:delego/evidence-report",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "watchlist.state");
+    let pinned = json!([
+        {"kind": "agent", "id": "investigator"},
+        {"kind": "skill", "id": "delego/evidence-report"}
+    ]);
+    assert_eq!(lines[0]["body"]["items"], pinned);
+
+    let (code, lines, _) = ctl(&dir, &["watchlist", "set", "secret:x"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(lines[0]["body"]["code"], "invalid_body");
+    assert_eq!(items(&dir), pinned, "a refused list changes nothing");
+
+    drop(core);
+    let _core = Core::start(&dir);
+    assert_eq!(items(&dir), pinned, "kept across a restart");
+    let (code, _, _) = ctl(&dir, &["watchlist", "set"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(items(&dir), json!([]));
+}
+
 /// Every file under `dir` (database, its WAL, logs) is searched for `needle` as UTF-8 and UTF-16.
 fn appears_anywhere(dir: &std::path::Path, needle: &str) -> Vec<String> {
     let utf16: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();

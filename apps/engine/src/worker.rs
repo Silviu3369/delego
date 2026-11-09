@@ -27,7 +27,7 @@ use delego_protocol::{Message, WorkerHello};
 use delego_runtime::{Drive, Engine, ModelPin, RunConfig};
 use delego_secrets::WindowsCredentials;
 use delego_storage::Database;
-use delego_tools::{Dispatcher, Limits, Registry};
+use delego_tools::{Dispatcher, Limits};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -285,42 +285,6 @@ impl ModelGateway for WorkerModel {
     }
 }
 
-/// The tools a run's dispatcher may call: the built-in tools (T2.14), and in development
-/// builds the fake tools.
-fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>) -> Registry {
-    let mut registry = Registry::new();
-    let builtins = delego_tools::builtin::Builtins {
-        database: database.clone(),
-        store: Arc::new(delego_artifacts::store::ContentStore::new(&paths.data)),
-        inbox: paths.inbox(),
-        clock: clock.clone(),
-    };
-    for tool in builtins.tools() {
-        if let Err(error) = registry.register(tool) {
-            tracing::error!(%error, "built-in tool not registered");
-        }
-    }
-    #[cfg(feature = "dev-fakes")]
-    {
-        use delego_tools::dev_fakes::{
-            EffectLog, FakeRead, FakeSlow, FakeWriteIdempotent, FakeWriteNonIdempotent,
-        };
-        let log = Arc::new(EffectLog::new(paths.dev_effects_log()));
-        let tools: [Arc<dyn delego_tools::Tool>; 4] = [
-            Arc::new(FakeRead::new(log.clone())),
-            Arc::new(FakeWriteIdempotent::new(log.clone())),
-            Arc::new(FakeWriteNonIdempotent::new(log.clone())),
-            Arc::new(FakeSlow::new(log)),
-        ];
-        for tool in tools {
-            if let Err(error) = registry.register(tool) {
-                tracing::error!(%error, "fake tool not registered");
-            }
-        }
-    }
-    registry
-}
-
 pub async fn run(paths: Paths) -> Result<(), String> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let database =
@@ -406,7 +370,7 @@ async fn drive(
     }
     let dispatcher = Dispatcher::new(
         database.clone(),
-        registry(paths, database, clock),
+        crate::tools::registry(paths, database, clock),
         Arc::new(WindowsCredentials),
         clock.clone(),
         limits,

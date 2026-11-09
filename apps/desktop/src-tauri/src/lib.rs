@@ -42,6 +42,11 @@ async fn task_submit(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
+async fn task_brief(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "task_brief", args).await
+}
+
+#[tauri::command]
 async fn run_get(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "run_get", args).await
 }
@@ -49,6 +54,11 @@ async fn run_get(link: Link<'_>, args: Value) -> Answer {
 #[tauri::command]
 async fn run_cancel(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "run_cancel", args).await
+}
+
+#[tauri::command]
+async fn run_answer(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "run_answer", args).await
 }
 
 #[tauri::command]
@@ -214,6 +224,16 @@ async fn data_policy_set(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "data_policy_set", args).await
 }
 
+#[tauri::command]
+async fn watchlist_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "watchlist_get", args).await
+}
+
+#[tauri::command]
+async fn watchlist_set(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "watchlist_set", args).await
+}
+
 /// The app on any runtime: the real one in [`run`], the mock one in the Q8 tests.
 pub fn build<R: Runtime>(
     builder: Builder<R>,
@@ -229,8 +249,10 @@ pub fn build<R: Runtime>(
         .invoke_handler(tauri::generate_handler![
             health,
             task_submit,
+            task_brief,
             run_get,
             run_cancel,
+            run_answer,
             run_check,
             run_list,
             run_watch,
@@ -251,6 +273,8 @@ pub fn build<R: Runtime>(
             passage_get,
             data_policy_get,
             data_policy_set,
+            watchlist_get,
+            watchlist_set,
         ])
         .build(tauri::generate_context!())
 }

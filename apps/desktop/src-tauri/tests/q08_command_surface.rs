@@ -240,8 +240,16 @@ fn valid(command: &str) -> (Value, &'static str) {
             json!({"goal": "Write the Q3 evidence report.\nCite every claim.", "config": {"skill": "delego/evidence-report"}}),
             "task.submit",
         ),
+        "task_brief" => (
+            json!({"goal": "Write the Q3 evidence report.", "config": {"skill": {"id": "delego/evidence-report"}}}),
+            "task.brief",
+        ),
         "run_get" => (json!({"run_id": run}), "run.get"),
         "run_cancel" => (json!({"run_id": run}), "run.cancel"),
+        "run_answer" => (
+            json!({"run_id": run, "step_key": "tool-1-0", "answer": "Q3, the quarter that ended in September."}),
+            "run.answer",
+        ),
         "run_check" => (json!({"run_id": run}), "run.check"),
         "run_list" => (json!({}), "run.list"),
         "run_watch" => (json!({"run_id": run, "after_gseq": 0}), "run.watch"),
@@ -283,6 +291,11 @@ fn valid(command: &str) -> (Value, &'static str) {
         "data_policy_set" => (
             json!({"data_class": "INTERNAL", "localities": ["LOCAL", "LAN"]}),
             "data_policy.set",
+        ),
+        "watchlist_get" => (json!({}), "watchlist.get"),
+        "watchlist_set" => (
+            json!({"items": [{"kind": "run", "id": run}, {"kind": "agent", "id": "investigator"}]}),
+            "watchlist.set",
         ),
         other => panic!("no valid arguments written for `{other}`: add them here"),
     }

@@ -5,8 +5,10 @@
 pub const COMMANDS: &[&str] = &[
     "health",
     "task_submit",
+    "task_brief",
     "run_get",
     "run_cancel",
+    "run_answer",
     "run_check",
     "run_list",
     "run_watch",
@@ -27,4 +29,6 @@ pub const COMMANDS: &[&str] = &[
     "passage_get",
     "data_policy_get",
     "data_policy_set",
+    "watchlist_get",
+    "watchlist_set",
 ];

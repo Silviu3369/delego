@@ -9,10 +9,11 @@ use crate::message::{
     DocumentAdded, ErrorBody, EventsVerified, EventsVerify, HealthGet, HealthStatus, ModelEnable,
     ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd,
     ProviderAdded, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunCancel,
-    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
-    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
-    TaskSubmit, TaskSubmitted, WorkerHello, WorkerWake,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, RunAnswer, RunAnswered,
+    RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing,
+    RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList,
+    SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, WatchlistGet, WatchlistSet,
+    WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -55,6 +56,10 @@ enum Kind {
     TaskSubmit,
     #[serde(rename = "task.submitted")]
     TaskSubmitted,
+    #[serde(rename = "task.brief")]
+    TaskBrief,
+    #[serde(rename = "task.briefed")]
+    TaskBriefed,
     #[serde(rename = "run.get")]
     RunGet,
     #[serde(rename = "run.state")]
@@ -67,6 +72,10 @@ enum Kind {
     RunCancel,
     #[serde(rename = "run.cancel_requested")]
     RunCancelRequested,
+    #[serde(rename = "run.answer")]
+    RunAnswer,
+    #[serde(rename = "run.answered")]
+    RunAnswered,
     #[serde(rename = "approval.list")]
     ApprovalList,
     #[serde(rename = "approval.pending")]
@@ -129,6 +138,12 @@ enum Kind {
     DataPolicySet,
     #[serde(rename = "data_policy.state")]
     DataPolicyState,
+    #[serde(rename = "watchlist.get")]
+    WatchlistGet,
+    #[serde(rename = "watchlist.set")]
+    WatchlistSet,
+    #[serde(rename = "watchlist.state")]
+    WatchlistState,
     #[serde(rename = "provider.models")]
     ProviderModels,
     #[serde(rename = "provider.model_list")]
@@ -167,6 +182,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("health.status.json", value(schema_for!(HealthStatus))),
         ("task.submit.json", value(schema_for!(TaskSubmit))),
         ("task.submitted.json", value(schema_for!(TaskSubmitted))),
+        ("task.brief.json", value(schema_for!(TaskBrief))),
+        ("task.briefed.json", value(schema_for!(TaskBriefed))),
         ("run.get.json", value(schema_for!(RunGet))),
         ("run.state.json", value(schema_for!(RunState))),
         ("run.watch.json", value(schema_for!(RunWatch))),
@@ -176,6 +193,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             "run.cancel_requested.json",
             value(schema_for!(RunCancelRequested)),
         ),
+        ("run.answer.json", value(schema_for!(RunAnswer))),
+        ("run.answered.json", value(schema_for!(RunAnswered))),
         ("approval.list.json", value(schema_for!(ApprovalList))),
         ("approval.pending.json", value(schema_for!(ApprovalPending))),
         ("approval.decide.json", value(schema_for!(ApprovalDecide))),
@@ -213,6 +232,9 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             "data_policy.state.json",
             value(schema_for!(DataPolicyState)),
         ),
+        ("watchlist.get.json", value(schema_for!(WatchlistGet))),
+        ("watchlist.set.json", value(schema_for!(WatchlistSet))),
+        ("watchlist.state.json", value(schema_for!(WatchlistState))),
         ("provider.models.json", value(schema_for!(ProviderModels))),
         (
             "provider.model_list.json",

@@ -100,9 +100,9 @@ Silviu's requirement (8 Nov 2026): the person must be able to talk to an agent o
 
 | The person writes | What happens | Status |
 | --- | --- | --- |
-| "Do this" (a new instruction) | Delego composes a brief from the message, the agent's settings and the rules; nothing runs before Start. The new task is linked to the conversation | T3.6b (brief check and link between tasks) |
-| "Why do you say X?", "What about Y?" (a question about the work) | A follow-up task for the same agent with the same inputs; its answer is model text with citations | T3.6b; with the report itself as an input once a skill may read artifacts (later) |
-| An answer to the agent's question | The run continues with the answer recorded (`run.input_provided`) | T3.6b: a `run.answer` command over Core's existing `provide_input` |
+| "Do this" (a new instruction) | Delego composes a brief from the message, the agent's settings and the rules; nothing runs before Start. The new task is linked to the conversation | Built (T3.6b): Assign work and Talk to {agent} start a new conversation; after a task, the conversation's composer starts a follow-up |
+| "Why do you say X?", "What about Y?" (a question about the work) | A follow-up task for the same agent with the same inputs; its answer is model text with citations | Built (T3.6b): a follow-up has the same skill, model, data class and limits and names the run it follows; the report itself as an input once a skill may read artifacts (later) |
+| An answer to the agent's question | The run continues with the answer recorded (`run.input_provided`) | Built (T3.6b): `run.answer`, answered in the task's conversation or in Needs you |
 | "Also check Z" while the agent works | Not in Core yet: a recorded note the next model call would include in its context manifest. Until then: Cancel and ask a follow-up | Later, with its own design (runtime change) |
 | Several agents at once | One conversation per task; a hand-over passes an exact output to another agent's task (§4.3) | T3.6b (follow-up), M4 (hand-over) |
 
@@ -220,15 +220,15 @@ MCP is a connector mechanism, not an authority system (ADR-014, `security.md` §
 
 | Element | Source in Delego | Status |
 | --- | --- | --- |
-| Brief verdict (data rules, may / asks / never) | A Core query that evaluates a task without starting it | **New** (§9) |
+| Brief verdict (data rules, may / asks / never) | `task.brief`: Core resolves the task as `task.submit` would and asks the data policy and the policy decision, creating nothing | Exists (T3.6b) |
 | Agent authority | Derived by Core from the skill's tools, workspace rules, grants and agent envelope | Skill envelope exists (T2.16); agent envelope M5 |
 | Tool catalogue and tool pages | Tool descriptors (class, egress, schema) and the ledger's `operation.proposed` events and policy decisions | Descriptors exist (T2.14); a catalogue query and usage counts are **new** (§9) |
 | Steps and reasons | Run events (`operation.proposed`, policy decisions), rendered in plain words | Exists (T3.3, T3.6) |
 | Evidence line | `run check` result and the report's citations | Exists (T2.15, T3.6) |
-| Tasks of one conversation or hand-over | A link between tasks | **New** (§9) |
-| An agent's question and the person's answer | `run.waiting` with reason `USER_INPUT` and the question; `run.input_provided` | Core exists (M1); the command to answer is **new** (§9) |
-| Control room list | `run.list` with phase and last activity | **Change** (§9) |
-| Watchlist | A stored UI preference | **New** (§9) |
+| Tasks of one conversation or hand-over | A link between tasks (`follows`, `follow_ups`) | Follow-up exists (T3.6b); hand-over M4 |
+| An agent's question and the person's answer | `run.waiting` with reason `USER_INPUT` and the question; `run.answer` records `run.input_provided` | Exists (M1 Core, T3.6b command) |
+| Control room list | `run.list` with phase, last event and its time, steps so far, limits, skill, follow-up link | Exists (T3.6b) |
+| Watchlist | `watchlist.get` / `watchlist.set`, a display preference stored by Core | Exists (T3.6b) |
 | Agents | App presets in M3; agent definitions in M5 | M3 preset; M5 Core |
 
 ## 9. Changes this direction needs
@@ -247,7 +247,7 @@ Each is its own task or ADR, proposed for Silviu's decision:
 | `run.answer`: the person answers an agent's question (Core's `provide_input`); which runs may ask (`ask_user` in the pinned configuration) | protocol, shell command list, Core, Q8 and e2e tests with a scripted model that asks | M3 (T3.6b) |
 | Notes to a working agent, included in its next model call and its context manifest | runtime, ledger, design note or ADR | Later (decide) |
 | Watchlist storage | shell or Core preference | M3 |
-| Native confirmation buttons name the action | `delego-client` shell, `delego-win` dialog, T3.4 tests | M4 (first real action) |
+| Native confirmation buttons name the action; stray typing cannot approve (`ideas.md` I-9: no input approves for a moment after it appears, and Tab then Enter does not reach approve) | `delego-client` shell, `delego-win` dialog, T3.4 tests | M4 (first real action) |
 | Windows notifications and a tray icon | shell, `delego-win` | M3 or M6 (decide) |
 | Tool catalogue query: descriptors, which skills request each tool, usage counts from the ledger; disabling a tool | protocol, Core, policy | M3 (catalogue, read-only) / M5 (disable, MCP) |
 | Agent definitions in Core, with their narrowed tool list; Agent Studio stores them | domain, schema, protocol | M5 |

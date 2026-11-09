@@ -30,6 +30,19 @@ use std::time::{Duration, Instant};
 
 const FRONTEND_PORT: &str = "1420";
 
+/// The window tests run one at a time (Silviu, 9 Nov 2026). A window that opens or closes takes
+/// the foreground, and a click posted to a button of a native confirmation that is not the
+/// active window can be lost (Microsoft documents this for BM_CLICK): with a third window test
+/// beside them, Q8's Cancel was sometimes lost and its confirmation stayed open.
+static ONE_WINDOW_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Held for a whole window test; a test that failed does not block the others.
+fn one_window_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    ONE_WINDOW_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The repository root: two levels above the engine's manifest. Not `canonicalize`, which gives
 /// a verbatim `\\?\` path on Windows, from which Node does not resolve modules.
 fn repository() -> PathBuf {
@@ -215,6 +228,37 @@ exit 2
             .success()
     }
 
+    /// Puts `text` into the main window's field named `field` (UI Automation's Value pattern,
+    /// which the page receives as input). It does not take the keyboard focus: a window brought
+    /// to the front here would make the other tests' native confirmation inactive, and a click
+    /// posted to an inactive dialog can be lost. False when the field is not there (yet).
+    fn fill(&self, field: &str, text: &str) -> bool {
+        const SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]
+$process = Get-Process -Id $env:DELEGO_UI_PID -ErrorAction SilentlyContinue
+if (-not $process -or $process.MainWindowHandle -eq 0) { exit 2 }
+$root = $A::FromHandle($process.MainWindowHandle)
+$named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_FIELD)
+foreach ($found in @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named))) {
+  $value = $null
+  if ($found.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+    $value.SetValue($env:DELEGO_UI_TEXT)
+    exit 0
+  }
+}
+exit 2
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .env("DELEGO_UI_FIELD", field)
+            .env("DELEGO_UI_TEXT", text)
+            .status()
+            .expect("powershell runs")
+            .success()
+    }
+
     /// Presses `button` in `window` as soon as it is there.
     fn press_when_shown(&self, window: &str, button: &str) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -287,6 +331,7 @@ const TERMINAL: [&str; 4] = [
 
 #[test]
 fn q12_a_desktop_killed_during_a_run_and_opened_again_shows_the_run_as_core_has_it() {
+    let _one_window = one_window_at_a_time();
     let desktop = desktop_exe();
     frontend();
     let dir = fresh_dir("ui", "q12");
@@ -335,6 +380,7 @@ const MAIN_WINDOW: &str = "Delego";
 
 #[test]
 fn q08_in_the_real_window_an_approval_completes_only_in_the_native_confirmation() {
+    let _one_window = one_window_at_a_time();
     let desktop = desktop_exe();
     frontend();
     let dir = fresh_dir("ui", "q08");
@@ -366,4 +412,69 @@ fn q08_in_the_real_window_an_approval_completes_only_in_the_native_confirmation(
     window.press_when_shown(CONFIRMATION, "Approve");
     wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
     window.wait_for(&as_core_has_it(&dir, &run, "SUCCEEDED", 0));
+}
+
+/// A run whose agent asks the person a question before it answers (`delego.ask_user`, T3.6b).
+fn asking_task() -> Value {
+    json!({
+        "goal": "How did revenue develop in Q3?",
+        "config": {
+            "system": [],
+            "tools": [],
+            "max_class": "R1",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 5, "tool_calls": 5, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "ask_user": true,
+            "model_script": [
+                {"tool_calls": [{"name": "delego.ask_user", "arguments": {"question": "Which quarter: calendar or fiscal?"}}]},
+                {"text": "Thanks: the calendar quarter it is."}
+            ]
+        }
+    })
+}
+
+/// T3.6b in the real window: the agent's question is shown in the Control room, the person
+/// answers there, Core records the answer and the run goes on to its end.
+#[test]
+fn t36b_an_agents_question_is_answered_in_the_real_window() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "answer");
+    let _core = Core::start(&dir);
+    let run = submit(&dir, &asking_task());
+    wait_for_run(&dir, &run, |body| body["waiting_reason"] == "USER_INPUT");
+    let window = Desktop::open(&desktop, &dir);
+    window.wait_for(&[
+        "The agent asks you".to_string(),
+        "Which quarter: calendar or fiscal?".to_string(),
+    ]);
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !window.fill("Your answer to the agent", "The calendar quarter.") {
+        assert!(
+            Instant::now() < deadline,
+            "no answer field:\n{}",
+            window.text()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    window.press_when_shown(MAIN_WINDOW, "Answer the agent");
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    window.wait_for(&as_core_has_it(&dir, &run, "SUCCEEDED", 0));
+
+    let (code, lines, _) = ctl(&dir, &["run", "watch", &run]);
+    assert_eq!(code, Some(0));
+    let answers: Vec<Value> = lines
+        .iter()
+        .flat_map(|line| {
+            line["body"]["events"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|event| event["kind"] == "run.input_provided")
+        .collect();
+    assert_eq!(answers.len(), 1, "one answer recorded");
+    assert_eq!(answers[0]["payload"]["answer"], "The calendar quarter.");
 }

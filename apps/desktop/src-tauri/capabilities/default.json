@@ -6,8 +6,10 @@
   "permissions": [
     "allow-health",
     "allow-task-submit",
+    "allow-task-brief",
     "allow-run-get",
     "allow-run-cancel",
+    "allow-run-answer",
     "allow-run-check",
     "allow-run-list",
     "allow-run-watch",
@@ -27,6 +29,8 @@
     "allow-artifact-get",
     "allow-passage-get",
     "allow-data-policy-get",
-    "allow-data-policy-set"
+    "allow-data-policy-set",
+    "allow-watchlist-get",
+    "allow-watchlist-set"
   ]
 }

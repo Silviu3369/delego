@@ -7,8 +7,10 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 export type Command =
   | "health"
   | "task_submit"
+  | "task_brief"
   | "run_get"
   | "run_cancel"
+  | "run_answer"
   | "run_check"
   | "run_list"
   | "approval_list"
@@ -27,7 +29,9 @@ export type Command =
   | "artifact_get"
   | "passage_get"
   | "data_policy_get"
-  | "data_policy_set";
+  | "data_policy_set"
+  | "watchlist_get"
+  | "watchlist_set";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -60,6 +64,16 @@ export type RunSummary = {
   waiting_reason: string | null;
   cancel_requested: boolean;
   created_at_ms: number;
+  /** T3.6b: the run this run's task follows up; what it did last and when; steps so far. */
+  follows: string | null;
+  phase: string;
+  last_event_kind: string | null;
+  last_activity_at_ms: number | null;
+  model_calls: number;
+  tool_calls: number;
+  model_call_limit: number | null;
+  tool_call_limit: number | null;
+  skill_id: string | null;
 };
 
 /** What a run pinned when it was created (Core's `pinned` view, no procedure text). */
@@ -70,6 +84,7 @@ export type Pinned = {
   max_class: string | null;
   tools: string[] | null;
   budgets: Record<string, number> | null;
+  ask_user: boolean;
 };
 
 export type RunState = {
@@ -80,7 +95,69 @@ export type RunState = {
   cancel_requested: boolean;
   detail: unknown;
   pinned: Pinned;
+  follows: string | null;
+  follow_ups: string[];
 };
+
+/** A task as `task_submit` and `task_brief` take it. */
+export type Task = {
+  goal: string;
+  acceptance?: Record<string, unknown>;
+  config: Record<string, unknown>;
+  deadline_at_ms?: number;
+  follows?: string;
+};
+
+/** One policy decision, as runs record it. */
+export type PolicyDecision = { decision: "ALLOW" | "REQUIRE_APPROVAL" | "DENY"; reason?: string; basis?: { kind: string } };
+
+export type BriefTool = {
+  tool_id: string;
+  version: string | null;
+  operation: string | null;
+  class: string | null;
+  egress: boolean;
+  decision: PolicyDecision | null;
+  decision_untrusted: PolicyDecision | null;
+};
+
+/** What Core would make of a task, without creating it (T3.6b). */
+export type TaskBriefed = {
+  goal: string;
+  data_class: string;
+  data_localities: string[];
+  model: {
+    scripted: boolean;
+    provider_id: string | null;
+    model_id: string | null;
+    declared_locality: string | null;
+    localities: string[];
+    refused: string | null;
+  } | null;
+  skill: { id: string; version: string; digest: string } | null;
+  max_class: string;
+  tools: BriefTool[];
+  asks_user: boolean;
+  acceptance: { required_receipts?: string[]; required_artifacts?: string[] };
+  budgets: Record<string, number>;
+  deadline_at_ms: number | null;
+  follows: string | null;
+};
+
+export type ModelView = { model_id: string; enabled: boolean; profile_version: number; adapter_version: string };
+
+export type ProviderView = {
+  provider_id: string;
+  protocol: string;
+  base_url: string;
+  auth: string;
+  credential_ref: string | null;
+  locality: string | null;
+  enabled: boolean;
+  models: ModelView[];
+};
+
+export type WatchedItem = { kind: "run" | "artifact" | "skill" | "document" | "model" | "provider" | "agent"; id: string };
 
 export type EventView = { gseq: number; seq: number; kind: string; payload: unknown };
 

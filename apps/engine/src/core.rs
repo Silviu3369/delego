@@ -32,9 +32,9 @@ use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
     HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
     ProviderAdd, ProviderAdded, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView,
-    RunCancelRequested, RunChecked, RunEvents, RunListing, RunState, RunSummary, TaskSubmitted,
-    WorkerWake, decode_payload,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
+    RunAnswered, RunCancelRequested, RunChecked, RunEvents, RunListing, RunState, RunSummary,
+    TaskSubmitted, WatchedItem, WatchlistSet, WatchlistState, WorkerWake, decode_payload,
 };
 use delego_runtime::{Acceptance, ModelPin, RunConfig};
 use delego_secrets::{CredentialStore, WindowsCredentials};
@@ -73,6 +73,9 @@ type Refusal = (ErrorCode, String);
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
 }
+
+/// The person's answer to an agent's question: text a person wrote, as long as a goal can be.
+const MAX_ANSWER_CHARS: usize = 8000;
 
 fn ledger_refusal(error: LedgerError) -> Refusal {
     match error {
@@ -115,6 +118,8 @@ struct CoreState {
     own_exe: PathBuf,
     /// Read only by the gateway of `provider.test`, right before its request.
     credentials: Arc<dyn CredentialStore>,
+    /// The descriptors of this build's tools, for briefs (T3.6b); Core calls no tool.
+    tools: std::collections::BTreeMap<String, delego_tools::ToolDescriptor>,
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -166,6 +171,8 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     }
     // The skills shipped with Delego, before any task can name one (T2.16).
     crate::first_party::install(&database, workspace, clock.now());
+    let tool_clock: Arc<dyn delego_domain::Clock> = Arc::new(SystemClock);
+    let tools = crate::tools::descriptors(&paths, &database, &tool_clock);
     tracing::info!(pipe = %name, "listening");
 
     let state = Arc::new(CoreState {
@@ -177,6 +184,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         own_sid,
         own_exe,
         credentials: Arc::new(WindowsCredentials),
+        tools,
     });
     let supervised = paths.clone();
     std::thread::spawn(move || supervise_worker(&supervised));
@@ -299,6 +307,7 @@ fn pinned_view(config: &Value) -> Value {
         "max_class": config["max_class"],
         "tools": config["tools"],
         "budgets": config["budgets"],
+        "ask_user": config["ask_user"].as_bool().unwrap_or(false),
     })
 }
 
@@ -406,6 +415,7 @@ impl CoreState {
             request.message,
             Message::TaskSubmit(_)
                 | Message::RunCancel(_)
+                | Message::RunAnswer(_)
                 | Message::ApprovalDecide(_)
                 | Message::ProviderAdd(_)
                 | Message::ProviderSetEnabled(_)
@@ -414,6 +424,7 @@ impl CoreState {
                 | Message::SkillImport(_)
                 | Message::SkillEnable(_)
                 | Message::DataPolicySet(_)
+                | Message::WatchlistSet(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -423,6 +434,7 @@ impl CoreState {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             })),
             Message::TaskSubmit(task) => self.submit(request.id, task),
+            Message::TaskBrief(task) => self.brief(task),
             Message::RunGet(get) => self.run_state(&get.run_id),
             Message::RunList(_) => self.list_runs(),
             Message::ArtifactList(_) => {
@@ -435,6 +447,7 @@ impl CoreState {
                 crate::reports::passage_text(&self.database, self.workspace, get)
             }
             Message::RunCancel(cancel) => self.cancel(&cancel.run_id),
+            Message::RunAnswer(answer) => self.answer(answer),
             Message::ApprovalList(_) => self.pending(),
             Message::ApprovalDecide(decide) => self.decide(decide, client),
             Message::EventsVerify(verify) => self.verify(&verify.stream),
@@ -460,6 +473,8 @@ impl CoreState {
             Message::DataPolicyGet(_) => {
                 crate::library::data_policy(&self.database, self.workspace)
             }
+            Message::WatchlistGet(_) => self.watchlist(),
+            Message::WatchlistSet(set) => self.set_watchlist(set),
             Message::DataPolicySet(set) => {
                 crate::library::set_data_policy(&self.database, self.workspace, set, self.now())
             }
@@ -523,10 +538,48 @@ impl CoreState {
                 "the id of task.submit must be a UUIDv7".to_string(),
             )
         })?;
-        if task.goal.trim().is_empty() {
+        let (config, acceptance) = self.resolve(&task.goal, &task.config, &task.acceptance)?;
+        let follows = self.followed(task.follows.as_deref())?;
+        let reader = self.database.reader().map_err(internal)?;
+        if ledger::run(&reader, run).map_err(ledger_refusal)?.is_none() {
+            ledger::create_run(
+                &self.database,
+                NewRun {
+                    workspace: self.workspace,
+                    task: TaskId::new(&mut SystemIds),
+                    run,
+                    owner: "user".to_string(),
+                    goal: task.goal.clone(),
+                    acceptance: serde_json::to_value(&acceptance).map_err(internal)?,
+                    pinned_config: serde_json::to_value(&config).map_err(internal)?,
+                    deadline_at: task.deadline_at_ms.map(Timestamp::from_unix_millis),
+                    follows,
+                },
+                event(),
+                self.now(),
+            )
+            .map_err(ledger_refusal)?;
+            self.wake.notify_one();
+        }
+        Ok(Message::TaskSubmitted(TaskSubmitted {
+            run_id: run.to_string(),
+        }))
+    }
+
+    /// The run a task would get, as `task.submit` creates it and `task.brief` shows it: the
+    /// goal checked, the skill pinned (its tools, capabilities and caps), the provider model
+    /// pinned, the acceptance criteria parsed. One function for both, so a brief never differs
+    /// from what submitting the same task would create.
+    fn resolve(
+        &self,
+        goal: &str,
+        config: &Value,
+        acceptance: &Value,
+    ) -> Result<(RunConfig, Acceptance), Refusal> {
+        if goal.trim().is_empty() {
             return Err((ErrorCode::InvalidBody, "the goal is empty".to_string()));
         }
-        let mut config: RunConfig = serde_json::from_value(task.config.clone())
+        let mut config: RunConfig = serde_json::from_value(config.clone())
             .map_err(|error| (ErrorCode::InvalidBody, format!("config: {error}")))?;
         // Before the model pin: the skill adds the capabilities the model must have.
         crate::library::pin_skill(&self.database, &mut config)?;
@@ -542,35 +595,52 @@ impl CoreState {
                 "required capabilities need a provider model (`model`)",
             ));
         }
-        let acceptance: Acceptance = if task.acceptance.is_null() {
+        let acceptance: Acceptance = if acceptance.is_null() {
             Acceptance::default()
         } else {
-            serde_json::from_value(task.acceptance.clone())
+            serde_json::from_value(acceptance.clone())
                 .map_err(|error| (ErrorCode::InvalidBody, format!("acceptance: {error}")))?
         };
+        Ok((config, acceptance))
+    }
+
+    /// The run a task follows up, if it names one: a run of this workspace. The ledger checks it
+    /// again in the transaction that creates the task.
+    fn followed(&self, follows: Option<&str>) -> Result<Option<RunId>, Refusal> {
+        let Some(text) = follows else {
+            return Ok(None);
+        };
+        let run = run_id(text)?;
         let reader = self.database.reader().map_err(internal)?;
-        if ledger::run(&reader, run).map_err(ledger_refusal)?.is_none() {
-            ledger::create_run(
-                &self.database,
-                NewRun {
-                    workspace: self.workspace,
-                    task: TaskId::new(&mut SystemIds),
-                    run,
-                    owner: "user".to_string(),
-                    goal: task.goal.clone(),
-                    acceptance: serde_json::to_value(&acceptance).map_err(internal)?,
-                    pinned_config: serde_json::to_value(&config).map_err(internal)?,
-                    deadline_at: task.deadline_at_ms.map(Timestamp::from_unix_millis),
-                },
-                event(),
-                self.now(),
-            )
-            .map_err(ledger_refusal)?;
-            self.wake.notify_one();
+        let ours = ledger::run(&reader, run)
+            .map_err(ledger_refusal)?
+            .is_some_and(|record| record.workspace_id == self.workspace.to_string());
+        if !ours {
+            return Err((ErrorCode::NotFound, format!("no run `{text}` to follow up")));
         }
-        Ok(Message::TaskSubmitted(TaskSubmitted {
-            run_id: run.to_string(),
-        }))
+        Ok(Some(run))
+    }
+
+    /// The brief of a task (T3.6b): what `task.submit` would create, with the verdicts of the
+    /// rules it would meet. Nothing is created or recorded.
+    fn brief(&self, task: &delego_protocol::TaskBrief) -> Result<Message, Refusal> {
+        let (config, acceptance) = self.resolve(&task.goal, &task.config, &task.acceptance)?;
+        let follows = self.followed(task.follows.as_deref())?;
+        let reader = self.database.reader().map_err(internal)?;
+        crate::brief::compose(
+            &reader,
+            self.workspace,
+            self.now(),
+            &self.tools,
+            crate::brief::Task {
+                goal: &task.goal,
+                config: &config,
+                acceptance: &acceptance,
+                deadline_at_ms: task.deadline_at_ms,
+                follows: follows.map(|run| run.to_string()),
+            },
+        )
+        .map(|briefed| Message::TaskBriefed(Box::new(briefed)))
     }
 
     /// The full pin of a provider model a task names: both must exist and be enabled now, and
@@ -1044,6 +1114,8 @@ impl CoreState {
             .and_then(|(_, _, payload)| payload)
             .unwrap_or(Value::Null);
         let pinned = pinned_view(&record.pinned_config);
+        let follows = ledger::follows(&reader, run).map_err(ledger_refusal)?;
+        let follow_ups = ledger::follow_ups(&reader, run).map_err(ledger_refusal)?;
         Ok(Message::RunState(RunState {
             run_id: record.id,
             goal: record.goal,
@@ -1054,6 +1126,8 @@ impl CoreState {
                 .map(|reason| reason.as_str().to_string()),
             cancel_requested: record.cancel_requested,
             detail,
+            follows,
+            follow_ups,
         }))
     }
 
@@ -1070,6 +1144,15 @@ impl CoreState {
                 waiting_reason: run.waiting_reason.map(|reason| reason.as_str().to_string()),
                 cancel_requested: run.cancel_requested,
                 created_at_ms: run.created_at.unix_millis(),
+                follows: run.follows,
+                phase: run.phase.as_str().to_string(),
+                last_event_kind: run.last_event_kind,
+                last_activity_at_ms: run.last_activity_at.map(Timestamp::unix_millis),
+                model_calls: run.model_calls,
+                tool_calls: run.tool_calls,
+                model_call_limit: run.model_call_limit,
+                tool_call_limit: run.tool_call_limit,
+                skill_id: run.skill_id,
             })
             .collect();
         Ok(Message::RunListing(RunListing { runs }))
@@ -1080,6 +1163,77 @@ impl CoreState {
         ledger::request_cancel(&self.database, run, event(), self.now()).map_err(ledger_refusal)?;
         self.wake.notify_one();
         Ok(Message::RunCancelRequested(RunCancelRequested {
+            run_id: run.to_string(),
+        }))
+    }
+
+    /// The workspace's watchlist (T3.6b): a display preference, which grants nothing.
+    fn watchlist(&self) -> Result<Message, Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let items = ledger::watchlist(&reader, self.workspace)
+            .map_err(ledger_refusal)?
+            .into_iter()
+            .map(|item| WatchedItem {
+                kind: item.kind,
+                id: item.id,
+            })
+            .collect();
+        Ok(Message::WatchlistState(WatchlistState { items }))
+    }
+
+    fn set_watchlist(&self, set: &WatchlistSet) -> Result<Message, Refusal> {
+        let items: Vec<ledger::WatchItem> = set
+            .items
+            .iter()
+            .map(|item| ledger::WatchItem {
+                kind: item.kind.clone(),
+                id: item.id.clone(),
+            })
+            .collect();
+        ledger::check_watchlist(&items).map_err(invalid)?;
+        ledger::set_watchlist(&self.database, self.workspace, items, self.now())
+            .map_err(ledger_refusal)?;
+        self.watchlist()
+    }
+
+    /// The person's answer to the question a waiting run asked. The ledger accepts it only for
+    /// the question the run waits on, once; the worker then goes on with it.
+    fn answer(&self, answer: &RunAnswer) -> Result<Message, Refusal> {
+        let run = run_id(&answer.run_id)?;
+        if answer.step_key.is_empty()
+            || answer.step_key.len() > 256
+            || answer.step_key.chars().any(char::is_control)
+        {
+            return Err((
+                ErrorCode::InvalidBody,
+                "step key: 1 to 256 characters, no control characters".to_string(),
+            ));
+        }
+        let text = &answer.answer;
+        if text.trim().is_empty()
+            || text.chars().count() > MAX_ANSWER_CHARS
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err((
+                ErrorCode::InvalidBody,
+                format!(
+                    "answer: 1 to {MAX_ANSWER_CHARS} characters, no control characters except line breaks and tabs"
+                ),
+            ));
+        }
+        ledger::provide_input(
+            &self.database,
+            run,
+            &answer.step_key,
+            text,
+            event(),
+            self.now(),
+        )
+        .map_err(ledger_refusal)?;
+        self.wake.notify_one();
+        Ok(Message::RunAnswered(RunAnswered {
             run_id: run.to_string(),
         }))
     }

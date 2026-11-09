@@ -16,6 +16,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-6 | Sans-IO run engine with deterministic simulation | Start of T1.8 |
 | I-7 | Mutation testing gate for security-critical crates | End of T1.3 |
 | I-8 | Positioning: EU / Benelux professionals | Before any public release (ADR-025) |
+| I-9 | A native confirmation that stray typing cannot approve | Decided 9 Nov 2026: with M4's native confirmation task, before the first real action |
 
 ---
 
@@ -73,3 +74,11 @@ Run `cargo-mutants` on `delego-policy`, `delego-ledger` and canonicalisation. Ga
 ## I-8 — Positioning: EU / Benelux professionals
 
 Accountants, lawyers and consultants who must keep client data confidential. Local models, enforceable data residency and an exportable, verifiable run record (Q21) answer "did confidential data leave this PC, and can you prove it?". Check any legal claim (GDPR, AI Act) with a qualified source before using it in marketing.
+
+## I-9 — A native confirmation that stray typing cannot approve
+
+**Found (9 Nov 2026, T3.6b).** The confirmation of ADR-012 takes the keyboard focus when it opens. Its default button is Cancel, so a reflexive Enter does not approve, but **Tab then Enter does** (checked on test data with a fake tool: the approval was recorded and the run went on). In the window tests, typing done on the same computer at that moment reached the dialog and approved Q8's action; one recorded answer even contained the typed words. A compromised WebView could open the confirmation while the person types in another program, so stray keys could complete an approval the person never read.
+
+- **Requirement.** For a short time after it appears (for example one second), no input approves; and the approve control is never reachable by Tab plus Enter alone (for example: it is not in the tab order, or it needs a deliberate press of a named button). Tested by a window test that sends Tab, Enter, Space and letters right after the dialog opens and checks that nothing is decided.
+- **Cheapest way.** In `delego-win`'s task dialog: start with the approve button disabled and enable it after a delay, through the task dialog's callback (button enabling and a timer are documented task dialog features; to verify on docs before use). The window tests would then wait for the button to be enabled before pressing it.
+- **Where.** Silviu decided (9 Nov 2026): with M4's "native confirmation buttons name the action" (`ux.md` §9), which changes the same dialog, before the first real R3 action.

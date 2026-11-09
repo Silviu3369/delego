@@ -1,14 +1,14 @@
 //! Run lifecycle records (M1 T1.8): creation, status changes, cancellation, taint, user input.
 
 use delego_domain::{
-    Clock, EventId, OperationId, OperationStatus, RunId, RunStatus, SystemIds, TaskId, Timestamp,
-    WaitingReason, WorkspaceId,
+    Clock, EventId, OperationId, OperationStatus, Phase, RunId, RunStatus, SystemIds, TaskId,
+    Timestamp, WaitingReason, WorkspaceId,
 };
 use delego_ledger::{
     Fence, LedgerError, NewApproval, NewOperation, NewRun, OperationKind, StreamId, activate,
-    claim, close, create_run, create_workspace, finish, input_for, operations_of, propose,
-    provide_input, recent_runs, record_decision, request_cancel, requeue, run, taint, verify_chain,
-    wait,
+    claim, close, create_run, create_workspace, finish, follow_ups, follows, input_for,
+    last_stream_event, operations_of, propose, provide_input, recent_runs, record_decision,
+    request_cancel, requeue, run, taint, verify_chain, wait,
 };
 use delego_policy::{ApprovalReason, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -57,6 +57,7 @@ fn claimed_run(name: &str) -> (Database, PathBuf, Fence) {
             acceptance: json!({"required_receipts": ["fake.write_idempotent"]}),
             pinned_config: json!({"budgets": {"model_calls": 3}}),
             deadline_at: Some(Timestamp::from_unix_millis(NOW.unix_millis() + 60_000)),
+            follows: None,
         },
         event(),
         NOW,
@@ -327,6 +328,33 @@ fn user_input_is_accepted_only_while_the_run_waits_for_it() {
     assert_eq!(input_for(&reader, fence.run, "ask-2").expect("read"), None);
 }
 
+/// M3 T3.6b: an answer is recorded only for the question the run is waiting for. An answer for
+/// another step is refused, records nothing and leaves the run waiting.
+#[test]
+fn user_input_for_another_question_is_refused_and_records_nothing() {
+    let (database, _, fence) = claimed_run("input-step");
+    activate(&database, fence, event(), NOW).expect("activate");
+    wait(
+        &database,
+        fence,
+        WaitingReason::UserInput,
+        json!({"step_key": "t-2-0", "question": "Which quarter?"}),
+        event(),
+        NOW,
+    )
+    .expect("wait");
+    assert!(provide_input(&database, fence.run, "t-1-0", "Q3", event(), NOW).is_err());
+    assert_eq!(
+        status(&database, fence.run),
+        (RunStatus::Waiting, Some(WaitingReason::UserInput))
+    );
+    let reader = database.reader().expect("reader");
+    assert_eq!(input_for(&reader, fence.run, "t-1-0").expect("read"), None);
+    drop(reader);
+    provide_input(&database, fence.run, "t-2-0", "Q3", event(), NOW).expect("input");
+    assert_eq!(status(&database, fence.run), (RunStatus::Queued, None));
+}
+
 /// A run created at `at` in `database`, claimed: its fence.
 fn run_at(database: &Database, workspace: WorkspaceId, goal: &str, at: Timestamp) -> Fence {
     let id = RunId::new(&mut SystemIds);
@@ -341,6 +369,7 @@ fn run_at(database: &Database, workspace: WorkspaceId, goal: &str, at: Timestamp
             acceptance: json!({}),
             pinned_config: json!({}),
             deadline_at: None,
+            follows: None,
         },
         event(),
         at,
@@ -408,4 +437,152 @@ fn the_run_list_has_every_unfinished_run_and_only_the_latest_finished_ones() {
     assert_eq!(shown.waiting_reason, Some(WaitingReason::Approval));
     assert!(!shown.cancel_requested);
     assert_eq!(shown.created_at, at(2));
+}
+
+/// A new task of `workspace` that follows up `follows` (T3.6b): the result of creating it.
+fn follow_up(
+    database: &Database,
+    workspace: WorkspaceId,
+    follows: RunId,
+    at: Timestamp,
+) -> (RunId, Result<(), LedgerError>) {
+    let id = RunId::new(&mut SystemIds);
+    let created = create_run(
+        database,
+        NewRun {
+            workspace,
+            task: TaskId::new(&mut SystemIds),
+            run: id,
+            owner: "silviu".to_string(),
+            goal: "Why is the margin lower?".to_string(),
+            acceptance: json!({}),
+            pinned_config: json!({}),
+            deadline_at: None,
+            follows: Some(follows),
+        },
+        event(),
+        at,
+    );
+    (id, created)
+}
+
+#[test]
+fn a_follow_up_is_linked_to_the_run_it_follows_and_only_to_one_of_its_workspace() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("runs-follow-up-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let database = Database::open(&dir.join("delego.db"), &FixedClock).expect("open");
+    let workspace = WorkspaceId::new(&mut SystemIds);
+    create_workspace(&database, workspace, "w", event(), NOW).expect("workspace");
+    let at = |i: i64| Timestamp::from_unix_millis(NOW.unix_millis() + i);
+    let first = run_at(&database, workspace, "Write the Q3 report", at(1)).run;
+
+    let (second, created) = follow_up(&database, workspace, first, at(2));
+    created.expect("follow-up");
+    let (third, created) = follow_up(&database, workspace, first, at(3));
+    created.expect("second follow-up");
+    let reader = database.reader().expect("reader");
+    assert_eq!(
+        follows(&reader, second).expect("read"),
+        Some(first.to_string())
+    );
+    assert_eq!(follows(&reader, first).expect("read"), None);
+    assert_eq!(
+        follow_ups(&reader, first).expect("read"),
+        vec![second.to_string(), third.to_string()],
+        "in the order they were created"
+    );
+    let listed = recent_runs(&reader, 20).expect("list");
+    let shown = listed
+        .iter()
+        .find(|r| r.id == second.to_string())
+        .expect("listed");
+    assert_eq!(shown.follows, Some(first.to_string()));
+    let created = last_stream_event(&reader, &StreamId::Run(second), &["run.created"])
+        .expect("read")
+        .and_then(|(_, _, payload)| payload)
+        .expect("payload");
+    assert_eq!(created["follows"], first.to_string(), "in the run's record");
+    drop(reader);
+
+    // Only a run that exists, in the same workspace, can be followed; a refused follow-up
+    // creates nothing.
+    let other = WorkspaceId::new(&mut SystemIds);
+    create_workspace(&database, other, "other", event(), NOW).expect("workspace");
+    let foreign = run_at(&database, other, "elsewhere", at(4)).run;
+    for target in [RunId::new(&mut SystemIds), foreign] {
+        let (refused, created) = follow_up(&database, workspace, target, at(5));
+        assert!(
+            matches!(created, Err(LedgerError::UnknownRun)),
+            "{created:?}"
+        );
+        let reader = database.reader().expect("reader");
+        assert_eq!(run(&reader, refused).expect("read"), None);
+    }
+}
+
+/// T3.6b: what the Control room shows of a run in progress comes from Core's records: its
+/// phase, its latest event and when, the steps so far by kind, and the limits it was given.
+#[test]
+fn a_listed_run_says_its_phase_its_last_activity_and_its_steps_so_far() {
+    let (database, _, fence) = claimed_run("activity");
+    let at = |i: i64| Timestamp::from_unix_millis(NOW.unix_millis() + i);
+    let listed = |database: &Database| {
+        recent_runs(&database.reader().expect("reader"), 20)
+            .expect("list")
+            .into_iter()
+            .find(|r| r.id == fence.run.to_string())
+            .expect("listed")
+    };
+    let fresh = listed(&database);
+    assert_eq!(fresh.phase, Phase::Preparing);
+    assert_eq!((fresh.model_calls, fresh.tool_calls), (0, 0));
+    assert_eq!(fresh.model_call_limit, Some(3));
+    assert_eq!(
+        fresh.tool_call_limit, None,
+        "the run was given no tool limit"
+    );
+    assert_eq!(fresh.skill_id, None);
+
+    activate(&database, fence, event(), at(5)).expect("activate");
+    for (step, kind, i) in [
+        ("model-1", OperationKind::Model, 6),
+        ("tool-1-0", OperationKind::Tool, 7),
+        ("tool-1-1", OperationKind::Tool, 8),
+    ] {
+        propose(
+            &database,
+            fence,
+            NewOperation {
+                id: OperationId::new(&mut SystemIds),
+                step_key: step.to_string(),
+                kind,
+                digest: Some([1; 32]),
+                tool: None,
+            },
+            event(),
+            at(i),
+        )
+        .expect("propose");
+    }
+    // Another worker takes the run after the first lease expired: plumbing, not activity.
+    claim(
+        &database,
+        fence.run,
+        "worker-b",
+        at(30_001),
+        30_000,
+        event(),
+    )
+    .expect("claim")
+    .expect("the first lease expired");
+    let working = listed(&database);
+    assert_eq!(working.phase, Phase::Acting);
+    assert_eq!(
+        working.last_event_kind.as_deref(),
+        Some("operation.proposed")
+    );
+    assert_eq!(working.last_activity_at, Some(at(8)));
+    assert_eq!((working.model_calls, working.tool_calls), (1, 2));
 }

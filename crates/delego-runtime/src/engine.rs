@@ -239,6 +239,7 @@ pub fn start_run(database: &Database, spec: RunSpec, now: Timestamp) -> Result<R
             acceptance: to_json(serde_json::to_value(&spec.acceptance))?,
             pinned_config: to_json(serde_json::to_value(&spec.config))?,
             deadline_at: spec.deadline_at,
+            follows: None,
         },
         event(),
         now,

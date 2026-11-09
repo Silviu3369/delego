@@ -88,6 +88,7 @@ const EVENT_WORDS: Record<string, string> = {
   "run.cancelled": "Cancelled",
   "run.expired": "Expired",
   "run.cancel_requested": "Cancel requested",
+  "run.input_provided": "You answered the agent's question",
   "model.egress_allowed": "Context allowed to go to the model",
   "model.egress_refused": "Context refused to the model by the data policy",
   "context.manifest": "Context built for a model call",
@@ -165,6 +166,19 @@ export function stepName(kind: "MODEL" | "TOOL", tool: string | null): string {
   return words ? `${words} (${tool})` : tool;
 }
 
+const TOOL_ABILITY: Record<string, string> = {
+  "workspace.search": "Search your documents",
+  "source.read": "Read a document",
+  "inbox.read": "Read a file from the inbox",
+  "artifact.write": "Write a report version",
+};
+
+/** What a tool lets an agent do, for a brief; the tool's own name beside it. */
+export function toolAbility(tool: string): string {
+  const words = TOOL_ABILITY[tool];
+  return words ? `${words} (${tool})` : tool;
+}
+
 /** A count with thousands separators. */
 export function count(n: number): string {
   return n.toLocaleString();
@@ -173,4 +187,102 @@ export function count(n: number): string {
 /** Local time of a Unix millisecond time; dates are derived, never typed (M3 lesson 5). */
 export function localTime(ms: number): string {
   return new Date(ms).toLocaleString();
+}
+
+/** What an action class means, in plain words (ux.md §2.11); the class stays beside it. */
+export const EFFECT: Record<string, string> = {
+  R0: "no effect",
+  R1: "reads only",
+  R2: "writes inside Delego",
+  R3: "acts outside Delego",
+  R4: "destructive or bulk",
+};
+
+export function effectText(cls: string | null | undefined): string {
+  if (!cls) {
+    return "unknown";
+  }
+  return `${EFFECT[cls] ?? cls} (${cls})`;
+}
+
+const LOCALITY_WORDS: Record<string, string> = {
+  LOCAL: "on this computer",
+  LAN: "on your network",
+  REMOTE: "online",
+};
+
+/** Where data may go, in words with Core's names beside them; none: nowhere. */
+export function localitiesText(localities: string[]): string {
+  if (localities.length === 0) {
+    return "nowhere";
+  }
+  return localities.map((l) => `${LOCALITY_WORDS[l] ?? l} (${l})`).join(", ");
+}
+
+const DENY_WORDS: Record<string, string> = {
+  DESTRUCTIVE_ACTION: "destructive actions are never allowed",
+  OUTSIDE_WORKSPACE: "outside this workspace",
+  OUTSIDE_ENVELOPE: "above what this task may do",
+  BUDGET_EXHAUSTED: "no tool calls left",
+  SECRET_DATA: "secret data never leaves this computer",
+  REVOKED: "a permission was revoked",
+  USER_DENIED: "you said no",
+};
+
+/** Why the policy refuses, in words; Core's reason stays beside it. */
+export function denyText(reason: string | undefined): string {
+  if (!reason) {
+    return "refused by the policy";
+  }
+  return `${DENY_WORDS[reason] ?? reason} (${reason})`;
+}
+
+/** Why an inference call would be refused (delego_policy::InferenceDenial). */
+export function inferenceRefusalText(reason: string): string {
+  if (reason === "SecretData") {
+    return "secret data is never sent to any model";
+  }
+  if (reason === "NoLocalityAllowed") {
+    return "your data rules allow this class nowhere this provider is";
+  }
+  return reason;
+}
+
+/** How long ago a time was, roughly; the exact time stays in the title. */
+export function ago(ms: number | null, now: number = Date.now()): string {
+  if (ms === null) {
+    return "not yet";
+  }
+  const seconds = Math.max(0, Math.round((now - ms) / 1000));
+  if (seconds < 60) {
+    return "just now";
+  }
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes} min ago`;
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) {
+    return `${hours} h ago`;
+  }
+  return localTime(ms);
+}
+
+const PHASE_WORDS: Record<string, string> = {
+  PREPARING: "Not started",
+  RETRIEVING: "Reading",
+  PLANNING: "Planning",
+  ACTING: "Working",
+  VERIFYING: "Checking",
+  FINALISING: "Finishing",
+};
+
+/** The phase Core records, in words with its name beside it. */
+export function phaseText(phase: string): string {
+  return phase ? `${PHASE_WORDS[phase] ?? phase} (${phase})` : "unknown";
+}
+
+/** "1 step", "2 steps". */
+export function plural(n: number, one: string, many: string): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }

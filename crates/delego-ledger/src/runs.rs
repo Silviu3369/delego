@@ -14,7 +14,8 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::operations::{Fence, OperationRecord, check_fence, read_operation};
 use delego_domain::{
-    EventId, OperationStatus, RunId, RunStatus, TaskId, Timestamp, WaitingReason, WorkspaceId,
+    EventId, OperationStatus, Phase, RunId, RunStatus, TaskId, Timestamp, WaitingReason,
+    WorkspaceId,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -32,6 +33,8 @@ pub struct NewRun {
     /// Everything pinned at run start (§8.2), as the run engine defines it.
     pub pinned_config: Value,
     pub deadline_at: Option<Timestamp>,
+    /// The run this task follows up (T3.6b): it must exist in the same workspace.
+    pub follows: Option<RunId>,
 }
 
 /// A run as stored, with its task.
@@ -125,6 +128,21 @@ pub fn create_run(
     now: Timestamp,
 ) -> Result<(), LedgerError> {
     database.writer().transact(move |tx| {
+        // Invariant: a task follows only a run of its own workspace, checked in the transaction
+        // that writes the link, so a link never points elsewhere.
+        if let Some(followed) = new.follows {
+            let workspace: Option<String> = tx
+                .query_row(
+                    "SELECT t.workspace_id FROM runs r JOIN tasks t ON t.id = r.task_id
+                     WHERE r.id = ?1",
+                    params![followed.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if workspace.as_deref() != Some(new.workspace.to_string().as_str()) {
+                return Err(LedgerError::UnknownRun);
+            }
+        }
         tx.execute(
             "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -148,7 +166,14 @@ pub fn create_run(
                 now.unix_millis()
             ],
         )?;
-        let payload = json!({ "task_id": new.task.to_string(), "workspace_id": new.workspace.to_string() });
+        let mut payload = json!({ "task_id": new.task.to_string(), "workspace_id": new.workspace.to_string() });
+        if let Some(followed) = new.follows {
+            tx.execute(
+                "INSERT INTO task_links (task_id, follows_run_id, created_at) VALUES (?1, ?2, ?3)",
+                params![new.task.to_string(), followed.to_string(), now.unix_millis()],
+            )?;
+            payload["follows"] = json!(followed.to_string());
+        }
         append_with_payload(tx, event_id, StreamId::Run(new.run), "run.created", &payload, now)?;
         Ok(())
     })
@@ -389,6 +414,11 @@ pub fn record_run_event(
 
 /// The user's answer to the question of step `step_key`; the run, WAITING(USER_INPUT), is
 /// queued again in the same transaction. Not fenced.
+///
+/// Invariant (T3.6b): an answer is recorded only for the question the run waits for, the step
+/// named in its latest `run.waiting` event. An answer for another step is refused and records
+/// nothing, so a stale or mistaken answer never reaches the model as the answer to a question it
+/// did not ask.
 pub fn provide_input(
     database: &Database,
     run: RunId,
@@ -410,6 +440,14 @@ pub fn provide_input(
         if waiting.as_deref() != Some(WaitingReason::UserInput.as_str()) {
             return Err(LedgerError::InvalidOperation(
                 "the run is not waiting for input".to_string(),
+            ));
+        }
+        let asked = last_stream_event(tx, &StreamId::Run(run), &["run.waiting"])?
+            .and_then(|(_, _, payload)| payload)
+            .and_then(|payload| payload["detail"]["step_key"].as_str().map(str::to_string));
+        if asked.as_deref() != Some(step_key.as_str()) {
+            return Err(LedgerError::InvalidOperation(
+                "the run waits for the answer to another question".to_string(),
             ));
         }
         set_run_status(tx, run, RunStatus::Queued, None)?;
@@ -560,6 +598,41 @@ pub struct RunSummaryRecord {
     pub waiting_reason: Option<WaitingReason>,
     pub cancel_requested: bool,
     pub created_at: Timestamp,
+    /// The run its task follows up, if any (T3.6b).
+    pub follows: Option<String>,
+    /// The phase the run records (§8.1).
+    pub phase: Phase,
+    /// The kind and time of the run's latest event, leaving out a worker taking or releasing it:
+    /// what the run did last, and when (T3.6b).
+    pub last_event_kind: Option<String>,
+    pub last_activity_at: Option<Timestamp>,
+    /// Steps so far: its model and tool operations, whatever their outcome.
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    /// The limits it was pinned with, if its configuration names them.
+    pub model_call_limit: Option<u32>,
+    pub tool_call_limit: Option<u32>,
+    /// The skill it follows, if any.
+    pub skill_id: Option<String>,
+}
+
+/// One row of [`recent_runs`], as read.
+struct ListedRow {
+    id: String,
+    goal: String,
+    status: String,
+    waiting: Option<String>,
+    cancel: i64,
+    created: i64,
+    follows: Option<String>,
+    phase: String,
+    last_kind: Option<String>,
+    last_at: Option<i64>,
+    model_calls: i64,
+    tool_calls: i64,
+    model_call_limit: Option<i64>,
+    tool_call_limit: Option<i64>,
+    skill_id: Option<String>,
 }
 
 /// Every unfinished run, however old, and the `finished` most recent finished runs, newest
@@ -570,40 +643,71 @@ pub fn recent_runs(
     finished: u32,
 ) -> Result<Vec<RunSummaryRecord>, LedgerError> {
     let mut statement = connection.prepare(
-        "SELECT r.id, t.goal, r.status, r.waiting_reason, r.cancel_requested, r.created_at
+        "SELECT r.id, t.goal, r.status, r.waiting_reason, r.cancel_requested, r.created_at,
+                l.follows_run_id, r.phase,
+                (SELECT e.kind FROM events e WHERE e.stream_id = r.id AND e.kind NOT IN
+                    ('run.lease_claimed', 'run.lease_released') ORDER BY e.seq DESC LIMIT 1),
+                (SELECT e.created_at FROM events e WHERE e.stream_id = r.id AND e.kind NOT IN
+                    ('run.lease_claimed', 'run.lease_released') ORDER BY e.seq DESC LIMIT 1),
+                (SELECT COUNT(*) FROM operations o WHERE o.run_id = r.id AND o.kind = 'MODEL'),
+                (SELECT COUNT(*) FROM operations o WHERE o.run_id = r.id AND o.kind = 'TOOL'),
+                json_extract(r.pinned_config_json, '$.budgets.model_calls'),
+                json_extract(r.pinned_config_json, '$.budgets.tool_calls'),
+                json_extract(r.pinned_config_json, '$.skill.id')
          FROM runs r JOIN tasks t ON t.id = r.task_id
+         LEFT JOIN task_links l ON l.task_id = t.id
          WHERE r.status IN ('QUEUED', 'ACTIVE', 'WAITING')
             OR r.id IN (SELECT id FROM runs
                         WHERE status IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'EXPIRED')
                         ORDER BY created_at DESC, id DESC LIMIT ?1)
          ORDER BY r.created_at DESC, r.id DESC",
     )?;
-    type Row = (String, String, String, Option<String>, i64, i64);
     let rows = statement.query_map(params![finished], |r| {
-        Ok((
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-            r.get(5)?,
-        ))
+        Ok(ListedRow {
+            id: r.get(0)?,
+            goal: r.get(1)?,
+            status: r.get(2)?,
+            waiting: r.get(3)?,
+            cancel: r.get(4)?,
+            created: r.get(5)?,
+            follows: r.get(6)?,
+            phase: r.get(7)?,
+            last_kind: r.get(8)?,
+            last_at: r.get(9)?,
+            model_calls: r.get(10)?,
+            tool_calls: r.get(11)?,
+            model_call_limit: r.get(12)?,
+            tool_call_limit: r.get(13)?,
+            skill_id: r.get(14)?,
+        })
     })?;
     let corrupt = |what: &str| LedgerError::InvalidOperation(format!("stored run {what}"));
+    let count = |n: i64| u32::try_from(n).map_err(|_| corrupt("count"));
+    let limit = |n: Option<i64>| n.and_then(|n| u32::try_from(n).ok());
     let mut runs = Vec::new();
     for row in rows {
-        let (id, goal, status, waiting, cancel, created): Row = row?;
+        let row = row?;
         runs.push(RunSummaryRecord {
-            id,
-            goal,
-            status: RunStatus::parse(&status).ok_or_else(|| corrupt("status"))?,
-            waiting_reason: waiting
+            id: row.id,
+            goal: row.goal,
+            status: RunStatus::parse(&row.status).ok_or_else(|| corrupt("status"))?,
+            waiting_reason: row
+                .waiting
                 .map(|reason| {
                     WaitingReason::parse(&reason).ok_or_else(|| corrupt("waiting reason"))
                 })
                 .transpose()?,
-            cancel_requested: cancel == 1,
-            created_at: Timestamp::from_unix_millis(created),
+            cancel_requested: row.cancel == 1,
+            created_at: Timestamp::from_unix_millis(row.created),
+            follows: row.follows,
+            phase: Phase::parse(&row.phase).ok_or_else(|| corrupt("phase"))?,
+            last_event_kind: row.last_kind,
+            last_activity_at: row.last_at.map(Timestamp::from_unix_millis),
+            model_calls: count(row.model_calls)?,
+            tool_calls: count(row.tool_calls)?,
+            model_call_limit: limit(row.model_call_limit),
+            tool_call_limit: limit(row.tool_call_limit),
+            skill_id: row.skill_id,
         });
     }
     Ok(runs)
@@ -618,6 +722,28 @@ pub fn runs_waiting(
         "SELECT id FROM runs WHERE status = 'WAITING' AND waiting_reason = ?1 ORDER BY created_at, id",
     )?;
     let rows = statement.query_map(params![reason.as_str()], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The run whose task `run`'s task follows up, if any (T3.6b).
+pub fn follows(connection: &Connection, run: RunId) -> Result<Option<String>, LedgerError> {
+    Ok(connection
+        .query_row(
+            "SELECT l.follows_run_id FROM runs r JOIN task_links l ON l.task_id = r.task_id
+             WHERE r.id = ?1",
+            params![run.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The runs whose tasks follow up `run`, oldest first (T3.6b).
+pub fn follow_ups(connection: &Connection, run: RunId) -> Result<Vec<String>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT r.id FROM task_links l JOIN runs r ON r.task_id = l.task_id
+         WHERE l.follows_run_id = ?1 ORDER BY l.created_at, r.id",
+    )?;
+    let rows = statement.query_map(params![run.to_string()], |r| r.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 

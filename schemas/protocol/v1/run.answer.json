@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `run.answer`: the person's answer to the question of step `step_key`, the step the\nrun waits for (its `run.waiting` detail). Core records it only for that step (T3.6b).",
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "step_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "step_key",
+    "answer"
+  ],
+  "title": "RunAnswer",
+  "type": "object"
+}

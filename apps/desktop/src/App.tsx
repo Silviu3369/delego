@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
-import { call, type ApprovalView, type HealthStatus } from "./core";
+import { AgentPage, AgentsPlace } from "./Agents";
 import { Permissions } from "./Approvals";
+import { AssignWork } from "./Assign";
+import { call, type ApprovalView, type HealthStatus } from "./core";
 import { Home } from "./Home";
 import { LaterPlace } from "./Later";
 import { RunView } from "./RunView";
-import { Palette, Rail, type Place } from "./Shell";
+import { Palette, Rail, placeLabel, type Place } from "./Shell";
 import { PageHead, Planned } from "./ui";
+import { WorkBoard } from "./Work";
 import { describe } from "./words";
 import "./App.css";
 
 // M3: the window asks the shell for Core's health first (T3.2); the shell starts Core when it
 // is not running, so the first answer can take a few seconds. Then the places of ux.md §3
-// (T3.6a): the rail, the Control room, a run's page, Permissions, and the places later tasks
-// build. Nothing is kept between openings: every place reads Core.
+// (T3.6a, T3.6b): the rail with the watchlist, the Control room, Work, Assign work, a task's
+// page with its conversation, the agents, Permissions, and the places later tasks build.
+// Nothing is kept between openings: every place reads Core.
 type Engine =
   | { state: "checking" }
   | { state: "connected"; version: string }
@@ -57,9 +61,13 @@ function SettingsPlace({ version }: { version: string }) {
         <p>{`Delego engine ${version}. Closing this window does not stop any work; the engine keeps running.`}</p>
       </section>
       <section className="card">
-        <h3 className="block-title">Notifications and the watchlist</h3>
+        <h3 className="block-title">Watchlist</h3>
+        <p>Pin a task or an agent from its page; the engine keeps the list, so it is there the next time you open Delego.</p>
+      </section>
+      <section className="card">
+        <h3 className="block-title">Notifications</h3>
         <p>
-          Windows notifications and pinned objects get their settings when they are built. <Planned when="T3.6b" />
+          Windows notifications for "an agent needs you" and "an agent finished" get their settings when they are built. <Planned when="M3 or M6" />
         </p>
       </section>
     </section>
@@ -68,8 +76,14 @@ function SettingsPlace({ version }: { version: string }) {
 
 function App() {
   const [engine, setEngine] = useState<Engine>({ state: "checking" });
-  const [place, setPlace] = useState<Place>({ name: "control" });
+  const [trail, setTrail] = useState<Place[]>([{ name: "control" }]);
   const [searching, setSearching] = useState(false);
+  const place = trail[trail.length - 1];
+  // A place opens at its top, wherever the previous one was scrolled to.
+  useEffect(() => {
+    document.querySelector(".main")?.scrollTo(0, 0);
+  }, [place]);
+  const previous = trail.length > 1 ? trail[trail.length - 2] : null;
   const connected = engine.state === "connected";
   const waiting = useWaiting(connected);
 
@@ -82,19 +96,30 @@ function App() {
 
   useEffect(check, [check]);
 
+  /** A place from the rail starts a new trail; one opened from a page goes on top of it. */
+  const go = useCallback((next: Place) => setTrail([next]), []);
+  const open = useCallback((next: Place) => setTrail((known) => [...known.slice(-9), next]), []);
+  const back = useCallback(() => setTrail((known) => (known.length > 1 ? known.slice(0, -1) : [{ name: "control" }])), []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && key === "k") {
         event.preventDefault();
-        setSearching((open) => !open);
+        setSearching((now) => !now);
+      } else if ((event.ctrlKey || event.metaKey) && key === "n") {
+        event.preventDefault();
+        open({ name: "assign" });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [open]);
 
-  const go = useCallback((next: Place) => setPlace(next), []);
-  const openRun = (runId: string) => setPlace({ name: "run", runId });
+  const openRun = (runId: string) => open({ name: "run", runId });
+  const openAgent = (agentId: string) => open({ name: "agent", agentId });
+  const assign = (agentId?: string, goal?: string) => open({ name: "assign", agentId, goal });
+  const backLabel = previous ? `Back to ${placeLabel(previous)}` : "Back to the Control room";
 
   const engineLine =
     engine.state === "checking"
@@ -119,16 +144,36 @@ function App() {
         {connected && (
           <>
             {place.name === "control" && (
-              <Home version={engine.version} onOpenRun={openRun} onOpenPermissions={() => go({ name: "permissions" })} />
+              <Home
+                version={engine.version}
+                onOpenRun={openRun}
+                onOpenAgent={openAgent}
+                onAssign={assign}
+                onOpenPermissions={() => open({ name: "permissions" })}
+              />
             )}
-            {place.name === "run" && <RunView key={place.runId} runId={place.runId} onBack={() => go({ name: "control" })} />}
+            {place.name === "work" && <WorkBoard onOpenRun={openRun} onAssign={() => assign()} />}
+            {place.name === "assign" && (
+              <AssignWork
+                key={`${place.agentId ?? ""}-${place.goal ?? ""}`}
+                agentId={place.agentId}
+                goal={place.goal}
+                onOpenRun={(runId) => setTrail((known) => [...known.slice(0, -1), { name: "run", runId }])}
+                onBack={back}
+              />
+            )}
+            {place.name === "run" && <RunView key={place.runId} runId={place.runId} onBack={back} backLabel={backLabel} onOpenRun={openRun} />}
+            {place.name === "agents" && <AgentsPlace onOpenAgent={openAgent} onAssign={(agentId) => assign(agentId)} />}
+            {place.name === "agent" && (
+              <AgentPage key={place.agentId} agentId={place.agentId} onBack={back} onOpenRun={openRun} onTalk={(agentId, message) => assign(agentId, message)} />
+            )}
             {place.name === "permissions" && <Permissions onOpenRun={openRun} />}
             {place.name === "settings" && <SettingsPlace version={engine.version} />}
-            {["work", "workflows", "agents", "connections", "library", "activity"].includes(place.name) && <LaterPlace name={place.name} />}
+            {["workflows", "connections", "library", "activity"].includes(place.name) && <LaterPlace name={place.name} />}
           </>
         )}
       </main>
-      {searching && connected && <Palette go={go} onClose={() => setSearching(false)} />}
+      {searching && connected && <Palette go={open} onClose={() => setSearching(false)} />}
     </div>
   );
 }

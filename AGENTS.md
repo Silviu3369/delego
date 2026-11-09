@@ -71,7 +71,7 @@ Exact commands, recorded at T0.9 and kept current. Prerequisites and explanation
 rustup toolchain install                       # the toolchain pinned in rust-toolchain.toml
 cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
-cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit <file>, run list, run show|watch|cancel|check <id>, approval list, events verify <run>, artifact list|show <id>, passage show <source> <n>
+cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit|brief <file>, run list, run show|watch|cancel|check <id>, run answer <id> <step> <text>, approval list, events verify <run>, artifact list|show <id>, passage show <source> <n>, watchlist show|set [<kind>:<id>...]
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
 #   provider list | models <id> | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>;
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
@@ -85,7 +85,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 80%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals) with the real desktop window 20 times in a row (opens the window; needs Node)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals) and answering an agent (T3.6b) with the real desktop window 20 times in a row (opens the window; needs Node)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)

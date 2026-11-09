@@ -5,13 +5,14 @@ pub mod dispatch;
 pub mod events;
 pub mod leases;
 pub mod operations;
+pub mod preferences;
 pub mod providers;
 pub mod runs;
 
 pub use dispatch::{
     AttemptRecord, AttemptResult, NewApproval, PendingApproval, Settlement, approvals_of,
-    attempts_of, begin_attempt, close_unapproved, decide_approval, end_attempt, grants_of,
-    insert_grant, last_payload_of, pending_approvals, receipt_of, record_decision,
+    attempts_of, begin_attempt, close_unapproved, decide_approval, decision_json, end_attempt,
+    grants_of, insert_grant, last_payload_of, pending_approvals, receipt_of, record_decision,
     record_workspace_event, revoke_grant, settle,
 };
 pub use events::{
@@ -23,6 +24,9 @@ pub use operations::{
     Fence, NewOperation, OperationKind, OperationRecord, Proposal, ToolIdentity, idempotency_key,
     propose, transition,
 };
+pub use preferences::{
+    WATCH_KINDS, WATCHLIST_MAX, WatchItem, check_watchlist, set_watchlist, watchlist,
+};
 pub use providers::{
     ModelProfileRecord, NewProvider, ProviderAuth, ProviderRecord, QualificationProgress,
     add_provider, clear_qualification_progress, data_policy, enable_model, model_identity_changed,
@@ -31,7 +35,8 @@ pub use providers::{
 };
 pub use runs::{
     ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, RunSummaryRecord, activate,
-    approval_state, close, create_run, create_workspace, finish, first_workspace, input_for,
-    last_stream_event, operations_of, provide_input, recent_runs, record_run_event, request_cancel,
-    requeue, run, runnable_runs, runs_waiting, stream_events, taint, wait,
+    approval_state, close, create_run, create_workspace, finish, first_workspace, follow_ups,
+    follows, input_for, last_stream_event, operations_of, provide_input, recent_runs,
+    record_run_event, request_cancel, requeue, run, runnable_runs, runs_waiting, stream_events,
+    taint, wait,
 };

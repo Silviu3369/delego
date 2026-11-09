@@ -2,6 +2,7 @@
 //! separate processes: `core`, `worker` and `ctl`.
 
 mod approvals;
+mod brief;
 mod clock;
 mod core;
 mod ctl;
@@ -11,6 +12,7 @@ mod paths;
 mod providers;
 mod reports;
 mod sealer;
+mod tools;
 mod verify;
 mod worker;
 

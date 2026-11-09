@@ -9,8 +9,9 @@ use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
     ApprovalList, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd,
     EventsVerify, HealthGet, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd,
-    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunGet,
-    RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskSubmit,
+    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
+    RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit,
+    WatchedItem, WatchlistGet, WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -37,6 +38,8 @@ pub enum CtlCommand {
     Skill(SkillCommand),
     #[command(subcommand)]
     DataPolicy(DataPolicyCommand),
+    #[command(subcommand)]
+    Watchlist(WatchlistCommand),
     #[command(subcommand)]
     Artifact(ArtifactCommand),
     #[command(subcommand)]
@@ -73,6 +76,15 @@ pub enum DataPolicyCommand {
         class: String,
         localities: Vec<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WatchlistCommand {
+    /// The objects pinned to stay in view, in their order (T3.6b).
+    Show,
+    /// Replaces the watchlist: each item is `<kind>:<id>` (`run`, `artifact`, `skill`,
+    /// `document`, `model`, `provider`, `agent`); none clears it.
+    Set { items: Vec<String> },
 }
 
 #[derive(Debug, Subcommand)]
@@ -159,6 +171,9 @@ pub enum ModelCommand {
 pub enum TaskCommand {
     /// Submits the task in a JSON file (`goal`, `acceptance`, `config`, `deadline_at_ms`).
     Submit { file: PathBuf },
+    /// What Core would make of the task in a JSON file, without creating it: where its data may
+    /// go, what each tool may do, its limits (T3.6b).
+    Brief { file: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -174,6 +189,13 @@ pub enum RunCommand {
     },
     Cancel {
         id: String,
+    },
+    /// Answers the question a waiting run asked (`USER_INPUT`); `step` is the `step_key` that
+    /// `run show` gives in the waiting detail.
+    Answer {
+        id: String,
+        step: String,
+        answer: String,
     },
     /// Judges a finished run by code against the skill it pinned: the report and its
     /// citations, a context manifest per model call, nothing above R2, the event chain.
@@ -297,6 +319,13 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
             Message::TaskSubmit(task)
         }
+        CtlCommand::Task(TaskCommand::Brief { file }) => {
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let task: TaskBrief =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+            Message::TaskBrief(task)
+        }
         CtlCommand::Run(RunCommand::List) => Message::RunList(RunList {}),
         CtlCommand::Run(RunCommand::Show { id }) => Message::RunGet(RunGet { run_id: id.clone() }),
         CtlCommand::Run(RunCommand::Watch { id }) => Message::RunWatch(RunWatch {
@@ -309,6 +338,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Run(RunCommand::Cancel { id }) => {
             Message::RunCancel(RunCancel { run_id: id.clone() })
         }
+        CtlCommand::Run(RunCommand::Answer { id, step, answer }) => Message::RunAnswer(RunAnswer {
+            run_id: id.clone(),
+            step_key: step.clone(),
+            answer: answer.clone(),
+        }),
         CtlCommand::Approval(ApprovalCommand::List) => Message::ApprovalList(ApprovalList {}),
         #[cfg(feature = "dev-fakes")]
         CtlCommand::LinkProbe => return link_probe(&paths).await,
@@ -398,6 +432,20 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }),
         CtlCommand::Skill(SkillCommand::List) => Message::SkillList(SkillList {}),
         CtlCommand::DataPolicy(DataPolicyCommand::Show) => Message::DataPolicyGet(DataPolicyGet {}),
+        CtlCommand::Watchlist(WatchlistCommand::Show) => Message::WatchlistGet(WatchlistGet {}),
+        CtlCommand::Watchlist(WatchlistCommand::Set { items }) => {
+            let mut pinned = Vec::new();
+            for item in items {
+                let (kind, id) = item
+                    .split_once(':')
+                    .ok_or_else(|| format!("`{item}`: an item is `<kind>:<id>`"))?;
+                pinned.push(WatchedItem {
+                    kind: kind.to_string(),
+                    id: id.to_string(),
+                });
+            }
+            Message::WatchlistSet(WatchlistSet { items: pinned })
+        }
         CtlCommand::Artifact(ArtifactCommand::List) => Message::ArtifactList(ArtifactList {}),
         CtlCommand::Artifact(ArtifactCommand::Show { id }) => Message::ArtifactGet(ArtifactGet {
             artifact_id: id.clone(),

@@ -9,6 +9,22 @@
     "detail": {
       "description": "The payload of the run's latest status event: what it waits for, or how it ended."
     },
+    "follow_ups": {
+      "default": [],
+      "description": "The runs whose tasks follow this one up, oldest first.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "follows": {
+      "default": null,
+      "description": "The run this run's task follows up, if any (T3.6b).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "goal": {
       "default": "",
       "description": "The task's goal, as the user wrote it (T3.6).",
@@ -16,7 +32,7 @@
     },
     "pinned": {
       "default": null,
-      "description": "What the run pinned when it was created, as a screen shows it (T3.6): `skill` (`id`,\n`version`, `digest`; never the procedure text), `model` (`provider`, `model`,\n`protocol`), `data_class`, `max_class`, `tools`, `budgets`."
+      "description": "What the run pinned when it was created, as a screen shows it (T3.6): `skill` (`id`,\n`version`, `digest`; never the procedure text), `model` (`provider`, `model`,\n`protocol`), `data_class`, `max_class`, `tools`, `budgets`, `ask_user` (whether the\nagent may ask the person questions, T3.6b)."
     },
     "run_id": {
       "type": "string"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The UI process suite, N times in a row (default 20; M3 T3.3), stopping at the first failure:
-# gates Q12 and Q8 (approvals) with the real desktop window (tests/integration/main.rs). Builds
+# gates Q12 and Q8 (approvals) and answering an agent (T3.6b) with the real desktop window
+# (tests/integration/main.rs), one window at a time. Builds
 # what it needs first:
 # the frontend (apps/desktop/dist), the development desktop and the development engine.
 # Usage: bash ci/ui-suite.sh [runs]

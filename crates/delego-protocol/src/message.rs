@@ -33,6 +33,11 @@ pub enum Message {
     TaskSubmit(TaskSubmit),
     /// The run created for a submitted task.
     TaskSubmitted(TaskSubmitted),
+    /// Asks what Core would make of a task, without creating it (M3 T3.6b).
+    TaskBrief(TaskBrief),
+    /// The brief: where the task's data may go, what its tools may do, its limits. Boxed: it
+    /// is the largest body by far.
+    TaskBriefed(Box<TaskBriefed>),
     /// Asks for the state of a run.
     RunGet(RunGet),
     /// The state of a run.
@@ -45,6 +50,10 @@ pub enum Message {
     RunCancel(RunCancel),
     /// The cancel request was recorded.
     RunCancelRequested(RunCancelRequested),
+    /// The person's answer to the question a run waits for (M3 T3.6b).
+    RunAnswer(RunAnswer),
+    /// The answer was recorded and the run queued again.
+    RunAnswered(RunAnswered),
     /// Asks for the approvals waiting for the user.
     ApprovalList(ApprovalList),
     /// The approvals waiting for the user, with what each authorises.
@@ -107,6 +116,12 @@ pub enum Message {
     DataPolicySet(DataPolicySet),
     /// The workspace's data policy, every class.
     DataPolicyState(DataPolicyState),
+    /// Asks for the workspace's watchlist (M3 T3.6b).
+    WatchlistGet(WatchlistGet),
+    /// Replaces the watchlist as a whole. Idempotent by envelope id.
+    WatchlistSet(WatchlistSet),
+    /// The watchlist, in its order.
+    WatchlistState(WatchlistState),
     /// Asks a provider for the models it lists, with its credential.
     ProviderModels(ProviderModels),
     /// The model ids the provider listed, or why it could not.
@@ -135,18 +150,22 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 54] = [
+    pub const KINDS: [&'static str; 61] = [
         "error",
         "health.get",
         "health.status",
         "task.submit",
         "task.submitted",
+        "task.brief",
+        "task.briefed",
         "run.get",
         "run.state",
         "run.watch",
         "run.events",
         "run.cancel",
         "run.cancel_requested",
+        "run.answer",
+        "run.answered",
         "approval.list",
         "approval.pending",
         "approval.decide",
@@ -178,6 +197,9 @@ impl Message {
         "data_policy.get",
         "data_policy.set",
         "data_policy.state",
+        "watchlist.get",
+        "watchlist.set",
+        "watchlist.state",
         "provider.models",
         "provider.model_list",
         "run.check",
@@ -200,12 +222,16 @@ impl Message {
             Message::HealthStatus(_) => "health.status",
             Message::TaskSubmit(_) => "task.submit",
             Message::TaskSubmitted(_) => "task.submitted",
+            Message::TaskBrief(_) => "task.brief",
+            Message::TaskBriefed(_) => "task.briefed",
             Message::RunGet(_) => "run.get",
             Message::RunState(_) => "run.state",
             Message::RunWatch(_) => "run.watch",
             Message::RunEvents(_) => "run.events",
             Message::RunCancel(_) => "run.cancel",
             Message::RunCancelRequested(_) => "run.cancel_requested",
+            Message::RunAnswer(_) => "run.answer",
+            Message::RunAnswered(_) => "run.answered",
             Message::ApprovalList(_) => "approval.list",
             Message::ApprovalPending(_) => "approval.pending",
             Message::ApprovalDecide(_) => "approval.decide",
@@ -237,6 +263,9 @@ impl Message {
             Message::DataPolicyGet(_) => "data_policy.get",
             Message::DataPolicySet(_) => "data_policy.set",
             Message::DataPolicyState(_) => "data_policy.state",
+            Message::WatchlistGet(_) => "watchlist.get",
+            Message::WatchlistSet(_) => "watchlist.set",
+            Message::WatchlistState(_) => "watchlist.state",
             Message::ProviderModels(_) => "provider.models",
             Message::ProviderModelList(_) => "provider.model_list",
             Message::RunCheck(_) => "run.check",
@@ -260,12 +289,16 @@ impl Message {
             Message::HealthStatus(body) => serde_json::to_value(body),
             Message::TaskSubmit(body) => serde_json::to_value(body),
             Message::TaskSubmitted(body) => serde_json::to_value(body),
+            Message::TaskBrief(body) => serde_json::to_value(body),
+            Message::TaskBriefed(body) => serde_json::to_value(body),
             Message::RunGet(body) => serde_json::to_value(body),
             Message::RunState(body) => serde_json::to_value(body),
             Message::RunWatch(body) => serde_json::to_value(body),
             Message::RunEvents(body) => serde_json::to_value(body),
             Message::RunCancel(body) => serde_json::to_value(body),
             Message::RunCancelRequested(body) => serde_json::to_value(body),
+            Message::RunAnswer(body) => serde_json::to_value(body),
+            Message::RunAnswered(body) => serde_json::to_value(body),
             Message::ApprovalList(body) => serde_json::to_value(body),
             Message::ApprovalPending(body) => serde_json::to_value(body),
             Message::ApprovalDecide(body) => serde_json::to_value(body),
@@ -297,6 +330,9 @@ impl Message {
             Message::DataPolicyGet(body) => serde_json::to_value(body),
             Message::DataPolicySet(body) => serde_json::to_value(body),
             Message::DataPolicyState(body) => serde_json::to_value(body),
+            Message::WatchlistGet(body) => serde_json::to_value(body),
+            Message::WatchlistSet(body) => serde_json::to_value(body),
+            Message::WatchlistState(body) => serde_json::to_value(body),
             Message::ProviderModels(body) => serde_json::to_value(body),
             Message::ProviderModelList(body) => serde_json::to_value(body),
             Message::RunCheck(body) => serde_json::to_value(body),
@@ -330,6 +366,10 @@ impl Message {
             "health.status" => parse("health.status", body).map(Message::HealthStatus),
             "task.submit" => parse("task.submit", body).map(Message::TaskSubmit),
             "task.submitted" => parse("task.submitted", body).map(Message::TaskSubmitted),
+            "task.brief" => parse("task.brief", body).map(Message::TaskBrief),
+            "task.briefed" => {
+                parse("task.briefed", body).map(|b| Message::TaskBriefed(Box::new(b)))
+            }
             "run.get" => parse("run.get", body).map(Message::RunGet),
             "run.state" => parse("run.state", body).map(Message::RunState),
             "run.watch" => parse("run.watch", body).map(Message::RunWatch),
@@ -338,6 +378,8 @@ impl Message {
             "run.cancel_requested" => {
                 parse("run.cancel_requested", body).map(Message::RunCancelRequested)
             }
+            "run.answer" => parse("run.answer", body).map(Message::RunAnswer),
+            "run.answered" => parse("run.answered", body).map(Message::RunAnswered),
             "approval.list" => parse("approval.list", body).map(Message::ApprovalList),
             "approval.pending" => parse("approval.pending", body).map(Message::ApprovalPending),
             "approval.decide" => parse("approval.decide", body).map(Message::ApprovalDecide),
@@ -371,6 +413,9 @@ impl Message {
             "data_policy.get" => parse("data_policy.get", body).map(Message::DataPolicyGet),
             "data_policy.set" => parse("data_policy.set", body).map(Message::DataPolicySet),
             "data_policy.state" => parse("data_policy.state", body).map(Message::DataPolicyState),
+            "watchlist.get" => parse("watchlist.get", body).map(Message::WatchlistGet),
+            "watchlist.set" => parse("watchlist.set", body).map(Message::WatchlistSet),
+            "watchlist.state" => parse("watchlist.state", body).map(Message::WatchlistState),
             "provider.models" => parse("provider.models", body).map(Message::ProviderModels),
             "provider.model_list" => {
                 parse("provider.model_list", body).map(Message::ProviderModelList)
@@ -418,6 +463,10 @@ pub struct TaskSubmit {
     /// Unix milliseconds after which the run expires.
     #[serde(default)]
     pub deadline_at_ms: Option<i64>,
+    /// The run this task follows up (T3.6b): a question about its work, or a new instruction
+    /// in the same conversation. It must exist in the same workspace.
+    #[serde(default)]
+    pub follows: Option<String>,
 }
 
 /// Body of `task.submitted`.
@@ -425,6 +474,100 @@ pub struct TaskSubmit {
 #[serde(deny_unknown_fields)]
 pub struct TaskSubmitted {
     pub run_id: String,
+}
+
+/// Body of `task.brief`: a task exactly as `task.submit` takes it. Core composes the brief from
+/// it and from its own records; nothing is created (M3 T3.6b, ux.md §2.3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskBrief {
+    pub goal: String,
+    #[serde(default)]
+    pub acceptance: Value,
+    pub config: Value,
+    #[serde(default)]
+    pub deadline_at_ms: Option<i64>,
+    #[serde(default)]
+    pub follows: Option<String>,
+}
+
+/// Body of `task.briefed`: what Core would make of the task if it were submitted now. Every
+/// verdict comes from the rules a run meets (the data policy, the policy decision); it shows
+/// authority, not a plan of steps: the model chooses its steps, and each is decided again when
+/// it is proposed. A task Core would refuse gets the same error `task.submit` would give.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskBriefed {
+    pub goal: String,
+    /// The highest data class the run reads, `PUBLIC`…`SECRET`.
+    pub data_class: String,
+    /// Where data of that class may go under the workspace's data policy (`LOCAL`, `LAN`,
+    /// `REMOTE`); empty for nowhere.
+    pub data_localities: Vec<String>,
+    /// The model the run would be pinned to, or `None` when the task names none.
+    pub model: Option<BriefModel>,
+    /// The skill the run would follow, as Core would pin it.
+    pub skill: Option<BriefSkill>,
+    /// The highest side-effect class the run may use, `R0`…`R4`.
+    pub max_class: String,
+    /// Each tool of the run's envelope, with the policy's decision for a call of it.
+    pub tools: Vec<BriefTool>,
+    /// Whether the agent may ask the person questions (`delego.ask_user`).
+    pub asks_user: bool,
+    /// What code checks before the run may succeed, as Core would store it.
+    pub acceptance: Value,
+    /// The limits the run would have (after the skill's caps).
+    pub budgets: Value,
+    pub deadline_at_ms: Option<i64>,
+    /// The run the task would follow up, checked like `task.submit` checks it.
+    pub follows: Option<String>,
+}
+
+/// The model of a brief.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BriefModel {
+    /// A model script of a development build, which sends nothing anywhere.
+    pub scripted: bool,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    /// The locality the user declared for the provider, if any.
+    pub declared_locality: Option<String>,
+    /// Where the context of its calls may go: the data policy and the provider's endpoint
+    /// together. Empty when the calls would be refused.
+    pub localities: Vec<String>,
+    /// Why the calls would be refused (`SecretData`, `NoLocalityAllowed`), if they would.
+    pub refused: Option<String>,
+}
+
+/// The skill of a brief.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BriefSkill {
+    pub id: String,
+    pub version: String,
+    pub digest: String,
+}
+
+/// One tool of a brief's envelope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BriefTool {
+    pub tool_id: String,
+    /// `None` (with the fields below) when this build has no such tool: the model is not
+    /// offered it.
+    pub version: Option<String>,
+    pub operation: Option<String>,
+    /// `R0`…`R4`.
+    pub class: Option<String>,
+    /// The request itself leaves the machine.
+    pub egress: bool,
+    /// The policy decision for a call of this tool with no destination fixed yet, as runs
+    /// record it (`decision` `ALLOW`, `REQUIRE_APPROVAL` or `DENY`, with its basis or reason),
+    /// while the run has read only content Delego can vouch for.
+    pub decision: Option<Value>,
+    /// The same once the run has read content Delego cannot vouch for (it is tainted).
+    pub decision_untrusted: Option<Value>,
 }
 
 /// Body of `run.get`.
@@ -449,9 +592,16 @@ pub struct RunState {
     pub detail: Value,
     /// What the run pinned when it was created, as a screen shows it (T3.6): `skill` (`id`,
     /// `version`, `digest`; never the procedure text), `model` (`provider`, `model`,
-    /// `protocol`), `data_class`, `max_class`, `tools`, `budgets`.
+    /// `protocol`), `data_class`, `max_class`, `tools`, `budgets`, `ask_user` (whether the
+    /// agent may ask the person questions, T3.6b).
     #[serde(default)]
     pub pinned: Value,
+    /// The run this run's task follows up, if any (T3.6b).
+    #[serde(default)]
+    pub follows: Option<String>,
+    /// The runs whose tasks follow this one up, oldest first.
+    #[serde(default)]
+    pub follow_ups: Vec<String>,
 }
 
 /// Body of `run.watch`.
@@ -496,6 +646,23 @@ pub struct RunCancel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunCancelRequested {
+    pub run_id: String,
+}
+
+/// Body of `run.answer`: the person's answer to the question of step `step_key`, the step the
+/// run waits for (its `run.waiting` detail). Core records it only for that step (T3.6b).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunAnswer {
+    pub run_id: String,
+    pub step_key: String,
+    pub answer: String,
+}
+
+/// Body of `run.answered`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunAnswered {
     pub run_id: String,
 }
 
@@ -898,6 +1065,35 @@ pub struct DataPolicyState {
     pub policy: std::collections::BTreeMap<String, Vec<String>>,
 }
 
+/// Body of `watchlist.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WatchlistGet {}
+
+/// One object a person pinned to keep in view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WatchedItem {
+    /// `run`, `artifact`, `skill`, `document`, `model`, `provider` or `agent`.
+    pub kind: String,
+    pub id: String,
+}
+
+/// Body of `watchlist.set`: the whole list, in its order (at most 50 items, none twice). A
+/// display preference: it grants nothing (T3.6b).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WatchlistSet {
+    pub items: Vec<WatchedItem>,
+}
+
+/// Body of `watchlist.state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WatchlistState {
+    pub items: Vec<WatchedItem>,
+}
+
 /// Body of `provider.models`: one `GET` to the provider, through the same egress rules and
 /// credential as a model call. Listing enables nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1019,6 +1215,32 @@ pub struct RunSummary {
     pub cancel_requested: bool,
     /// Unix milliseconds.
     pub created_at_ms: i64,
+    /// The run this run's task follows up, if any (T3.6b).
+    #[serde(default)]
+    pub follows: Option<String>,
+    /// The phase the run records: `PREPARING`, `ACTING`, ... (architecture.md §8.1).
+    #[serde(default)]
+    pub phase: String,
+    /// The kind of the run's latest event and when it was recorded (Unix milliseconds): what
+    /// it did last (T3.6b).
+    #[serde(default)]
+    pub last_event_kind: Option<String>,
+    #[serde(default)]
+    pub last_activity_at_ms: Option<i64>,
+    /// Steps so far: model and tool operations, whatever their outcome. Never a total: the
+    /// engine cannot know how many steps a run will take.
+    #[serde(default)]
+    pub model_calls: u32,
+    #[serde(default)]
+    pub tool_calls: u32,
+    /// The limits it was pinned with.
+    #[serde(default)]
+    pub model_call_limit: Option<u32>,
+    #[serde(default)]
+    pub tool_call_limit: Option<u32>,
+    /// The skill it follows (the agent of a preset, in M3).
+    #[serde(default)]
+    pub skill_id: Option<String>,
 }
 
 /// Body of `run.listing`: every unfinished run and the latest finished ones, newest first.

@@ -12,14 +12,83 @@
           "format": "int64",
           "type": "integer"
         },
+        "follows": {
+          "default": null,
+          "description": "The run this run's task follows up, if any (T3.6b).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "goal": {
+          "type": "string"
+        },
+        "last_activity_at_ms": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_event_kind": {
+          "default": null,
+          "description": "The kind of the run's latest event and when it was recorded (Unix milliseconds): what\nit did last (T3.6b).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_call_limit": {
+          "default": null,
+          "description": "The limits it was pinned with.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model_calls": {
+          "default": 0,
+          "description": "Steps so far: model and tool operations, whatever their outcome. Never a total: the\nengine cannot know how many steps a run will take.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "default": "",
+          "description": "The phase the run records: `PREPARING`, `ACTING`, ... (architecture.md §8.1).",
           "type": "string"
         },
         "run_id": {
           "type": "string"
         },
+        "skill_id": {
+          "default": null,
+          "description": "The skill it follows (the agent of a preset, in M3).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "status": {
           "type": "string"
+        },
+        "tool_call_limit": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tool_calls": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "waiting_reason": {
           "type": [

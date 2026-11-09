@@ -1,0 +1,205 @@
+{
+  "$defs": {
+    "BriefModel": {
+      "additionalProperties": false,
+      "description": "The model of a brief.",
+      "properties": {
+        "declared_locality": {
+          "description": "The locality the user declared for the provider, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "localities": {
+          "description": "Where the context of its calls may go: the data policy and the provider's endpoint\ntogether. Empty when the calls would be refused.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refused": {
+          "description": "Why the calls would be refused (`SecretData`, `NoLocalityAllowed`), if they would.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scripted": {
+          "description": "A model script of a development build, which sends nothing anywhere.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scripted",
+        "localities"
+      ],
+      "type": "object"
+    },
+    "BriefSkill": {
+      "additionalProperties": false,
+      "description": "The skill of a brief.",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "BriefTool": {
+      "additionalProperties": false,
+      "description": "One tool of a brief's envelope.",
+      "properties": {
+        "class": {
+          "description": "`R0`…`R4`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision": {
+          "description": "The policy decision for a call of this tool with no destination fixed yet, as runs\nrecord it (`decision` `ALLOW`, `REQUIRE_APPROVAL` or `DENY`, with its basis or reason),\nwhile the run has read only content Delego can vouch for."
+        },
+        "decision_untrusted": {
+          "description": "The same once the run has read content Delego cannot vouch for (it is tainted)."
+        },
+        "egress": {
+          "description": "The request itself leaves the machine.",
+          "type": "boolean"
+        },
+        "operation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_id": {
+          "type": "string"
+        },
+        "version": {
+          "description": "`None` (with the fields below) when this build has no such tool: the model is not\noffered it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tool_id",
+        "egress"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `task.briefed`: what Core would make of the task if it were submitted now. Every\nverdict comes from the rules a run meets (the data policy, the policy decision); it shows\nauthority, not a plan of steps: the model chooses its steps, and each is decided again when\nit is proposed. A task Core would refuse gets the same error `task.submit` would give.",
+  "properties": {
+    "acceptance": {
+      "description": "What code checks before the run may succeed, as Core would store it."
+    },
+    "asks_user": {
+      "description": "Whether the agent may ask the person questions (`delego.ask_user`).",
+      "type": "boolean"
+    },
+    "budgets": {
+      "description": "The limits the run would have (after the skill's caps)."
+    },
+    "data_class": {
+      "description": "The highest data class the run reads, `PUBLIC`…`SECRET`.",
+      "type": "string"
+    },
+    "data_localities": {
+      "description": "Where data of that class may go under the workspace's data policy (`LOCAL`, `LAN`,\n`REMOTE`); empty for nowhere.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "deadline_at_ms": {
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "follows": {
+      "description": "The run the task would follow up, checked like `task.submit` checks it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "goal": {
+      "type": "string"
+    },
+    "max_class": {
+      "description": "The highest side-effect class the run may use, `R0`…`R4`.",
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BriefModel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The model the run would be pinned to, or `None` when the task names none."
+    },
+    "skill": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BriefSkill"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The skill the run would follow, as Core would pin it."
+    },
+    "tools": {
+      "description": "Each tool of the run's envelope, with the policy's decision for a call of it.",
+      "items": {
+        "$ref": "#/$defs/BriefTool"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "goal",
+    "data_class",
+    "data_localities",
+    "max_class",
+    "tools",
+    "asks_user",
+    "acceptance",
+    "budgets"
+  ],
+  "title": "TaskBriefed",
+  "type": "object"
+}

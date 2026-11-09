@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "WatchedItem": {
+      "additionalProperties": false,
+      "description": "One object a person pinned to keep in view.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "`run`, `artifact`, `skill`, `document`, `model`, `provider` or `agent`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `watchlist.set`: the whole list, in its order (at most 50 items, none twice). A\ndisplay preference: it grants nothing (T3.6b).",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/WatchedItem"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "title": "WatchlistSet",
+  "type": "object"
+}

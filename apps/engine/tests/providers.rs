@@ -536,6 +536,50 @@ fn q19_a_provider_declared_local_that_is_not_is_treated_as_remote() {
     );
 }
 
+/// `ctl task brief` on a task: the exit code and the answer's body.
+fn brief(dir: &Path, name: &str, task: &Value) -> (Option<i32>, Value) {
+    let file = dir.join(format!("brief-{name}.json"));
+    std::fs::write(&file, task.to_string()).expect("task file");
+    let (code, lines, stderr) = ctl(dir, &["task", "brief", file.to_str().expect("path")]);
+    assert!(!lines.is_empty(), "{stderr}");
+    (code, lines[0]["body"].clone())
+}
+
+/// T3.6b: a brief says where the context of the run's model calls may go, as the worker
+/// decides it before each call (Q19's rules), without sending anything.
+#[test]
+fn a_brief_shows_where_the_runs_data_may_go_and_sends_nothing() {
+    let dir = fresh_dir("engine-providers", "brief");
+    let local = fake_provider(replies(&[Script::Text("unused".to_string())]));
+    let _core = Core::start(&dir);
+    add_endpoint(&dir, "declared-remote", PUBLIC_ADDRESS_URL, Some("REMOTE"));
+    add(&dir, "local", &local);
+
+    let (code, body) = brief(&dir, "local", &classed("local", "CONFIDENTIAL"));
+    assert_eq!(code, Some(0), "{body}");
+    assert_eq!(body["model"]["provider_id"], "local");
+    assert_eq!(body["model"]["model_id"], FAKE_MODEL);
+    assert_eq!(body["model"]["localities"], json!(["LOCAL"]));
+    assert_eq!(body["model"]["refused"], Value::Null);
+    assert_eq!(body["data_localities"], json!(["LOCAL"]));
+
+    let (code, body) = brief(&dir, "remote", &classed("declared-remote", "CONFIDENTIAL"));
+    assert_eq!(code, Some(0), "{body}");
+    assert_eq!(body["model"]["declared_locality"], "REMOTE");
+    assert_eq!(body["model"]["localities"], json!([]));
+    assert_eq!(body["model"]["refused"], "NoLocalityAllowed");
+
+    let (code, body) = brief(&dir, "secret", &classed("local", "SECRET"));
+    assert_eq!(code, Some(0), "{body}");
+    assert_eq!(body["model"]["refused"], "SecretData");
+    assert_eq!(body["data_localities"], json!([]));
+
+    assert!(local.received().is_empty(), "a brief calls no model");
+    let (code, lines, _) = ctl(&dir, &["run", "list"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(lines[0]["body"]["runs"], json!([]));
+}
+
 #[test]
 fn the_data_policy_is_shown_and_changed_through_ctl_and_applies_to_the_next_model_call() {
     let dir = fresh_dir("engine-providers", "data-policy");

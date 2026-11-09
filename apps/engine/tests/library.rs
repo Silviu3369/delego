@@ -409,6 +409,7 @@ fn a_finished_w1_run_is_shown_from_core_with_its_report_and_cited_passages() {
     assert_eq!(pinned["max_class"], "R2");
     assert_eq!(pinned["budgets"]["model_calls"], 16);
     assert_eq!(pinned["tools"][0], "workspace.search");
+    assert_eq!(pinned["ask_user"], false, "the task did not let it ask");
 
     // Its report, listed and read back exactly.
     let listed = ok(&dir, &["artifact", "list"]);

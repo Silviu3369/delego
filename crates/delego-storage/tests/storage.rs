@@ -117,7 +117,9 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "skill_files",
             "skills",
             "sources",
+            "task_links",
             "tasks",
+            "watchlists",
             "workspaces"
         ]
     );

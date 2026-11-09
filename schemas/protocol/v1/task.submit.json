@@ -19,6 +19,14 @@
         "null"
       ]
     },
+    "follows": {
+      "default": null,
+      "description": "The run this task follows up (T3.6b): a question about its work, or a new instruction\nin the same conversation. It must exist in the same workspace.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "goal": {
       "type": "string"
     }

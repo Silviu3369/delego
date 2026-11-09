@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `task.brief`: a task exactly as `task.submit` takes it. Core composes the brief from\nit and from its own records; nothing is created (M3 T3.6b, ux.md §2.3).",
+  "properties": {
+    "acceptance": {
+      "default": null
+    },
+    "config": true,
+    "deadline_at_ms": {
+      "default": null,
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "follows": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "goal": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "goal",
+    "config"
+  ],
+  "title": "TaskBrief",
+  "type": "object"
+}

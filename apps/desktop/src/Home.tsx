@@ -1,48 +1,19 @@
 import { CircleCheck, CircleQuestionMark, FileText } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { call, type ApprovalView, type ArtifactSummary, type RunSummary } from "./core";
+import { AGENTS, agentName, cap } from "./presets";
+import { AgentTile } from "./Agents";
+import type { ApprovalView, ArtifactSummary, RunSummary } from "./core";
 import { ApprovalRow } from "./Approvals";
+import { QuestionCard } from "./Conversation";
+import { usePolled } from "./poll";
 import { DelegoCard, Glyph, PageHead, Pill } from "./ui";
 import { connectionText, useRun } from "./useRun";
-import { TERMINAL, describe, eventWithKind, localTime, stateWords, statusText, waitingText } from "./words";
+import { lastLine, stepsLine } from "./Work";
+import { TERMINAL, eventWithKind, localTime, stateWords, statusText, waitingText } from "./words";
 
-// M3 T3.6, T3.6a: the Control room (ux.md §4.1). What needs the person (approvals, unknown
-// outcomes) always first, then the work in progress, what finished recently, the latest
-// outputs and the engine. All read from Core, nothing kept between openings. T3.6b adds the
-// agents and the Work board.
-
-const REFRESH_MS = 5000;
-
-/** Reads `command` now and every few seconds. */
-function usePolled<T>(command: "run_list" | "approval_list" | "artifact_list") {
-  const [value, setValue] = useState<T | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [reads, setReads] = useState(0);
-  const reload = useCallback(() => setReads((n) => n + 1), []);
-  useEffect(() => {
-    let active = true;
-    const load = () =>
-      call<T>(command)
-        .then((answer) => {
-          if (active) {
-            setValue(answer.body);
-            setProblem(null);
-          }
-        })
-        .catch((error: unknown) => {
-          if (active) {
-            setProblem(describe(error));
-          }
-        });
-    load();
-    const timer = window.setInterval(load, REFRESH_MS);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [command, reads]);
-  return { value, problem, reload };
-}
+// M3 T3.6, T3.6a, T3.6b: the Control room (ux.md §4.1). What needs the person (approvals,
+// questions from agents, unknown outcomes) always first, then the agents, the work in progress
+// with what each did last, what finished recently, the latest outputs and the engine. All read
+// from Core, nothing kept between openings.
 
 function RunCard({ summary, onOpen }: { summary: RunSummary; onOpen: () => void }) {
   const run = useRun(summary.run_id);
@@ -66,6 +37,7 @@ function RunCard({ summary, onOpen }: { summary: RunSummary; onOpen: () => void 
         <p>{`Pending approvals: ${run.approvals.length}`}</p>
         <p>{`Live updates: ${connectionText(run.connection)}`}</p>
       </div>
+      <p className="small muted">{`${cap(agentName(summary.skill_id))} · ${stepsLine(summary)} · ${lastLine(summary)}`}</p>
       <button type="button" className="btn" onClick={onOpen} aria-label={`Open run ${summary.goal}`}>
         Open
       </button>
@@ -76,10 +48,14 @@ function RunCard({ summary, onOpen }: { summary: RunSummary; onOpen: () => void 
 export function Home({
   version,
   onOpenRun,
+  onOpenAgent,
+  onAssign,
   onOpenPermissions,
 }: {
   version: string;
   onOpenRun: (runId: string) => void;
+  onOpenAgent: (agentId: string) => void;
+  onAssign: (agentId?: string) => void;
   onOpenPermissions: () => void;
 }) {
   const runs = usePolled<{ runs: RunSummary[] }>("run_list");
@@ -88,9 +64,10 @@ export function Home({
   const pending = approvals.value?.approvals ?? [];
   const all = runs.value?.runs ?? [];
   const unknown = all.filter((r) => r.waiting_reason === "RECONCILIATION");
+  const questions = all.filter((r) => r.waiting_reason === "USER_INPUT");
   const live = all.filter((r) => !TERMINAL.includes(r.status));
   const finished = all.filter((r) => TERMINAL.includes(r.status));
-  const needs = pending.length + unknown.length;
+  const needs = pending.length + unknown.length + questions.length;
 
   return (
     <section className="page" aria-labelledby="control-title">
@@ -130,6 +107,16 @@ export function Home({
               Every approval, in detail
             </button>
           )}
+          {questions.map((run) => (
+            <QuestionCard
+              key={run.run_id}
+              runId={run.run_id}
+              goal={run.goal}
+              agent={agentName(run.skill_id)}
+              onOpenRun={onOpenRun}
+              onAnswered={runs.reload}
+            />
+          ))}
           {unknown.map((run) => (
             <DelegoCard key={run.run_id} label="Outcome unknown" icon={CircleQuestionMark} tone="warn"
               actions={
@@ -140,6 +127,17 @@ export function Home({
             >
               <p className="warning">{`Unknown outcome in "${run.goal}": Delego is checking what really happened.`}</p>
             </DelegoCard>
+          ))}
+        </div>
+      </section>
+
+      <section className="block" aria-labelledby="agents-title">
+        <h3 id="agents-title" className="block-title">
+          Agents
+        </h3>
+        <div className="agent-grid">
+          {AGENTS.map((agent) => (
+            <AgentTile key={agent.id} agent={agent} runs={all} onOpen={() => onOpenAgent(agent.id)} onAssign={() => onAssign(agent.id)} />
           ))}
         </div>
       </section>

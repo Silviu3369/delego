@@ -14,8 +14,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AGENTS } from "./presets";
 import { call, type RunSummary } from "./core";
 import { Glyph } from "./ui";
+import { WatchlistRail } from "./Watchlist";
 import { TERMINAL, describe } from "./words";
 
 // M3 T3.6a (ADR-032, ux.md §3): the rail. Operate, Build, Knowledge, Govern; search and
@@ -32,7 +34,9 @@ export type Place =
   | { name: "permissions" }
   | { name: "activity" }
   | { name: "settings" }
-  | { name: "run"; runId: string };
+  | { name: "run"; runId: string }
+  | { name: "agent"; agentId: string }
+  | { name: "assign"; agentId?: string; goal?: string };
 
 type NavItem = { place: Place["name"]; label: string; icon: LucideIcon };
 
@@ -73,15 +77,20 @@ const LABELS: Record<Place["name"], string> = {
   activity: "Activity",
   settings: "Settings",
   run: "Task",
+  agent: "Agent",
+  assign: "Assign work",
 };
 
 export function placeLabel(place: Place): string {
   return LABELS[place.name];
 }
 
-/** Which rail entry a place belongs to (a task belongs to Work). */
+/** Which rail entry a place belongs to (a task belongs to Work, an agent to Agents). */
 function railOf(place: Place): Place["name"] {
-  return place.name === "run" ? "work" : place.name;
+  if (place.name === "run" || place.name === "assign") {
+    return "work";
+  }
+  return place.name === "agent" ? "agents" : place.name;
 }
 
 export function Rail({
@@ -106,9 +115,10 @@ export function Rail({
           Delego
         </h1>
         <p className="ws">Personal workspace</p>
-        <button type="button" className="assign" disabled title="Assigning work arrives with T3.6b">
+        <button type="button" className="assign" onClick={() => go({ name: "assign" })} aria-keyshortcuts="Control+N">
           <Glyph icon={Plus} />
           Assign work
+          <kbd>Ctrl N</kbd>
         </button>
         <button type="button" className="search" onClick={onSearch} aria-keyshortcuts="Control+K" aria-label="Search and commands">
           <Glyph icon={Search} size={15} />
@@ -140,6 +150,7 @@ export function Rail({
           </div>
         ))}
       </nav>
+      <WatchlistRail go={go} />
       <div className="rail-foot">
         <StopAll />
         <button
@@ -246,7 +257,11 @@ export function Palette({ go, onClose }: { go: (place: Place) => void; onClose: 
         items.map((item) => ({ label: `Go to ${item.label}`, hint: group, run: () => go({ name: item.place } as Place) })),
       ),
       { label: "Go to Settings", hint: "Settings", run: () => go({ name: "settings" }) },
-      ...runs.map((run) => ({ label: run.goal, hint: `Run ${run.run_id}`, run: () => go({ name: "run", runId: run.run_id }) })),
+      ...AGENTS.filter((agent) => !agent.planned).flatMap((agent) => [
+        { label: `Assign work to ${agent.name}`, hint: "Assign work", run: () => go({ name: "assign", agentId: agent.id }) },
+        { label: `Open ${agent.name}`, hint: "Agent", run: () => go({ name: "agent", agentId: agent.id }) },
+      ]),
+      ...runs.map((run) => ({ label: run.goal, hint: `Task ${run.run_id}`, run: () => go({ name: "run", runId: run.run_id }) })),
     ];
     const words = query.trim().toLowerCase();
     return words ? all.filter((c) => `${c.label} ${c.hint}`.toLowerCase().includes(words)) : all;
@@ -265,7 +280,7 @@ export function Palette({ go, onClose }: { go: (place: Place) => void; onClose: 
         <input
           ref={input}
           value={query}
-          placeholder="Go to a place or a run"
+          placeholder="Go to a place, a task or an agent; assign work"
           aria-label="Search and commands"
           onChange={(e) => {
             setQuery(e.target.value);

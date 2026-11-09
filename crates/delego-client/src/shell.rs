@@ -32,8 +32,8 @@ use delego_protocol::{
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
     DataPolicyGet, DataPolicySet, Envelope, ErrorBody, EventsVerify, HealthGet, Message,
     ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch,
-    SkillEnable, SkillList, TaskSubmit,
+    ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList,
+    RunWatch, SkillEnable, SkillList, TaskBrief, TaskSubmit, WatchlistGet, WatchlistSet,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -46,8 +46,10 @@ use tokio::sync::oneshot;
 pub const COMMANDS: &[&str] = &[
     "health",
     "task_submit",
+    "task_brief",
     "run_get",
     "run_cancel",
+    "run_answer",
     "run_check",
     "run_list",
     "run_watch",
@@ -68,6 +70,8 @@ pub const COMMANDS: &[&str] = &[
     "passage_get",
     "data_policy_get",
     "data_policy_set",
+    "watchlist_get",
+    "watchlist_set",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -78,8 +82,12 @@ pub const MAX_IDENTIFIER_CHARS: usize = 256;
 pub const MAX_URL_CHARS: usize = 2048;
 /// A task's goal: any text without control characters except line breaks and tabs.
 pub const MAX_GOAL_CHARS: usize = 8000;
+/// The person's answer to an agent's question: the same rule as a goal.
+pub const MAX_ANSWER_CHARS: usize = 8000;
 /// The localities of one data class: LOCAL, LAN, REMOTE.
 pub const MAX_LOCALITIES: usize = 3;
+/// The objects a watchlist may pin (Core's limit too).
+pub const MAX_WATCHLIST_ITEMS: usize = 50;
 
 /// Why a call got no answer, as the WebView receives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -138,7 +146,28 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             if task.deadline_at_ms.is_some_and(|at| at < 0) {
                 return Err(Rejection::invalid("deadline_at_ms must not be negative"));
             }
+            if let Some(follows) = &task.follows {
+                check_identifier("follows", follows)?;
+            }
             (Message::TaskSubmit(task), "task.submitted")
+        }
+        "task_brief" => {
+            // Exactly the checks of `task_submit`: a brief is of the task that would be submitted.
+            let task: TaskBrief = parse(args)?;
+            check_free_text("goal", &task.goal, MAX_GOAL_CHARS)?;
+            if !task.config.is_object() {
+                return Err(Rejection::invalid("config must be a JSON object"));
+            }
+            if !(task.acceptance.is_object() || task.acceptance.is_null()) {
+                return Err(Rejection::invalid("acceptance must be a JSON object"));
+            }
+            if task.deadline_at_ms.is_some_and(|at| at < 0) {
+                return Err(Rejection::invalid("deadline_at_ms must not be negative"));
+            }
+            if let Some(follows) = &task.follows {
+                check_identifier("follows", follows)?;
+            }
+            (Message::TaskBrief(task), "task.briefed")
         }
         "run_get" => {
             let get: RunGet = parse(args)?;
@@ -149,6 +178,13 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let cancel: RunCancel = parse(args)?;
             check_identifier("run_id", &cancel.run_id)?;
             (Message::RunCancel(cancel), "run.cancel_requested")
+        }
+        "run_answer" => {
+            let answer: RunAnswer = parse(args)?;
+            check_identifier("run_id", &answer.run_id)?;
+            check_identifier("step_key", &answer.step_key)?;
+            check_free_text("answer", &answer.answer, MAX_ANSWER_CHARS)?;
+            (Message::RunAnswer(answer), "run.answered")
         }
         "run_check" => {
             let check: RunCheck = parse(args)?;
@@ -272,6 +308,24 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
                 check_identifier("localities", locality)?;
             }
             (Message::DataPolicySet(set), "data_policy.state")
+        }
+        "watchlist_get" => (
+            Message::WatchlistGet(parse::<WatchlistGet>(args)?),
+            "watchlist.state",
+        ),
+        "watchlist_set" => {
+            // The shell checks the shape; Core checks the kinds and that nothing is pinned twice.
+            let set: WatchlistSet = parse(args)?;
+            if set.items.len() > MAX_WATCHLIST_ITEMS {
+                return Err(Rejection::invalid(format!(
+                    "items: at most {MAX_WATCHLIST_ITEMS}"
+                )));
+            }
+            for item in &set.items {
+                check_identifier("kind", &item.kind)?;
+                check_identifier("id", &item.id)?;
+            }
+            (Message::WatchlistSet(set), "watchlist.state")
         }
         // Listed in COMMANDS but without a mapping: a mistake in this file, refused all the same.
         other => {
@@ -832,6 +886,78 @@ mod tests {
             assert!(check_free_text("goal", bad, 100).is_err(), "{bad:?}");
         }
         assert!(check_free_text("goal", &"y".repeat(101), 100).is_err());
+    }
+
+    #[test]
+    fn a_watchlist_is_a_short_list_of_plain_kinds_and_ids() {
+        let items = json!({"items": [{"kind": "run", "id": "r1"}, {"kind": "agent", "id": "investigator"}]});
+        let prepared = prepare("watchlist_set", items).expect("well-formed");
+        assert_eq!(prepared.answer_kind, "watchlist.state");
+        let too_many: Vec<Value> = (0..=MAX_WATCHLIST_ITEMS)
+            .map(|i| json!({"kind": "run", "id": format!("r{i}")}))
+            .collect();
+        for bad in [
+            json!({"items": [{"kind": "run", "id": "a b"}]}),
+            json!({"items": [{"kind": "", "id": "r1"}]}),
+            json!({"items": [{"kind": "run", "id": "r1", "extra": 1}]}),
+            json!({"items": too_many}),
+        ] {
+            let rejection = prepare("watchlist_set", bad.clone()).expect_err("rejected");
+            assert_eq!(rejection.code, "invalid_argument", "{bad}");
+        }
+        assert_eq!(
+            prepare("watchlist_get", json!({}))
+                .expect("well-formed")
+                .answer_kind,
+            "watchlist.state"
+        );
+    }
+
+    #[test]
+    fn a_brief_takes_a_task_under_the_same_rules_as_submitting_it() {
+        let task = json!({"goal": "Write the Q3 evidence report.", "config": {"skill": {"id": "delego/evidence-report"}}});
+        let prepared = prepare("task_brief", task).expect("well-formed");
+        assert_eq!(prepared.answer_kind, "task.briefed");
+        assert!(matches!(prepared.message, Message::TaskBrief(_)));
+        for bad in [
+            json!({"goal": "", "config": {}}),
+            json!({"goal": "a\u{1b}[2Jb", "config": {}}),
+            json!({"goal": "Report", "config": "tools"}),
+            json!({"goal": "Report", "config": {}, "acceptance": [1]}),
+            json!({"goal": "Report", "config": {}, "deadline_at_ms": -1}),
+            json!({"goal": "Report", "config": {}, "follows": "r 1"}),
+        ] {
+            for command in ["task_brief", "task_submit"] {
+                let rejection = prepare(command, bad.clone()).expect_err("rejected");
+                assert_eq!(rejection.code, "invalid_argument", "{command} {bad}");
+            }
+        }
+        let follow_up = json!({"goal": "Why?", "config": {}, "follows": "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001"});
+        assert!(prepare("task_submit", follow_up).is_ok());
+    }
+
+    #[test]
+    fn an_answer_is_text_a_person_wrote_for_one_question() {
+        let prepared = prepare(
+            "run_answer",
+            json!({"run_id": "r1", "step_key": "tool-1-0", "answer": "Q3,\nnot Q4"}),
+        )
+        .expect("well-formed");
+        assert_eq!(prepared.answer_kind, "run.answered");
+        match prepared.message {
+            Message::RunAnswer(answer) => assert_eq!(answer.answer, "Q3,\nnot Q4"),
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            json!({"run_id": "r1", "step_key": "tool-1-0", "answer": ""}),
+            json!({"run_id": "r1", "step_key": "tool-1-0", "answer": "a\u{1b}[2Jb"}),
+            json!({"run_id": "r1", "step_key": "tool-1-0", "answer": "y".repeat(MAX_ANSWER_CHARS + 1)}),
+            json!({"run_id": "r1", "step_key": "tool 1", "answer": "Q3"}),
+            json!({"run_id": "", "step_key": "tool-1-0", "answer": "Q3"}),
+        ] {
+            let rejection = prepare("run_answer", bad.clone()).expect_err("rejected");
+            assert_eq!(rejection.code, "invalid_argument", "{bad}");
+        }
     }
 
     fn approval(subject: Value) -> ApprovalView {

@@ -1,19 +1,9 @@
 import { PageHead, Planned } from "./ui";
 
-// M3 T3.6a: places the rail lists before the task that builds them. Each says what it will hold
+// M3 T3.6a, T3.6b: places the rail lists before the task that builds them. Each says what it will hold
 // and which task builds it (ux.md §4, §9); none shows invented data.
 
 const LATER: Record<string, { title: string; lead: string; when: string; holds: string[] }> = {
-  work: {
-    title: "Work",
-    lead: "Every task assigned to an agent, on a board: not started, working, needs you, done, stopped.",
-    when: "T3.6b",
-    holds: [
-      "Assign work: agent, objective, inputs, expected output and limits, then a brief Core checks before anything runs",
-      "The task page: assignment, brief, runs, output, next steps and the technical record",
-      "Until then, every run is in the Control room and opens from there",
-    ],
-  },
   workflows: {
     title: "Workflows",
     lead: "Agents chained by exact, checked artifacts and your approvals.",
@@ -21,16 +11,6 @@ const LATER: Record<string, { title: string; lead: string; when: string; holds: 
     holds: [
       "M4: hand a checked report from one agent to another, from the task page",
       "M5: workflow definitions and schedules; a workflow creates ordinary tasks",
-    ],
-  },
-  agents: {
-    title: "Agents",
-    lead: "Each agent is a skill, a qualified model, knowledge, limits and triggers; its authority comes from its skill's tools and your rules.",
-    when: "T3.6b, T3.7, M5",
-    holds: [
-      "T3.6b: the agents as presets of the app, each with its state and current work",
-      "T3.7: Skills, with import from a folder chosen in a Windows dialog, review, tests and enable",
-      "M5: Agent Studio and agent definitions stored in Core",
     ],
   },
   connections: {
