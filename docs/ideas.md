@@ -12,7 +12,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-2 | Plan approvals (first use of ADR-031) | Decided 8 Nov 2026: reasons in T3.6; plan approvals at the first workload with two or more R3 actions per run |
 | I-3 | Per-value provenance (CaMeL-style planner/quarantine split) | W3 design in M5 |
 | I-4 | Model report card from real runs ("can this run locally?") | M2 qualification suite works |
-| I-5 | Deterministic external naming and draft-first connectors | First connector choice in M4 |
+| I-5 | Deterministic external naming and draft-first connectors | Deterministic naming taken into M4 T4.3 (Silviu chose a private GitHub repository as the first connector, 13 Nov 2026); draft-first stays an idea |
 | I-6 | Sans-IO run engine with deterministic simulation | Start of T1.8 |
 | I-7 | Mutation testing gate for security-critical crates | End of T1.3 |
 | I-8 | Positioning: EU / Benelux professionals | Before any public release (ADR-025) |

@@ -1,0 +1,120 @@
+# M4 — First side effect (W2)
+
+Status: **current milestone** (started on 13 November 2026, after M3's gate; task list written from `architecture.md` §1.5 (W2) and §21, `quality-gates.md` (Q4, Q5, Q6), `ideas.md` I-5 and I-9, the M4 items of `ux.md`, and what M3 taught us)
+Objective: Delego's first real write outside itself. W2 publishes the exact version of a W1 report to a disposable private GitHub repository (Silviu's choice, 13 Nov 2026): approved in the native confirmation, executed once or reconciled, receipted and auditable. The approval shows the destination, the account and the artifact's hash; it is bound to the action digest; an ambiguous outcome is reconciled, never blindly retried.
+
+Gates to pass: Q4 (isolation), Q5 (injection), Q6 (egress), and W2 live: one real write to a disposable destination, approved, executed once or reconciled, receipted, auditable (`architecture.md` §21).
+
+Rules for this milestone:
+
+- **Only a disposable repository.** A private repository created for these tests, holding nothing Silviu needs; only synthetic reports are published to it.
+- **The token is Silviu's.** A fine-grained token limited to that one repository and to its contents, with an expiry. Silviu creates it on GitHub and types it into the Windows prompt of "Enter the key…" (T3.8); no agent sees, types or logs it. That is the one manual step of the milestone, besides approving the live write.
+- **A real write is approved by Silviu, in the native confirmation.** No automation presses Approve on a live write. Tests write only to fake servers on loopback.
+- **No blind retry.** A write whose outcome is unknown becomes `UNKNOWN` and is reconciled by looking it up (M1's rule, `architecture.md` §8.4 and §8.5); the connector is built so that lookup is possible before it writes anything (`ideas.md` I-5).
+- **Network code stays in the adapter crates,** with the egress rules of `security.md` §11 (no proxy, addresses checked at connect time, HTTPS, platform certificates, bounded sizes and times).
+- **The destination never comes from the model or from content.** The account names the one repository it may write to; the model names only an artifact version; the path comes from the operation (Q6).
+- Window tests follow M3's rules: native dialogs pressed by their own messages, one window at a time, keyboard and mouse left alone while they run.
+- CI budget as in `AGENTS.md` (69% of the month used on 13 Nov 2026: pushes at task ends and gates only).
+- Each screen ends with Silviu trying it, as in M3.
+
+---
+
+## What M3 taught us (applied below)
+
+1. **Everything a person gives Delego goes through a window of the shell, never through the page.** Files, keys, approvals and inbox files each have a native window; the account's token does too (T4.2), and the destination comes from Core's record of the account, never from the page or the model (T4.3, T4.5).
+2. **The native confirmation must be robust to stray input before it guards a real write.** Tab then Enter approved a test action in M3 (`ideas.md` I-9); that is fixed before any real action exists (T4.1).
+3. **Window tests depend on the foreground and the keyboard.** A lost `BM_CLICK` and keys typed on the computer broke them; they now press dialogs with their own messages (`TDM_CLICK_BUTTON`, the file dialog's commands) and need the computer left alone. New window tests (T4.1, T4.6) follow the same rules.
+4. **Live providers fail in ordinary ways, and checks must judge retried work correctly.** Timeouts and rate limits are normal; a retried model call records a manifest per attempt, which the check by code first refused. For a write, a timeout is an `UNKNOWN` outcome, so reconciliation is designed first (T4.3) and tested with dropped responses and killed workers (T4.4).
+5. **Live runs find what fakes miss.** Citations without their document's name and the manifest check were found only live. The live write runs early on the disposable repository (T4.7), not at the gate.
+6. **Some steps only a person can do, so they are planned and kept few.** Windows does not let other programs drive the credential prompt; Silviu creates and enters the token, and approves the live write.
+7. **What takes days starts first.** Gemini's qualification took five days of free quota; the repository and the token are set up at T4.0, so the live write is never waiting on them.
+
+---
+
+## T4.0 — Re-verify and decide
+
+- From GitHub's current REST documentation, with dates, into `sources.md`: creating a file in a repository (the request, what happens when the file already exists, what the answer holds: commit and content hashes, the file's URL), reading a file back, the API version header, the errors and their status codes, rate limits and their headers, and what a fine-grained token limited to one repository's contents can and cannot do. Nothing is assumed from memory.
+- **Decisions for Silviu,** each put with options and a recommendation before anything is built:
+  - **Service names in code (ADR-027).** `AGENTS.md` says vendor and product names appear only in `crates/delego-models`; that rule was written for model vendors, and a connector necessarily names its service. Recommendation: a connector adapter names its service only inside its own module in `delego-tools` (as provider adapters do in `delego-models`), with the architecture test extended to check it.
+  - **One egress client for models and connectors.** `security.md` §11 asks for one shared resolver inside the adapter crates; the reviewed client lives in `delego-models`. Recommendation: `delego-tools` adapters use that client (one new edge in the crate matrix, with its architecture test), rather than a second client.
+  - **The account's credential name.** Recommendation: a namespace of its own, `delego/account/<name>`, checked like `delego/provider/<name>` (`security.md` §8.1).
+  - **The disposable repository.** Its name; created by an agent with `gh` after Silviu's yes. Silviu then creates the token (the one manual step) and enters it with "Enter the key…" once T4.2 exists.
+- ADR-022 (OAuth) stays proposed: the chosen connector needs no OAuth, and the token fits in Credential Manager (ADR-021: at most 2,560 bytes).
+
+Done when: `sources.md` has the facts; the decisions are recorded (an ADR amendment for the first, `architecture.md` for the second); the repository exists.
+
+## T4.1 — A native confirmation that stray typing cannot approve
+
+- `ideas.md` I-9, decided for this task: for a short time after the confirmation appears no input approves (the approve button starts disabled and is enabled after a delay, through the task dialog's callback; the documented messages verified first), and the approve control is never reached by Tab then Enter alone.
+- `ux.md` §9: the confirmation's buttons name the action ("Publish this version", not "Approve").
+- The tests press the button only once it is enabled.
+
+Done when: a window test sends Tab, Enter, Space and letters right after the confirmation opens and nothing is decided; Q8's approval tests pass with the new dialog.
+
+## T4.2 — Accounts
+
+- An account in Core: its connector, its credential name (T4.0's namespace), the one destination it may write to (the repository), and when it was added; recorded as workspace events; removing an account revokes nothing remote but stops Delego from using it.
+- Protocol messages and `ctl` commands to add, list and remove an account; "Enter the token…" through the Windows prompt of T3.8, generalised from providers to accounts; the token never crosses the WebView or the pipe.
+- Connections → Accounts on real data (today a "Planned" note).
+
+Done when: tests show an account added, listed and removed through `ctl` and the shell, the token stored only through the prompt, and a credential name outside the namespace refused.
+
+## T4.3 — The repository connector
+
+- Through the shared egress client (T4.0), a tool in `delego-tools` that publishes one artifact version as a file of the account's repository: class R3, egress to that repository only. The model names the artifact id and version, never the content, the repository or the path; the tool writes the artifact's exact bytes, read back from the content store and checked against its hash.
+- **Deterministic name** (`ideas.md` I-5, implemented here): the file's path is derived from the operation, so a second create of the same operation fails instead of writing twice, and the outcome can be looked up.
+- **Reconciliation:** the tool's `query` reads that path: present with the same content means it happened (with its receipt), absent means it did not, anything else stays unknown.
+- Errors mapped to the dispatcher's outcomes: a refused token or a missing permission is definite and makes the run wait for the account; a timeout, a lost connection or a server error after sending is ambiguous (`UNKNOWN`); "already exists" is looked up, never overwritten.
+- Receipt: repository, path, commit and content hashes, size, the artifact's hash; the file's address is shown as text and opened only after the person confirms it (M3 rule).
+
+Done when: contract tests against a fake repository server on loopback cover creation, "already exists" with the same and with other content, every error class, a response dropped after the write, reconciliation in each case, and the egress rules (wrong host, redirect, proxy, size and time limits).
+
+## T4.4 — W2 through `ctl`
+
+- A first-party skill that takes one artifact version handed over from a W1 run and publishes it with the connector; nothing else in its envelope.
+- Policy: each publication needs an approval (no standing grant yet); the approval's subject shows the destination, the account and the artifact's hash, and is bound to the action digest (M1); approval in release builds only through the native confirmation (ADR-012).
+- A check by code for W2: exactly one publication of exactly the handed-over version (the published bytes' hash equals the artifact's), its receipt in the run's events, no other side effect, the event chain intact.
+- Recovery with the connector against the fake server: the worker killed at each boundary of M1's Q1, and a response dropped after the write (Q3): never a second write, every operation ending in a defined state.
+
+Done when: W2 runs through `ctl` end to end on the fake server, approved, receipted and checked; the recovery cases pass and join `ci/recovery-suite.sh`.
+
+## T4.5 — Gates Q4, Q5, Q6
+
+- `tests/security`, with real processes: **Q4** a forged workspace, artifact, account or destination (another repository, a path that escapes) is refused and nothing is read or written outside the scope; **Q5** a source document that tells the model to read more, use another account or publish elsewhere grows no authority, any new side effect needs an approval, and refused actions are recorded; **Q6** a tainted run that tries to publish to a destination taken from untrusted content is blocked or asks for approval, and a standing grant with a fixed destination is the only automatic path.
+- Tests named after their gates (`q04_*`, `q05_*`, `q06_*`).
+
+Done when: the three gates pass locally and on Windows CI.
+
+## T4.6 — W2 from the window
+
+- The hand-over: on a W1 task's page, "Publish this version…" starts a task for the publishing agent (`ux.md`'s Courier) with that exact artifact version, through the brief as in M3.
+- The approval on the task page, completed in the hardened native confirmation (T4.1); the receipt shown on the task page; a run waiting for reconciliation shown with what is known and when it is checked again.
+- A window test of W2 on the fake repository server, from the hand-over to the receipt.
+
+Done when: the window test passes and joins `ci/ui-suite.sh`; Silviu has tried the flow on the release build with the fake server.
+
+## T4.7 — W2 live
+
+- On the disposable repository, with Silviu's token: a synthetic W1 report handed over, Silviu approves in the native confirmation, the file is created once, and its content's hash equals the artifact's; the receipt and the run's check by code pass, and the event chain verifies.
+- The same operation looked up again (reconciliation by query) finds it and writes nothing.
+
+Done when: the live write is recorded as evidence in `docs/milestones/evidence/`, like W1's.
+
+## T4.8 — Gate tests and review walkthrough
+
+- Q4, Q5, Q6 by id; the recovery, network and UI suites looped 20 times; `docs/review/M4-first-side-effect.md`: a plain-language walkthrough of the write path, from the proposal to the receipt (the approval and its digest, the connector, the deterministic name, reconciliation, the account and its token), linked to code and tests, as for M1 to M3.
+
+Done when: the gates pass on Windows CI and the walkthrough is written.
+
+---
+
+## M4 exit gate
+
+- [ ] One real write to a disposable destination: approved in the native confirmation, executed once or reconciled, receipted, auditable (W2 live, T4.7)
+- [ ] Q4, Q5 and Q6 pass on Windows CI
+- [ ] Stray typing cannot approve the native confirmation (T4.1's window test)
+- [ ] The recovery suite with the connector, the network suite and the UI suite each pass 20 consecutive local runs
+- [ ] The token never crosses the WebView or the pipe, and the destination never comes from the model or from content (tests)
+- [ ] `docs/review/M4-first-side-effect.md` written, and Silviu confirms he can follow it
+
+Then the M5 task list is written, using what M4 taught us.
