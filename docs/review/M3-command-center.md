@@ -104,7 +104,7 @@ W1, the evidence report of M2, now runs from the app alone (T3.9): a document ad
 
 ## 8. What is not done, and why
 
-- **The M2 item left open**: W1 live on a second protocol family (`openai-chat`). `gemini-3.5-flash` is being qualified on Gemini's free quota, about 20 calls a day, continued each day: 44 of 90 calls on 9 November, so about three more days, before the kept progress expires on 14 November (see "M2 left open" in the M3 file). No spending beyond the DeepSeek credit, as you decided.
+- **The M2 item left open** was closed on 13 November: `gemini-3.5-flash` qualified on Gemini's free quota over five days, and W1 ran live on it (`openai-chat`), checked by code. The check was fixed on the way: a model call retried after a provider error has a context manifest for each attempt.
 - **Stray typing in the confirmation** (I-9): decided for M4, before the first real action.
 - **The release signature check.** The shell checks Core's user and executable path; checking an Authenticode signature needs signed builds, which come with the installer (M6).
 - **Tauri's isolation pattern** is not used: every command is already refused unless granted, and checked in Rust twice (shell and Core). Reconsidered if the frontend takes third-party UI packages (sources.md).

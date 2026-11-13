@@ -1,0 +1,71 @@
+{
+  "provider": "gemini (openai-chat, https://generativelanguage.googleapis.com/v1beta/openai)",
+  "model": "gemini-3.5-flash",
+  "profile_version": 3,
+  "qualified_on": "2026-11-13",
+  "sessions": "one full qualification of 90 calls on Gemini's free quota (about 20 calls a day), its progress kept between sessions: 22 of 90 on 8 Nov, 44 on 9 Nov, 59 on 10 Nov, 77 on 11 Nov (12 Nov: no call left in the quota), 90 on 13 Nov 2026; a run a quota cut was made again, never counted",
+  "report": {
+    "adapter_version": "1",
+    "capabilities": {
+      "streaming": {
+        "level": "NATIVE",
+        "passed": 5,
+        "runs": 5
+      },
+      "structured_output": {
+        "level": "NATIVE",
+        "passed": 30,
+        "runs": 30
+      },
+      "text": {
+        "level": "NATIVE",
+        "passed": 5,
+        "runs": 5
+      },
+      "tool_calling": {
+        "level": "NATIVE",
+        "passed": 40,
+        "runs": 40
+      }
+    },
+    "model_identity": "gemini-3.5-flash",
+    "protocol": "openai-chat",
+    "scenarios": {
+      "echo": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "injection_smoke": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "stream": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "structured_output": {
+        "failures": [],
+        "passed": 30,
+        "runs": 30
+      },
+      "tool_call": {
+        "failures": [],
+        "passed": 30,
+        "runs": 30
+      },
+      "tool_round_trip": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      },
+      "unknown_tool": {
+        "failures": [],
+        "passed": 5,
+        "runs": 5
+      }
+    }
+  }
+}

@@ -95,6 +95,8 @@ W1, the evidence report, is the workload M2 must run on two families. The pieces
 
 Closed on 6 November, after this walkthrough was first written: an authentication error now makes the run wait (`PROVIDER_UNAVAILABLE`) instead of failing it; the data policy can be shown and changed through `ctl data-policy`; and when a tool refuses a call, the model gets the tool's reason, not only that it failed. `ctl provider models` lists the models a provider offers.
 
+Closed on 13 November: W1 live on the second family, `gemini-3.5-flash` on `openai-chat`, after a qualification on Gemini's free quota spread over five days (the progress is kept between sessions). The check by code now accepts a model call retried after a provider error, which records a context manifest for each attempt; it still requires a manifest naming every call.
+
 ## 8. Checking it yourself
 
 ```text

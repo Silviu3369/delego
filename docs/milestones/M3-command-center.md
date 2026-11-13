@@ -20,6 +20,8 @@ Rules for this milestone:
 
 ## M2 left open (finished in parallel)
 
+**Closed on 13 Nov 2026:** `gemini-3.5-flash` qualified in full on `openai-chat` and W1 succeeded live on it through `ctl`, checked by `ctl run check`; the M2 gate item is ticked (details in `M2-model-gateway.md`, T2.16). The check by code was fixed on the way: a model call retried after a provider error has a manifest for each attempt. Found while checking: twice in a row `ci/check-all.sh` failed in the window tests because keys typed on the computer meanwhile reached the test windows, which come to the front (an extra line break, then "33", in a recorded answer; a file dialog that never added its file). With the computer left alone the same code passed every check; an input log of that run showed input only while test windows were in front. The window tests (in `ci/check-all.sh` and `ci/ui-suite.sh`) need keyboard and mouse left alone while they run.
+
 - **W1 live on a second protocol family.** W1 succeeded live on DeepSeek (`anthropic-messages`, 7 Nov 2026). For `openai-chat`, `gemini-3.5-flash` qualifies over two or three days of Gemini's free quota (the qualification continues across sessions since 7 Nov). Each day the qualification is continued; when it is complete, W1 runs live on it, is checked with `ctl run check`, and the M2 gate item is ticked in `M2-model-gateway.md`. No spending beyond the $5 DeepSeek credit (Silviu). Progress: 22 of 90 calls on 8 Nov 2026; a second attempt the same morning made none, so this model's free quota is about 20 calls a day. 44 of 90 on 9 Nov 2026 (22 more calls, then `RateLimited`, kept). About three more days; the kept progress expires on 14 Nov 2026 at 21:27 UTC, seven days after it began.
 
 ---
@@ -175,6 +177,6 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] The UI process suite passes 20 consecutive local runs (9 Nov 2026, `ci/ui-suite.sh 20`, five window tests each run)
 - [x] The WebView has no filesystem, shell, HTTP or opener permission (capability file and test: `apps/desktop/src-tauri/capabilities/default.json` grants only Delego's commands; `q08_the_capability_grants_exactly_the_shell_commands_and_nothing_else`, `q08_unknown_commands_plugins_core_commands_remote_origins_and_other_windows_are_rejected`)
 - [ ] `docs/review/M3-command-center.md` written, and Silviu confirms he can follow it
-- [ ] The M2 item left open is closed
+- [x] The M2 item left open is closed (13 Nov 2026: W1 live on Gemini, `openai-chat`)
 
 Then the M4 task list is written, using what M3 taught us.

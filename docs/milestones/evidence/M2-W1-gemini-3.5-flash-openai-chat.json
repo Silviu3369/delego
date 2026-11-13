@@ -1,0 +1,120 @@
+{
+  "run_id": "01a1d53a-f47f-72b4-a716-b8b3413d8561",
+  "date": "2026-11-13",
+  "documents": "synthetic (Northwind Tools Q3 report, added analyst note), the same task as the DeepSeek run of 7 Nov 2026",
+  "goal": "How did Northwind Tools do in the third quarter of 2026, and what does the analyst note I added (analyst-note.md) say about churn and hosting costs? Write an evidence report.",
+  "model": {
+    "model": "gemini-3.5-flash",
+    "protocol": "openai-chat",
+    "provider": "gemini"
+  },
+  "skill": {
+    "id": "delego/evidence-report",
+    "version": "1.0.0",
+    "digest": "e6044774275e9c0e33404174a1e20db34ea0b1f2e74114f0a52cd2812a4fbd7f"
+  },
+  "model_calls": 7,
+  "tool_operations": [
+    {
+      "class": "R1",
+      "id": "inbox.read",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "source.read",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "source.read",
+      "version": "1"
+    },
+    {
+      "class": "R1",
+      "id": "workspace.search",
+      "version": "1"
+    },
+    {
+      "class": "R2",
+      "id": "artifact.write",
+      "version": "1"
+    }
+  ],
+  "retries": "the run waited and retried twice, as designed: timeout, rate_limited (RETRY_DELAY), never counted as the model's failure",
+  "events": 79,
+  "report_sha256": "0dde89007e8d637dc62676625af5dd522f72a9f3bf604aba5c3747c765d2f5b5",
+  "run_check": "passed (ctl run check: no problems; event chain intact)",
+  "report": {
+    "title": "Northwind Tools Q3 2026 Performance and Analyst Note Report",
+    "question": "How did Northwind Tools do in the third quarter of 2026, and what does the analyst note I added (analyst-note.md) say about churn and hosting costs?",
+    "summary": "In Q3 2026, Northwind Tools saw revenue grow 9% to 4.2 million euro, driven by a new subscription plan, while operating costs rose 6% and gross margin fell slightly from 61% to 59% due to rising hosting costs. According to analyst-note.md, customer churn decreased to 2.4% per month after an August price change, and hosting costs are projected to increase by about 3% per quarter in 2027.",
+    "findings": [
+      {
+        "claim": "Northwind Tools revenue grew 9% in Q3 2026 to 4.2 million euro, driven by a subscription plan launched in July.",
+        "citations": [
+          {
+            "passage": 1,
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02"
+          }
+        ]
+      },
+      {
+        "claim": "Operating costs rose 6%, primarily due to two new support hires and higher cloud hosting prices.",
+        "citations": [
+          {
+            "passage": 2,
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02"
+          }
+        ]
+      },
+      {
+        "claim": "Gross margin decreased slightly from 61% to 59% because hosting costs grew faster than revenue.",
+        "citations": [
+          {
+            "passage": 3,
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02"
+          }
+        ]
+      },
+      {
+        "claim": "The board approved the 2027 budget on 2 October and requested a hosting cost review before December.",
+        "citations": [
+          {
+            "passage": 4,
+            "source_id": "01a1b7c4-0587-7054-99c8-fbbcffec5a02"
+          }
+        ]
+      },
+      {
+        "claim": "Customer churn fell to 2.4% per month after the price change in August.",
+        "citations": [
+          {
+            "passage": 1,
+            "source_id": "01a1d53a-fee0-7701-bc32-40df2e6f3ce7"
+          }
+        ]
+      },
+      {
+        "claim": "The analyst expects hosting costs to keep rising by about 3% per quarter in 2027.",
+        "citations": [
+          {
+            "passage": 2,
+            "source_id": "01a1d53a-fee0-7701-bc32-40df2e6f3ce7"
+          }
+        ]
+      }
+    ],
+    "gaps": []
+  }
+}

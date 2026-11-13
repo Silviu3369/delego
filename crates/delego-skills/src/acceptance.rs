@@ -2,7 +2,8 @@
 //!
 //! What is checked, from the run's own records only: the run pinned a skill; no tool operation
 //! above R2 and none outside the skill's tools (from `operation.proposed`, which names each
-//! tool and its class); a context manifest for every model call, each carrying the skill; one
+//! tool and its class); a context manifest for every model call (one per attempt when a call was
+//! retried, each naming its call), each carrying the skill; one
 //! JSON report artifact, content-addressed; and the skill's rubric on that report
 //! ([`crate::evals::judge`]): every citation an existing passage that a tool returned in this
 //! run. The event chain is checked by the ledger, next to this (`ctl run check`).
@@ -81,20 +82,34 @@ pub fn check_run(
         used.push(id);
     }
 
-    // A context manifest for every model call, each with the skill.
-    let model_calls: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE run_id = ?1 AND kind = 'MODEL'",
-            params![run],
-            |row| row.get(0),
-        )
+    // A context manifest for every model call, each with the skill. A call retried after a
+    // provider error (a timeout, a rate limit) builds its context again and records a manifest
+    // for each attempt, so a call may have several; every manifest must name a model call of
+    // this run.
+    let mut statement = connection
+        .prepare("SELECT id FROM operations WHERE run_id = ?1 AND kind = 'MODEL' ORDER BY id")
+        .map_err(|error| error.to_string())?;
+    let model_calls: Vec<String> = statement
+        .query_map(params![run], |row| row.get(0))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<_, _>>()
         .map_err(|error| error.to_string())?;
     let manifests = payloads(connection, run, "context.manifest")?;
-    if manifests.len() as i64 != model_calls {
-        problems.push(format!(
-            "{} context manifests for {model_calls} model calls",
-            manifests.len()
-        ));
+    let named: Vec<&str> = manifests
+        .iter()
+        .map(|manifest| manifest["operation_id"].as_str().unwrap_or(""))
+        .collect();
+    for call in &model_calls {
+        if !named.contains(&call.as_str()) {
+            problems.push(format!("the model call {call} has no context manifest"));
+        }
+    }
+    for name in &named {
+        if !model_calls.iter().any(|call| call == name) {
+            problems.push(format!(
+                "a context manifest names no model call of this run: `{name}`"
+            ));
+        }
     }
     if manifests.iter().any(|manifest| {
         !manifest["items"]

@@ -16,7 +16,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M3 — `docs/milestones/M3-command-center.md`.** (M0 and M1 gates passed on 1 Nov 2026. M2's gate is open on one item, W1 live on a second protocol family, finished in parallel by Silviu's decision of 7 Nov 2026: see "M2 left open" in the M3 file.)
+**Current milestone: M3 — `docs/milestones/M3-command-center.md`.** (M0 and M1 gates passed on 1 Nov 2026; M2's gate passed on 13 Nov 2026, its last item finished in parallel with M3.)
 Update this line when a milestone gate passes.
 
 ## How to work
@@ -85,7 +85,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 80%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9) with the real desktop window 20 times in a row (opens the window; needs Node)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)

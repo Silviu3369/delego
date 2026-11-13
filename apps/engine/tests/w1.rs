@@ -13,8 +13,9 @@ mod common;
 use common::{Core, ctl, fresh_dir, submit, wait_for_run};
 use delego_models::adapters::{FAMILIES, ToolNames};
 use delego_models::fake_provider::{FakeProvider, FakeReply};
-use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
+use delego_models::fake_scripts::{ErrorClass, FAKE_MODEL, Script, render};
 use delego_models::qualification::{IdealReply, Plan};
+use delego_storage::rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -197,4 +198,148 @@ fn q20_w1_runs_end_to_end_through_ctl_on_every_protocol_family() {
         );
         assert!(!last.contains("mail.send"));
     }
+}
+
+/// A model call the provider refuses once (rate limited) is retried after the wait it asks for:
+/// the retry builds the context again and records a second manifest for the same model
+/// operation. The acceptance check asks for a manifest for every model call, never for exactly
+/// one: a W1 run with a retried call passes it (found live on 13 Nov 2026, M2's second family).
+#[test]
+fn a_w1_run_whose_model_call_was_retried_passes_its_check() {
+    let family = FAMILIES[0];
+    let dir = fresh_dir("engine-w1", "retried");
+    let _core = Core::start(&dir);
+    let q3 = dir.join("q3.md");
+    std::fs::write(
+        &q3,
+        "# Q3 results
+
+Revenue grew 12% in the third quarter.
+
+Costs rose 4%.",
+    )
+    .expect("doc");
+    let source = ok(&dir, &["document", "add", q3.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    let mut turns = w1(family, &source).into_iter();
+    let mut replies = qualification(family);
+    replies.push(turns.next().expect("search"));
+    replies.push(
+        render(
+            family,
+            &Script::Error(ErrorClass::RateLimited {
+                retry_after_seconds: 1,
+            }),
+            true,
+        )
+        .expect("rendered"),
+    );
+    replies.extend(turns);
+    let provider = fake_provider(replies);
+    ok(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    ok(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    ok(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+
+    let task = json!({
+        "goal": "How did revenue develop in Q3? Write an evidence report.",
+        "acceptance": {},
+        "config": {
+            "system": [],
+            "tools": [],
+            "max_class": "R2",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 16, "tool_calls": 24, "total_tokens": 400000, "max_output_tokens": 8000, "model_attempts": 2},
+            "skill": {"id": "delego/evidence-report"},
+            "model": {"provider": "fake", "model": FAKE_MODEL}
+        }
+    });
+    let run = submit(&dir, &task);
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE", "WAITING"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+
+    // The retry happened: one model operation with two manifests.
+    let (_, lines, _) = ctl(&dir, &["run", "watch", &run]);
+    let events: Vec<Value> = lines
+        .iter()
+        .flat_map(|line| {
+            line["body"]["events"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let manifests = events
+        .iter()
+        .filter(|event| event["kind"] == "context.manifest")
+        .count();
+    let model_calls = events
+        .iter()
+        .filter(|event| {
+            event["kind"] == "operation.proposed" && event["payload"]["kind"] == "MODEL"
+        })
+        .count();
+    assert_eq!(
+        (model_calls, manifests),
+        (3, 4),
+        "a retried call has two manifests"
+    );
+    assert_eq!(w1_acceptance(&dir, &run), Vec::<String>::new());
+
+    // Still required: a manifest for every call, and only for calls of this run. The first
+    // call's only manifest, rewritten to name a call that does not exist, fails both.
+    let first = events
+        .iter()
+        .find(|event| event["kind"] == "context.manifest")
+        .expect("a manifest");
+    let call = first["payload"]["operation_id"]
+        .as_str()
+        .expect("named call")
+        .to_string();
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("timeout");
+    let (id, body): (String, String) = db
+        .query_row(
+            "SELECT p.id, CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND e.kind = 'context.manifest' ORDER BY e.seq LIMIT 1",
+            params![run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the first manifest");
+    db.execute(
+        "UPDATE payloads SET body = CAST(?1 AS BLOB) WHERE id = ?2",
+        params![body.replace(&call, "no-such-call"), id],
+    )
+    .expect("rewritten");
+    let problems = w1_acceptance(&dir, &run);
+    assert!(
+        problems.contains(&format!("the model call {call} has no context manifest")),
+        "{problems:?}"
+    );
+    assert!(
+        problems.contains(
+            &"a context manifest names no model call of this run: `no-such-call`".to_string()
+        ),
+        "{problems:?}"
+    );
 }
