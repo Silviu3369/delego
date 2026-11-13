@@ -1,6 +1,6 @@
 import { ArrowLeft, Inbox, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
-import { AGENTS, agentById, presetConfig, type AgentPreset } from "./presets";
+import { AGENTS, HANDOVER_NOTE, agentById, presetConfig, type AgentPreset } from "./presets";
 import { BriefCard } from "./Brief";
 import { call, type DocumentView, type ProviderView, type Task, type TaskBriefed } from "./core";
 import { INBOX_NOTE, useInboxAdd } from "./Library";
@@ -88,7 +88,7 @@ function AgentPicker({ value, onPick }: { value: AgentPreset; onPick: (agent: Ag
           role="radio"
           aria-checked={agent.id === value.id}
           className="agent-option"
-          disabled={agent.planned !== null}
+          disabled={agent.planned !== null || agent.handover}
           onClick={() => onPick(agent)}
         >
           <span className="agent-icon" aria-hidden="true">
@@ -99,6 +99,7 @@ function AgentPicker({ value, onPick }: { value: AgentPreset; onPick: (agent: Ag
             <span className="small muted block">{agent.role}</span>
           </span>
           {agent.planned && <Planned when={agent.planned} />}
+          {agent.handover && <span className="small muted">from a report</span>}
         </button>
       ))}
     </div>
@@ -117,7 +118,7 @@ export function AssignWork({
   onBack: () => void;
 }) {
   const first = agentById(agentId) ?? AGENTS[0];
-  const [agent, setAgent] = useState<AgentPreset>(first.planned ? AGENTS[0] : first);
+  const [agent, setAgent] = useState<AgentPreset>(first.planned || first.handover ? AGENTS[0] : first);
   const [goal, setGoal] = useState(message ?? "");
   const [modelKey, setModelKey] = useState("");
   const [dataClass, setDataClass] = useState("INTERNAL");
@@ -194,6 +195,7 @@ export function AssignWork({
               }}
             />
             <p className="small muted">{`${agent.purpose} Agents are presets of this app in M3; their definitions move into Core in M5.`}</p>
+            <p className="small muted">{HANDOVER_NOTE}</p>
           </fieldset>
 
           <fieldset className="card">

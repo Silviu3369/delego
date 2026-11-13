@@ -135,12 +135,21 @@ Done when: the three gates pass locally and on Windows CI.
 
 Done when: the window test passes and joins `ci/ui-suite.sh`; Silviu has tried the flow on the release build with the fake server, including the hardened confirmation of T4.1 (the box, the second before the button is enabled, "Not now"), which he chose to try here (13 Nov 2026).
 
+**Status (13 Nov 2026).** Built; Silviu tries the flow at T4.7 instead (his choice, 13 Nov 2026): a release build cannot call the fake repository (only development builds can), so he tries the same flow live on the release build with the disposable repository, the hardened confirmation included. Built:
+- **The hand-over** (`apps/desktop/src/RunView.tsx`): a finished report's "Publish this version…" shows exactly which version (path, version, hash), the account and Courier's model, prepares the brief and starts a task for Courier that follows the report's task (`config.handover`, `config.connections`, `follows`). Courier is now W2's agent (`delego/publish-report`), started only by a hand-over, never from Assign work.
+- **The task page:** the approval shows the exact bytes (path, version, hash) beside the action, destination and account; the receipt (repository, file, commit, published bytes' hash, the address as text, never a link); the check by code with W2's words; what the run was handed and on which account; a failed publication with its reason and, for a refused token, what to do; a run waiting for reconciliation says Delego checks again every few seconds and sends nothing again.
+- **Deferred:** a run that waits for its account after a refused token (Silviu, 13 Nov 2026: to M5, as it changes M1's operation state machine; `ideas.md` I-10).
+- **Window test:** `t46_w2_runs_from_a_reports_page_to_its_receipt` (in `ci/ui-suite.sh`): a report's page, the hand-over, the brief, Start, the approval on the new page, the native confirmation (the box, then "Publish to owner/repository" once enabled), one file with the exact bytes in the fake repository, the receipt and the check on the page.
+- **Checked:** `ci/check-all.sh` (674 tests) and `ci/ui-suite.sh` 3 times in a row (8 window tests each); Windows CI waits for the 1 December budget reset (backed up on `wip`).
+
 ## T4.7 — W2 live
 
 - On the disposable repository, with Silviu's token: a synthetic W1 report handed over, Silviu approves in the native confirmation, the file is created once, and its content's hash equals the artifact's; the receipt and the run's check by code pass, and the event chain verifies.
 - The same operation looked up again (reconciliation by query) finds it and writes nothing.
 
 Done when: the live write is recorded as evidence in `docs/milestones/evidence/`, like W1's.
+
+Silviu tries the whole flow here, on the release build (moved from T4.6, 13 Nov 2026): the hand-over from a W1 report's page, the brief, and the approval in the hardened confirmation (the box, the second before the button is enabled, "Not now").
 
 ## T4.8 — Gate tests and review walkthrough
 

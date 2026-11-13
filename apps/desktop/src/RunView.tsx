@@ -1,11 +1,13 @@
-import { Activity, ArrowLeft, ListChecks, Pin } from "lucide-react";
+import { Activity, ArrowLeft, ListChecks, PackageCheck, Pin } from "lucide-react";
 import { useEffect, useState } from "react";
-import { agentName } from "./presets";
-import { call, type ArtifactContent, type DocumentView, type PassageText } from "./core";
+import { agentById, agentName } from "./presets";
+import { call, type AccountView, type ArtifactContent, type DocumentView, type PassageText, type Pinned } from "./core";
 import { ApprovalRow } from "./Approvals";
+import { useBriefFlow, useModels } from "./Assign";
+import { BriefCard } from "./Brief";
 import { Conversation } from "./Conversation";
 import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill } from "./ui";
-import { connectionText, reportOf, stepsOf, usageOf, useRun } from "./useRun";
+import { connectionText, reportOf, stepsOf, usageOf, useRun, type Step } from "./useRun";
 import { useWatchlist } from "./Watchlist";
 import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
 
@@ -14,6 +16,8 @@ import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, s
 // cancel, the timeline. All text is shown as text (React escapes it): no HTML from a run is
 // ever rendered. T3.6b: the conversation with the agent beside the work (its words, its
 // questions and your answers, follow-ups), the agent's name and pinning to the watchlist.
+// M4 T4.6: a report's "Publish this version…" hands that exact version over to Courier (W2)
+// through the brief; a publication's receipt; what a run was handed and on which account.
 
 type Citation = { source_id: string; passage: number };
 type Finding = { claim: string; citations: Citation[] };
@@ -118,7 +122,22 @@ export function ReportView({ artifactId }: { artifactId: string }) {
   );
 }
 
-function CheckView({ runId }: { runId: string }) {
+/** What the check by code proves, and what it says when it passes, for the run's skill. */
+function checkWords(skill: string | null | undefined): { proves: string; passed: string } {
+  if (skill === "delego/publish-report") {
+    return {
+      proves: "The check proves exactly the handed-over version was published, once, at a path Delego chose, and that nothing else left Delego.",
+      passed: "Check passed: exactly the handed-over version was published, once.",
+    };
+  }
+  return {
+    proves: "The check proves every citation names a passage the run read; it does not prove the conclusions.",
+    passed: "Check passed: the report and its citations hold.",
+  };
+}
+
+function CheckView({ runId, skill }: { runId: string; skill?: string | null }) {
+  const words = checkWords(skill);
   const [result, setResult] = useState<{ passed: boolean; problems: string[] } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const check = () => {
@@ -138,9 +157,9 @@ function CheckView({ runId }: { runId: string }) {
         </button>
       }
     >
-      <p className="small muted">The check proves every citation names a passage the run read; it does not prove the conclusions.</p>
+      <p className="small muted">{words.proves}</p>
       {problem && <p role="alert">{`The check could not run: ${problem}`}</p>}
-      {result && result.passed && <p role="status">Check passed: the report and its citations hold.</p>}
+      {result && result.passed && <p role="status">{words.passed}</p>}
       {result && !result.passed && (
         <div role="status">
           <p>Check failed:</p>
@@ -152,6 +171,202 @@ function CheckView({ runId }: { runId: string }) {
         </div>
       )}
     </DelegoCard>
+  );
+}
+
+/** The receipt of a publication (M4 T4.4), as its step recorded it. */
+type Publication = {
+  repository?: string;
+  path?: string;
+  commit?: string | null;
+  size?: number | null;
+  address?: string | null;
+  artifact_id?: string;
+  artifact_version?: number;
+  artifact_sha256?: string;
+  found_by?: string;
+};
+
+/** A publication's receipt: where, which commit, which bytes. The address is text, never a
+ * link: nothing opens from this window (ux.md, M3). */
+function PublicationView({ step }: { step: Step }) {
+  const receipt = (step.receipt ?? {}) as Publication;
+  return (
+    <DelegoCard label="Published" icon={PackageCheck} tone="ok">
+      <p className="ask-q">{`Published to ${receipt.repository ?? "the account's repository"}`}</p>
+      <Facts
+        rows={[
+          ["File", <span className="code">{receipt.path ?? "unknown"}</span>],
+          ["Commit", receipt.commit ? <span className="code">{receipt.commit.slice(0, 12)}</span> : "not reported (found by reading the file back)"],
+          ["Version", receipt.artifact_version ? `version ${receipt.artifact_version} of artifact ${receipt.artifact_id ?? ""}` : "unknown"],
+          ["Published bytes", receipt.artifact_sha256 ? <span className="code">{`sha256 ${receipt.artifact_sha256.slice(0, 16)}…, ${receipt.size ?? "?"} bytes`}</span> : "unknown"],
+          ["Address", <span className="code">{receipt.address ?? "unknown"}</span>],
+        ]}
+      />
+      <p className="small muted">The address is shown as text; copy it into your browser to look at the file. Delego opens nothing from this window.</p>
+    </DelegoCard>
+  );
+}
+
+/** A publication that failed: why, and what the person can do (a refused token: enter a new
+ * one, then hand the version over again; a run waiting for its account comes later, ideas.md
+ * I-10). */
+function NotPublishedView({ step }: { step: Step }) {
+  const reason = step.reason ?? "no reason recorded";
+  const account = /token|account/i.test(reason);
+  return (
+    <DelegoCard label="Not published" icon={PackageCheck} tone="bad">
+      <p>{`The publication failed: ${reason}`}</p>
+      {account && (
+        <p className="small">Enter a new token for the account in Connections, Accounts; then use "Publish this version…" again on the report's task page. A new publication asks for your approval again.</p>
+      )}
+    </DelegoCard>
+  );
+}
+
+/** "Publish this version…" (M4 T4.6): a task for Courier with exactly this report version,
+ * through the brief. The version, the account and the model are chosen here; Core checks the
+ * artifact and the account, and pins both, when it reads the task. */
+function HandOver({ runId, artifactId, pinned, onOpenRun }: { runId: string; artifactId: string; pinned: Pinned | null | undefined; onOpenRun: (runId: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [content, setContent] = useState<ArtifactContent | null>(null);
+  const [accounts, setAccounts] = useState<AccountView[] | null>(null);
+  const [account, setAccount] = useState("");
+  const [modelKey, setModelKey] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const { models } = useModels();
+  const flow = useBriefFlow(onOpenRun);
+  const courier = agentById("courier");
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    let active = true;
+    call<ArtifactContent>("artifact_get", { artifact_id: artifactId })
+      .then((answer) => active && setContent(answer.body))
+      .catch((error: unknown) => active && setProblem(describe(error)));
+    call<{ accounts: AccountView[] }>("account_list")
+      .then((answer) => {
+        if (active) {
+          setAccounts(answer.body.accounts);
+          setAccount((current) => current || (answer.body.accounts[0]?.account_id ?? ""));
+        }
+      })
+      .catch((error: unknown) => active && setProblem(describe(error)));
+    return () => {
+      active = false;
+    };
+  }, [open, artifactId]);
+
+  useEffect(() => {
+    if (!modelKey && models.length > 0) {
+      setModelKey(`${models[0].provider}/${models[0].model}`);
+    }
+  }, [models, modelKey]);
+
+  if (!open) {
+    return (
+      <button type="button" className="btn" onClick={() => setOpen(true)}>
+        <Glyph icon={PackageCheck} size={14} />
+        Publish this version…
+      </button>
+    );
+  }
+  const chosen = accounts?.find((a) => a.account_id === account) ?? null;
+  const model = models.find((m) => `${m.provider}/${m.model}` === modelKey) ?? null;
+  const prepare = () => {
+    if (!chosen || !content || !courier) {
+      return;
+    }
+    flow.prepare({
+      goal: `Publish ${content.path} (version ${content.version}) to ${chosen.destination}.`,
+      acceptance: {},
+      follows: runId,
+      config: {
+        system: [],
+        tools: [],
+        max_class: courier.maxClass,
+        data_class: pinned?.data_class ?? "INTERNAL",
+        budgets: courier.budgets,
+        ask_user: false,
+        skill: { id: courier.skill },
+        ...(model ? { model: { provider: model.provider, model: model.model } } : {}),
+        connections: { "repository.publish": { connection_id: chosen.account_id } },
+        handover: { artifact_id: artifactId },
+      },
+    });
+  };
+  if (flow.brief) {
+    return (
+      <>
+        <BriefCard
+          brief={flow.brief.briefed}
+          follows={runId}
+          actions={
+            <>
+              <button type="button" className="btn btn-quiet" onClick={flow.change} disabled={flow.busy}>
+                Change
+              </button>
+              <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)} disabled={flow.busy}>
+                Discard
+              </button>
+              <button type="button" className="btn btn-primary" onClick={flow.start} disabled={flow.busy}>
+                Start
+              </button>
+            </>
+          }
+        />
+        {flow.problem && <p role="alert">{flow.problem}</p>}
+      </>
+    );
+  }
+  return (
+    <section className="card" aria-label="Publish this version">
+      <h4 className="block-title">Publish this version</h4>
+      {content && (
+        <p className="small">{`Exactly ${content.path}, version ${content.version}, sha256 ${content.sha256.slice(0, 16)}…: these bytes and no others.`}</p>
+      )}
+      {accounts !== null && accounts.length === 0 && <p className="muted">No account yet: add one in Connections, Accounts.</p>}
+      {accounts !== null && accounts.length > 0 && (
+        <label className="field">
+          <span>Account</span>
+          <select value={account} onChange={(e) => setAccount(e.target.value)} aria-label="Account">
+            {accounts.map((a) => (
+              <option key={a.account_id} value={a.account_id}>
+                {`${a.name}: ${a.connector_label}, ${a.destination}`}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="field">
+        <span>Model for Courier</span>
+        <select value={modelKey} onChange={(e) => setModelKey(e.target.value)} aria-label="Model for Courier">
+          {models.map((m) => (
+            <option key={`${m.provider}/${m.model}`} value={`${m.provider}/${m.model}`}>
+              {`${m.model}, from ${m.provider}`}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="small muted">Courier publishes this version once you approve it in the Windows confirmation; the repository and the file's path come from the account and from Delego.</p>
+      <div className="row form-foot">
+        <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={prepare}
+          disabled={!chosen || !content || !courier || flow.busy}
+          aria-label="Prepare the brief for Courier"
+        >
+          Prepare the brief
+        </button>
+      </div>
+      {(problem || flow.problem) && <p role="alert">{problem ?? flow.problem}</p>}
+    </section>
   );
 }
 
@@ -173,6 +388,8 @@ export function RunView({
   const steps = stepsOf(run.events);
   const usage = usageOf(steps);
   const report = reportOf(steps);
+  const publications = steps.filter((step) => step.tool === "repository.publish" && step.status === "SUCCEEDED");
+  const failedPublications = steps.filter((step) => step.tool === "repository.publish" && step.status === "FAILED");
   const state = run.state;
   const pinned = state?.pinned;
   const budgets = pinned?.budgets ?? {};
@@ -256,9 +473,23 @@ export function RunView({
             <section className="block" aria-label="Report">
               <h3 className="block-title">Report</h3>
               <ReportView artifactId={report} />
-              {finished && <CheckView runId={runId} />}
+              {finished && <CheckView runId={runId} skill={pinned?.skill?.id} />}
+              {finished && <HandOver runId={runId} artifactId={report} pinned={pinned} onOpenRun={onOpenRun} />}
             </section>
           )}
+
+          {(publications.length > 0 || failedPublications.length > 0) && (
+            <section className="block" aria-label="Publication">
+              <h3 className="block-title">Publication</h3>
+              {publications.map((step) => (
+                <PublicationView key={step.operationId} step={step} />
+              ))}
+              {failedPublications.map((step) => (
+                <NotPublishedView key={step.operationId} step={step} />
+              ))}
+            </section>
+          )}
+          {!report && finished && pinned?.handover && <CheckView runId={runId} skill={pinned?.skill?.id} />}
 
           <details className="block timeline-box">
             <summary className="block-title">{`Timeline (${run.events.length} events)`}</summary>
@@ -283,6 +514,12 @@ export function RunView({
                 ["Data class", dataClassText(pinned?.data_class)],
                 ["Most it may do", pinned?.max_class ? `${EFFECT[pinned.max_class] ?? pinned.max_class} (${pinned.max_class})` : "unknown"],
                 ["Tools it may use", (pinned?.tools ?? []).join(", ") || "none"],
+                ...(pinned?.handover
+                  ? ([["Handed over", `${pinned.handover.path}, version ${pinned.handover.version}, sha256 ${pinned.handover.sha256.slice(0, 16)}…`]] as [string, string][])
+                  : []),
+                ...Object.entries(pinned?.connections ?? {}).map(
+                  ([tool, binding]) => [`Account for ${tool}`, `${binding.destination ?? "no destination"} (account ${binding.account})`] as [string, string],
+                ),
               ]}
             />
           </section>

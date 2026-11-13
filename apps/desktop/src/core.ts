@@ -95,6 +95,10 @@ export type Pinned = {
   tools: string[] | null;
   budgets: Record<string, number> | null;
   ask_user: boolean;
+  /** M4 T4.4: each tool's account (its id, its token's name, never the token) and destination. */
+  connections?: Record<string, { account: string; credential: string; destination: string | null }> | null;
+  /** M4 T4.4: the artifact version handed over to the run. */
+  handover?: { artifact_id: string; path: string; version: number; sha256: string } | null;
 };
 
 export type RunState = {

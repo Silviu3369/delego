@@ -17,6 +17,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-7 | Mutation testing gate for security-critical crates | End of T1.3 |
 | I-8 | Positioning: EU / Benelux professionals | Before any public release (ADR-025) |
 | I-9 | A native confirmation that stray typing cannot approve | Implemented 13 Nov 2026 (M4 T4.1): a box to tick, and the approve button enabled only a second after it |
+| I-10 | A run that waits for its account and goes on after a new token | Deferred by Silviu on 13 Nov 2026 (M4 T4.6) to M5: it changes M1's operation state machine |
 
 ---
 
@@ -84,3 +85,11 @@ Accountants, lawyers and consultants who must keep client data confidential. Loc
 - **Cheapest way.** In `delego-win`'s task dialog: start with the approve button disabled and enable it after a delay, through the task dialog's callback (button enabling and a timer are documented task dialog features; to verify on docs before use). The window tests would then wait for the button to be enabled before pressing it.
 - **Where.** Silviu decided (9 Nov 2026): with M4's "native confirmation buttons name the action" (`ux.md` §9), which changes the same dialog, before the first real R3 action.
 - **Status (13 Nov 2026, M4 T4.1).** Implemented as Silviu chose: the approve button stays disabled until the person ticks "I have checked this action and its destination", and for one second after; unticking disables it again; the dialog's callback refuses the button while it is disabled. Tab then Enter reaches only "Not now", the default. Tested by `t41_stray_typing_cannot_approve_the_native_confirmation` (`tests/integration/main.rs`), which failed on the old dialog first (`security.md` §5.3).
+
+## I-10 — A run that waits for its account and goes on after a new token
+
+**Found (13 Nov 2026, M4 T4.3 to T4.6).** When the service refuses an account's token (expired, revoked, without the permission), the connector's call fails for good: the operation is FAILED, the run ends without publishing, and the task page says to enter a new token and hand the version over again (a new task, a new approval). The M4 task list wanted the run to wait for the account instead.
+
+- **Requirement.** A refused token (or an account removed or changed) makes the run wait with `CONNECTION_REQUIRED`, showing which account and why; entering a new token for that account queues the run again; the same step is dispatched again only after a new approval of the same digest, and never twice if the first call's outcome was not definite. Tested with the fake repository (a 401 answered, a token entered, the run going on, one file).
+- **Cheapest way.** A tool failure class for "the person must fix the account" (the effect certainly did not happen); the dispatcher ends the attempt and returns the operation to a state that can be dispatched again, which changes the operation state machine of M1 (`architecture.md` §8.3.1: today DISPATCHING never goes back) and so needs an ADR; the engine waits `CONNECTION_REQUIRED`; "Enter the token…" tells Core, which queues the waiting runs of that account.
+- **Where.** Silviu decided (13 Nov 2026, T4.6): deferred to M5, with the state machine change discussed as an ADR. Until then the task page shows the failure, its reason and what to do.

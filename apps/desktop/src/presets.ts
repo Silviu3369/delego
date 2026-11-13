@@ -27,6 +27,8 @@ export type AgentPreset = {
   maxClass: string;
   /** The limits a task starts with; Core caps them at the skill's own limits. */
   budgets: { model_calls: number; tool_calls: number; total_tokens: number; max_output_tokens: number; model_attempts: number };
+  /** Started only by a hand-over from another task's page (M4 T4.6), never from Assign work. */
+  handover: boolean;
 };
 
 export const AGENTS: AgentPreset[] = [
@@ -47,20 +49,22 @@ export const AGENTS: AgentPreset[] = [
     ],
     maxClass: "R2",
     budgets: { model_calls: 16, tool_calls: 24, total_tokens: 400000, max_output_tokens: 8000, model_attempts: 2 },
+    handover: false,
   },
   {
     id: "courier",
     name: "Courier",
-    role: "Sends an exact version",
-    purpose: "Sends a checked output to a destination you approve, exactly the version you saw.",
+    role: "Publishes an exact version",
+    purpose: "Publishes a checked report to an account's repository, exactly the version you saw, once you approve.",
     icon: PackageCheck,
-    skill: null,
-    planned: "M4",
-    output: "A receipt from the destination.",
-    reads: "One exact output another agent wrote.",
+    skill: "delego/publish-report",
+    planned: null,
+    output: "A receipt: the repository, the file's path, its commit and the hash of the published bytes. Checked by code when it finishes.",
+    reads: "One exact report version another agent wrote, handed over from that report's task page.",
     starters: [],
     maxClass: "R3",
-    budgets: { model_calls: 4, tool_calls: 2, total_tokens: 50000, max_output_tokens: 2000, model_attempts: 2 },
+    budgets: { model_calls: 4, tool_calls: 2, total_tokens: 60000, max_output_tokens: 2000, model_attempts: 2 },
+    handover: true,
   },
   {
     id: "collator",
@@ -75,8 +79,12 @@ export const AGENTS: AgentPreset[] = [
     starters: [],
     maxClass: "R2",
     budgets: { model_calls: 16, tool_calls: 24, total_tokens: 400000, max_output_tokens: 8000, model_attempts: 2 },
+    handover: false,
   },
 ];
+
+/** How to give work to an agent started only by a hand-over. */
+export const HANDOVER_NOTE = 'Courier starts from a report: open the report\'s task page and use "Publish this version…".';
 
 export function agentById(id: string | undefined): AgentPreset | undefined {
   return AGENTS.find((agent) => agent.id === id);

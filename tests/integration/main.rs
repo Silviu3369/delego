@@ -9,6 +9,8 @@
 //!
 //! T4.2: an account added and removed in Connections → Accounts.
 //!
+//! T4.6: W2 from a report's task page to the receipt, on the fake repository.
+//!
 //! Gate Q8, the approval part with the real window (T3.4): pressing Approve in the WebView opens
 //! the native confirmation; cancelled there, nothing is decided; confirmed there, the run goes
 //! on.
@@ -134,17 +136,19 @@ impl Frontend {
 /// The native confirmation's approve button for the waiting task's write: it names the action,
 /// from Core's record (`delego_client::shell::render_confirmation`, T4.1).
 const CONFIRM_LABEL: &str = "Write to ops@example.test";
+/// The approve button of a publication to the fake repository (T4.6).
+const PUBLISH_LABEL: &str = "Publish to owner/repository";
 /// Its safe button, the default.
 const NOT_NOW: &str = "Not now";
 
 /// The task dialog id of a native confirmation's button, as `delego_win::dialog` builds it:
 /// "Not now" is `IDCANCEL` (2), the approve button the confirmation's own (`CONFIRM_BUTTON`,
-/// 1000); 0 for any other name. Checked against the real dialog (T3.9, T4.1).
+/// 1000) whatever action it names. Checked against the real dialog (T3.9, T4.1). Only presses
+/// in the confirmation use it; the page's buttons are invoked through UI Automation.
 fn confirmation_button_id(button: &str) -> i32 {
     match button {
         NOT_NOW => 2,
-        CONFIRM_LABEL => 1000,
-        _ => 0,
+        _ => 1000,
     }
 }
 
@@ -506,6 +510,11 @@ exit 0
     /// Runs `action` of [`CONFIRMATION_SCRIPT`] on this process's native confirmation; its exit
     /// code (2: no confirmation open).
     fn confirmation(&self, action: &str, keys: &[u16]) -> i32 {
+        self.confirmation_of(action, keys, CONFIRM_LABEL)
+    }
+
+    /// The same, for a confirmation whose approve button is `label`.
+    fn confirmation_of(&self, action: &str, keys: &[u16], label: &str) -> i32 {
         let keys: Vec<String> = keys.iter().map(u16::to_string).collect();
         Command::new("powershell")
             .args([
@@ -518,10 +527,10 @@ exit 0
             .env("DELEGO_UI_WINDOW", CONFIRMATION)
             .env("DELEGO_UI_ACTION", action)
             .env("DELEGO_UI_KEYS", keys.join(","))
-            .env("DELEGO_UI_BUTTON", CONFIRM_LABEL)
+            .env("DELEGO_UI_BUTTON", label)
             .env(
                 "DELEGO_UI_TASK_BUTTON_ID",
-                confirmation_button_id(CONFIRM_LABEL).to_string(),
+                confirmation_button_id(label).to_string(),
             )
             .status()
             .expect("powershell runs")
@@ -537,18 +546,23 @@ exit 0
     /// Approves in the native confirmation as a person does: ticks its box, waits until its
     /// approve button is enabled (a second later, `delego_win::dialog`) and presses it.
     fn approve_in_confirmation(&self) {
+        self.approve_in_confirmation_of(CONFIRM_LABEL);
+    }
+
+    /// The same, for a confirmation whose approve button is `label`.
+    fn approve_in_confirmation_of(&self, label: &str) {
         self.when_shown("the native confirmation", || {
-            self.confirmation("tick", &[]) == 0
+            self.confirmation_of("tick", &[], label) == 0
         });
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.confirmation("enabled", &[]) != 0 {
+        while self.confirmation_of("enabled", &[], label) != 0 {
             assert!(
                 Instant::now() < deadline,
-                "the approve button was never enabled after the box was ticked"
+                "the approve button {label:?} was never enabled after the box was ticked"
             );
             std::thread::sleep(Duration::from_millis(200));
         }
-        self.press_when_shown(CONFIRMATION, CONFIRM_LABEL);
+        self.press_when_shown(CONFIRMATION, label);
     }
 
     /// Waits until `act` succeeds, for up to 60 s.
@@ -1195,4 +1209,177 @@ fn t42_an_account_is_added_and_removed_in_the_window() {
     assert_eq!(answered(&dir, &["account", "list"])["accounts"], json!([]));
     let (code, _, _) = ctl(&dir, &["account", "show", &id]);
     assert_eq!(code, Some(1), "the removed account is no longer found");
+}
+
+/// The fake repository of the connector (T4.6), serving on its own thread's runtime for the rest
+/// of the test process.
+fn fake_repository(token: &str) -> Arc<delego_tools::connectors::FakeRepository> {
+    let (sender, receiver) = channel();
+    let token = token.to_string();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let repository = runtime
+            .block_on(delego_tools::connectors::FakeRepository::start(
+                "owner/repository",
+                &token,
+            ))
+            .expect("fake repository");
+        sender.send(Arc::new(repository)).expect("send");
+        runtime.block_on(std::future::pending::<()>());
+    });
+    receiver.recv().expect("started")
+}
+
+/// W2's turns of a model following its skill: publish `artifact`, then answer.
+fn w2_turns(family: &str, artifact: &str) -> Vec<FakeReply> {
+    let names = ToolNames::new(["repository.publish"]).expect("names");
+    [
+        Script::ToolCall {
+            call_id: "call_1".to_string(),
+            wire_name: names.to_wire("repository.publish"),
+            arguments: json!({"artifact": artifact}),
+        },
+        Script::Text("Published the report.".to_string()),
+    ]
+    .iter()
+    .map(|script| render(family, script, true).expect("rendered"))
+    .collect()
+}
+
+/// T4.6 in the real window: W2 from a report's task page. "Publish this version…" hands that
+/// exact version over to Courier through the brief; the publication waits for approval on the
+/// new task's page, is approved in the native confirmation (the box, then the button once it
+/// is enabled), creates exactly that version once in the fake repository, and the page shows
+/// the receipt and the check by code. The model and the account are set up through `ctl`.
+#[test]
+fn t46_w2_runs_from_a_reports_page_to_its_receipt() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "w2");
+    let token = format!("ui-w2-token-{}", std::process::id());
+    let repository = fake_repository(&token);
+    let api = repository.base_url();
+    let _core = Core::start_with_env(&dir, &[("DELEGO_DEV_REPOSITORY_API", &api)]);
+
+    // A report written by a run of its own.
+    let report_text = r#"{"title":"Q3 revenue","summary":"Revenue grew 12%."}"#;
+    let report_run = submit(
+        &dir,
+        &json!({
+            "goal": "Write the Q3 report.",
+            "config": {
+                "system": [],
+                "tools": ["artifact.write"],
+                "max_class": "R2",
+                "data_class": "INTERNAL",
+                "budgets": {"model_calls": 3, "tool_calls": 2, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 1},
+                "model_script": [
+                    {"tool_calls": [{"name": "artifact.write", "arguments": {"path": "reports/q3.json", "media_type": "application/json", "content": report_text}}]},
+                    {"text": "Written."}
+                ]
+            }
+        }),
+    );
+    wait_for_run(&dir, &report_run, |body| body["status"] == "SUCCEEDED");
+    let artifact = answered(&dir, &["artifact", "list"])["artifacts"][0]["artifact_id"]
+        .as_str()
+        .expect("artifact")
+        .to_string();
+
+    // The account with its fake token, and a qualified model that publishes.
+    let connector = answered(&dir, &["account", "list"])["connectors"][0]["connector"]
+        .as_str()
+        .expect("connector")
+        .to_string();
+    let added = answered(
+        &dir,
+        &[
+            "account",
+            "add",
+            &format!("ui-w2-{}", std::process::id()),
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    let credential = added["account"]["credential_ref"]
+        .as_str()
+        .expect("token name")
+        .to_string();
+    delego_win::credentials::write_credential(&credential, &token).expect("fake token");
+    let family = FAMILIES[0];
+    let mut replies = qualification(family);
+    replies.extend(w2_turns(family, &artifact));
+    let provider = fake_provider(replies);
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+
+    // The report's page: hand the version over, read the brief, start.
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Open run Write the Q3 report.");
+    window.press_when_shown(MAIN_WINDOW, "Publish this version…");
+    window.wait_for(&["Publish this version".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Prepare the brief for Courier");
+    window.press_when_shown(MAIN_WINDOW, "Start");
+    let run = until_ctl(&dir, &["run", "list"], |body| {
+        body["runs"]
+            .as_array()?
+            .iter()
+            .find(|summary| summary["skill_id"] == "delego/publish-report")
+            .and_then(|summary| summary["run_id"].as_str())
+            .map(str::to_string)
+    });
+    let shown = answered(&dir, &["run", "show", &run]);
+    assert_eq!(shown["follows"], report_run.as_str());
+    assert_eq!(
+        shown["pinned"]["handover"]["artifact_id"],
+        artifact.as_str()
+    );
+
+    // Its page asks; the native confirmation approves.
+    window.wait_for(&["Approval needed: repository.publish to owner/repository".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    window.approve_in_confirmation_of(PUBLISH_LABEL);
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE", "WAITING"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+
+    // Exactly that version, once; the receipt and the check on the page.
+    let paths = repository.paths();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(
+        repository.file(&paths[0]).as_deref(),
+        Some(report_text.as_bytes())
+    );
+    window.wait_for(&[
+        "Published to owner/repository".to_string(),
+        paths[0].clone(),
+    ]);
+    window.press_when_shown(MAIN_WINDOW, "Check the run by code");
+    window.wait_for(&[
+        "Check passed: exactly the handed-over version was published, once.".to_string(),
+    ]);
+    delego_win::credentials::delete_credential(&credential).expect("clean up the fake token");
 }

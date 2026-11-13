@@ -1,5 +1,5 @@
 import { ShieldAlert } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { call, type ApprovalView } from "./core";
 import { DelegoCard, Facts, PageHead, Planned } from "./ui";
 import { describe, reasonText } from "./words";
@@ -9,7 +9,13 @@ import { describe, reasonText } from "./words";
 // confirmation there approves. Each approval says why the policy asks for it, in plain words
 // (T3.5). An approval is Delego's voice: a card drawn from Core's record (ux.md §2.2).
 
-type Subject = { tool?: unknown; destination?: unknown; arguments?: unknown; connection?: unknown };
+type Subject = {
+  tool?: unknown;
+  destination?: unknown;
+  arguments?: unknown;
+  connection?: unknown;
+  artifacts?: { path_id?: string; version?: number; sha256?: string }[];
+};
 
 function subjectOf(approval: ApprovalView): Subject {
   return (approval.subject ?? {}) as Subject;
@@ -83,6 +89,13 @@ export function ApprovalRow({
         <Facts
           rows={[
             ["Exactly what (payload)", <span className="code">{JSON.stringify(subject.arguments ?? null)}</span>],
+            ...(subject.artifacts ?? []).map(
+              (artifact) =>
+                [
+                  "The exact bytes",
+                  <span className="code">{`${artifact.path_id ?? "?"}, version ${artifact.version ?? "?"}, sha256 ${(artifact.sha256 ?? "").slice(0, 16)}…`}</span>,
+                ] as [string, ReactNode],
+            ),
             ["On which account", typeof subject.connection === "string" ? subject.connection : "none"],
             ["Fingerprint (digest)", <span className="code">{`${approval.digest.slice(0, 16)}…`}</span>],
             ["Expires", `in ${minutesLeft(approval)} min`],

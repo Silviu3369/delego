@@ -21,13 +21,13 @@ export function waitingText(reason: string | null): string | null {
     case "RETRY_DELAY":
       return "It will try again shortly.";
     case "RECONCILIATION":
-      return "An outcome is unknown: Delego is checking what really happened before it goes on.";
+      return "An outcome is unknown: Delego checks what really happened, looking again every few seconds, and goes on only once it knows. Nothing is sent again meanwhile.";
     case "MISSING_CAPABILITY":
       return "The model it was given lacks a capability the run needs; qualify or choose another model.";
     case "PROVIDER_UNAVAILABLE":
       return "The model provider is unavailable or refused the key; it continues when the provider works again.";
     case "CONNECTION_REQUIRED":
-      return "A connection must be set up before it can go on.";
+      return "An account must be set up again before it can go on: enter a new token in Connections, Accounts.";
     default:
       return `It waits (${reason}).`;
   }
@@ -152,6 +152,7 @@ const TOOL_WORDS: Record<string, string> = {
   "source.read": "Read a document",
   "inbox.read": "Read a file from the inbox",
   "artifact.write": "Wrote a report version",
+  "repository.publish": "Published a report version",
 };
 
 /** A step's name: what it did in words, with the tool's own name beside it. */
@@ -171,6 +172,7 @@ const TOOL_ABILITY: Record<string, string> = {
   "source.read": "Read a document",
   "inbox.read": "Read a file from the inbox",
   "artifact.write": "Write a report version",
+  "repository.publish": "Publish one report version to the account's repository",
 };
 
 /** What a tool lets an agent do, for a brief; the tool's own name beside it. */

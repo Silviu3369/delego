@@ -127,6 +127,8 @@ export type Step = {
   toolClass: string | null;
   status: string;
   receipt: Receipt | null;
+  /** Why it failed or was denied, as recorded (never a secret). */
+  reason: string | null;
 };
 
 /** What the run did, derived from its events only. */
@@ -147,6 +149,7 @@ export function stepsOf(events: EventView[]): Step[] {
         toolClass: tool?.class ?? null,
         status: "PROPOSED",
         receipt: null,
+        reason: null,
       });
       continue;
     }
@@ -155,6 +158,10 @@ export function stepsOf(events: EventView[]): Step[] {
       step.status = event.kind.slice("operation.".length).toUpperCase();
       if (event.kind === "operation.succeeded") {
         step.receipt = (payload.receipt ?? null) as Receipt | null;
+      }
+      if (event.kind === "operation.failed" || event.kind === "operation.denied") {
+        const why = payload.reason ?? payload.error_class;
+        step.reason = typeof why === "string" ? why : null;
       }
     }
   }

@@ -88,7 +88,7 @@ Personalisation is a **watchlist**: any object can be pinned and stays visible w
 - Assignment (who asked, when, what).
 - Brief (§2.3), then each run: live steps with the reason each was allowed, questions, outcome.
 - Output card with its evidence line; the report opens in the Library reader, each citation opening its passage in the peek.
-- **Next steps**: a follow-up for the same agent (same inputs), or **hand the output to another agent** (for example the report to Courier). A hand-over passes an exact, immutable version.
+- **Next steps**: a follow-up for the same agent (same inputs), or **hand the output to another agent** (for example the report to Courier). A hand-over passes an exact, immutable version. Built in M4 T4.6: a finished report's "Publish this version…" shows the version (path, version, hash), the account and the model, prepares the brief and starts a Courier task that follows the report's task; Courier is started only this way (not from Assign work). Its page shows the approval (what, where, on which account, the exact bytes), the receipt (repository, file, commit, published bytes' hash, the address as text, never a link) and the check by code; a publication that failed says why and, for a refused token, what to do (`ideas.md` I-10).
 - Side panel: agent, skill, model, inputs, data class, limits used, the **technical record** (what was fixed at start, limits, event journal, chain check).
 
 ### 4.3a Talking to agents

@@ -1,6 +1,6 @@
 import { ArrowLeft, MessageSquare, Pin, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AGENTS, agentById, agentState, presetConfig, type AgentPreset } from "./presets";
+import { AGENTS, HANDOVER_NOTE, agentById, agentState, presetConfig, type AgentPreset } from "./presets";
 import { Authority } from "./Brief";
 import { ToolsCatalogue } from "./Connections";
 import { SkillsList } from "./Skills";
@@ -46,7 +46,7 @@ export function AgentTile({
         <button type="button" className="btn btn-quiet" onClick={onOpen} aria-label={`Open the agent ${agent.name}`}>
           Open
         </button>
-        {!agent.planned && (
+        {!agent.planned && !agent.handover && (
           <button type="button" className="btn" onClick={onAssign} aria-label={`Assign work to ${agent.name}`}>
             Assign
           </button>
@@ -174,7 +174,8 @@ export function AgentPage({
         </button>
       </PageHead>
 
-      {!agent.planned && (
+      {agent.handover && <p className="muted">{HANDOVER_NOTE}</p>}
+      {!agent.planned && !agent.handover && (
         <section className="card talk" aria-labelledby="talk-title">
           <h3 id="talk-title" className="block-title">
             <Glyph icon={MessageSquare} size={14} />
