@@ -582,7 +582,12 @@ pub struct ConfirmationText {
     pub title: String,
     pub instruction: String,
     pub content: String,
+    /// The approve button: it names the action (ux.md §4.10).
     pub confirm_label: String,
+    /// The safe button, the default.
+    pub cancel_label: String,
+    /// The box the person ticks before the approve button is enabled (`ideas.md` I-9, T4.1).
+    pub verification: String,
     /// The digest the confirmation is for: the approval's own, in full.
     pub digest: String,
 }
@@ -591,6 +596,32 @@ pub struct ConfirmationText {
 const MAX_SHOWN_CHARS: usize = 600;
 /// How much of the digest the window shows; the whole digest is what Core checks.
 const SHOWN_DIGEST_CHARS: usize = 16;
+/// How much of the destination the approve button shows; the text above it shows it whole.
+const SHOWN_LABEL_DESTINATION_CHARS: usize = 40;
+
+/// The approve button's label: the operation and the destination, "Send to ops@example.test"
+/// (ux.md §4.10, T4.1), from Core's record; "Approve" when the record names no operation.
+fn confirm_label(subject: &Value) -> String {
+    let operation = field(subject, "operation");
+    let mut label = if operation == "none" {
+        "Approve".to_string()
+    } else {
+        let mut chars = operation.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    };
+    let destination = field(subject, "destination");
+    if destination != "none" {
+        label.push_str(" to ");
+        label.extend(destination.chars().take(SHOWN_LABEL_DESTINATION_CHARS));
+        if destination.chars().count() > SHOWN_LABEL_DESTINATION_CHARS {
+            label.push('…');
+        }
+    }
+    label
+}
 
 /// Untrusted text as the confirmation may show it: no control characters (line breaks become
 /// spaces), no bidirectional formatting characters that could make a destination read as
@@ -693,7 +724,9 @@ pub fn render_confirmation(
             field(subject, "destination")
         ),
         content,
-        confirm_label: "Approve".to_string(),
+        confirm_label: confirm_label(subject),
+        cancel_label: "Not now".to_string(),
+        verification: "I have checked this action and its destination".to_string(),
         digest: digest.clone(),
     })
 }
@@ -1343,6 +1376,14 @@ mod tests {
             text.instruction,
             "Approve fake.write_idempotent to ops@example.test?"
         );
+        // The buttons name the action and the safe one (ux.md §4.10, T4.1); approving also needs
+        // the box ticked (ideas.md I-9).
+        assert_eq!(text.confirm_label, "Send to ops@example.test");
+        assert_eq!(text.cancel_label, "Not now");
+        assert_eq!(
+            text.verification,
+            "I have checked this action and its destination"
+        );
         for line in [
             "Action: fake.write_idempotent (send, class R3)",
             "Why: it changes something outside Delego",
@@ -1368,6 +1409,51 @@ mod tests {
             text.digest,
             "4f1c".repeat(16),
             "the whole digest, not the shown start"
+        );
+    }
+
+    #[test]
+    fn the_confirm_button_names_the_operation_and_the_destination() {
+        let label = |subject: Value| {
+            render_confirmation(&approval(subject), 1_000_000)
+                .expect("rendered")
+                .confirm_label
+        };
+        assert_eq!(
+            label(
+                json!({"tool": "t", "operation": "publish", "destination": "Silviu3369/delego-w2-test"})
+            ),
+            "Publish to Silviu3369/delego-w2-test"
+        );
+        // No destination: the operation alone. No operation: "Approve".
+        assert_eq!(
+            label(json!({"tool": "t", "operation": "write", "destination": null})),
+            "Write"
+        );
+        assert_eq!(
+            label(json!({"tool": "t", "destination": "ops@example.test"})),
+            "Approve to ops@example.test"
+        );
+        // A long destination is cut on the button; the text above it shows it whole.
+        let long = format!("{}@example.test", "a".repeat(60));
+        let text = render_confirmation(
+            &approval(json!({"tool": "t", "operation": "send", "destination": long})),
+            1_000_000,
+        )
+        .expect("rendered");
+        assert_eq!(
+            text.confirm_label,
+            format!("Send to {}…", "a".repeat(SHOWN_LABEL_DESTINATION_CHARS))
+        );
+        assert!(
+            text.content.contains(&format!("Destination: {long}")),
+            "{}",
+            text.content
+        );
+        // Untrusted text on the button is cleaned like everywhere else in the window.
+        assert_eq!(
+            label(json!({"tool": "t", "operation": "send", "destination": "ops\u{202E}@x\r\n"})),
+            "Send to ops@x"
         );
     }
 

@@ -97,6 +97,8 @@ pub fn native_confirmation() -> ShowConfirmation {
             instruction: &text.instruction,
             content: &text.content,
             confirm_label: &text.confirm_label,
+            cancel_label: &text.cancel_label,
+            verification: &text.verification,
         };
         delego_win::dialog::confirm(owner, &shown).unwrap_or(false)
     })

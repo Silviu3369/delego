@@ -145,7 +145,7 @@ Activity: every decision as recorded, filterable. Settings: appearance (like Win
 
 ### 4.10 Native confirmation
 
-Drawn by the shell from Core's record, outside the WebView (ADR-012): the exact action, destination, account, payload with its hash, why Delego asks, the fingerprint and its expiry. Buttons: the action ("Send to …") and "Not now" (default). Saying no is possible from the app; saying yes never is.
+Drawn by the shell from Core's record, outside the WebView (ADR-012): the exact action, destination, account, payload with its hash, why Delego asks, the fingerprint and its expiry. Buttons: the action ("Send to …") and "Not now" (default). The action's button stays disabled until the person ticks "I have checked this action and its destination", and for a second after; unticking disables it again (`ideas.md` I-9, M4 T4.1), so keys typed by chance, Tab then Enter included, cannot approve. Saying no is possible from the app; saying yes never is.
 
 ## 5. Tools for agents
 
@@ -247,7 +247,7 @@ Each is its own task or ADR, proposed for Silviu's decision:
 | `run.answer`: the person answers an agent's question (Core's `provide_input`); which runs may ask (`ask_user` in the pinned configuration) | protocol, shell command list, Core, Q8 and e2e tests with a scripted model that asks | M3 (T3.6b) |
 | Notes to a working agent, included in its next model call and its context manifest | runtime, ledger, design note or ADR | Later (decide) |
 | Watchlist storage | shell or Core preference | M3 |
-| Native confirmation buttons name the action; stray typing cannot approve (`ideas.md` I-9: no input approves for a moment after it appears, and Tab then Enter does not reach approve) | `delego-client` shell, `delego-win` dialog, T3.4 tests | M4 (first real action) |
+| Native confirmation buttons name the action; stray typing cannot approve (`ideas.md` I-9: a box to tick, and the action's button enabled only a second after it, so Tab then Enter reaches only "Not now") | `delego-client` shell, `delego-win` dialog, T3.4 tests and T4.1's window test | M4 (T4.1, done 13 Nov 2026) |
 | Windows notifications and a tray icon | shell, `delego-win` | M3 or M6 (decide) |
 | Tool catalogue query: descriptors, which skills request each tool, usage counts from the ledger; disabling a tool | protocol, Core, policy | M3 (catalogue, read-only) / M5 (disable, MCP) |
 | Agent definitions in Core, with their narrowed tool list; Agent Studio stores them | domain, schema, protocol | M5 |

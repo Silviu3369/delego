@@ -5,6 +5,8 @@
 //!
 //! T3.9: W1 from the window only, on a fake provider of a qualified model.
 //!
+//! T4.1: keys typed by chance into the native confirmation as it opens decide nothing.
+//!
 //! Gate Q8, the approval part with the real window (T3.4): pressing Approve in the WebView opens
 //! the native confirmation; cancelled there, nothing is decided; confirmed there, the run goes
 //! on.
@@ -127,16 +129,125 @@ impl Frontend {
     }
 }
 
+/// The native confirmation's approve button for the waiting task's write: it names the action,
+/// from Core's record (`delego_client::shell::render_confirmation`, T4.1).
+const CONFIRM_LABEL: &str = "Write to ops@example.test";
+/// Its safe button, the default.
+const NOT_NOW: &str = "Not now";
+
 /// The task dialog id of a native confirmation's button, as `delego_win::dialog` builds it:
-/// Cancel is the common button `IDCANCEL` (2), Approve the confirmation's own button
-/// (`CONFIRM_BUTTON`, 1000); 0 for any other name. Checked against the real dialog (T3.9).
+/// "Not now" is `IDCANCEL` (2), the approve button the confirmation's own (`CONFIRM_BUTTON`,
+/// 1000); 0 for any other name. Checked against the real dialog (T3.9, T4.1).
 fn confirmation_button_id(button: &str) -> i32 {
     match button {
-        "Cancel" => 2,
-        "Approve" => 1000,
+        NOT_NOW => 2,
+        CONFIRM_LABEL => 1000,
         _ => 0,
     }
 }
+
+/// Virtual-key codes of the keys the stray-typing test sends (`WinUser.h`).
+const VK_TAB: u16 = 0x09;
+const VK_RETURN: u16 = 0x0D;
+const VK_SPACE: u16 = 0x20;
+const VK_E: u16 = 0x45;
+const VK_K: u16 = 0x4B;
+const VK_O: u16 = 0x4F;
+const VK_S: u16 = 0x53;
+const VK_Y: u16 = 0x59;
+
+/// The native confirmation of this desktop process, found by its title among the process's
+/// top-level windows, and driven only through its own window: keys are posted to its window
+/// that has the keyboard focus (or to the dialog), never typed into whatever window is in front,
+/// so they can never reach another program (T4.1).
+const CONFIRMATION_SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class Confirmation {
+  public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+    public int cbSize; public int flags; public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture;
+    public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret; public RECT rcCaret; }
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int max);
+  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint code, uint type);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+  public static IntPtr Find(uint pid, string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint owner;
+      GetWindowThreadProcessId(h, out owner);
+      if (owner != pid) { return true; }
+      var text = new StringBuilder(256);
+      GetWindowTextW(h, text, 256);
+      if (text.ToString() == title) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  // The dialog's window with the keyboard focus (GA_ROOT is the dialog), else the dialog.
+  public static IntPtr Focus(IntPtr dialog) {
+    uint pid;
+    uint thread = GetWindowThreadProcessId(dialog, out pid);
+    var info = new GUITHREADINFO();
+    info.cbSize = Marshal.SizeOf(info);
+    if (GetGUIThreadInfo(thread, ref info) && info.hwndFocus != IntPtr.Zero && GetAncestor(info.hwndFocus, 2) == dialog) { return info.hwndFocus; }
+    return dialog;
+  }
+  // WM_KEYDOWN then WM_KEYUP, as the keyboard sends them; false once the dialog is gone.
+  public static bool Key(IntPtr dialog, uint vk) {
+    if (!IsWindow(dialog)) { return false; }
+    IntPtr target = Focus(dialog);
+    long scan = MapVirtualKeyW(vk, 0);
+    long down = 1 | (scan << 16);
+    long up = down | (1L << 30) | (1L << 31);
+    PostMessageW(target, 0x0100, (IntPtr)vk, (IntPtr)down);
+    PostMessageW(target, 0x0101, (IntPtr)vk, (IntPtr)up);
+    return true;
+  }
+}
+'@
+$dialog = [Confirmation]::Find([uint32]$env:DELEGO_UI_PID, $env:DELEGO_UI_WINDOW)
+if ($dialog -eq [IntPtr]::Zero) { exit 2 }
+switch ($env:DELEGO_UI_ACTION) {
+  'open' { exit 0 }
+  'keys' {
+    foreach ($vk in $env:DELEGO_UI_KEYS.Split(',')) {
+      if (-not [Confirmation]::Key($dialog, [uint32]$vk)) { exit 0 }
+      Start-Sleep -Milliseconds 40
+    }
+    exit 0
+  }
+  'tick-and-press' {
+    # TDM_CLICK_VERIFICATION (WM_USER + 113): tick the box; then at once TDM_CLICK_BUTTON
+    # (WM_USER + 102) on the approve button, well within the second it stays disabled.
+    [void][Confirmation]::PostMessageW($dialog, 0x0471, [IntPtr]1, [IntPtr]::Zero)
+    [void][Confirmation]::PostMessageW($dialog, 0x0466, [IntPtr][int]$env:DELEGO_UI_TASK_BUTTON_ID, [IntPtr]::Zero)
+    exit 0
+  }
+  'tick' {
+    [void][Confirmation]::PostMessageW($dialog, 0x0471, [IntPtr]1, [IntPtr]::Zero)
+    exit 0
+  }
+  'enabled' {
+    $A = [System.Windows.Automation.AutomationElement]
+    $named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_BUTTON)
+    $button = $A::FromHandle($dialog).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $named)
+    if (-not $button) { exit 2 }
+    if ($button.Current.IsEnabled) { exit 0 }
+    exit 1
+  }
+}
+exit 3
+"#;
 
 /// The desktop app on `dir`; killed when dropped.
 struct Desktop(Child);
@@ -383,6 +494,54 @@ exit 0
             .success()
     }
 
+    /// Runs `action` of [`CONFIRMATION_SCRIPT`] on this process's native confirmation; its exit
+    /// code (2: no confirmation open).
+    fn confirmation(&self, action: &str, keys: &[u16]) -> i32 {
+        let keys: Vec<String> = keys.iter().map(u16::to_string).collect();
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                CONFIRMATION_SCRIPT,
+            ])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .env("DELEGO_UI_WINDOW", CONFIRMATION)
+            .env("DELEGO_UI_ACTION", action)
+            .env("DELEGO_UI_KEYS", keys.join(","))
+            .env("DELEGO_UI_BUTTON", CONFIRM_LABEL)
+            .env(
+                "DELEGO_UI_TASK_BUTTON_ID",
+                confirmation_button_id(CONFIRM_LABEL).to_string(),
+            )
+            .status()
+            .expect("powershell runs")
+            .code()
+            .unwrap_or(-1)
+    }
+
+    /// Whether the native confirmation is open.
+    fn confirmation_open(&self) -> bool {
+        self.confirmation("open", &[]) == 0
+    }
+
+    /// Approves in the native confirmation as a person does: ticks its box, waits until its
+    /// approve button is enabled (a second later, `delego_win::dialog`) and presses it.
+    fn approve_in_confirmation(&self) {
+        self.when_shown("the native confirmation", || {
+            self.confirmation("tick", &[]) == 0
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.confirmation("enabled", &[]) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the approve button was never enabled after the box was ticked"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.press_when_shown(CONFIRMATION, CONFIRM_LABEL);
+    }
+
     /// Waits until `act` succeeds, for up to 60 s.
     fn when_shown(&self, what: &str, act: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -528,25 +687,113 @@ fn q08_in_the_real_window_an_approval_completes_only_in_the_native_confirmation(
     window.wait_for(&as_core_has_it(&dir, &run, "WAITING (APPROVAL)", 1));
     window.wait_for(&["Approval needed: fake.write_idempotent to ops@example.test".to_string()]);
 
-    // Approve in the WebView opens the native confirmation; cancelled there, nothing happens.
+    // Approve in the WebView opens the native confirmation; "Not now" there, nothing happens.
     window.press_when_shown(MAIN_WINDOW, "Approve");
-    window.press_when_shown(CONFIRMATION, "Cancel");
-    window.wait_for(&[
-        "Not decided: the approval was not confirmed in the native window; nothing was decided"
-            .to_string(),
-    ]);
-    let (_, lines, _) = ctl(&dir, &["approval", "list"]);
-    assert_eq!(
-        lines[0]["body"]["approvals"].as_array().map(Vec::len),
-        Some(1),
-        "{lines:?}"
-    );
+    window.press_when_shown(CONFIRMATION, NOT_NOW);
+    window.wait_for(&[NOT_DECIDED.to_string()]);
+    assert_eq!(pending_approvals(&dir), 1);
     let (_, lines, _) = ctl(&dir, &["run", "show", &run]);
     assert_eq!(lines[0]["body"]["status"], "WAITING", "{lines:?}");
 
     // Confirmed in the native window, the approval is recorded and the run goes on.
     window.press_when_shown(MAIN_WINDOW, "Approve");
-    window.press_when_shown(CONFIRMATION, "Approve");
+    window.approve_in_confirmation();
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    window.wait_for(&as_core_has_it(&dir, &run, "SUCCEEDED", 0));
+}
+
+/// What the main window says when the native confirmation closed without approving.
+const NOT_DECIDED: &str =
+    "Not decided: the approval was not confirmed in the native window; nothing was decided";
+
+/// How many approvals Core has pending.
+fn pending_approvals(dir: &Path) -> usize {
+    let (_, lines, stderr) = ctl(dir, &["approval", "list"]);
+    lines[0]["body"]["approvals"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_else(|| panic!("approvals: {lines:?} {stderr}"))
+}
+
+/// Stray key sequences, each sent to the native confirmation as soon as it opens, faster than a
+/// second (`ideas.md` I-9). The first approved the dialog of M3; the others tick its box by
+/// chance and type on, Tab, Enter and Space among them.
+const STRAY: [(&str, &[u16]); 3] = [
+    ("Tab Enter", &[VK_TAB, VK_RETURN]),
+    (
+        "Tab Space Tab Enter",
+        &[VK_TAB, VK_SPACE, VK_TAB, VK_RETURN],
+    ),
+    (
+        "Tab Space y e s Tab Space Tab o k Enter",
+        &[
+            VK_TAB, VK_SPACE, VK_Y, VK_E, VK_S, VK_TAB, VK_SPACE, VK_TAB, VK_O, VK_K, VK_RETURN,
+        ],
+    ),
+];
+
+/// T4.1 in the real window: stray typing right after the native confirmation opens decides
+/// nothing, nor does a press of the approve button within the second after its box is ticked;
+/// a person who ticks the box and presses the button once it is enabled approves.
+#[test]
+fn t41_stray_typing_cannot_approve_the_native_confirmation() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "stray");
+    let _core = Core::start(&dir);
+    let run = submit(&dir, &waiting_task());
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let window = Desktop::open(&desktop, &dir);
+    window.wait_for(&["Approval needed: fake.write_idempotent to ops@example.test".to_string()]);
+
+    for (name, keys) in STRAY {
+        window.press_when_shown(MAIN_WINDOW, "Approve");
+        window.when_shown("the native confirmation", || {
+            window.confirmation("keys", keys) == 0
+        });
+        // Whatever the keys did, the approval is still pending; once the confirmation has
+        // closed (by them, or by "Not now"), the main window says nothing was decided.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert_eq!(
+                pending_approvals(&dir),
+                1,
+                "the stray keys {name} decided the approval"
+            );
+            let open = window.confirmation_open();
+            if !open && window.text().lines().any(|line| line.trim() == NOT_DECIDED) {
+                break;
+            }
+            if open {
+                window.press(CONFIRMATION, NOT_NOW);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "after {name}, the window never said it was not decided:\n{}",
+                window.text()
+            );
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let (_, lines, _) = ctl(&dir, &["run", "show", &run]);
+        assert_eq!(lines[0]["body"]["status"], "WAITING", "{name}: {lines:?}");
+    }
+
+    // Pressed at once after the box is ticked, the approve button does nothing: the
+    // confirmation stays open and nothing is decided.
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    window.when_shown("the native confirmation", || {
+        window.confirmation("tick-and-press", &[]) == 0
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        window.confirmation_open(),
+        "an early press closed the confirmation"
+    );
+    assert_eq!(pending_approvals(&dir), 1, "an early press decided it");
+
+    // Once enabled, the person's press approves, and the run goes on.
+    window.approve_in_confirmation();
     wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
     window.wait_for(&as_core_has_it(&dir, &run, "SUCCEEDED", 0));
 }

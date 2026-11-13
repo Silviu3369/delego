@@ -57,6 +57,8 @@ Done when: `sources.md` has the facts; the decisions are recorded (an ADR amendm
 
 Done when: a window test sends Tab, Enter, Space and letters right after the confirmation opens and nothing is decided; Q8's approval tests pass with the new dialog.
 
+**Status (13 Nov 2026).** Done. Silviu chose (13 Nov 2026), each as recommended: the approve button is enabled only after the box "I have checked this action and its destination" is ticked, and a second after that (unticking disables it again); the buttons name the action from Core's record ("Write to ops@example.test", the destination cut at 40 characters, shown whole above; "Approve" when the record names no operation) and "Not now", the default. The dialog's callback (`delego_win::dialog`, on Microsoft's documentation, `sources.md`) disables the button before the dialog is shown, enables it from the dialog's timer and refuses it while disabled, so a message that presses it early does not close the dialog either; a `&` in a label is doubled (observed: the task dialog reads access keys). `t41_stray_typing_cannot_approve_the_native_confirmation` sends Tab then Enter, and two faster bursts that tick the box by chance (Tab, Space, letters, Enter), to the dialog's focused window as soon as it opens, never to the window in front; it failed on the M3 dialog before the change (Tab then Enter approved) and passes after. Q8's real-window test approves as a person does: the box, then the button once enabled.
+
 ## T4.2 — Accounts
 
 - An account in Core: its connector, its credential name (T4.0's namespace), the one destination it may write to (the repository), and when it was added; recorded as workspace events; removing an account revokes nothing remote but stops Delego from using it.
