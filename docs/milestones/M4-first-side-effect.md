@@ -99,7 +99,7 @@ Done when: the three gates pass locally and on Windows CI.
 - The approval on the task page, completed in the hardened native confirmation (T4.1); the receipt shown on the task page; a run waiting for reconciliation shown with what is known and when it is checked again.
 - A window test of W2 on the fake repository server, from the hand-over to the receipt.
 
-Done when: the window test passes and joins `ci/ui-suite.sh`; Silviu has tried the flow on the release build with the fake server.
+Done when: the window test passes and joins `ci/ui-suite.sh`; Silviu has tried the flow on the release build with the fake server, including the hardened confirmation of T4.1 (the box, the second before the button is enabled, "Not now"), which he chose to try here (13 Nov 2026).
 
 ## T4.7 — W2 live
 
