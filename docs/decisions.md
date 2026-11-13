@@ -230,7 +230,9 @@ Development:
 
 **Why.** Owner's requirement (1 Nov 2026): Delego must stay usable, buildable and adaptable if any vendor or tool changes pricing, terms, models or APIs, or disappears.
 **Consequences.** Q20 checks the product rules. Delego writes and maintains its own adapters. The M2 gate requires W1 on at least two providers that speak different protocol families.
-**History.** 1 Nov 2026: accepted by Silviu.
+**History.** 1 Nov 2026: accepted by Silviu. 13 Nov 2026 (M4 T4.0): amended by Silviu for connectors, below.
+
+**Amendment (13 Nov 2026): service names of connectors.** Rule 2 is about model vendors. A connector necessarily names the service it acts on (the first, M4's, writes to a GitHub repository). A connector names its service only inside its own module in `delego-tools` (one module per connector, as provider adapters live in their modules of `delego-models`); everywhere else, the domain, policy, ledger, runtime, UI and skills know a connector by its capability (for example "publish one artifact version to the account's repository") and the account a person added. The architecture test that scans for vendor names is extended to these service names and these modules when the first connector is built (T4.3). Model vendor names stay confined to `delego-models` as before.
 
 ## ADR-028 — Containment of local MCP servers
 

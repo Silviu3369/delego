@@ -301,7 +301,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-context` | domain, storage, skills, memory, retrieval, artifacts | builds context and manifests; never calls a model |
 | `delego-models` | domain, secrets, observability | network crate; the only place vendor names may appear |
 | `delego-mcp` | domain, secrets, observability | network crate; called only by the dispatcher; no policy, ledger or storage |
-| `delego-tools` | domain, policy, ledger, storage, secrets, mcp, artifacts, retrieval, observability | network crate; the dispatcher; tool implementations private to the crate (retrieval since T2.14, for the built-in `workspace.search`) |
+| `delego-tools` | domain, policy, ledger, storage, secrets, mcp, artifacts, retrieval, observability; models (its egress client only, decided 13 Nov 2026 at M4 T4.0, added with the first connector at T4.3) | network crate; the dispatcher; tool implementations private to the crate (retrieval since T2.14, for the built-in `workspace.search`); connectors use the model gateway's one reviewed egress client, never a second client |
 | `delego-runtime` | domain, policy, ledger, storage, context, models, tools, artifacts, observability | no HTTP client of its own; reaches tools only through the dispatcher |
 | `delego-testkit` | any | **only** in `[dev-dependencies]`, never a normal or build dependency |
 | `delego-architecture-tests` (`tests/architecture`) | — | enforces this table; mirrors it in `DEPENDENCY_MATRIX` (change both together) |

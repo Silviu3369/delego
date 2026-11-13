@@ -157,7 +157,7 @@ Note: the Tokio method for custom security attributes (`create_with_security_att
 
 ### 8.1 Secrets
 
-Credentials sit behind a `CredentialRef` interface in `delego-secrets`. Tokens never enter model context, ordinary logs, SQLite in plaintext, backups or the WebView. Model output cannot create or select credential references. The Windows backend is Credential Manager (ADR-021, decided after the M2 spike): generic credentials kept on this computer only, never roamed, readable by the same user only, consistent with §1. Keys are entered outside Delego's pipe and never on a command line, where process auditing could record them: in the desktop, through the Windows credential prompt of the shell (T3.8, §7); without the desktop, through `save-key.ps1`, which asks in a console and writes with `CredWrite`. A provider's credential reference must name an entry of Delego's own provider namespace, `delego/provider/<name>` (M2 T2.8): configuration can never point Core at another application's credentials.
+Credentials sit behind a `CredentialRef` interface in `delego-secrets`. Tokens never enter model context, ordinary logs, SQLite in plaintext, backups or the WebView. Model output cannot create or select credential references. The Windows backend is Credential Manager (ADR-021, decided after the M2 spike): generic credentials kept on this computer only, never roamed, readable by the same user only, consistent with §1. Keys are entered outside Delego's pipe and never on a command line, where process auditing could record them: in the desktop, through the Windows credential prompt of the shell (T3.8, §7); without the desktop, through `save-key.ps1`, which asks in a console and writes with `CredWrite`. A provider's credential reference must name an entry of Delego's own provider namespace, `delego/provider/<name>` (M2 T2.8): configuration can never point Core at another application's credentials. An account's token (a connector, M4) lives in a namespace of its own, `delego/account/<name>`, checked the same way (decided 13 Nov 2026, T4.0; built at T4.2).
 
 ### 8.2 OAuth for connectors
 
@@ -217,6 +217,8 @@ MCP is a connector mechanism, not an authority system.
 ## 11. Network egress
 
 All outbound requests go through reviewed adapter crates (`delego-models`, `delego-tools`, `delego-mcp`). Each checks scheme (HTTPS, or HTTP only to loopback model servers explicitly configured), destination against the allowed list for the operation, redirects (re-checked on every hop, cross-host redirects need the same authority), resolved IP addresses (block link-local, cloud metadata addresses and private ranges unless explicitly allowed), payload size, and response size and time limits.
+
+Connectors use the same client as the model gateway (decided 13 Nov 2026, M4 T4.0): one reviewed egress client and one resolver for every outbound request.
 
 Two rules make the address check mean something:
 

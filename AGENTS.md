@@ -43,7 +43,7 @@ Update this line when a milestone gate passes.
 - No approval decision completed by the WebView alone; release builds confirm it outside the WebView (ADR-012).
 - No blind retry after an ambiguous side effect: mark it `UNKNOWN` and reconcile.
 - No provider wire types outside adapter modules in `delego-models`.
-- No dependency on a model vendor's SDK, and no feature that works with only one vendor's models (ADR-027). Vendor and product names (Anthropic, OpenAI, DeepSeek, Qwen, Ollama, LM Studio, …) appear only in `crates/delego-models`, configuration examples, fixtures and documentation.
+- No dependency on a model vendor's SDK, and no feature that works with only one vendor's models (ADR-027). Vendor and product names (Anthropic, OpenAI, DeepSeek, Qwen, Ollama, LM Studio, …) appear only in `crates/delego-models`, configuration examples, fixtures and documentation; a connector's own service name (GitHub, …) appears only in that connector's module in `delego-tools` (ADR-027 amendment, 13 Nov 2026).
 - No code, test or build step that requires a particular AI coding tool.
 - No source code, decompiled binary, or leaked or non-public material of another product used as input, and no text, prompt, interface or asset copied from one; product names never in code, skills or prompts (ADR-031).
 - No secrets in model context, logs, SQLite, the WebView or test fixtures.

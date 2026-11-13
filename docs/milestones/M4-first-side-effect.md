@@ -43,6 +43,12 @@ Rules for this milestone:
 
 Done when: `sources.md` has the facts; the decisions are recorded (an ADR amendment for the first, `architecture.md` for the second); the repository exists.
 
+**Status (13 Nov 2026).** Done. `sources.md` has a new section (GitHub REST API, read for the repository connector): creating and reading a file, the answers and their status codes, the fine-grained permissions (Contents: write to create, read to read), the API version header (`2026-03-10`, or `2022-11-28` by default; 410 for an unsupported one), and the primary and secondary rate limits. One behaviour is not documented and is confirmed against the real API before the first write: what creating a file that already exists, without `sha`, answers. Silviu decided (13 Nov 2026), each as recommended:
+- **Service names:** a connector names its service only inside its own module in `delego-tools`; ADR-027 amended, `AGENTS.md` updated; the architecture test is extended with the first connector (T4.3).
+- **One egress client:** connectors use the model gateway's client; `delego-tools` gains a dependency on `delego-models` for it (the crate matrix in `architecture.md`; the edge and its architecture test come with T4.3); `security.md` §11 says so.
+- **The account's credential name:** `delego/account/<name>`, a namespace of its own (`security.md` §8.1), built at T4.2.
+- **The repository:** `Silviu3369/delego-w2-test`, private, created with `gh` on 13 Nov 2026 with only a README, issues and wiki off. Silviu creates the token once T4.2 can take it.
+
 ## T4.1 — A native confirmation that stray typing cannot approve
 
 - `ideas.md` I-9, decided for this task: for a short time after the confirmation appears no input approves (the approve button starts disabled and is enabled after a delay, through the task dialog's callback; the documented messages verified first), and the approve control is never reached by Tab then Enter alone.
