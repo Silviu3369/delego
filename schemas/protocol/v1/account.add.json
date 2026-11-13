@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `account.add` (M4 T4.2). Never carries a token: an account's token is stored under\n`delego/account/<name>` through the shell's Windows prompt (or `save-key.ps1`), never through\nthe pipe.",
+  "properties": {
+    "connector": {
+      "description": "A connector id, one of `account.listing`'s `connectors`.",
+      "type": "string"
+    },
+    "destination": {
+      "description": "The one destination the account may write to, as its connector checks it.",
+      "type": "string"
+    },
+    "name": {
+      "description": "Chosen by the person: letters, digits, `.`, `_` and `-`, at most 64.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "connector",
+    "destination"
+  ],
+  "title": "AccountAdd",
+  "type": "object"
+}

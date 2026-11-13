@@ -1,6 +1,6 @@
-import { Cpu, Plus, ShieldCheck, Wrench } from "lucide-react";
+import { Cpu, KeyRound, Plus, ShieldCheck, Wrench } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { call, type ModelView, type ProviderView, type ToolView } from "./core";
+import { call, type AccountView, type ConnectorView, type ModelView, type ProviderView, type ToolView } from "./core";
 import { usePolled } from "./poll";
 import { Facts, Glyph, PageHead, Pill, Planned } from "./ui";
 import {
@@ -17,8 +17,10 @@ import {
 
 // M3 T3.7 (ux.md §4.6, §5): Connections. Models: where each class of your data may go, the
 // providers, and each model's qualification per capability, with a paused qualification and how
-// to continue it. Tools: the catalogue of this build's tools, read-only. Everything shown is
-// Core's answer; every change goes through a shell command that Core checks.
+// to continue it. Tools: the catalogue of this build's tools, read-only. Accounts (M4 T4.2): what
+// a connector acts on, its one destination and its token's name. Everything shown is Core's
+// answer; every change goes through a shell command that Core checks; a key or a token is typed
+// only in the shell's Windows prompt.
 
 type Tab = "models" | "tools" | "servers" | "accounts";
 
@@ -444,6 +446,169 @@ export function ToolsCatalogue({ only }: { only?: string | null }) {
   );
 }
 
+/** One account: its connector, its one destination, its token's name; enter its token or remove it. */
+function AccountCard({ account, onRemoved }: { account: AccountView; onRemoved: (outcome: string) => void }) {
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const enterToken = () => {
+    setOutcome(null);
+    call<{ credential_ref: string }>("token_enter", { account_id: account.account_id })
+      .then((answer) => setOutcome(`Token stored in Windows Credential Manager as ${answer.body.credential_ref}. Delego never shows it.`))
+      .catch((error: unknown) => setOutcome(`Not stored: ${describe(error)}`));
+  };
+  const remove = () => {
+    setOutcome(null);
+    call<{ name: string; token_deleted: boolean; token_problem: string | null }>("account_remove", { account_id: account.account_id })
+      .then((answer) => {
+        const { name, token_deleted, token_problem } = answer.body;
+        const token = token_deleted
+          ? "its token was deleted from this computer"
+          : token_problem
+            ? `its token could not be deleted from this computer (${token_problem}); delete ${account.credential_ref} in Windows Credential Manager`
+            : "no token of it was stored on this computer";
+        onRemoved(`Removed ${name}: Delego no longer uses it, and ${token}. At the service the token stays valid until it expires or you revoke it there.`);
+      })
+      .catch((error: unknown) => setOutcome(`Not removed: ${describe(error)}`));
+  };
+  return (
+    <section className="card" aria-label={`Account ${account.name}`}>
+      <div className="model-head">
+        <span className="agent-icon" aria-hidden="true">
+          <Glyph icon={KeyRound} size={18} />
+        </span>
+        <h3 className="grow provider-name">{account.name}</h3>
+        <button type="button" className="btn btn-quiet" onClick={() => setRemoving(true)} aria-expanded={removing}>
+          Remove…
+        </button>
+      </div>
+      <Facts
+        rows={[
+          ["Connector", account.connector_label],
+          ["Destination", <span className="code">{account.destination}</span>],
+          ["Token", `${account.credential_ref}, in Windows Credential Manager (never shown)`],
+          ["Added", localTime(account.added_at_ms)],
+        ]}
+      />
+      <div className="row">
+        <button type="button" className="btn" onClick={enterToken}>
+          Enter the token…
+        </button>
+        <span className="small muted">You paste it in a Windows prompt; it goes straight to Windows Credential Manager and never passes through this window.</span>
+      </div>
+      {removing && (
+        <div className="stack" role="group" aria-label={`Remove the account ${account.name}`}>
+          <p className="small">Delego stops using this account and deletes its token from this computer. At the service the token stays valid until it expires or you revoke it there.</p>
+          <div className="row">
+            <button type="button" className="btn btn-quiet" onClick={() => setRemoving(false)}>
+              Keep it
+            </button>
+            <button type="button" className="btn" onClick={remove}>
+              Remove the account
+            </button>
+          </div>
+        </div>
+      )}
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function AddAccount({ connectors, onAdded }: { connectors: ConnectorView[]; onAdded: (outcome: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: "", connector: "", destination: "" });
+  const set = (name: keyof typeof form) => (event: { target: { value: string } }) => setForm((f) => ({ ...f, [name]: event.target.value }));
+  const chosen = connectors.find((c) => c.connector === form.connector) ?? connectors[0];
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    setProblem(null);
+    call<{ account: AccountView }>("account_add", { name: form.name.trim(), connector: chosen.connector, destination: form.destination.trim() })
+      .then((answer) => {
+        setOpen(false);
+        setForm({ name: "", connector: "", destination: "" });
+        onAdded(`Added ${answer.body.account.name}. Next: "Enter the token…" on its card.`);
+      })
+      .catch((error: unknown) => setProblem(`Not added: ${describe(error)}`));
+  };
+  if (!open) {
+    return (
+      <button type="button" className="btn" onClick={() => setOpen(true)}>
+        <Glyph icon={Plus} />
+        Add an account
+      </button>
+    );
+  }
+  return (
+    <form className="card" onSubmit={submit} aria-label="Add an account">
+      <h3 className="block-title">Add an account</h3>
+      <div className="assign-cols">
+        <label className="field">
+          <span>Name (an id you choose)</span>
+          <input value={form.name} onChange={set("name")} required maxLength={64} />
+        </label>
+        <label className="field">
+          <span>Connector</span>
+          <select value={chosen.connector} onChange={set("connector")}>
+            {connectors.map((c) => (
+              <option key={c.connector} value={c.connector}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>{chosen.destination_label}</span>
+          <input value={form.destination} onChange={set("destination")} required maxLength={256} />
+        </label>
+      </div>
+      <p className="small muted">{`The account may write only there. Its token is stored as delego/account/${form.name.trim() || "<name>"}; you paste it afterwards with "Enter the token…", in a Windows prompt, never in this window.`}</p>
+      <div className="row form-foot">
+        <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        <button type="submit" className="btn btn-primary">
+          Add the account
+        </button>
+      </div>
+      {problem && <p role="alert">{problem}</p>}
+    </form>
+  );
+}
+
+/** Accounts (M4 T4.2, ux.md §4.6): what each connector acts on; every write still needs your approval. */
+function Accounts() {
+  const listing = usePolled<{ accounts: AccountView[]; connectors: ConnectorView[] }>("account_list");
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const changed = (text: string) => {
+    setOutcome(text);
+    listing.reload();
+  };
+  const accounts = listing.value?.accounts ?? [];
+  const connectors = listing.value?.connectors ?? [];
+  return (
+    <div className="stack">
+      <p className="muted">
+        <Glyph icon={ShieldCheck} size={14} /> An account is what a connector acts on: the one destination it may write to and a token you paste in a Windows prompt. Each write still asks for your approval in the native confirmation.
+      </p>
+      {listing.problem && <p role="alert">{listing.problem}</p>}
+      {accounts.map((account) => (
+        <AccountCard key={account.account_id} account={account} onRemoved={changed} />
+      ))}
+      {listing.value && accounts.length === 0 && <p className="muted">No account yet.</p>}
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
+      {connectors.length > 0 && <AddAccount connectors={connectors} onAdded={changed} />}
+    </div>
+  );
+}
+
 export function ConnectionsPlace() {
   const [tab, setTab] = useState<Tab>("models");
   const tabs: [Tab, string][] = [
@@ -454,7 +619,7 @@ export function ConnectionsPlace() {
   ];
   return (
     <section className="page" aria-labelledby="connections-title">
-      <PageHead id="connections-title" title="Connections" lead="The parts Delego works with: the models it may call, the tools agents may use, and later tool servers and accounts." />
+      <PageHead id="connections-title" title="Connections" lead="The parts Delego works with: the models it may call, the tools agents may use, the accounts connectors act on, and later tool servers." />
       <div className="tabs" role="tablist" aria-label="Connections">
         {tabs.map(([name, label]) => (
           <button key={name} type="button" role="tab" aria-selected={tab === name} className="tab" onClick={() => setTab(name)}>
@@ -471,13 +636,7 @@ export function ConnectionsPlace() {
           </p>
         </div>
       )}
-      {tab === "accounts" && (
-        <div className="later-box">
-          <p>
-            Accounts Delego may act on, each with its scope and a revoke button. <Planned when="M4" />
-          </p>
-        </div>
-      )}
+      {tab === "accounts" && <Accounts />}
     </section>
   );
 }

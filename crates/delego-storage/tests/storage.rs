@@ -93,6 +93,7 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
     assert_eq!(
         table_names(&reader),
         [
+            "accounts",
             "approvals",
             "artifacts",
             "attempts",

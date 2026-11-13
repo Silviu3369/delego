@@ -7,12 +7,12 @@ use crate::paths::Paths;
 use clap::{Subcommand, ValueEnum};
 use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
-    ApprovalList, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd,
-    DocumentList, EventsVerify, HealthGet, InboxAdd, Message, ModelEnable, ModelQualify,
-    PassageGet, ProviderAdd, ProviderGet, ProviderList, ProviderModels, ProviderSetEnabled,
-    ProviderTest, RunAnswer, RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable,
-    SkillImport, SkillList, TaskBrief, TaskSubmit, ToolList, WatchedItem, WatchlistGet,
-    WatchlistSet,
+    AccountAdd, AccountGet, AccountList, AccountRemove, ApprovalList, ArtifactGet, ArtifactList,
+    DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, EventsVerify, HealthGet, InboxAdd,
+    Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet, ProviderList,
+    ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunGet,
+    RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit, ToolList,
+    WatchedItem, WatchlistGet, WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -31,6 +31,8 @@ pub enum CtlCommand {
     Events(EventsCommand),
     #[command(subcommand)]
     Provider(ProviderCommand),
+    #[command(subcommand)]
+    Account(AccountCommand),
     #[command(subcommand)]
     Model(ModelCommand),
     #[command(subcommand)]
@@ -174,6 +176,28 @@ pub enum ProviderCommand {
     Disable {
         id: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AccountCommand {
+    /// Adds an account for a connector (`account list` shows this build's). Its token is
+    /// stored as `delego/account/<name>`: from the desktop, "Enter the token…"; without it,
+    /// `save-key.ps1 -Target delego/account/<name>`. Never on this command line.
+    Add {
+        name: String,
+        #[arg(long)]
+        connector: String,
+        /// The one destination the account may write to, as its connector describes it.
+        #[arg(long)]
+        destination: String,
+    },
+    /// The active accounts and the connectors of this build.
+    List,
+    /// One account's record, by the id `account list` shows: the token it names, never the token.
+    Show { id: String },
+    /// Stops Delego from using the account and deletes its token from this computer. Revokes
+    /// nothing at the service.
+    Remove { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -406,6 +430,24 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             locality: locality.clone(),
         }),
         CtlCommand::Provider(ProviderCommand::List) => Message::ProviderList(ProviderList {}),
+        CtlCommand::Account(AccountCommand::Add {
+            name,
+            connector,
+            destination,
+        }) => Message::AccountAdd(AccountAdd {
+            name: name.clone(),
+            connector: connector.clone(),
+            destination: destination.clone(),
+        }),
+        CtlCommand::Account(AccountCommand::List) => Message::AccountList(AccountList {}),
+        CtlCommand::Account(AccountCommand::Show { id }) => Message::AccountGet(AccountGet {
+            account_id: id.clone(),
+        }),
+        CtlCommand::Account(AccountCommand::Remove { id }) => {
+            Message::AccountRemove(AccountRemove {
+                account_id: id.clone(),
+            })
+        }
         CtlCommand::Provider(ProviderCommand::Show { id }) => Message::ProviderGet(ProviderGet {
             provider_id: id.clone(),
         }),

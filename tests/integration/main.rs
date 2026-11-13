@@ -7,6 +7,8 @@
 //!
 //! T4.1: keys typed by chance into the native confirmation as it opens decide nothing.
 //!
+//! T4.2: an account added and removed in Connections → Accounts.
+//!
 //! Gate Q8, the approval part with the real window (T3.4): pressing Approve in the WebView opens
 //! the native confirmation; cancelled there, nothing is decided; confirmed there, the run goes
 //! on.
@@ -350,6 +352,13 @@ foreach ($candidate in $candidates) {
     if (-not $owner -or $owner.Current.Name -ne $env:DELEGO_UI_WINDOW) { continue }
     $invoke = $null
     if ($found.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke(); exit 0 }
+    # A page button that opens or closes a part of the page (aria-expanded) offers
+    # ExpandCollapse instead of Invoke.
+    $expand = $null
+    if ($found.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+      if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $expand.Expand() } else { $expand.Collapse() }
+      exit 0
+    }
     $handle = [System.IntPtr]$found.Current.NativeWindowHandle
     if ($handle -eq [System.IntPtr]::Zero) { continue }
     # The dialog is the button's root window (GA_ROOT).
@@ -1137,4 +1146,53 @@ fn t39_w1_runs_from_the_window_and_passes_its_check() {
                 && document["from_inbox"] == true),
         "{documents}"
     );
+}
+
+/// T4.2 in the real window: an account is added from Connections → Accounts and removed there,
+/// as Core records it. Its token is never typed here (the Windows prompt of "Enter the token…"
+/// cannot be driven by another program, `security.md` §7), and the account's name is unique to
+/// this test process, so no token a person stored is touched.
+#[test]
+fn t42_an_account_is_added_and_removed_in_the_window() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "accounts");
+    let _core = Core::start(&dir);
+    let name = format!("t42-ui-{}", std::process::id());
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Connections");
+    window.when_shown("the Accounts tab", || window.select_tab("Accounts"));
+    window.wait_for(&["No account yet.".to_string()]);
+
+    window.press_when_shown(MAIN_WINDOW, "Add an account");
+    window.when_shown("the account's name", || {
+        window.fill("Name (an id you choose)", &name)
+    });
+    window.when_shown("the account's destination", || {
+        window.fill("Repository (owner/name)", "owner/repository")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Add the account");
+    let id = until_ctl(&dir, &["account", "list"], |body| {
+        body["accounts"][0]["account_id"]
+            .as_str()
+            .map(str::to_string)
+    });
+    let listed = answered(&dir, &["account", "list"]);
+    assert_eq!(listed["accounts"][0]["name"], name.as_str());
+    assert_eq!(listed["accounts"][0]["destination"], "owner/repository");
+    window.wait_for(&[
+        format!("Added {name}. Next: \"Enter the token…\" on its card."),
+        format!("delego/account/{name}, in Windows Credential Manager (never shown)"),
+        "Enter the token…".to_string(),
+    ]);
+
+    window.press_when_shown(MAIN_WINDOW, "Remove…");
+    window.press_when_shown(MAIN_WINDOW, "Remove the account");
+    window.wait_for(&[format!(
+        "Removed {name}: Delego no longer uses it, and no token of it was stored on this computer. At the service the token stays valid until it expires or you revoke it there."
+    )]);
+    assert_eq!(answered(&dir, &["account", "list"])["accounts"], json!([]));
+    let (code, _, _) = ctl(&dir, &["account", "show", &id]);
+    assert_eq!(code, Some(1), "the removed account is no longer found");
 }

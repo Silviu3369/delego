@@ -5,6 +5,7 @@
 //! [`Dispatcher`]. M2 (T2.14): the [`builtin`] tools of W1.
 
 pub mod builtin;
+pub mod connectors;
 #[cfg(feature = "dev-fakes")]
 pub mod dev_fakes;
 mod dispatcher;

@@ -77,6 +77,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
 # documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL] | list; inbox add <file> (T3.9); skill import <folder> | list | enable <digest>; tool list (T3.7)
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)
+# accounts (T4.2): account add <name> --connector <id> --destination <d> | list | show <id> | remove <id>
+#   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -85,7 +87,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 80%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9) and stray typing in the native confirmation (T4.1) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1) and an account added and removed (T4.2) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)

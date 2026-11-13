@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The UI process suite, N times in a row (default 20; M3 T3.3), stopping at the first failure:
 # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the
-# Windows file dialog (T3.7), W1 from the window only (T3.9) and stray typing in the native
-# confirmation (T4.1) with the real desktop window (tests/integration/main.rs), one window
+# Windows file dialog (T3.7), W1 from the window only (T3.9), stray typing in the native
+# confirmation (T4.1) and an account added and removed (T4.2) with the real desktop window
+# (tests/integration/main.rs), one window
 # at a time. Builds
 # what it needs first:
 # the frontend (apps/desktop/dist), the development desktop and the development engine.

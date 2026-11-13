@@ -29,12 +29,13 @@
 use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
 use delego_protocol::{
-    ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
-    DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
-    HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
-    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
-    RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
-    TaskSubmit, ToolList, WatchlistGet, WatchlistSet,
+    AccountAdd, AccountGet, AccountList, AccountRemove, ApprovalAnswer, ApprovalDecide,
+    ApprovalList, ApprovalView, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet,
+    DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify, HealthGet, InboxAdd, Message,
+    ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet, ProviderList, ProviderModels,
+    ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList,
+    RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit, ToolList, WatchlistGet,
+    WatchlistSet,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -77,7 +78,11 @@ pub const COMMANDS: &[&str] = &[
     "document_choose",
     "skill_choose",
     "tool_list",
+    "account_list",
+    "account_add",
+    "account_remove",
     "key_enter",
+    "token_enter",
     "inbox_choose",
 ];
 
@@ -325,6 +330,24 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             "document.listing",
         ),
         "tool_list" => (Message::ToolList(parse::<ToolList>(args)?), "tool.listing"),
+        // Accounts (T4.2): never a token. Core checks the name, the connector and the
+        // destination as that connector accepts it.
+        "account_list" => (
+            Message::AccountList(parse::<AccountList>(args)?),
+            "account.listing",
+        ),
+        "account_add" => {
+            let add: AccountAdd = parse(args)?;
+            check_identifier("name", &add.name)?;
+            check_identifier("connector", &add.connector)?;
+            check_identifier("destination", &add.destination)?;
+            (Message::AccountAdd(add), "account.added")
+        }
+        "account_remove" => {
+            let remove: AccountRemove = parse(args)?;
+            check_identifier("account_id", &remove.account_id)?;
+            (Message::AccountRemove(remove), "account.removed")
+        }
         // The file or folder is chosen by the person in the shell's native dialog
         // ([`add_document`], [`import_skill`]); the WebView's arguments never name a path, and
         // these commands are never sent as they come.
@@ -344,6 +367,11 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         // the WebView names only the provider.
         "key_enter" => {
             key_args(args)?;
+            return Err(dialog_command());
+        }
+        // The same for an account's token ([`enter_token`]); the WebView names only the account.
+        "token_enter" => {
+            token_args(args)?;
             return Err(dialog_command());
         }
         "watchlist_set" => {
@@ -924,10 +952,24 @@ pub fn check_key_shape(key: &EnteredKey) -> Result<(), String> {
     Ok(())
 }
 
-/// What the shell's prompt asks for: the key of this provider, stored under this name.
+/// Whose key the shell's prompt asks for, as Core's record describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyFor {
+    /// A model provider's key (T3.8).
+    Provider { provider_id: String },
+    /// An account's token (T4.2): the account, its connector's label and its one destination.
+    Account {
+        name: String,
+        connector_label: String,
+        destination: String,
+    },
+}
+
+/// What the shell's prompt asks for: the key of this provider or account, stored under this
+/// name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyPrompt {
-    pub provider_id: String,
+    pub what: KeyFor,
     pub credential_ref: String,
 }
 
@@ -995,23 +1037,106 @@ pub async fn enter_key(
                 ),
             )
         })?;
-    let entered = prompt(KeyPrompt {
-        provider_id: provider.provider_id.clone(),
+    let asked = KeyPrompt {
+        what: KeyFor::Provider {
+            provider_id: provider.provider_id.clone(),
+        },
         credential_ref: credential_ref.clone(),
-    })?
-    .await
-    .unwrap_or(Ok(None))
-    .map_err(|reason| Rejection::new("prompt_failed", format!("{reason}; nothing was stored")))?;
+    };
+    prompt_and_store(asked, prompt, store).await?;
+    Ok(json!({
+        "kind": "key.stored",
+        "body": {"provider_id": provider.provider_id, "credential_ref": credential_ref}
+    }))
+}
+
+/// Asks the person in the Windows prompt, checks the key's shape and only then stores it under
+/// the prompt's credential name. Every refusal says that nothing was stored, never the key.
+async fn prompt_and_store(
+    asked: KeyPrompt,
+    prompt: &PromptKey<'_>,
+    store: &StoreKey<'_>,
+) -> Result<(), Rejection> {
+    let credential_ref = asked.credential_ref.clone();
+    let entered = prompt(asked)?.await.unwrap_or(Ok(None)).map_err(|reason| {
+        Rejection::new("prompt_failed", format!("{reason}; nothing was stored"))
+    })?;
     let key = entered
         .ok_or_else(|| Rejection::new("not_entered", "no key was entered; nothing was stored"))?;
     check_key_shape(&key)
         .map_err(|reason| Rejection::invalid(format!("{reason}; nothing was stored")))?;
-    store(&credential_ref, &key).map_err(|reason| {
-        Rejection::new("not_stored", format!("the key was not stored: {reason}"))
-    })?;
+    store(&credential_ref, &key)
+        .map_err(|reason| Rejection::new("not_stored", format!("the key was not stored: {reason}")))
+}
+
+/// The WebView's arguments of `token_enter`: only the account.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenArgs {
+    account_id: String,
+}
+
+fn token_args(args: Value) -> Result<TokenArgs, Rejection> {
+    let asked: TokenArgs = parse(args)?;
+    check_identifier("account_id", &asked.account_id)?;
+    Ok(asked)
+}
+
+/// The prefix of every account's token name (`delego_ledger::ACCOUNT_CREDENTIAL_PREFIX`).
+const ACCOUNT_CREDENTIAL_PREFIX: &str = "delego/account/";
+
+/// Enters an account's token for the WebView (T4.2), as [`enter_key`] does a provider's key.
+/// The shell reads Core's record of the account and asks only when its token name is exactly
+/// `delego/account/<its name>`: a record that names another application's credential, or
+/// another account's, gets no prompt. The token goes neither to the WebView nor to Core.
+pub async fn enter_token(
+    link: &CoreLink,
+    args: Value,
+    prompt: &PromptKey<'_>,
+    store: &StoreKey<'_>,
+) -> Result<Value, Rejection> {
+    let asked = token_args(args)?;
+    let message = Message::AccountGet(AccountGet {
+        account_id: asked.account_id.clone(),
+    });
+    let envelope = link.request(message).await.map_err(link_rejection)?;
+    let account = match envelope.message {
+        Message::AccountState(account) => account,
+        Message::Error(error) => return Err(core_rejection(&error)),
+        other => {
+            return Err(Rejection::new(
+                "unexpected_answer",
+                format!(
+                    "Core answered `{}` where `account.state` was expected",
+                    other.kind()
+                ),
+            ));
+        }
+    };
+    let own = format!("{ACCOUNT_CREDENTIAL_PREFIX}{}", account.name);
+    if check_identifier("name", &account.name).is_err() || account.credential_ref != own {
+        return Err(Rejection::new(
+            "outside_namespace",
+            format!(
+                "the account `{}` names the token `{}`, not its own `delego/account/<name>`; \
+                 nothing was asked or stored",
+                shorten(&account.account_id),
+                shorten(&account.credential_ref)
+            ),
+        ));
+    }
+    let prompted = KeyPrompt {
+        what: KeyFor::Account {
+            name: account.name.clone(),
+            connector_label: shown(&account.connector_label),
+            destination: shown(&account.destination),
+        },
+        credential_ref: own.clone(),
+    };
+    prompt_and_store(prompted, prompt, store).await?;
     Ok(json!({
         "kind": "key.stored",
-        "body": {"provider_id": provider.provider_id, "credential_ref": credential_ref}
+        "body": {"account_id": account.account_id, "credential_ref": own}
     }))
 }
 

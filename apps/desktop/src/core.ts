@@ -36,7 +36,11 @@ export type Command =
   | "document_choose"
   | "skill_choose"
   | "tool_list"
+  | "account_list"
+  | "account_add"
+  | "account_remove"
   | "key_enter"
+  | "token_enter"
   | "inbox_choose";
 
 export type Answer<Body> = { kind: string; body: Body };
@@ -175,6 +179,20 @@ export type ProviderView = {
   enabled: boolean;
   models: ModelView[];
 };
+
+/** An account a connector acts on (M4 T4.2): it names its token, never holds it. */
+export type AccountView = {
+  account_id: string;
+  name: string;
+  connector: string;
+  connector_label: string;
+  destination: string;
+  credential_ref: string;
+  added_at_ms: number;
+};
+
+/** A connector of this build: what an account for it needs. */
+export type ConnectorView = { connector: string; label: string; destination_label: string };
 
 export type WatchedItem = { kind: "run" | "artifact" | "skill" | "document" | "model" | "provider" | "agent"; id: string };
 

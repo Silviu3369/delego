@@ -231,6 +231,15 @@ pub const VENDOR_NAMES_ALLOWED_IN: &[&str] = &["crates/delego-models/"];
 /// fixture recorder, which is not product code and talks to real providers (M0 T0.10).
 pub const VENDOR_NAME_EXEMPT_DIRS: &[&str] = &["tests/architecture/", "tools/fixture-recorder/"];
 
+/// Connectors' service names (lowercase), matched like vendor names, in Rust source and
+/// first-party skills. A connector names its service only in its own module of `delego-tools`
+/// (ADR-027 amendment, 13 Nov 2026), under [`SERVICE_NAMES_ALLOWED_IN`], whose `mod.rs` is the
+/// registry that declares those modules.
+pub const SERVICE_TOKENS: &[&str] = &["github"];
+
+/// The connectors' modules and their registry.
+pub const SERVICE_NAMES_ALLOWED_IN: &str = "crates/delego-tools/src/connectors/";
+
 /// The only crate allowed to relax `unsafe_code`.
 pub const UNSAFE_CRATE_DIR: &str = "crates/delego-win/";
 
@@ -624,6 +633,34 @@ pub fn check_vendor_names_in_sources(files: &[SourceFile]) -> Vec<Violation> {
             if let Some(token) = vendor_token_in(line) {
                 violations.push(format!(
                     "{}:{}: vendor name `{token}` outside crates/delego-models (ADR-027)",
+                    file.path,
+                    index + 1
+                ));
+            }
+        }
+    }
+    violations
+}
+
+/// A connector's service name appears in Rust source only in the connectors' modules, and
+/// never in a first-party skill (ADR-027 amendment).
+pub fn check_service_names_in_sources(files: &[SourceFile]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    let scanned =
+        |file: &&SourceFile| file.path.ends_with(".rs") || file.path.starts_with("skills/");
+    for file in files.iter().filter(scanned) {
+        let skipped = file.path.starts_with(SERVICE_NAMES_ALLOWED_IN)
+            || VENDOR_NAME_EXEMPT_DIRS
+                .iter()
+                .any(|dir| file.path.starts_with(dir));
+        if skipped {
+            continue;
+        }
+        for (index, line) in file.content.lines().enumerate() {
+            let lower = line.to_lowercase();
+            if let Some(token) = SERVICE_TOKENS.iter().find(|token| lower.contains(*token)) {
+                violations.push(format!(
+                    "{}:{}: service name `{token}` outside {SERVICE_NAMES_ALLOWED_IN} (ADR-027)",
                     file.path,
                     index + 1
                 ));
@@ -1028,6 +1065,50 @@ Work like Codex does.
             file("crates/delego-runtime/README.md", "works with Qwen"),
         ];
         assert_eq!(check_vendor_names_in_sources(&files), Vec::<String>::new());
+    }
+
+    #[test]
+    fn q20_rule_detects_a_service_name_outside_its_connector() {
+        let v = check_service_names_in_sources(&[
+            file(
+                "apps/engine/src/accounts.rs",
+                "fn add() {}
+const ID: &str = \"github.contents\";
+",
+            ),
+            file(
+                "crates/delego-tools/src/dispatcher.rs",
+                "// a GitHub token
+",
+            ),
+            file(
+                "skills/demo/SKILL.md",
+                "Publish to GitHub.
+",
+            ),
+        ]);
+        assert_eq!(
+            v,
+            vec![
+                "apps/engine/src/accounts.rs:2: service name `github` outside crates/delego-tools/src/connectors/ (ADR-027)".to_string(),
+                "crates/delego-tools/src/dispatcher.rs:1: service name `github` outside crates/delego-tools/src/connectors/ (ADR-027)".to_string(),
+                "skills/demo/SKILL.md:1: service name `github` outside crates/delego-tools/src/connectors/ (ADR-027)".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn q20_rule_accepts_a_service_name_in_its_connector_and_exempt_dirs() {
+        let files = [
+            file(
+                "crates/delego-tools/src/connectors/github.rs",
+                "// GitHub REST",
+            ),
+            file("crates/delego-tools/src/connectors/mod.rs", "mod github;"),
+            file("tests/architecture/src/lib.rs", "\"github\""),
+            file("docs/sources.md", "GitHub REST API"),
+        ];
+        assert_eq!(check_service_names_in_sources(&files), Vec::<String>::new());
     }
 
     #[test]

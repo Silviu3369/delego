@@ -486,7 +486,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `providers` | id, protocol, base_url, locality (local/lan/remote), credential_ref, enabled |
 | `data_policies` | workspace_id, policy_json (data class → allowed localities; absent: the defaults of `security.md` §9) |
 | `model_profiles` | id, provider_id, model_id, adapter_version, capabilities_json, qualified_at, qualification_report_ref |
-| `connections` | id, application, account, credential_ref, reviewed_tool_digests_json, status |
+| `accounts` (connections) | id (a `ConnectionId`), workspace_id, name, connector, destination, credential_ref (always `delego/account/<name>`), created_at, removed_at — M4 T4.2; reviewed tool digests arrive with MCP servers (M5) |
 | `skills` | id, version, digest, state (imported/validated/enabled/deprecated/revoked), provenance_json |
 | `routines`, `firings` | routine version, trigger, timezone, envelope; firings unique (routine_version, scheduled_instant) |
 | `context_manifests` | id, operation_id, items_json, truncation_json |

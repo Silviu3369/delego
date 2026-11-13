@@ -69,6 +69,15 @@ impl std::error::Error for CredentialError {}
 
 pub trait CredentialStore: Send + Sync {
     fn resolve(&self, reference: &CredentialRef) -> Result<Secret, CredentialError>;
+
+    /// Deletes the credential `reference` names (an account removed, M4 T4.2); `false` when
+    /// there was none. A store that cannot delete says so.
+    fn delete(&self, reference: &CredentialRef) -> Result<bool, CredentialError> {
+        let _ = reference;
+        Err(CredentialError::Unavailable(
+            "this credential store cannot delete".to_string(),
+        ))
+    }
 }
 
 /// A store with no credentials, for configurations that need none.
@@ -78,6 +87,10 @@ pub struct NoCredentials;
 impl CredentialStore for NoCredentials {
     fn resolve(&self, _reference: &CredentialRef) -> Result<Secret, CredentialError> {
         Err(CredentialError::NotFound)
+    }
+
+    fn delete(&self, _reference: &CredentialRef) -> Result<bool, CredentialError> {
+        Ok(false)
     }
 }
 

@@ -1,6 +1,7 @@
 //! `delego-engine`: the Delego engine binary (ADR-002). One binary, three roles, always run as
 //! separate processes: `core`, `worker` and `ctl`.
 
+mod accounts;
 mod approvals;
 mod brief;
 mod catalogue;

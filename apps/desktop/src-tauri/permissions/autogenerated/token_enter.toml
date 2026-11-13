@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-token-enter"
+description = "Enables the token_enter command without any pre-configured scope."
+commands.allow = ["token_enter"]
+
+[[permission]]
+identifier = "deny-token-enter"
+description = "Denies the token_enter command without any pre-configured scope."
+commands.deny = ["token_enter"]

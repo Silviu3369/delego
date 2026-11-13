@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `account.removed`. Removing revokes nothing at the service: the token stays valid\nthere until it expires or the person revokes it.",
+  "properties": {
+    "account_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "token_deleted": {
+      "description": "A token was deleted from this computer's credential store.",
+      "type": "boolean"
+    },
+    "token_problem": {
+      "default": null,
+      "description": "Why the token could not be deleted, when it could not (never the token).",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "account_id",
+    "name",
+    "token_deleted"
+  ],
+  "title": "AccountRemoved",
+  "type": "object"
+}

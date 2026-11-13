@@ -67,6 +67,14 @@ Done when: a window test sends Tab, Enter, Space and letters right after the con
 
 Done when: tests show an account added, listed and removed through `ctl` and the shell, the token stored only through the prompt, and a credential name outside the namespace refused.
 
+**Status (13 Nov 2026).** Done. Silviu chose (13 Nov 2026), each as recommended: the token's name is derived from the account's name, `delego/account/<name>`, never typed; removing an account also deletes its token from this computer. Built:
+- **Ledger** (`delego-ledger::accounts`, migration `0011_accounts.sql`): an account is a `ConnectionId`, a plain name (one active account per name), a connector, one destination and the derived token name (a CHECK: the table cannot hold another); `account.added` and `account.removed` on the workspace stream; a removed account keeps its record.
+- **Connectors** (`delego-tools::connectors`): the registry and the first connector's module, so far its id, label and destination check (`owner/name`, Delego's own narrow rule); its tool is T4.3's. The architecture test now checks the service name too (ADR-027 amendment), accepted only under `crates/delego-tools/src/connectors/`, whose registry has to declare the module by name.
+- **Core and `ctl`**: `account.add | list | get | remove` (8 message kinds, 77 in all); `ctl account add <name> --connector <id> --destination <d> | list | show <id> | remove <id>`. Removal deletes the token through the credential store (`CredentialStore::delete`) and says whether one was deleted.
+- **Shell**: `account_list`, `account_add`, `account_remove`, and `token_enter`, which asks Core for the account and opens the T3.8 Windows prompt only for a token name that is exactly the account's own.
+- **Window**: Connections → Accounts on real data: each account's connector, destination and token name, "Enter the token…", "Remove…" (which says the token stays valid at the service), "Add an account".
+- **Tests**: ledger (`crates/delego-ledger/tests/accounts.rs`), `ctl` with a real Core (`apps/engine/tests/accounts.rs`, the token deleted on removal, refusals), Q8 (`q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_only`: the token only through the prompt, never on the pipe; names outside the account's own refused) and the real window (`t42_an_account_is_added_and_removed_in_the_window`). The tests' token names are unique to their process, so no token a person stored is touched.
+
 ## T4.3 — The repository connector
 
 - Through the shared egress client (T4.0), a tool in `delego-tools` that publishes one artifact version as a file of the account's repository: class R3, egress to that repository only. The model names the artifact id and version, never the content, the repository or the path; the tool writes the artifact's exact bytes, read back from the content store and checked against its hash.

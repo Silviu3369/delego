@@ -71,7 +71,15 @@
         "artifact.get",
         "artifact.content",
         "passage.get",
-        "passage.text"
+        "passage.text",
+        "account.add",
+        "account.added",
+        "account.list",
+        "account.listing",
+        "account.get",
+        "account.state",
+        "account.remove",
+        "account.removed"
       ],
       "type": "string"
     }

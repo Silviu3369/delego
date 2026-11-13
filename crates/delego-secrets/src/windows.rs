@@ -25,6 +25,12 @@ impl CredentialStore for WindowsCredentials {
         }
         Err(CredentialError::NotFound)
     }
+
+    fn delete(&self, reference: &CredentialRef) -> Result<bool, CredentialError> {
+        // The OS error never contains the secret.
+        delego_win::credentials::delete_credential(reference.name())
+            .map_err(|error| CredentialError::Unavailable(error.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -54,6 +60,20 @@ mod tests {
             WindowsCredentials.resolve(&CredentialRef::new(&name)).err(),
             Some(CredentialError::NotFound)
         );
+    }
+
+    #[test]
+    fn a_deleted_credential_is_gone_and_deleting_a_missing_one_says_so() {
+        let _serial = one_at_a_time();
+        let name = format!("delego/test/secrets-delete-{}", std::process::id());
+        write_credential(&name, "test-key-456").expect("write");
+        let reference = CredentialRef::new(&name);
+        assert_eq!(WindowsCredentials.delete(&reference), Ok(true));
+        assert_eq!(
+            WindowsCredentials.resolve(&reference).err(),
+            Some(CredentialError::NotFound)
+        );
+        assert_eq!(WindowsCredentials.delete(&reference), Ok(false));
     }
 
     #[test]

@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "AccountView": {
+      "additionalProperties": false,
+      "description": "One account. It names its token, never holds it.",
+      "properties": {
+        "account_id": {
+          "description": "A connection id: what runs, approvals and grants name.",
+          "type": "string"
+        },
+        "added_at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "connector": {
+          "type": "string"
+        },
+        "connector_label": {
+          "description": "The connector's label, for the person.",
+          "type": "string"
+        },
+        "credential_ref": {
+          "description": "`delego/account/<name>`.",
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "name",
+        "connector",
+        "connector_label",
+        "destination",
+        "credential_ref",
+        "added_at_ms"
+      ],
+      "type": "object"
+    },
+    "ConnectorView": {
+      "additionalProperties": false,
+      "description": "A connector of this build: what an account for it needs.",
+      "properties": {
+        "connector": {
+          "type": "string"
+        },
+        "destination_label": {
+          "description": "What the account's one destination is, as the person types it.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "connector",
+        "label",
+        "destination_label"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `account.listing`.",
+  "properties": {
+    "accounts": {
+      "description": "The active accounts, by name.",
+      "items": {
+        "$ref": "#/$defs/AccountView"
+      },
+      "type": "array"
+    },
+    "connectors": {
+      "items": {
+        "$ref": "#/$defs/ConnectorView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "accounts",
+    "connectors"
+  ],
+  "title": "AccountListing",
+  "type": "object"
+}

@@ -4,17 +4,18 @@
 //! drift. Regenerate them with `DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol`.
 
 use crate::message::{
-    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet,
-    ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
-    DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
-    HealthGet, HealthStatus, InboxAdd, InboxAdded, ModelEnable, ModelEnabled, ModelQualified,
-    ModelQualify, PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList,
-    ProviderListing, ProviderModelList, ProviderModels, ProviderSetEnabled, ProviderTest,
-    ProviderTested, ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel,
-    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
-    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
-    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet,
-    WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    AccountAdd, AccountAdded, AccountGet, AccountList, AccountListing, AccountRemove,
+    AccountRemoved, AccountView, ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending,
+    ArtifactContent, ArtifactGet, ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet,
+    DataPolicyState, DocumentAdd, DocumentAdded, DocumentList, DocumentListing, ErrorBody,
+    EventsVerified, EventsVerify, HealthGet, HealthStatus, InboxAdd, InboxAdded, ModelEnable,
+    ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd,
+    ProviderAdded, ProviderGet, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
+    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
+    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
+    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
+    ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -185,6 +186,22 @@ enum Kind {
     PassageGet,
     #[serde(rename = "passage.text")]
     PassageText,
+    #[serde(rename = "account.add")]
+    AccountAdd,
+    #[serde(rename = "account.added")]
+    AccountAdded,
+    #[serde(rename = "account.list")]
+    AccountList,
+    #[serde(rename = "account.listing")]
+    AccountListing,
+    #[serde(rename = "account.get")]
+    AccountGet,
+    #[serde(rename = "account.state")]
+    AccountState,
+    #[serde(rename = "account.remove")]
+    AccountRemove,
+    #[serde(rename = "account.removed")]
+    AccountRemoved,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -275,5 +292,13 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("artifact.content.json", value(schema_for!(ArtifactContent))),
         ("passage.get.json", value(schema_for!(PassageGet))),
         ("passage.text.json", value(schema_for!(PassageText))),
+        ("account.add.json", value(schema_for!(AccountAdd))),
+        ("account.added.json", value(schema_for!(AccountAdded))),
+        ("account.list.json", value(schema_for!(AccountList))),
+        ("account.listing.json", value(schema_for!(AccountListing))),
+        ("account.get.json", value(schema_for!(AccountGet))),
+        ("account.state.json", value(schema_for!(AccountView))),
+        ("account.remove.json", value(schema_for!(AccountRemove))),
+        ("account.removed.json", value(schema_for!(AccountRemoved))),
     ]
 }

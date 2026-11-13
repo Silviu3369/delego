@@ -129,7 +129,7 @@ Silviu's requirement (8 Nov 2026): the person must be able to talk to an agent o
 
 ### 4.6 Connections
 
-Models (provider, where it runs, format, qualification per capability, a paused qualification and when it continues; adding a model with its key typed in the Windows credential prompt, T3.8), Tools (the catalogue, §5), Tool servers (MCP, §5.6), Accounts (connectors, M4).
+Models (provider, where it runs, format, qualification per capability, a paused qualification and when it continues; adding a model with its key typed in the Windows credential prompt, T3.8), Tools (the catalogue, §5), Tool servers (MCP, §5.6), Accounts (M4 T4.2: each account's connector, its one destination and its token's name; "Add an account"; "Enter the token…" through the Windows prompt; "Remove…", which says that the token stays valid at the service until it expires or is revoked there).
 
 ### 4.7 Library
 

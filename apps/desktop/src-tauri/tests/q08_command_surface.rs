@@ -18,12 +18,13 @@
 
 use delego_client::CoreLink;
 use delego_client::shell::ConfirmationText;
-use delego_client::shell::{EnteredKey, KeyPrompt, Pick};
+use delego_client::shell::{EnteredKey, KeyFor, KeyPrompt, Pick};
 use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
-    ApprovalDecided, ApprovalPending, ApprovalView, DocumentAdded, Envelope, ErrorBody, ErrorCode,
-    HealthStatus, InboxAdded, Message, ProviderView, SkillImported, SkillView,
+    AccountView, ApprovalDecided, ApprovalPending, ApprovalView, DocumentAdded, Envelope,
+    ErrorBody, ErrorCode, HealthStatus, InboxAdded, Message, ProviderView, SkillImported,
+    SkillView,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -52,6 +53,24 @@ enum Answer {
     /// `provider.state` for `provider.get` of `keyed` (its key named `delego/provider/keyed`) and
     /// of `keyless` (no key); `not_found` for anything else (T3.8).
     Providers,
+    /// `account.state` for `account.get` of `c-good` (its token named `delego/account/w2-test`),
+    /// and of two records whose token name is not the account's own: `c-outside` (another
+    /// application's namespace) and `c-other` (another account's name); `not_found` for
+    /// anything else (T4.2).
+    Accounts,
+}
+
+/// An account record as the fake Core answers it.
+fn account_record(id: &str, credential_ref: &str) -> AccountView {
+    AccountView {
+        account_id: id.to_string(),
+        name: "w2-test".to_string(),
+        connector: "connector-a".to_string(),
+        connector_label: "A repository: create files".to_string(),
+        destination: "owner/repository".to_string(),
+        credential_ref: credential_ref.to_string(),
+        added_at_ms: 1_794_086_826_616,
+    }
 }
 
 const APPROVAL: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40aa";
@@ -187,6 +206,30 @@ impl FakeCore {
                                             },
                                         })
                                     }
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
+                                Answer::Accounts => match &envelope.message {
+                                    Message::AccountGet(get) => match get.account_id.as_str() {
+                                        "c-good" => Message::AccountState(account_record(
+                                            "c-good",
+                                            "delego/account/w2-test",
+                                        )),
+                                        "c-outside" => Message::AccountState(account_record(
+                                            "c-outside",
+                                            "delego/provider/keyed",
+                                        )),
+                                        "c-other" => Message::AccountState(account_record(
+                                            "c-other",
+                                            "delego/account/someone-else",
+                                        )),
+                                        _ => Message::Error(ErrorBody {
+                                            code: ErrorCode::NotFound,
+                                            message: "the fake Core knows nothing".to_string(),
+                                        }),
+                                    },
                                     _ => Message::Error(ErrorBody {
                                         code: ErrorCode::NotFound,
                                         message: "the fake Core knows nothing".to_string(),
@@ -412,6 +455,14 @@ fn valid(command: &str) -> (Value, &'static str) {
         // The key is typed in the shell's prompt; Core is only asked for the provider's record.
         "key_enter" => (json!({"provider_id": "local"}), "provider.get"),
         "tool_list" => (json!({}), "tool.list"),
+        "account_list" => (json!({}), "account.list"),
+        "account_add" => (
+            json!({"name": "w2-test", "connector": "connector-a", "destination": "owner/repository"}),
+            "account.add",
+        ),
+        "account_remove" => (json!({"account_id": run}), "account.remove"),
+        // The token is typed in the shell's prompt; Core is only asked for the account's record.
+        "token_enter" => (json!({"account_id": run}), "account.get"),
         // The path comes from the shell's dialog (the tests' always chooses one), never from here.
         "document_choose" => (json!({"data_class": "CONFIDENTIAL"}), "document.add"),
         "skill_choose" => (json!({}), "skill.import"),
@@ -959,7 +1010,9 @@ fn q08_a_key_goes_from_the_windows_prompt_to_the_credential_store_only() {
     assert_eq!(
         shown.lock().expect("log")[0],
         KeyPrompt {
-            provider_id: "keyed".to_string(),
+            what: KeyFor::Provider {
+                provider_id: "keyed".to_string()
+            },
             credential_ref: "delego/provider/keyed".to_string()
         }
     );
@@ -1001,6 +1054,125 @@ fn q08_a_key_goes_from_the_windows_prompt_to_the_credential_store_only() {
             &other,
             "key_enter",
             json!({"args": {"provider_id": "keyed"}}),
+            LOCAL,
+        )
+        .expect_err("refused");
+        assert_eq!(refused["code"], code, "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("nothing was stored")
+        );
+        if let Some(value) = typed {
+            assert!(!refused.to_string().contains(value), "{refused}");
+        }
+        assert!(wrong.lock().expect("log").is_empty(), "nothing stored");
+    }
+}
+
+/// T4.2: an account's token goes from the shell's Windows prompt to Credential Manager only,
+/// under the account's own name in Delego's account namespace. The WebView names the account
+/// and never sees the token; Core is asked only for the account's record and never receives
+/// the token; a record whose token name is not `delego/account/<its name>` gets no prompt.
+#[test]
+fn q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_only() {
+    const TOKEN: &str = "q08-test-token-not-a-secret-0123456789";
+    let core = FakeCore::start("token");
+    core.answer_with(Answer::Accounts);
+    let shown: Arc<Mutex<Vec<KeyPrompt>>> = Arc::new(Mutex::new(Vec::new()));
+    let stored: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let none: ChoosePath = Arc::new(|_, _| None);
+    let (_app, main, _link) = app_with_keys(
+        &core,
+        never_shown(),
+        none.clone(),
+        typing(Some(TOKEN), shown.clone()),
+        storing(stored.clone()),
+    );
+
+    // The WebView cannot give a token, nor a token name, and names an account by a plain id.
+    for args in [
+        json!({"account_id": "c-good", "token": TOKEN}),
+        json!({"account_id": "c-good", "credential_ref": "delego/account/x"}),
+        json!({"account_id": "c good"}),
+    ] {
+        let refused = invoke(&main, "token_enter", json!({"args": args}), LOCAL).expect_err("bad");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+    assert!(shown.lock().expect("log").is_empty() && core.received().is_empty());
+
+    // The person types the token: it is stored under the account's token name, and the answer
+    // names the account and the credential only.
+    let answer = invoke(
+        &main,
+        "token_enter",
+        json!({"args": {"account_id": "c-good"}}),
+        LOCAL,
+    )
+    .expect("stored");
+    assert_eq!(
+        answer,
+        json!({"kind": "key.stored", "body": {"account_id": "c-good", "credential_ref": "delego/account/w2-test"}})
+    );
+    assert_eq!(
+        *stored.lock().expect("log"),
+        vec![("delego/account/w2-test".to_string(), TOKEN.to_string())]
+    );
+    assert_eq!(
+        shown.lock().expect("log")[0],
+        KeyPrompt {
+            what: KeyFor::Account {
+                name: "w2-test".to_string(),
+                connector_label: "A repository: create files".to_string(),
+                destination: "owner/repository".to_string(),
+            },
+            credential_ref: "delego/account/w2-test".to_string()
+        }
+    );
+    assert_eq!(kinds(&core), ["account.get"]);
+    for envelope in core.received() {
+        let sent = serde_json::to_string(&envelope.message.body().expect("body")).expect("json");
+        assert!(!sent.contains(TOKEN), "the token crossed the pipe: {sent}");
+    }
+
+    // A token name outside the account's own (another application's, another account's), or an
+    // account Core does not know: no prompt, nothing stored.
+    let before = shown.lock().expect("log").len();
+    for (account, code) in [
+        ("c-outside", "outside_namespace"),
+        ("c-other", "outside_namespace"),
+        ("nowhere", "not_found"),
+    ] {
+        let refused = invoke(
+            &main,
+            "token_enter",
+            json!({"args": {"account_id": account}}),
+            LOCAL,
+        )
+        .expect_err("refused");
+        assert_eq!(refused["code"], code, "{refused}");
+    }
+    assert_eq!(shown.lock().expect("log").len(), before, "no prompt");
+    assert_eq!(stored.lock().expect("log").len(), 1, "nothing more stored");
+
+    // A wrong shape is reported, without the value, and nothing is stored; so is a cancel.
+    for (typed, code) in [
+        (Some("has a space in it"), "invalid_argument"),
+        (None, "not_entered"),
+    ] {
+        let wrong: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let (_app2, other, _link2) = app_with_keys(
+            &core,
+            never_shown(),
+            none.clone(),
+            typing(typed, Arc::new(Mutex::new(Vec::new()))),
+            storing(wrong.clone()),
+        );
+        let refused = invoke(
+            &other,
+            "token_enter",
+            json!({"args": {"account_id": "c-good"}}),
             LOCAL,
         )
         .expect_err("refused");

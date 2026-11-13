@@ -50,6 +50,18 @@ impl Read for Budgeted<'_> {
     }
 }
 
+fn account_view() -> AccountView {
+    AccountView {
+        account_id: "c".to_string(),
+        name: "w2-test".to_string(),
+        connector: "connector-a".to_string(),
+        connector_label: "A repository: create files".to_string(),
+        destination: "owner/repository".to_string(),
+        credential_ref: "delego/account/w2-test".to_string(),
+        added_at_ms: 1_794_086_826_616,
+    }
+}
+
 #[test]
 fn round_trip_of_every_message_kind() {
     let messages = [
@@ -435,6 +447,36 @@ fn round_trip_of_every_message_kind() {
             passage: 1,
             name: "q3.md".to_string(),
             text: "Revenue grew 12%.".to_string(),
+        }),
+        Message::AccountAdd(AccountAdd {
+            name: "w2-test".to_string(),
+            connector: "connector-a".to_string(),
+            destination: "owner/repository".to_string(),
+        }),
+        Message::AccountAdded(AccountAdded {
+            account: account_view(),
+        }),
+        Message::AccountList(AccountList {}),
+        Message::AccountListing(AccountListing {
+            accounts: vec![account_view()],
+            connectors: vec![ConnectorView {
+                connector: "connector-a".to_string(),
+                label: "A repository: create files".to_string(),
+                destination_label: "Repository (owner/name)".to_string(),
+            }],
+        }),
+        Message::AccountGet(AccountGet {
+            account_id: "c".to_string(),
+        }),
+        Message::AccountState(account_view()),
+        Message::AccountRemove(AccountRemove {
+            account_id: "c".to_string(),
+        }),
+        Message::AccountRemoved(AccountRemoved {
+            account_id: "c".to_string(),
+            name: "w2-test".to_string(),
+            token_deleted: true,
+            token_problem: None,
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();

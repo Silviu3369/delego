@@ -125,7 +125,7 @@ mod tests {
         for bad in [
             "delego/provider/",
             "delego/connection/mail",
-            "git:https://github.com",
+            "git:https://forge.example.test",
             "delego/provider/a\nb",
         ] {
             assert!(check_credential_ref(bad).is_err(), "{bad:?}");

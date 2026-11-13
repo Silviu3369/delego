@@ -97,6 +97,10 @@ pub enum LedgerError {
     UnknownProvider,
     /// A provider with this id exists; its endpoint never changes (add another provider).
     ProviderExists,
+    /// No active account with this id.
+    UnknownAccount,
+    /// An active account has this name, and so this token name.
+    AccountExists,
 }
 
 impl From<StorageError> for LedgerError {
@@ -139,6 +143,11 @@ impl fmt::Display for LedgerError {
             LedgerError::ProviderExists => write!(
                 f,
                 "a provider with this id exists; its endpoint never changes, add another provider"
+            ),
+            LedgerError::UnknownAccount => write!(f, "no active account with this id"),
+            LedgerError::AccountExists => write!(
+                f,
+                "an account with this name exists; remove it first or choose another name"
             ),
         }
     }

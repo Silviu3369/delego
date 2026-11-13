@@ -1,5 +1,6 @@
 //! Operations, attempts, receipts, action digests and the event hash chain.
 
+pub mod accounts;
 pub mod digest;
 pub mod dispatch;
 pub mod events;
@@ -9,6 +10,10 @@ pub mod preferences;
 pub mod providers;
 pub mod runs;
 
+pub use accounts::{
+    ACCOUNT_CREDENTIAL_PREFIX, AccountRecord, NewAccount, account, account_credential_ref,
+    accounts, add_account, check_account_name, remove_account,
+};
 pub use dispatch::{
     AttemptRecord, AttemptResult, NewApproval, PendingApproval, Settlement, approvals_of,
     attempts_of, begin_attempt, close_unapproved, decide_approval, decision_json, end_attempt,

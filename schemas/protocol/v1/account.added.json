@@ -1,0 +1,59 @@
+{
+  "$defs": {
+    "AccountView": {
+      "additionalProperties": false,
+      "description": "One account. It names its token, never holds it.",
+      "properties": {
+        "account_id": {
+          "description": "A connection id: what runs, approvals and grants name.",
+          "type": "string"
+        },
+        "added_at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "connector": {
+          "type": "string"
+        },
+        "connector_label": {
+          "description": "The connector's label, for the person.",
+          "type": "string"
+        },
+        "credential_ref": {
+          "description": "`delego/account/<name>`.",
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "name",
+        "connector",
+        "connector_label",
+        "destination",
+        "credential_ref",
+        "added_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `account.added`.",
+  "properties": {
+    "account": {
+      "$ref": "#/$defs/AccountView"
+    }
+  },
+  "required": [
+    "account"
+  ],
+  "title": "AccountAdded",
+  "type": "object"
+}

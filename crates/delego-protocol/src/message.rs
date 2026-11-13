@@ -163,11 +163,29 @@ pub enum Message {
     PassageGet(PassageGet),
     /// The passage's text.
     PassageText(PassageText),
+    /// Adds an account for a connector (M4 T4.2). Never carries a token. Idempotent by envelope
+    /// id.
+    AccountAdd(AccountAdd),
+    /// The account was added.
+    AccountAdded(AccountAdded),
+    /// Asks for the active accounts and the connectors of this build.
+    AccountList(AccountList),
+    /// The active accounts and the connectors.
+    AccountListing(AccountListing),
+    /// Asks for one account's record: what the shell reads before it asks for its token.
+    AccountGet(AccountGet),
+    /// One account's record: it names its token, never holds it.
+    AccountState(AccountView),
+    /// Removes an account: Delego stops using it and deletes its token from this computer.
+    /// Idempotent by envelope id.
+    AccountRemove(AccountRemove),
+    /// The account was removed.
+    AccountRemoved(AccountRemoved),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 69] = [
+    pub const KINDS: [&'static str; 77] = [
         "error",
         "health.get",
         "health.status",
@@ -237,6 +255,14 @@ impl Message {
         "artifact.content",
         "passage.get",
         "passage.text",
+        "account.add",
+        "account.added",
+        "account.list",
+        "account.listing",
+        "account.get",
+        "account.state",
+        "account.remove",
+        "account.removed",
     ];
 
     /// The `kind` field for this message.
@@ -311,6 +337,14 @@ impl Message {
             Message::ArtifactContent(_) => "artifact.content",
             Message::PassageGet(_) => "passage.get",
             Message::PassageText(_) => "passage.text",
+            Message::AccountAdd(_) => "account.add",
+            Message::AccountAdded(_) => "account.added",
+            Message::AccountList(_) => "account.list",
+            Message::AccountListing(_) => "account.listing",
+            Message::AccountGet(_) => "account.get",
+            Message::AccountState(_) => "account.state",
+            Message::AccountRemove(_) => "account.remove",
+            Message::AccountRemoved(_) => "account.removed",
         }
     }
 
@@ -386,6 +420,14 @@ impl Message {
             Message::ArtifactContent(body) => serde_json::to_value(body),
             Message::PassageGet(body) => serde_json::to_value(body),
             Message::PassageText(body) => serde_json::to_value(body),
+            Message::AccountAdd(body) => serde_json::to_value(body),
+            Message::AccountAdded(body) => serde_json::to_value(body),
+            Message::AccountList(body) => serde_json::to_value(body),
+            Message::AccountListing(body) => serde_json::to_value(body),
+            Message::AccountGet(body) => serde_json::to_value(body),
+            Message::AccountState(body) => serde_json::to_value(body),
+            Message::AccountRemove(body) => serde_json::to_value(body),
+            Message::AccountRemoved(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -479,6 +521,14 @@ impl Message {
             "artifact.content" => parse("artifact.content", body).map(Message::ArtifactContent),
             "passage.get" => parse("passage.get", body).map(Message::PassageGet),
             "passage.text" => parse("passage.text", body).map(Message::PassageText),
+            "account.add" => parse("account.add", body).map(Message::AccountAdd),
+            "account.added" => parse("account.added", body).map(Message::AccountAdded),
+            "account.list" => parse("account.list", body).map(Message::AccountList),
+            "account.listing" => parse("account.listing", body).map(Message::AccountListing),
+            "account.get" => parse("account.get", body).map(Message::AccountGet),
+            "account.state" => parse("account.state", body).map(Message::AccountState),
+            "account.remove" => parse("account.remove", body).map(Message::AccountRemove),
+            "account.removed" => parse("account.removed", body).map(Message::AccountRemoved),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -844,6 +894,96 @@ pub(crate) struct WireEnvelope {
     pub(crate) corr: Uuid,
     pub(crate) kind: String,
     pub(crate) body: Value,
+}
+
+/// Body of `account.add` (M4 T4.2). Never carries a token: an account's token is stored under
+/// `delego/account/<name>` through the shell's Windows prompt (or `save-key.ps1`), never through
+/// the pipe.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountAdd {
+    /// Chosen by the person: letters, digits, `.`, `_` and `-`, at most 64.
+    pub name: String,
+    /// A connector id, one of `account.listing`'s `connectors`.
+    pub connector: String,
+    /// The one destination the account may write to, as its connector checks it.
+    pub destination: String,
+}
+
+/// Body of `account.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountAdded {
+    pub account: AccountView,
+}
+
+/// Body of `account.list`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountList {}
+
+/// One account. It names its token, never holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountView {
+    /// A connection id: what runs, approvals and grants name.
+    pub account_id: String,
+    pub name: String,
+    pub connector: String,
+    /// The connector's label, for the person.
+    pub connector_label: String,
+    pub destination: String,
+    /// `delego/account/<name>`.
+    pub credential_ref: String,
+    /// Unix milliseconds.
+    pub added_at_ms: i64,
+}
+
+/// A connector of this build: what an account for it needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorView {
+    pub connector: String,
+    pub label: String,
+    /// What the account's one destination is, as the person types it.
+    pub destination_label: String,
+}
+
+/// Body of `account.listing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountListing {
+    /// The active accounts, by name.
+    pub accounts: Vec<AccountView>,
+    pub connectors: Vec<ConnectorView>,
+}
+
+/// Body of `account.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGet {
+    pub account_id: String,
+}
+
+/// Body of `account.remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountRemove {
+    pub account_id: String,
+}
+
+/// Body of `account.removed`. Removing revokes nothing at the service: the token stays valid
+/// there until it expires or the person revokes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountRemoved {
+    pub account_id: String,
+    pub name: String,
+    /// A token was deleted from this computer's credential store.
+    pub token_deleted: bool,
+    /// Why the token could not be deleted, when it could not (never the token).
+    #[serde(default)]
+    pub token_problem: Option<String>,
 }
 
 /// Body of `provider.add`. Never carries a key: `credential_ref` names an entry in the OS

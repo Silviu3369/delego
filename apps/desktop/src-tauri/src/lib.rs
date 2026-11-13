@@ -13,7 +13,9 @@
 //! Core.
 
 use delego_client::CoreLink;
-use delego_client::shell::{self, ConfirmationText, EnteredKey, KeyPrompt, Pick, Rejection};
+use delego_client::shell::{
+    self, ConfirmationText, EnteredKey, KeyFor, KeyPrompt, Pick, Rejection,
+};
 use delego_protocol::{HealthGet, Message};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -148,11 +150,27 @@ pub type StoreKey = Arc<dyn Fn(&str, &EnteredKey) -> Result<(), String> + Send +
 /// [`EnteredKey`], and the prompt's own copy is zeroed when it is dropped here.
 pub fn native_key_prompt() -> PromptKey {
     Arc::new(|prompt: &KeyPrompt, owner: isize| {
-        let message = format!(
-            "Type the key of the provider \"{}\" in the Password box; the user name box is not used. Delego stores it in Windows Credential Manager as {} and never shows it.",
-            prompt.provider_id, prompt.credential_ref
-        );
-        match delego_win::prompt::prompt_for_key(owner, "Delego: a provider's key", &message) {
+        let (caption, message) = match &prompt.what {
+            KeyFor::Provider { provider_id } => (
+                "Delego: a provider's key",
+                format!(
+                    "Type the key of the provider \"{provider_id}\" in the Password box; the user name box is not used. Delego stores it in Windows Credential Manager as {} and never shows it.",
+                    prompt.credential_ref
+                ),
+            ),
+            KeyFor::Account {
+                name,
+                connector_label,
+                destination,
+            } => (
+                "Delego: an account's token",
+                format!(
+                    "Paste the token of the account \"{name}\" ({connector_label}, {destination}) in the Password box; the user name box is not used. Delego stores it in Windows Credential Manager as {} and never shows it.",
+                    prompt.credential_ref
+                ),
+            ),
+        };
+        match delego_win::prompt::prompt_for_key(owner, caption, &message) {
             Ok(Some(prompted)) => EnteredKey::from_utf16(prompted.units())
                 .map(Some)
                 .ok_or_else(|| "the key is not text".to_string()),
@@ -225,6 +243,36 @@ async fn key_enter<R: Runtime>(
     let ask = |asked: KeyPrompt| ask_for_key(&app, keys.inner(), asked);
     let store = |target: &str, key: &EnteredKey| (keys.store)(target, key);
     shell::enter_key(link.inner(), args, &ask, &store).await
+}
+
+/// Enters an account's token (T4.2): the WebView names the account; the person pastes the
+/// token in the Windows prompt; the shell stores it in Credential Manager under the account's
+/// own name. The token reaches neither the WebView nor Core.
+#[tauri::command]
+async fn token_enter<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    keys: State<'_, KeyPrompts>,
+    args: Value,
+) -> Answer {
+    let ask = |asked: KeyPrompt| ask_for_key(&app, keys.inner(), asked);
+    let store = |target: &str, key: &EnteredKey| (keys.store)(target, key);
+    shell::enter_token(link.inner(), args, &ask, &store).await
+}
+
+#[tauri::command]
+async fn account_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "account_list", args).await
+}
+
+#[tauri::command]
+async fn account_add(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "account_add", args).await
+}
+
+#[tauri::command]
+async fn account_remove(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "account_remove", args).await
 }
 
 /// The file dialog in use, and whether one is open: one at a time.
@@ -504,7 +552,11 @@ pub fn build<R: Runtime>(
             document_choose,
             skill_choose,
             tool_list,
+            account_list,
+            account_add,
+            account_remove,
             key_enter,
+            token_enter,
             inbox_choose,
         ])
         .build(tauri::generate_context!())

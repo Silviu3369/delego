@@ -213,3 +213,13 @@ fn q20_workspace_vendor_names_only_in_delego_models() {
     files.extend(skill_files());
     assert_clean("vendor names", arch::check_vendor_names_in_sources(&files));
 }
+
+#[test]
+fn q20_workspace_service_names_only_in_their_connector() {
+    let mut files = rust_files();
+    files.extend(skill_files());
+    assert_clean(
+        "service names",
+        arch::check_service_names_in_sources(&files),
+    );
+}

@@ -86,11 +86,13 @@ fn ledger_refusal(error: LedgerError) -> Refusal {
         LedgerError::UnknownRun
         | LedgerError::UnknownApproval
         | LedgerError::UnknownOperation
-        | LedgerError::UnknownProvider => (ErrorCode::NotFound, error.to_string()),
+        | LedgerError::UnknownProvider
+        | LedgerError::UnknownAccount => (ErrorCode::NotFound, error.to_string()),
         LedgerError::InvalidOperation(_)
         | LedgerError::ApprovalUnusable(_)
         | LedgerError::InvalidTransition(_)
-        | LedgerError::ProviderExists => (ErrorCode::Conflict, error.to_string()),
+        | LedgerError::ProviderExists
+        | LedgerError::AccountExists => (ErrorCode::Conflict, error.to_string()),
         other => (ErrorCode::Internal, other.to_string()),
     }
 }
@@ -120,7 +122,8 @@ struct CoreState {
     clock: SystemClock,
     own_sid: String,
     own_exe: PathBuf,
-    /// Read only by the gateway of `provider.test`, right before its request.
+    /// Read only by the gateway of `provider.test`, right before its request; an account's
+    /// token is deleted through it when the account is removed (T4.2).
     credentials: Arc<dyn CredentialStore>,
     /// The descriptors of this build's tools, for briefs (T3.6b) and the catalogue (T3.7);
     /// Core calls no tool.
@@ -435,6 +438,8 @@ impl CoreState {
                 | Message::SkillEnable(_)
                 | Message::DataPolicySet(_)
                 | Message::WatchlistSet(_)
+                | Message::AccountAdd(_)
+                | Message::AccountRemove(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -503,6 +508,18 @@ impl CoreState {
             Message::DataPolicySet(set) => {
                 crate::library::set_data_policy(&self.database, self.workspace, set, self.now())
             }
+            Message::AccountAdd(add) => {
+                crate::accounts::add(&self.database, self.workspace, add, self.now())
+            }
+            Message::AccountList(_) => crate::accounts::list(&self.database),
+            Message::AccountGet(get) => crate::accounts::get(&self.database, get),
+            Message::AccountRemove(remove) => crate::accounts::remove(
+                &self.database,
+                self.workspace,
+                self.credentials.as_ref(),
+                remove,
+                self.now(),
+            ),
             _ => Err((
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),

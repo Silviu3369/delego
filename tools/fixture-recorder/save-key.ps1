@@ -105,7 +105,7 @@ if ($SelfTest) {
     exit 0
 }
 
-if ([string]::IsNullOrEmpty($Target)) { throw "pass -Target delego/provider/<name>" }
+if ([string]::IsNullOrEmpty($Target)) { throw "pass -Target delego/provider/<name> (a provider's key) or delego/account/<name> (an account's token)" }
 
 $Host.UI.RawUI.WindowTitle = "Delego - cheie API"
 Write-Host ""
