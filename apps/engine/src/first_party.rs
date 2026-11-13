@@ -18,31 +18,52 @@ pub struct Bundled {
     pub files: &'static [(&'static str, &'static [u8])],
 }
 
-pub const SKILLS: &[Bundled] = &[Bundled {
-    name: "evidence-report",
-    files: &[
-        (
-            "LICENSE",
-            include_bytes!("../../../skills/evidence-report/LICENSE"),
-        ),
-        (
-            "SKILL.md",
-            include_bytes!("../../../skills/evidence-report/SKILL.md"),
-        ),
-        (
-            "delego.yaml",
-            include_bytes!("../../../skills/evidence-report/delego.yaml"),
-        ),
-        (
-            "evals/cases.json",
-            include_bytes!("../../../skills/evidence-report/evals/cases.json"),
-        ),
-        (
-            "schemas/output.json",
-            include_bytes!("../../../skills/evidence-report/schemas/output.json"),
-        ),
-    ],
-}];
+pub const SKILLS: &[Bundled] = &[
+    // W1 (M2 T2.16).
+    Bundled {
+        name: "evidence-report",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/evidence-report/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/evidence-report/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/evidence-report/delego.yaml"),
+            ),
+            (
+                "evals/cases.json",
+                include_bytes!("../../../skills/evidence-report/evals/cases.json"),
+            ),
+            (
+                "schemas/output.json",
+                include_bytes!("../../../skills/evidence-report/schemas/output.json"),
+            ),
+        ],
+    },
+    // W2 (M4 T4.4): publishes the report version handed over to the run.
+    Bundled {
+        name: "publish-report",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/publish-report/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/publish-report/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/publish-report/delego.yaml"),
+            ),
+        ],
+    },
+];
 
 pub fn package(bundled: &Bundled) -> Package {
     let mut files: Vec<PackageFile> = bundled

@@ -49,6 +49,7 @@ pub(super) const CONNECTOR: ConnectorInfo = ConnectorInfo {
     id: "github.contents",
     label: "GitHub repository: create files",
     destination_label: "Repository (owner/name)",
+    tool: TOOL_ID,
     check_destination: check_repository,
 };
 

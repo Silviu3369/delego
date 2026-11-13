@@ -261,6 +261,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
             digest: hex(&skill.digest),
             procedure: skill.procedure.clone(),
         }),
+        handover: None,
     };
     let run = start_run(
         &database,

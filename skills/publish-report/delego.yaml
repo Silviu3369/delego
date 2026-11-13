@@ -1,0 +1,13 @@
+# Delego manifest of the first-party publish-report skill (architecture.md §12, W2).
+manifest: "1"
+id: delego/publish-report
+version: 1.0.0
+tools:
+  - repository.publish
+requires:
+  - tool_calling
+limits:
+  model_calls: 4
+  tool_calls: 2
+  total_tokens: 60000
+  max_output_tokens: 2000

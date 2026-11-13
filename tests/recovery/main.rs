@@ -383,3 +383,209 @@ fn q02_an_edited_proposal_needs_its_own_approval() {
         "only the approved, edited action ran"
     );
 }
+
+// --- W2 with the repository connector (M4 T4.4): the worker killed at each boundary of Q1, and a
+// response lost after the write (Q3), against the fake repository in this process. Never a
+// second write; every operation ends in a defined state.
+
+use delego_tools::connectors::{FakeRepository, RepositoryFault};
+use std::sync::{Arc, mpsc};
+
+const PUBLISH: &str = "repository.publish";
+const REPORT: &[u8] = br#"{"title":"Q3"}"#;
+
+/// The fake repository, serving on its own thread's runtime for the rest of the test.
+fn fake_repository(token: &str) -> Arc<FakeRepository> {
+    let (sender, receiver) = mpsc::channel();
+    let token = token.to_string();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let repository = runtime
+            .block_on(FakeRepository::start("owner/repository", &token))
+            .expect("fake repository");
+        sender.send(Arc::new(repository)).expect("send");
+        runtime.block_on(std::future::pending::<()>());
+    });
+    receiver.recv().expect("started")
+}
+
+fn ok(dir: &Path, args: &[&str]) -> Value {
+    let (code, lines, stderr) = ctl(dir, args);
+    assert_eq!(code, Some(0), "{args:?}: {stderr} {lines:?}");
+    lines[0]["body"].clone()
+}
+
+/// Before any failpoint is armed: a report artifact, and an account with its (fake) token. The
+/// artifact's id, the account's id and its token's name.
+fn w2_prepare(
+    dir: &Path,
+    repository: &FakeRepository,
+    token: &str,
+    name: &str,
+) -> (String, String, String) {
+    let api = repository.base_url();
+    let _core = Core::start_with_env(dir, &[("DELEGO_DEV_REPOSITORY_API", &api)]);
+    let content = String::from_utf8(REPORT.to_vec()).expect("text");
+    let run = submit(
+        dir,
+        &json!({
+            "goal": "Write the report.",
+            "config": {
+                "system": [],
+                "tools": ["artifact.write"],
+                "max_class": "R2",
+                "data_class": "INTERNAL",
+                "budgets": {"model_calls": 3, "tool_calls": 2, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 1},
+                "model_script": [
+                    {"tool_calls": [{"name": "artifact.write", "arguments": {"path": "reports/q3.json", "media_type": "application/json", "content": content}}]},
+                    {"text": "Written."}
+                ]
+            }
+        }),
+    );
+    wait_for_run(dir, &run, |body| body["status"] == "SUCCEEDED");
+    let artifact = ok(dir, &["artifact", "list"])["artifacts"][0]["artifact_id"]
+        .as_str()
+        .expect("artifact")
+        .to_string();
+    let connector = ok(dir, &["account", "list"])["connectors"][0]["connector"]
+        .as_str()
+        .expect("connector")
+        .to_string();
+    let added = ok(
+        dir,
+        &[
+            "account",
+            "add",
+            &format!("recovery-{name}-{}", std::process::id()),
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    let account = added["account"]["account_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let credential = added["account"]["credential_ref"]
+        .as_str()
+        .expect("token name")
+        .to_string();
+    delego_win::credentials::write_credential(&credential, token).expect("fake token");
+    (artifact, account, credential)
+}
+
+/// One W2 recovery case: the worker killed once at `failpoint` (if any), or the fake repository
+/// given `fault` (if any), while the run publishes; then the outcome.
+fn w2_case(
+    name: &str,
+    failpoint: Option<&str>,
+    fault: Option<RepositoryFault>,
+    expect_published: bool,
+) {
+    let dir = fresh_dir("recovery-w2", name);
+    let token = format!("recovery-token-{}-{name}", std::process::id());
+    let repository = fake_repository(&token);
+    let (artifact, account, credential) = w2_prepare(&dir, &repository, &token, name);
+
+    let state = dir.join("failpoints");
+    std::fs::create_dir_all(&state).expect("state dir");
+    let state_text = state.to_string_lossy().into_owned();
+    let api = repository.base_url();
+    let spec = failpoint.map(|point| format!("{point}=abort-once"));
+    let mut env = vec![("DELEGO_DEV_REPOSITORY_API", api.as_str())];
+    if let Some(spec) = &spec {
+        env.push(("DELEGO_FAILPOINTS", spec));
+        env.push(("DELEGO_FAILPOINTS_STATE", &state_text));
+    }
+    let _core = Core::start_with_env(&dir, &env);
+    if let Some(fault) = fault {
+        repository.inject(fault);
+    }
+    let run = submit(
+        &dir,
+        &json!({
+            "goal": "Publish the report.",
+            "acceptance": {"required_receipts": [PUBLISH]},
+            "config": {
+                "system": [],
+                "tools": [PUBLISH],
+                "max_class": "R3",
+                "data_class": "INTERNAL",
+                "budgets": {"model_calls": 4, "tool_calls": 3, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+                "connections": {PUBLISH: {"connection_id": account}},
+                "model_script": [
+                    {"tool_calls": [{"name": PUBLISH, "arguments": {"artifact": artifact}}]},
+                    done()
+                ]
+            }
+        }),
+    );
+    let end = approve_until_finished(&dir, &run);
+
+    if let Some(point) = failpoint {
+        assert!(
+            state.join(format!("{point}.hit")).exists(),
+            "{name}: the worker was never killed at {point}"
+        );
+    }
+    // Never a second write: at most one create, and the fake never overwrites.
+    let paths = repository.paths();
+    let creates = repository
+        .requests()
+        .iter()
+        .filter(|request| request.method == "PUT")
+        .count();
+    assert!(creates <= 1, "{name}: {creates} creates");
+    // Every operation ends in a defined state.
+    assert_eq!(unfinished_operations(&dir), 0, "{name}");
+    if expect_published {
+        assert_eq!(end["status"], "SUCCEEDED", "{name}: {end}");
+        assert_eq!(paths.len(), 1, "{name}: exactly one file: {paths:?}");
+        assert_eq!(
+            repository.file(&paths[0]).as_deref(),
+            Some(REPORT),
+            "{name}"
+        );
+    } else {
+        assert_eq!(end["status"], "FAILED", "{name}: {end}");
+        assert!(paths.is_empty(), "{name}: {paths:?}");
+    }
+    let verified = ok(&dir, &["events", "verify", &run]);
+    assert_eq!(verified["broken"], Value::Null, "{name}");
+    delego_win::credentials::delete_credential(&credential).expect("clean up the fake token");
+}
+
+#[test]
+fn q01_w2_killed_before_and_after_intent_commit_publishes_once() {
+    w2_case("before-intent", Some("dispatch.before_intent"), None, true);
+    w2_case("after-intent", Some("dispatch.after_intent"), None, true);
+}
+
+#[test]
+fn q01_w2_killed_just_before_the_call_is_reconciled_as_not_published() {
+    // The attempt was opened, the connector never called: reconciliation reads the path, finds
+    // nothing in a repository it can see, and the operation fails without a write.
+    w2_case("before-invoke", Some("dispatch.before_invoke"), None, false);
+}
+
+#[test]
+fn q01_w2_killed_after_the_write_is_reconciled_by_reading_the_path() {
+    // The file was created, its answer never recorded: reconciliation finds the same bytes.
+    w2_case("after-invoke", Some("dispatch.after_invoke"), None, true);
+    w2_case("after-receipt", Some("dispatch.after_receipt"), None, true);
+}
+
+#[test]
+fn q03_w2_a_response_lost_after_the_write_is_reconciled_never_written_twice() {
+    w2_case(
+        "lost-response",
+        None,
+        Some(RepositoryFault::DropAfterWrite),
+        true,
+    );
+}

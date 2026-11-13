@@ -496,6 +496,21 @@ fn the_tool_catalogue_shows_each_tool_and_its_use() {
         "{search}"
     );
     assert_eq!(search["calls"], 0);
+    // The repository connector's tool is in every build (M4 T4.4), requested by W2's skill.
+    let publish = tool("repository.publish");
+    assert_eq!(publish["origin"], "built-in");
+    assert_eq!(
+        (&publish["class"], &publish["egress"]),
+        (&json!("R3"), &json!(true))
+    );
+    assert!(
+        publish["requested_by"]
+            .as_array()
+            .expect("skills")
+            .iter()
+            .any(|skill| skill == "delego/publish-report"),
+        "{publish}"
+    );
 
     let read = tool("fake.read");
     assert_eq!(read["origin"], "development");
@@ -546,16 +561,46 @@ fn appears_anywhere(dir: &std::path::Path, needle: &str) -> Vec<String> {
     found
 }
 
-fn write_task_with_credential(credential: &str) -> Value {
+/// An account added through ctl (M4 T4.2), under a name unique to this test process; its id
+/// and its token's name. No token a person stored is touched.
+fn test_account(dir: &std::path::Path, label: &str) -> (String, String) {
+    let (_, lines, _) = ctl(dir, &["account", "list"]);
+    let connector = lines[0]["body"]["connectors"][0]["connector"]
+        .as_str()
+        .expect("a connector")
+        .to_string();
+    let name = format!("e2e-{label}-{}", std::process::id());
+    let (code, lines, stderr) = ctl(
+        dir,
+        &[
+            "account",
+            "add",
+            &name,
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let account = &lines[0]["body"]["account"];
+    (
+        account["account_id"].as_str().expect("id").to_string(),
+        account["credential_ref"]
+            .as_str()
+            .expect("token name")
+            .to_string(),
+    )
+}
+
+/// A write task whose tool acts on `account`: the task names only the account (M4 T4.4).
+fn write_task_with_account(account: &str) -> Value {
     let mut task = task(
         happy_script(),
         json!({"required_receipts": ["fake.write_idempotent"]}),
     );
     task["config"]["connections"] = json!({
-        "fake.write_idempotent": {
-            "connection_id": uuid::Uuid::now_v7().to_string(),
-            "credential": credential
-        }
+        "fake.write_idempotent": {"connection_id": account}
     });
     task
 }
@@ -563,11 +608,11 @@ fn write_task_with_credential(credential: &str) -> Value {
 #[test]
 fn the_worker_resolves_the_account_credential_and_it_is_stored_nowhere() {
     let dir = fresh_dir("engine-e2e", "credential");
-    let name = format!("delego/test/e2e-{}", std::process::id());
     let secret = format!("e2e-secret-{}-do-not-store", std::process::id());
-    delego_win::credentials::write_credential(&name, &secret).expect("store the test key");
     let core = Core::start(&dir);
-    let run = submit(&dir, &write_task_with_credential(&name));
+    let (account, name) = test_account(&dir, "credential");
+    delego_win::credentials::write_credential(&name, &secret).expect("store the test key");
+    let run = submit(&dir, &write_task_with_account(&account));
     wait_for_run(&dir, &run, |body| body["waiting_reason"] == "APPROVAL");
     let (_, lines, _) = ctl(&dir, &["approval", "list"]);
     let approval = lines[0]["body"]["approvals"][0]["approval_id"]
@@ -586,10 +631,9 @@ fn the_worker_resolves_the_account_credential_and_it_is_stored_nowhere() {
 fn a_missing_account_credential_fails_the_call_before_it_is_made() {
     let dir = fresh_dir("engine-e2e", "no-credential");
     let _core = Core::start(&dir);
-    let run = submit(
-        &dir,
-        &write_task_with_credential("delego/test/does-not-exist"),
-    );
+    // An account whose token was never stored.
+    let (account, _) = test_account(&dir, "no-credential");
+    let run = submit(&dir, &write_task_with_account(&account));
     wait_for_run(&dir, &run, |body| body["waiting_reason"] == "APPROVAL");
     let (_, lines, _) = ctl(&dir, &["approval", "list"]);
     let approval = lines[0]["body"]["approvals"][0]["approval_id"]
@@ -600,4 +644,48 @@ fn a_missing_account_credential_fails_the_call_before_it_is_made() {
     let end = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
     assert_eq!(end["detail"]["reason"], "completion_checks_failed");
     assert_eq!(effects(&dir, "fake.write_idempotent"), 0);
+}
+
+/// M4 T4.4: a task names only an account for a tool. Naming a token's name (another
+/// application's, or the account's own written out), another destination, or an account that
+/// is not active is refused before any run exists; the account's own values are pinned.
+#[test]
+fn a_task_binds_a_tool_to_an_account_only_never_to_a_credential_it_names() {
+    let dir = fresh_dir("engine-e2e", "binding");
+    let _core = Core::start(&dir);
+    let (account, token_name) = test_account(&dir, "binding");
+    let bound = |binding: Value| {
+        let mut task = write_task_with_account(&account);
+        task["config"]["connections"]["fake.write_idempotent"] = binding;
+        task
+    };
+    for (binding, code) in [
+        (
+            json!({"connection_id": account, "credential": "delego/test/other-application"}),
+            "invalid_body",
+        ),
+        (
+            json!({"connection_id": account, "destination": "owner/elsewhere"}),
+            "invalid_body",
+        ),
+        (
+            json!({"connection_id": uuid::Uuid::now_v7().to_string()}),
+            "not_found",
+        ),
+    ] {
+        let file = dir.join("task.json");
+        std::fs::write(&file, bound(binding.clone()).to_string()).expect("task file");
+        let (exit, lines, _) = ctl(&dir, &["task", "submit", file.to_str().expect("path")]);
+        assert_eq!(exit, Some(1), "{binding}: {lines:?}");
+        assert_eq!(lines[0]["body"]["code"], code, "{binding}: {lines:?}");
+    }
+    let (_, lines, _) = ctl(&dir, &["run", "list"]);
+    assert_eq!(lines[0]["body"]["runs"], json!([]), "no run was created");
+
+    // The account alone: its token's name and its destination are pinned from its record.
+    let run = submit(&dir, &write_task_with_account(&account));
+    let (_, lines, _) = ctl(&dir, &["run", "show", &run]);
+    let pinned = &lines[0]["body"]["pinned"]["connections"]["fake.write_idempotent"];
+    assert_eq!(pinned["credential"], token_name.as_str(), "{pinned}");
+    assert_eq!(pinned["destination"], "owner/repository", "{pinned}");
 }

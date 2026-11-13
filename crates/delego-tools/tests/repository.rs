@@ -13,7 +13,8 @@ use delego_domain::{
     SideEffectClass, SystemIds, Taint, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    Fence, Ledger, NewEvent, StreamId, idempotency_key, insert_grant, last_payload_of,
+    Fence, Ledger, NewAccount, NewEvent, StreamId, add_account, idempotency_key, insert_grant,
+    last_payload_of,
 };
 use delego_models::egress::{EgressLimits, EgressRules, SystemLookup};
 use delego_policy::{Envelope, Grant};
@@ -157,8 +158,24 @@ async fn bench_with(name: &str, limits: EgressLimits, api: Option<&str>) -> Benc
             ..Limits::default()
         },
     );
+    // The account the run is bound to, as Core pins it (M4 T4.4): the dispatcher uses the
+    // binding only while this account is active with this token name and repository.
+    let added = add_account(
+        &database,
+        workspace,
+        NewAccount {
+            id: ConnectionId::new(&mut SystemIds),
+            name: "w2-test".to_string(),
+            connector: delego_tools::connectors::connectors()[0].id.to_string(),
+            destination: REPOSITORY.to_string(),
+        },
+        event(),
+        Timestamp::from_unix_millis(START),
+    )
+    .expect("account");
+    assert_eq!(added.credential_ref, CREDENTIAL);
     let account = ConnectionBinding {
-        id: ConnectionId::new(&mut SystemIds),
+        id: added.id.parse().expect("id"),
         credential: CredentialRef::new(CREDENTIAL),
         destination: Some(REPOSITORY.to_string()),
     };

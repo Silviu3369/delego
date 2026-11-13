@@ -70,6 +70,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "w1"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# W2 end to end through ctl on the fake repository (M4 T4.4).
+[[test]]
+name = "w2"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

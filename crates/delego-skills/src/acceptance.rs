@@ -1,6 +1,7 @@
-//! A finished run judged by code against the skill it pinned (M2 T2.16: the W1 acceptance).
+//! A finished run judged by code against the skill it pinned (M2 T2.16: the W1 acceptance;
+//! M4 T4.4: the W2 acceptance of [`PUBLISH_SKILL`], in [`check_publication`]).
 //!
-//! What is checked, from the run's own records only: the run pinned a skill; no tool operation
+//! What is checked for W1, from the run's own records only: the run pinned a skill; no tool operation
 //! above R2 and none outside the skill's tools (from `operation.proposed`, which names each
 //! tool and its class); a context manifest for every model call (one per attempt when a call was
 //! retried, each naming its call), each carrying the skill; one
@@ -11,7 +12,13 @@
 use crate::evals::{Reads, judge};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
+
+/// The W2 skill: it publishes the artifact version handed over to its run (M4 T4.4).
+pub const PUBLISH_SKILL: &str = "delego/publish-report";
+/// The tool W2 publishes with.
+const PUBLISH_TOOL: &str = "repository.publish";
 
 fn payloads(connection: &Connection, run: &str, kind: &str) -> Result<Vec<Value>, String> {
     let mut statement = connection
@@ -63,6 +70,11 @@ pub fn check_run(
                 .collect()
         })
         .unwrap_or_default();
+    if pinned["skill"]["id"] == PUBLISH_SKILL {
+        problems.extend(check_publication(connection, run, &pinned, &skill_tools)?);
+        problems.extend(manifest_problems(connection, run)?);
+        return Ok(problems);
+    }
 
     // No tool operation above R2, none outside the skill.
     let mut used = Vec::new();
@@ -82,10 +94,22 @@ pub fn check_run(
         used.push(id);
     }
 
-    // A context manifest for every model call, each with the skill. A call retried after a
-    // provider error (a timeout, a rate limit) builds its context again and records a manifest
-    // for each attempt, so a call may have several; every manifest must name a model call of
-    // this run.
+    problems.extend(manifest_problems(connection, run)?);
+    problems.extend(report_problems(
+        connection,
+        data_dir,
+        run,
+        &used,
+        &skill_tools,
+    )?);
+    Ok(problems)
+}
+
+/// A context manifest for every model call, each with the skill. A call retried after a
+/// provider error (a timeout, a rate limit) builds its context again and records a manifest for
+/// each attempt, so a call may have several; every manifest must name a model call of this run.
+fn manifest_problems(connection: &Connection, run: &str) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
     let mut statement = connection
         .prepare("SELECT id FROM operations WHERE run_id = ?1 AND kind = 'MODEL' ORDER BY id")
         .map_err(|error| error.to_string())?;
@@ -118,8 +142,18 @@ pub fn check_run(
     }) {
         problems.push("a model call without the skill".to_string());
     }
+    Ok(problems)
+}
 
-    // One JSON report, whose citations resolve to what the run read.
+/// W1: one JSON report, whose citations resolve to what the run read.
+fn report_problems(
+    connection: &Connection,
+    data_dir: &Path,
+    run: &str,
+    used: &[String],
+    skill_tools: &[String],
+) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
     let mut statement = connection
         .prepare(
             "SELECT sha256 FROM artifacts WHERE run_id = ?1 AND media_type = 'application/json'",
@@ -152,8 +186,114 @@ pub fn check_run(
             )
             .unwrap_or(false)
     };
-    for failure in judge(report.as_deref(), &reads, &exists, &used, &skill_tools) {
+    for failure in judge(report.as_deref(), &reads, &exists, used, skill_tools) {
         problems.push(format!("rubric: {}", failure.as_str()));
+    }
+    Ok(problems)
+}
+
+/// W2 (M4 T4.4): exactly one publication, of exactly the handed-over version (its receipt, in
+/// the run's events, names that artifact and its hash, at a path Delego derived), and no other
+/// effect outside Delego: no other tool operation above R2 succeeded or was left unknown, and
+/// none outside the skill was proposed.
+fn check_publication(
+    connection: &Connection,
+    run: &str,
+    pinned: &Value,
+    skill_tools: &[String],
+) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    let handover = &pinned["handover"];
+    let (Some(artifact), Some(sha256)) = (
+        handover["artifact_id"].as_str(),
+        handover["sha256"].as_str().filter(|hash| hash.len() == 64),
+    ) else {
+        problems.push("the run was handed no artifact version".to_string());
+        return Ok(problems);
+    };
+
+    // What each tool operation was, from `operation.proposed`.
+    let mut tools = BTreeMap::new();
+    for proposed in payloads(connection, run, "operation.proposed")? {
+        if proposed["kind"] != "TOOL" {
+            continue;
+        }
+        let id = proposed["tool"]["id"].as_str().unwrap_or("?").to_string();
+        if !skill_tools.contains(&id) {
+            problems.push(format!("a tool outside the skill: {id}"));
+        }
+        let class = proposed["tool"]["class"]
+            .as_str()
+            .unwrap_or("?")
+            .to_string();
+        let operation = proposed["operation_id"].as_str().unwrap_or("").to_string();
+        tools.insert(operation, (id, class));
+    }
+
+    // Effects outside Delego, done or possibly done.
+    let mut statement = connection
+        .prepare(
+            "SELECT id, status FROM operations WHERE run_id = ?1 AND kind = 'TOOL'
+             AND status IN ('SUCCEEDED', 'UNKNOWN', 'DISPATCHING') ORDER BY created_at",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows: Vec<(String, String)> = statement
+        .query_map(params![run], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())?;
+    let mut publications = Vec::new();
+    for (operation, status) in rows {
+        let (tool, class) = tools
+            .get(&operation)
+            .cloned()
+            .unwrap_or_else(|| ("?".to_string(), "?".to_string()));
+        if ["R0", "R1", "R2"].contains(&class.as_str()) {
+            continue;
+        }
+        if tool == PUBLISH_TOOL && status == "SUCCEEDED" {
+            publications.push(operation);
+        } else {
+            problems.push(format!(
+                "another effect outside Delego: {tool} ({class}), {status}"
+            ));
+        }
+    }
+    if publications.len() != 1 {
+        problems.push(format!("{} publications, not one", publications.len()));
+    }
+
+    // Its receipt, from the run's events: the handed-over artifact and its exact bytes.
+    let receipts = payloads(connection, run, "operation.succeeded")?;
+    for operation in &publications {
+        let receipt = receipts
+            .iter()
+            .find(|payload| payload["operation_id"] == operation.as_str())
+            .map(|payload| payload.get("receipt").unwrap_or(payload));
+        let Some(receipt) = receipt else {
+            problems.push(format!(
+                "the publication {operation} has no receipt in the run's events"
+            ));
+            continue;
+        };
+        if receipt["artifact_id"] != artifact {
+            problems.push(format!(
+                "published another artifact than the handed-over `{artifact}`: {}",
+                receipt["artifact_id"]
+            ));
+        }
+        if receipt["artifact_sha256"] != sha256 {
+            problems.push(format!(
+                "the published bytes are not the handed-over version (SHA-256 {}…)",
+                &sha256[..16]
+            ));
+        }
+        if !receipt["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("delego/"))
+        {
+            problems.push(format!("the publication's path: {}", receipt["path"]));
+        }
     }
     Ok(problems)
 }

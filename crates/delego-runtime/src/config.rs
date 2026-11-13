@@ -40,6 +40,26 @@ pub struct RunConfig {
     /// The skill the run follows (M2 T2.15).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillPin>,
+    /// The artifact version handed over to the run (M4 T4.4, W2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<Handover>,
+}
+
+/// The artifact version a task hands over to its run (M4 T4.4, W2: the report a W1 run wrote,
+/// to publish). A task names `artifact_id`; when Core creates the run it checks the artifact is
+/// of the run's workspace and records the rest from the artifact's record, replacing whatever
+/// the task said. The run's check by code requires exactly this version to be published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handover {
+    pub artifact_id: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub version: u32,
+    /// Hex SHA-256 of the artifact's bytes.
+    #[serde(default)]
+    pub sha256: String,
 }
 
 /// A skill pinned for one run (architecture.md §8.2, §12): the exact version and procedure the
@@ -81,7 +101,10 @@ pub struct ModelPin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionConfig {
+    /// The account (M4): a task names only this; Core fills the token's name and the
+    /// destination from the active account and refuses a task that names others.
     pub connection_id: String,
+    #[serde(default)]
     pub credential: String,
     /// The account's one destination (M4), pinned with the account when the run is created.
     #[serde(default, skip_serializing_if = "Option::is_none")]

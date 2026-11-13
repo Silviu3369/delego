@@ -1313,3 +1313,84 @@ async fn a_tool_acting_on_an_account_gets_its_destination_and_the_bound_artifact
         vec![("invoke", expected.clone()), ("query", expected)]
     );
 }
+
+/// M4 T4.4: a tool bound to an account (a token in Delego's account namespace) is called only
+/// while that very account is active, with the token name and destination the run pinned. A
+/// removed account, or one added again under the same name (same token name, new account),
+/// is not used: the call fails before the tool or the token is reached.
+#[tokio::test]
+async fn an_account_binding_is_used_only_while_its_account_is_active_and_unchanged() {
+    use delego_artifacts::store::{ContentStore, NewArtifact, create_artifact};
+    use delego_ledger::{NewAccount, add_account, remove_account};
+    let mut w = world("account-in-force", Limits::default());
+    let publish = Arc::new(PublishToAccount::default());
+    let mut registry = Registry::new();
+    registry.register(publish.clone()).expect("register");
+    w.dispatcher = Dispatcher::new(
+        w.database.clone(),
+        registry,
+        Arc::new(MemoryCredentials::new(&[("delego/account/w2-test", TOKEN)])),
+        w.clock.clone(),
+        Limits::default(),
+    );
+    w.run.envelope.tools = vec!["test.publish".to_string()];
+    let account = || NewAccount {
+        id: ConnectionId::new(&mut SystemIds),
+        name: "w2-test".to_string(),
+        connector: "connector-a".to_string(),
+        destination: "owner/repository".to_string(),
+    };
+    let added =
+        add_account(&w.database, w.run.workspace, account(), event(), w.now()).expect("account");
+    let report = create_artifact(
+        &ContentStore::new(w.path.parent().expect("dir")),
+        &w.database,
+        NewArtifact {
+            id: delego_domain::ArtifactId::new(&mut SystemIds),
+            workspace: w.run.workspace,
+            run: None,
+            path_id: "reports/q3.json".to_string(),
+            media_type: "application/json".to_string(),
+            taint: false,
+        },
+        b"{}",
+        w.now(),
+    )
+    .expect("artifact");
+    let call = json!({"artifact": report.id}).to_string();
+    let bind = |destination: &str| ConnectionBinding {
+        id: added.id.parse().expect("id"),
+        credential: CredentialRef::new("delego/account/w2-test"),
+        destination: Some(destination.to_string()),
+    };
+    // Approved, then dispatched again: the outcome of the call itself.
+    async fn approved(w: &World, step: &str, call: &str) -> Outcome {
+        if let Outcome::AwaitingApproval { approval, .. } =
+            w.dispatch(step, "test.publish", call).await
+        {
+            w.approve(approval, ApprovalDecision::Approved);
+        }
+        w.dispatch(step, "test.publish", call).await
+    }
+    let unavailable = |outcome: &Outcome| matches!(outcome, Outcome::Failed { error_class, .. } if error_class == "account_unavailable");
+
+    // Another destination than the account's: not used.
+    w.run
+        .connections
+        .insert("test.publish".to_string(), bind("owner/elsewhere"));
+    let outcome = approved(&w, "elsewhere", &call).await;
+    assert!(unavailable(&outcome), "{outcome:?}");
+
+    // The account removed, then added again under the same name: neither is the pinned one.
+    w.run
+        .connections
+        .insert("test.publish".to_string(), bind("owner/repository"));
+    remove_account(&w.database, w.run.workspace, &added.id, event(), w.now()).expect("remove");
+    add_account(&w.database, w.run.workspace, account(), event(), w.now()).expect("again");
+    let outcome = approved(&w, "removed", &call).await;
+    assert!(unavailable(&outcome), "{outcome:?}");
+    assert!(
+        publish.given.lock().expect("given").is_empty(),
+        "the tool was never called"
+    );
+}

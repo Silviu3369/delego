@@ -675,14 +675,41 @@ impl Dispatcher {
         }})
     }
 
-    fn credential(&self, checked: &Checked<'_>) -> Result<Option<Secret>, ()> {
-        match &checked.connection {
-            None => Ok(None),
-            Some(binding) => self
-                .credentials
-                .resolve(&binding.credential)
-                .map(Some)
-                .map_err(|_| ()),
+    /// The credential of the call's connection, resolved now; `Err` names the failure class.
+    /// A token in Delego's account namespace is resolved only while its account is in force
+    /// ([`Dispatcher::account_in_force`]).
+    fn credential(&self, checked: &Checked<'_>) -> Result<Option<Secret>, &'static str> {
+        let Some(binding) = &checked.connection else {
+            return Ok(None);
+        };
+        if binding
+            .credential
+            .name()
+            .starts_with(ledger::ACCOUNT_CREDENTIAL_PREFIX)
+        {
+            self.account_in_force(binding)?;
+        }
+        self.credentials
+            .resolve(&binding.credential)
+            .map(Some)
+            .map_err(|_| "credential_unavailable")
+    }
+
+    /// Invariant (M4 T4.4): an account binding is honoured only while the account it names is
+    /// active with the token name and destination the run pinned. A removed account, or another
+    /// account added since under the same name (and so the same token name), is never used.
+    fn account_in_force(&self, binding: &ConnectionBinding) -> Result<(), &'static str> {
+        let reader = self.database.reader().map_err(|_| "account_unavailable")?;
+        let account = ledger::account(&reader, &binding.id.to_string())
+            .map_err(|_| "account_unavailable")?
+            .ok_or("account_unavailable")?;
+        let unchanged = account.removed_at.is_none()
+            && account.credential_ref == binding.credential.name()
+            && binding.destination.as_deref() == Some(account.destination.as_str());
+        if unchanged {
+            Ok(())
+        } else {
+            Err("account_unavailable")
         }
     }
 
@@ -724,20 +751,23 @@ impl Dispatcher {
     ) -> Result<Outcome, DispatchError> {
         let mut number = 1;
         loop {
-            let Ok(credential) = self.credential(checked) else {
-                self.end(
-                    run,
-                    operation,
-                    attempt,
-                    AttemptResult::Failed {
-                        error_class: "credential_unavailable".to_string(),
-                        reason: None,
-                    },
-                )?;
-                return Ok(Outcome::Failed {
-                    operation,
-                    error_class: "credential_unavailable".to_string(),
-                });
+            let credential = match self.credential(checked) {
+                Ok(credential) => credential,
+                Err(class) => {
+                    self.end(
+                        run,
+                        operation,
+                        attempt,
+                        AttemptResult::Failed {
+                            error_class: class.to_string(),
+                            reason: None,
+                        },
+                    )?;
+                    return Ok(Outcome::Failed {
+                        operation,
+                        error_class: class.to_string(),
+                    });
+                }
             };
             let result = self
                 .invoke(run, checked, operation, credential.as_ref())
@@ -918,16 +948,19 @@ impl Dispatcher {
                 event_id(),
                 self.now(),
             )?;
-            let Ok(credential) = self.credential(&checked) else {
-                self.end(
-                    run,
-                    operation,
-                    attempt,
-                    AttemptResult::Unknown {
-                        error_class: "credential_unavailable".to_string(),
-                    },
-                )?;
-                return Ok(Outcome::Unknown { operation });
+            let credential = match self.credential(&checked) {
+                Ok(credential) => credential,
+                Err(class) => {
+                    self.end(
+                        run,
+                        operation,
+                        attempt,
+                        AttemptResult::Unknown {
+                            error_class: class.to_string(),
+                        },
+                    )?;
+                    return Ok(Outcome::Unknown { operation });
+                }
             };
             let result = self
                 .invoke(run, &checked, operation, credential.as_ref())

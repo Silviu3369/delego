@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The recovery suite, N times in a row (default 20; M1 T1.10), stopping at the first failure.
 # Flaky recovery tests hide real bugs, so every run must pass.
-#   - Q1, Q2 with real processes: tests/recovery (development build with failpoints)
+#   - Q1, Q2 with real processes: tests/recovery (development build with failpoints), with the
+#     fake tools and, since M4 T4.4, W2's repository connector against its fake (q01_w2_*, q03_w2_*)
 #   - Q3: crates/delego-tools/tests/dispatcher.rs; Q10, Q11: crates/delego-runtime/tests/engine.rs
 # Usage: bash ci/recovery-suite.sh [runs]
 set -euo pipefail

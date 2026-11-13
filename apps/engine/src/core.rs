@@ -305,7 +305,9 @@ async fn schedule(state: Arc<CoreState>) {
 }
 
 /// What a run pinned, as a screen shows it (T3.6): the skill by id, version and digest (never
-/// its procedure text), the model by provider, id and protocol, the classes, tools and budgets.
+/// its procedure text), the model by provider, id and protocol, the classes, tools and budgets;
+/// since M4 T4.4 each tool's account (its id, its token's name, never the token, and its
+/// destination) and the handed-over artifact version.
 fn pinned_view(config: &Value) -> Value {
     let object = |name: &str| config.get(name).filter(|value| value.is_object());
     serde_json::json!({
@@ -320,6 +322,22 @@ fn pinned_view(config: &Value) -> Value {
         "tools": config["tools"],
         "budgets": config["budgets"],
         "ask_user": config["ask_user"].as_bool().unwrap_or(false),
+        "connections": config["connections"].as_object().map(|bindings| {
+            bindings
+                .iter()
+                .map(|(tool, binding)| {
+                    (
+                        tool.clone(),
+                        serde_json::json!({
+                            "account": binding["connection_id"],
+                            "credential": binding["credential"],
+                            "destination": binding["destination"],
+                        }),
+                    )
+                })
+                .collect::<serde_json::Map<String, Value>>()
+        }),
+        "handover": object("handover").cloned(),
     })
 }
 
@@ -637,6 +655,9 @@ impl CoreState {
                 "required capabilities need a provider model (`model`)",
             ));
         }
+        // The accounts and the handed-over artifact come from Core's records (M4 T4.4).
+        crate::accounts::pin_connections(&self.database, self.workspace, &mut config)?;
+        crate::accounts::pin_handover(&self.database, self.workspace, &mut config)?;
         let acceptance: Acceptance = if acceptance.is_null() {
             Acceptance::default()
         } else {

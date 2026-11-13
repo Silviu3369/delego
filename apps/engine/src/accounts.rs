@@ -154,3 +154,98 @@ pub fn remove(
         token_problem,
     }))
 }
+
+/// The accounts a task's run acts on (M4 T4.4), as Core pins them: for each tool the task names
+/// only an account (`connection_id`); the account must be active and of the run's workspace,
+/// and a connector's tool is bound only to an account of that connector. Core fills the token's
+/// name and the destination from the account's record; a task that names another token or
+/// destination is refused, so no task can point a tool at a credential or a place of its
+/// choosing.
+pub fn pin_connections(
+    database: &Database,
+    workspace: WorkspaceId,
+    config: &mut delego_runtime::RunConfig,
+) -> Result<(), Refusal> {
+    if config.connections.is_empty() {
+        return Ok(());
+    }
+    let reader = database.reader().map_err(internal)?;
+    for (tool, binding) in config.connections.iter_mut() {
+        let account = ledger::account(&reader, &binding.connection_id)
+            .map_err(refusal)?
+            .filter(|account| {
+                account.removed_at.is_none() && account.workspace_id == workspace.to_string()
+            })
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    format!("no active account `{}` for `{tool}`", binding.connection_id),
+                )
+            })?;
+        if let Some(info) = connectors().iter().find(|info| info.tool == tool.as_str())
+            && info.id != account.connector
+        {
+            return Err(invalid(format!(
+                "`{tool}` acts only on an account of its connector; `{}` is not one",
+                account.name
+            )));
+        }
+        let names_another_token =
+            !binding.credential.is_empty() && binding.credential != account.credential_ref;
+        let names_another_place = binding
+            .destination
+            .as_ref()
+            .is_some_and(|destination| *destination != account.destination);
+        if names_another_token || names_another_place {
+            return Err(invalid(format!(
+                "a task names only the account for `{tool}`; its token and destination come from the account"
+            )));
+        }
+        binding.credential = account.credential_ref;
+        binding.destination = Some(account.destination);
+    }
+    Ok(())
+}
+
+/// The artifact version handed over to a task's run (M4 T4.4, W2), as Core pins it: an artifact
+/// of the run's workspace, with its path, version and hash from its record, whatever the task
+/// said about them. The run is told which artifact it was given, in a line of its system text
+/// that Delego writes.
+pub fn pin_handover(
+    database: &Database,
+    workspace: WorkspaceId,
+    config: &mut delego_runtime::RunConfig,
+) -> Result<(), Refusal> {
+    let Some(handover) = config.handover.as_mut() else {
+        return Ok(());
+    };
+    let reader = database.reader().map_err(internal)?;
+    let artifact = delego_artifacts::store::artifact(&reader, &handover.artifact_id)
+        .map_err(internal)?
+        .filter(|artifact| artifact.workspace_id == workspace.to_string())
+        .ok_or_else(|| {
+            (
+                ErrorCode::NotFound,
+                format!("no artifact `{}` to hand over", handover.artifact_id),
+            )
+        })?;
+    let sha256: String = artifact
+        .sha256
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    handover.path = artifact.path_id;
+    handover.version = artifact.version;
+    handover.sha256 = sha256;
+    let line = format!(
+        "Delego hands this run one artifact version: artifact `{}` ({}, version {}, SHA-256 {}…).",
+        handover.artifact_id,
+        handover.path,
+        handover.version,
+        &handover.sha256[..16]
+    );
+    if !config.system.contains(&line) {
+        config.system.push(line);
+    }
+    Ok(())
+}

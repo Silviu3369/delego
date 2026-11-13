@@ -75,11 +75,17 @@ fn documents_and_skills_are_managed_through_ctl() {
     let dir = fresh_dir("engine-library", "manage");
     let _core = Core::start(&dir);
 
-    // The first-party skill is installed and enabled at start-up.
+    // The first-party skills are installed and enabled at start-up: W1's, then W2's (M4 T4.4).
     let listing = ok(&dir, &["skill", "list"]);
     let skills = listing["skills"].as_array().expect("skills");
-    assert_eq!(skills.len(), 1, "{listing}");
+    assert_eq!(skills.len(), 2, "{listing}");
     assert_eq!(skills[0]["skill_id"], "delego/evidence-report");
+    assert_eq!(skills[1]["skill_id"], "delego/publish-report");
+    assert_eq!(
+        (skills[1]["trust"].as_str(), skills[1]["status"].as_str()),
+        (Some("FIRST_PARTY"), Some("ENABLED"))
+    );
+    assert_eq!(skills[1]["tools"], json!(["repository.publish"]));
     assert_eq!(
         (skills[0]["trust"].as_str(), skills[0]["status"].as_str()),
         (Some("FIRST_PARTY"), Some("ENABLED"))

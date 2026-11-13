@@ -24,6 +24,15 @@ pub fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>)
             tracing::error!(%error, "built-in tool not registered");
         }
     }
+    // The repository connector (M4 T4.4): it acts only on a run's account, bound by Core.
+    match repository_connector(builtins.store.clone()) {
+        Ok(tool) => {
+            if let Err(error) = registry.register(Arc::new(tool)) {
+                tracing::error!(%error, "repository connector not registered");
+            }
+        }
+        Err(error) => tracing::error!(%error, "repository connector not built"),
+    }
     #[cfg(feature = "dev-fakes")]
     {
         use delego_tools::dev_fakes::{
@@ -45,6 +54,30 @@ pub fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>)
     registry
 }
 
+/// The environment variable a development build reads for a fake repository API on loopback
+/// (`delego_tools::connectors::FakeRepository`): the connector then calls it instead of the
+/// service, under loopback rules. Release builds have no such variable.
+#[cfg(feature = "dev-fakes")]
+pub const DEV_REPOSITORY_API: &str = "DELEGO_DEV_REPOSITORY_API";
+
+/// The repository connector: the service's API, or in a development build the fake that
+/// [`DEV_REPOSITORY_API`] names.
+fn repository_connector(
+    store: Arc<delego_artifacts::store::ContentStore>,
+) -> Result<delego_tools::connectors::RepositoryPublish, String> {
+    #[cfg(feature = "dev-fakes")]
+    if let Ok(api) = std::env::var(DEV_REPOSITORY_API) {
+        return delego_tools::connectors::RepositoryPublish::with_api(
+            store,
+            &api,
+            delego_models::egress::EgressRules::loopback(),
+            delego_tools::connectors::connector_limits(),
+            Arc::new(delego_models::egress::SystemLookup),
+        );
+    }
+    delego_tools::connectors::RepositoryPublish::new(store)
+}
+
 /// The descriptor of every tool of this build, by id.
 pub fn descriptors(
     paths: &Paths,
@@ -59,7 +92,8 @@ pub fn descriptors(
         .collect()
 }
 
-/// The ids of the built-in tools; any other tool of this build is a development fake.
+/// The ids of the tools every build has (the built-in tools and the connectors' tools); any
+/// other tool of this build is a development fake.
 pub fn builtin_ids(
     paths: &Paths,
     database: &Arc<Database>,
@@ -71,9 +105,15 @@ pub fn builtin_ids(
         inbox: paths.inbox(),
         clock: clock.clone(),
     };
-    builtins
+    let mut ids: BTreeSet<String> = builtins
         .tools()
         .iter()
         .map(|tool| tool.descriptor().id)
-        .collect()
+        .collect();
+    ids.extend(
+        delego_tools::connectors::connectors()
+            .iter()
+            .map(|connector| connector.tool.to_string()),
+    );
+    ids
 }

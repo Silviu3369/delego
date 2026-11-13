@@ -37,6 +37,7 @@ pub struct NewAccount {
 pub struct AccountRecord {
     /// A `ConnectionId`.
     pub id: String,
+    pub workspace_id: String,
     pub name: String,
     pub connector: String,
     pub destination: String,
@@ -67,18 +68,20 @@ pub fn account_credential_ref(name: &str) -> String {
     format!("{ACCOUNT_CREDENTIAL_PREFIX}{name}")
 }
 
-const COLUMNS: &str = "id, name, connector, destination, credential_ref, created_at, removed_at";
+const COLUMNS: &str =
+    "id, workspace_id, name, connector, destination, credential_ref, created_at, removed_at";
 
 fn read_account(row: &Row<'_>) -> Result<AccountRecord, delego_storage::rusqlite::Error> {
     Ok(AccountRecord {
         id: row.get(0)?,
-        name: row.get(1)?,
-        connector: row.get(2)?,
-        destination: row.get(3)?,
-        credential_ref: row.get(4)?,
-        created_at: Timestamp::from_unix_millis(row.get(5)?),
+        workspace_id: row.get(1)?,
+        name: row.get(2)?,
+        connector: row.get(3)?,
+        destination: row.get(4)?,
+        credential_ref: row.get(5)?,
+        created_at: Timestamp::from_unix_millis(row.get(6)?),
         removed_at: row
-            .get::<_, Option<i64>>(6)?
+            .get::<_, Option<i64>>(7)?
             .map(Timestamp::from_unix_millis),
     })
 }

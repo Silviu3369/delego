@@ -23,6 +23,9 @@ pub struct ConnectorInfo {
     pub label: &'static str,
     /// What an account's one destination is, as the person types it.
     pub destination_label: &'static str,
+    /// The tool that acts on an account of this connector; Core binds it only to such an
+    /// account (M4 T4.4).
+    pub tool: &'static str,
     /// Checks a destination the person gives; the reason says what is accepted.
     pub check_destination: fn(&str) -> Result<(), String>,
 }

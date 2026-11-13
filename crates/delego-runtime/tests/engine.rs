@@ -226,6 +226,7 @@ fn config() -> RunConfig {
         model_script: None,
         approval_ttl_ms: None,
         skill: None,
+        handover: None,
     }
 }
 
