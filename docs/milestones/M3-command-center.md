@@ -1,6 +1,6 @@
 # M3 — Command Center
 
-Status: **current milestone** (started on 7 November 2026 by Silviu's decision, while one M2 gate item waits for Gemini's free quota: see "M2 left open" below; task list written from `architecture.md` §16 and what M2 taught us)
+Status: **gate passed on 13 November 2026** (started on 7 November 2026 by Silviu's decision, while one M2 gate item waited for Gemini's free quota, closed on 13 November: see "M2 left open" below; task list written from `architecture.md` §16 and what M2 taught us)
 Objective: a desktop application in which the user submits tasks, follows runs live, decides approvals, and sees models, skills, documents and reports, with W1 running end to end from it. The WebView holds no authority (ADR-008): it asks, the shell and Core decide.
 
 Gates to pass: Q8 (desktop isolation), Q12 (UI recovery), and W1 end to end from the UI (`architecture.md` §21).
@@ -166,7 +166,7 @@ Done when: W1 succeeds end to end from the UI on a qualified live model, checked
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
-**Status (9 Nov 2026).** Done. Every Q8 and Q12 test is named after its gate (`q08_*`, `q12_*`; `ci/check-gate-tests.sh` counts 111 gate tests); the Q8 row of `quality-gates.md` now also names the dialog and key tests of T3.7 to T3.9. Windows CI ran all of them, the real-window ones included, on the T3.9 push (run 42662865259, green), and T3.10 changes no code. The process-level suite of M3, `ci/ui-suite.sh`, passed 20 consecutive local runs of its five window tests on 9 Nov 2026 (T3.9). `docs/review/M3-command-center.md` walks through the three layers, the command surface, the native confirmation, the shell's file and key windows, the event replay and W1 from the window, each rule linked to its code and tests, and lists what is not done; every test it names and every link was checked to exist. Silviu reads it later (9 Nov 2026); the gate item waits for his confirmation.
+**Status (9 Nov 2026).** Done. Every Q8 and Q12 test is named after its gate (`q08_*`, `q12_*`; `ci/check-gate-tests.sh` counts 111 gate tests); the Q8 row of `quality-gates.md` now also names the dialog and key tests of T3.7 to T3.9. Windows CI ran all of them, the real-window ones included, on the T3.9 push (run 42662865259, green), and T3.10 changes no code. The process-level suite of M3, `ci/ui-suite.sh`, passed 20 consecutive local runs of its five window tests on 9 Nov 2026 (T3.9). `docs/review/M3-command-center.md` walks through the three layers, the command surface, the native confirmation, the shell's file and key windows, the event replay and W1 from the window, each rule linked to its code and tests, and lists what is not done; every test it names and every link was checked to exist. Silviu read it later and confirmed on 13 Nov 2026 that he can follow it.
 
 ---
 
@@ -176,7 +176,7 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] W1 succeeds end to end from the UI (9 Nov 2026, T3.9: `deepseek-flash`, `anthropic-messages`; [evidence](evidence/M3-W1-from-the-ui-deepseek-flash-anthropic-messages.json))
 - [x] The UI process suite passes 20 consecutive local runs (9 Nov 2026, `ci/ui-suite.sh 20`, five window tests each run)
 - [x] The WebView has no filesystem, shell, HTTP or opener permission (capability file and test: `apps/desktop/src-tauri/capabilities/default.json` grants only Delego's commands; `q08_the_capability_grants_exactly_the_shell_commands_and_nothing_else`, `q08_unknown_commands_plugins_core_commands_remote_origins_and_other_windows_are_rejected`)
-- [ ] `docs/review/M3-command-center.md` written, and Silviu confirms he can follow it
+- [x] `docs/review/M3-command-center.md` written, and Silviu confirms he can follow it (13 Nov 2026)
 - [x] The M2 item left open is closed (13 Nov 2026: W1 live on Gemini, `openai-chat`)
 
 Then the M4 task list is written, using what M3 taught us.
