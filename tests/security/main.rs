@@ -1,5 +1,5 @@
 //! Security gates with real processes (M1 T1.10): Q9 (pipe clients) and Q17 (pipe
-//! impersonation). Lower-level parts: the pipe's descriptor and squatting in
+//! impersonation); since M4 T4.5, Q4, Q5 and Q6 in `m4.rs` (development build). Lower-level parts: the pipe's descriptor and squatting in
 //! crates/delego-win/tests/pipe.rs, Core's client decision in apps/engine/src/verify.rs, and the
 //! clients' server decision (including the genuine executable run by another user, simulated)
 //! in crates/delego-client/src/server.rs; the desktop shell's link in apps/engine/tests/link.rs.
@@ -10,6 +10,10 @@
 
 #[path = "../../apps/engine/tests/common/mod.rs"]
 mod common;
+
+// Q4, Q5, Q6 for the first side effect (M4 T4.5): a development build with fakes.
+#[cfg(all(feature = "dev-approvals", feature = "dev-fakes"))]
+mod m4;
 
 use common::{Core, ctl, dir_args, engine, fresh_dir, pipe_name};
 use delego_protocol::{Envelope, HealthGet, Message, encode_frame};

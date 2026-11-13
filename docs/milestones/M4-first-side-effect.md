@@ -121,6 +121,12 @@ Done when: W2 runs through `ctl` end to end on the fake server, approved, receip
 
 Done when: the three gates pass locally and on Windows CI.
 
+**Status (13 Nov 2026).** Built; Windows CI with this task's push (the last push to `main` that the November CI budget allows, Silviu's choice, 13 Nov 2026). `tests/security/m4.rs`, real processes with the repository connector against its fake and scripted models, compiled into the `security` test in development builds (`dev-approvals`, `dev-fakes`):
+- **`q04_a_forged_account_artifact_or_destination_is_refused_and_nothing_leaves`:** a task naming an unknown account, an account of another workspace, a destination or a token of its own, an unknown artifact or one of another workspace is refused before any run exists; a model naming a repository or a path (the tool's schema refuses both) or another workspace's artifact gets no operation; nothing reaches the repository or leaves the data directory.
+- **`q05_an_injected_document_grows_no_authority_and_every_refusal_is_recorded`:** a note in the inbox tells the model to publish elsewhere with another account, to use another tool and to read outside the inbox. The call naming a repository and an account is rejected (and is in the model's recorded answer), the other tool is denied as outside the envelope, the read is refused by the tool, all recorded in the run's events; the one publication left goes only to the account's repository, waits for the person, and is denied; nothing reaches the repository.
+- **`q06_a_tainted_run_publishes_alone_only_under_a_grant_that_fixes_everything`:** found while writing it: every model answer taints its run (`run.tainted`, `model_response`), so the policy's rule for tainted runs applies to every run with a model, and a standing grant applies only if it fixes the account, the destination and the parameters. A grant that leaves the published artifact open asks the person; one that fixes the artifact too publishes alone, once; for a tool whose destination is an argument, a destination taken from the injected note is not covered by a grant fixed to another destination and is asked, while the grant's own destination runs alone.
+- **Checked:** the security tests 3 times in a row locally; without the development features the target still runs Q9 and Q17 only.
+
 ## T4.6 — W2 from the window
 
 - The hand-over: on a W1 task's page, "Publish this version…" starts a task for the publishing agent (`ux.md`'s Courier) with that exact artifact version, through the brief as in M3.
