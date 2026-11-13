@@ -90,6 +90,7 @@ bash ci/network-suite.sh 20                      # socket tests (fake servers, T
 bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1) and an account added and removed (T4.2) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
+cargo test -p delego-tools --test repository     # the repository connector's contract against its fake (T4.3)
 cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)
 cargo deny check
 cargo audit

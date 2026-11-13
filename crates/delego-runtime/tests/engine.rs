@@ -210,6 +210,7 @@ fn config() -> RunConfig {
             ConnectionConfig {
                 connection_id: ConnectionId::new(&mut SystemIds).to_string(),
                 credential: CREDENTIAL.to_string(),
+                destination: None,
             },
         )]),
         budgets: Budgets {

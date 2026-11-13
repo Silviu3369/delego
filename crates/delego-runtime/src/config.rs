@@ -83,6 +83,9 @@ pub struct ModelPin {
 pub struct ConnectionConfig {
     pub connection_id: String,
     pub credential: String,
+    /// The account's one destination (M4), pinned with the account when the run is created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
 }
 
 /// Budgets enforced before each model call and each dispatch (§8.7). Wall-clock time is the

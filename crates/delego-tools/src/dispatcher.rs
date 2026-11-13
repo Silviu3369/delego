@@ -68,6 +68,9 @@ pub mod failpoints {
 pub struct ConnectionBinding {
     pub id: ConnectionId,
     pub credential: CredentialRef,
+    /// The one destination the account may write to (M4 T4.2), fixed when the account was
+    /// added. A tool without a destination argument acts there ([`destination`]).
+    pub destination: Option<String>,
 }
 
 /// What the dispatcher needs to know about the run.
@@ -221,16 +224,23 @@ fn deny_reason(reason: DenyReason) -> &'static str {
     }
 }
 
-/// The destination argument's value, if the tool has one.
+/// Where the action goes: the destination argument's value if the tool has one; otherwise, for
+/// a tool bound to an account, the account's one destination (M4 T4.3). The model names a
+/// destination only through an argument, never the account's; the approval, the policy and the
+/// tool all use this one value.
 fn destination(checked: &Checked<'_>) -> Option<String> {
-    checked
-        .entry
-        .descriptor
-        .destination_argument
-        .as_ref()
-        .and_then(|name| checked.arguments.value().get(name))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    match &checked.entry.descriptor.destination_argument {
+        Some(name) => checked
+            .arguments
+            .value()
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        None => checked
+            .connection
+            .as_ref()
+            .and_then(|binding| binding.destination.clone()),
+    }
 }
 
 /// What an approval of this call authorises, as the approval screen shows it (§8.3 step 7).
@@ -273,6 +283,31 @@ fn artifact_ids(descriptor: &ToolDescriptor, arguments: &Value) -> Vec<String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What a tool is given for `checked`, by invoke and by query alike: the run, the canonical
+/// arguments, the operation's idempotency key, the resolved credential, the destination the
+/// policy decided on, and the artifacts the digest binds.
+fn invocation<'a>(
+    run: &RunContext,
+    checked: &'a Checked<'_>,
+    key: &'a str,
+    credential: Option<&'a Secret>,
+    destination: Option<&'a str>,
+) -> ToolInvocation<'a> {
+    ToolInvocation {
+        run: ToolRun {
+            run: run.fence.run,
+            workspace: run.workspace,
+            data_class: run.data_class,
+            tainted: run.taint == Taint::UNTRUSTED,
+        },
+        arguments: checked.arguments.value(),
+        idempotency_key: key,
+        credential,
+        destination,
+        artifacts: &checked.artifacts,
+    }
 }
 
 pub struct Dispatcher {
@@ -661,17 +696,8 @@ impl Dispatcher {
     ) -> Result<ToolOutcome, ToolFailure> {
         let key = ledger::idempotency_key(operation);
         let token = DispatchToken::new();
-        let invocation = ToolInvocation {
-            run: ToolRun {
-                run: run.fence.run,
-                workspace: run.workspace,
-                data_class: run.data_class,
-                tainted: run.taint == Taint::UNTRUSTED,
-            },
-            arguments: checked.arguments.value(),
-            idempotency_key: &key,
-            credential,
-        };
+        let destination = destination(checked);
+        let invocation = invocation(run, checked, &key, credential, destination.as_deref());
         failpoint::hit(failpoints::BEFORE_INVOKE);
         let result = match tokio::time::timeout(
             self.limits.call_timeout,
@@ -841,12 +867,25 @@ impl Dispatcher {
         if descriptor.queryable {
             let key = ledger::idempotency_key(operation);
             let token = DispatchToken::new();
+            // A credential that cannot be read now leaves the outcome unknown, to ask again.
+            let Ok(credential) = self.credential(&checked) else {
+                return Ok(Outcome::Unknown { operation });
+            };
+            let destination = destination(&checked);
+            let asked = invocation(
+                run,
+                &checked,
+                &key,
+                credential.as_ref(),
+                destination.as_deref(),
+            );
             let answer = tokio::time::timeout(
                 self.limits.call_timeout,
-                checked.entry.tool.query(&key, &token),
+                checked.entry.tool.query(asked, &token),
             )
             .await
             .unwrap_or(QueryOutcome::StillUnknown);
+            drop(credential);
             let settlement = match answer {
                 QueryOutcome::Happened { receipt } => Settlement::Happened {
                     receipt: self.bounded(receipt),

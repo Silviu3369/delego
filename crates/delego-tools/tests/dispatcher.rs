@@ -300,6 +300,7 @@ fn world(name: &str, limits: Limits) -> World {
     let binding = ConnectionBinding {
         id: ConnectionId::new(&mut SystemIds),
         credential: CredentialRef::new(CREDENTIAL),
+        destination: None,
     };
     let connections: BTreeMap<String, ConnectionBinding> = [
         "fake.write_idempotent",
@@ -1154,4 +1155,161 @@ async fn an_approval_names_and_binds_the_exact_bytes_of_the_artifacts_it_sends()
         Outcome::Rejected(CallError::UnknownArtifact(_))
     ));
     assert_eq!(w.count("SELECT count(*) FROM operations"), operations);
+}
+
+/// What a tool acting on an account was given, by invoke and by query.
+#[derive(Clone, Debug, PartialEq)]
+struct Given {
+    destination: Option<String>,
+    artifacts: Vec<(String, [u8; 32])>,
+    key: String,
+    credential_ok: bool,
+}
+
+/// R3, acting on its account (M4 T4.3): no destination argument, so it writes where its account
+/// may write; `artifact` names what it publishes. Its first call loses the response; `query`
+/// then finds the effect.
+#[derive(Default)]
+struct PublishToAccount {
+    given: Mutex<Vec<(&'static str, Given)>>,
+}
+
+impl PublishToAccount {
+    fn record(&self, how: &'static str, invocation: &ToolInvocation<'_>) {
+        self.given.lock().expect("given").push((
+            how,
+            Given {
+                destination: invocation.destination.map(str::to_string),
+                artifacts: invocation
+                    .artifacts
+                    .iter()
+                    .map(|artifact| (artifact.id.clone(), artifact.sha256))
+                    .collect(),
+                key: invocation.idempotency_key.to_string(),
+                credential_ok: invocation.credential.is_some_and(|s| s.expose() == TOKEN),
+            },
+        ));
+    }
+}
+
+impl Tool for PublishToAccount {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.publish".to_string(),
+            version: "1".to_string(),
+            operation: "publish".to_string(),
+            class: SideEffectClass::R3,
+            egress: true,
+            destination_argument: None,
+            schema: json!({
+                "type": "object",
+                "properties": {"artifact": {"type": "string"}},
+                "required": ["artifact"],
+                "additionalProperties": false
+            }),
+            idempotent: false,
+            queryable: true,
+            artifact_arguments: vec!["artifact".to_string()],
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            self.record("invoke", &invocation);
+            Err(ToolFailure::Ambiguous("response lost".to_string()))
+        })
+    }
+
+    fn query<'a>(
+        &'a self,
+        invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, delego_tools::QueryOutcome> {
+        Box::pin(async move {
+            self.record("query", &invocation);
+            delego_tools::QueryOutcome::Happened {
+                receipt: json!({"found": invocation.idempotency_key}),
+            }
+        })
+    }
+}
+
+/// M4 T4.3: a tool that acts on an account writes only where the account may write. Its
+/// destination is the account's (the model names none), and the approval and the policy see
+/// that destination; the tool gets it, with exactly the artifact versions the digest bound, and
+/// reconciliation asks it with the same.
+#[tokio::test]
+async fn a_tool_acting_on_an_account_gets_its_destination_and_the_bound_artifacts() {
+    use delego_artifacts::store::{ContentStore, NewArtifact, create_artifact};
+    let mut w = world("account", Limits::default());
+    let publish = Arc::new(PublishToAccount::default());
+    let mut registry = Registry::new();
+    registry.register(publish.clone()).expect("register");
+    w.dispatcher = Dispatcher::new(
+        w.database.clone(),
+        registry,
+        w.credentials.clone(),
+        w.clock.clone(),
+        Limits::default(),
+    );
+    w.run.envelope.tools = vec!["test.publish".to_string()];
+    let account = ConnectionBinding {
+        id: ConnectionId::new(&mut SystemIds),
+        credential: CredentialRef::new(CREDENTIAL),
+        destination: Some("owner/repository".to_string()),
+    };
+    w.run
+        .connections
+        .insert("test.publish".to_string(), account.clone());
+    let store = ContentStore::new(w.path.parent().expect("dir"));
+    let report = create_artifact(
+        &store,
+        &w.database,
+        NewArtifact {
+            id: delego_domain::ArtifactId::new(&mut SystemIds),
+            workspace: w.run.workspace,
+            run: None,
+            path_id: "reports/q3.json".to_string(),
+            media_type: "application/json".to_string(),
+            taint: false,
+        },
+        b"{\"title\":\"Q3\"}",
+        w.now(),
+    )
+    .expect("artifact");
+    let call = json!({"artifact": report.id}).to_string();
+
+    let Outcome::AwaitingApproval { approval, .. } =
+        w.dispatch("publish", "test.publish", &call).await
+    else {
+        panic!("an R3 publication needs approval");
+    };
+    let pending = delego_ledger::pending_approvals(&w.raw(), w.now()).expect("pending");
+    assert_eq!(pending[0].subject["destination"], "owner/repository");
+    assert_eq!(
+        pending[0].subject["connection"],
+        account.id.to_string().as_str()
+    );
+    w.approve(approval, ApprovalDecision::Approved);
+
+    let Outcome::Unknown { operation } = w.dispatch("publish", "test.publish", &call).await else {
+        panic!("a lost response is an unknown outcome");
+    };
+    let (_, receipt) = succeeded(&w.reconcile("publish", "test.publish", &call).await);
+    let key = idempotency_key(operation);
+    assert_eq!(receipt["found"], key.as_str());
+    let expected = Given {
+        destination: Some("owner/repository".to_string()),
+        artifacts: vec![(report.id.clone(), report.sha256)],
+        key,
+        credential_ok: true,
+    };
+    assert_eq!(
+        *publish.given.lock().expect("given"),
+        vec![("invoke", expected.clone()), ("query", expected)]
+    );
 }

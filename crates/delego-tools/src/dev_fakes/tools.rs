@@ -299,10 +299,10 @@ impl Tool for FakeWriteNonIdempotent {
 
     fn query<'a>(
         &'a self,
-        idempotency_key: &'a str,
+        invocation: ToolInvocation<'a>,
         _token: &'a DispatchToken,
     ) -> BoxFuture<'a, QueryOutcome> {
-        Box::pin(async move { self.lookup(idempotency_key) })
+        Box::pin(async move { self.lookup(invocation.idempotency_key) })
     }
 }
 
@@ -392,6 +392,8 @@ mod tests {
             arguments,
             idempotency_key: key,
             credential: None,
+            destination: None,
+            artifacts: &[],
         }
     }
 

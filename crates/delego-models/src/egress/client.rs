@@ -238,6 +238,8 @@ fn install_crypto_provider() {
 pub enum Method {
     Get,
     Post,
+    /// Creating a file at a path a connector chose (M4 T4.3).
+    Put,
 }
 
 /// One request. Header values may hold a credential: they are never logged.
@@ -376,11 +378,12 @@ impl HttpClient {
         let mut builder = match request.method {
             Method::Get => self.client.get(url),
             Method::Post => self.client.post(url),
+            Method::Put => self.client.put(url),
         };
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
-        if request.method == Method::Post {
+        if matches!(request.method, Method::Post | Method::Put) {
             builder = builder.body(request.body);
         }
         let response = tokio::time::timeout(self.limits.first_byte, builder.send())

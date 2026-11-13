@@ -943,6 +943,7 @@ dependencies = [
  "delego-artifacts",
  "delego-domain",
  "delego-ledger",
+ "delego-models",
  "delego-observability",
  "delego-policy",
  "delego-retrieval",

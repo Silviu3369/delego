@@ -3,6 +3,7 @@
 //! Anyone may implement [`Tool`], but only this crate can call [`Tool::invoke`] or
 //! [`Tool::query`]: both take a [`DispatchToken`], which only the dispatcher can create (Q7).
 
+use delego_artifacts::store::ArtifactRecord;
 use delego_domain::{DataClass, RunId, SideEffectClass, WorkspaceId};
 use delego_secrets::Secret;
 use serde_json::Value;
@@ -82,6 +83,13 @@ pub struct ToolInvocation<'a> {
     /// The credential of the run's connection for this tool, resolved by the dispatcher right
     /// before the call; never in model context.
     pub credential: Option<&'a Secret>,
+    /// Where the action goes, exactly as the policy and the approval saw it: the destination
+    /// argument's value, or, for a tool without one, its account's one destination (M4 T4.3).
+    /// A tool that acts on an account writes only there.
+    pub destination: Option<&'a str>,
+    /// The artifacts the arguments name, at the exact versions whose hashes the action digest
+    /// binds (M2 lesson 7): a tool that publishes an artifact sends these bytes and no others.
+    pub artifacts: &'a [ArtifactRecord],
 }
 
 /// A tool call that completed.
@@ -120,11 +128,13 @@ pub trait Tool: Send + Sync {
         token: &'a DispatchToken,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>>;
 
-    /// Whether the call with this idempotency key took effect. Tools that cannot tell keep the
+    /// Whether the call with this invocation's idempotency key took effect. It is given the same
+    /// invocation as [`Tool::invoke`] (arguments, destination, artifacts, credential), so a tool
+    /// can look the effect up where it would have made it. Tools that cannot tell keep the
     /// default; the operation then waits for reconciliation.
     fn query<'a>(
         &'a self,
-        _idempotency_key: &'a str,
+        _invocation: ToolInvocation<'a>,
         _token: &'a DispatchToken,
     ) -> BoxFuture<'a, QueryOutcome> {
         Box::pin(async { QueryOutcome::StillUnknown })

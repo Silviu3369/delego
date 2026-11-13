@@ -934,8 +934,9 @@ impl Drop for EnteredKey {
     }
 }
 
-/// Whether a key has the shape of a provider key: 8 to 1,280 printable ASCII characters, no
-/// space or line break (a pasted key often brings one). The reason never repeats the key.
+/// Whether a key has the shape of a provider key or an account token: 8 to 1,280 printable
+/// ASCII characters, no space or line break (a pasted key often brings one), and not the same
+/// text twice in a row (a double paste). The reason never repeats the key.
 pub fn check_key_shape(key: &EnteredKey) -> Result<(), String> {
     let text = key.as_str();
     let chars = text.chars().count();
@@ -947,6 +948,15 @@ pub fn check_key_shape(key: &EnteredKey) -> Result<(), String> {
     if !text.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(
             "a key has only printable ASCII characters, without spaces or line breaks".to_string(),
+        );
+    }
+    // The same text twice in a row: a double paste (seen 13 Nov 2026, M4 T4.3). ASCII, so the
+    // halves split on a character boundary.
+    let half = text.len() / 2;
+    if text.len().is_multiple_of(2) && text[..half] == text[half..] {
+        return Err(
+            "the key is the same text twice in a row: was it pasted twice? Paste it once"
+                .to_string(),
         );
     }
     Ok(())
@@ -1370,6 +1380,14 @@ mod tests {
             );
         }
         assert!(check_key_shape(&key(&"k".repeat(MAX_KEY_CHARS + 1)).expect("text")).is_err());
+        // The same key twice in a row, as a double paste leaves it (seen 13 Nov 2026, T4.3):
+        // refused, saying so, without repeating it.
+        let once = "token_0123456789abcdefXYZ";
+        let reason = check_key_shape(&key(&format!("{once}{once}")).expect("text"))
+            .expect_err("pasted twice");
+        assert!(reason.contains("twice"), "{reason}");
+        assert!(!reason.contains(once), "{reason}");
+        assert!(check_key_shape(&key(once).expect("text")).is_ok());
         // Unpaired UTF-16 is not text.
         assert!(EnteredKey::from_utf16(&[0xD800]).is_none());
 

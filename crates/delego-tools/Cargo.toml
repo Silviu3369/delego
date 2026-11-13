@@ -9,6 +9,9 @@ publish.workspace = true
 delego-artifacts = { path = "../delego-artifacts" }
 delego-domain = { path = "../delego-domain" }
 delego-ledger = { path = "../delego-ledger" }
+# The model gateway's one reviewed egress client, for connectors (decided 13 Nov 2026, M4 T4.0):
+# only `delego_models::egress` is used here.
+delego-models = { path = "../delego-models" }
 delego-observability = { path = "../delego-observability" }
 delego-policy = { path = "../delego-policy" }
 delego-retrieval = { path = "../delego-retrieval" }
@@ -21,11 +24,15 @@ tokio.workspace = true
 
 [dev-dependencies]
 delego-testkit = { path = "../delego-testkit" }
+# The connector's contract tests: a loopback proxy and a child process (tests/repository.rs).
+tokio = { workspace = true, features = ["net", "io-util", "process"] }
 
 [features]
 # Test and development builds only; release builds never enable them (gate Q7 architecture test).
 failpoints = ["delego-observability/failpoints"]
-dev-fakes = []
+# The fake tools, and the fake repository server of the repository connector (M4 T4.3), a
+# loopback HTTP server.
+dev-fakes = ["tokio/net", "tokio/io-util"]
 
 [lints]
 workspace = true

@@ -62,6 +62,7 @@ Shadow runs: the same task (new run, same pinned inputs, no side effects) on ano
 
 - Derive the external resource name from the operation id. Reconciliation then becomes a lookup: a file created at a path derived from the operation id in a private repository (a second create fails, a read confirms), or an email with a `Message-ID` derived from the operation id, reconciled by searching the sent folder.
 - Draft-first connectors: Delego prepares a draft in the target application and the user presses send there. This gives value without R3 in the pilot.
+- **Status (13 Nov 2026, M4 T4.3).** The first part is built for the repository connector: the file's path comes from the operation's idempotency key, a second create of the same operation is refused by the service (confirmed live) and found by reading the path, and reconciliation is that read.
 
 ## I-6 — Sans-IO run engine with deterministic simulation
 

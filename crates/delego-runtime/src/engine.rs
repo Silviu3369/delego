@@ -616,6 +616,7 @@ impl<G: ModelGateway> Engine<G> {
                 ConnectionBinding {
                     id,
                     credential: CredentialRef::new(connection.credential.clone()),
+                    destination: connection.destination.clone(),
                 },
             );
         }

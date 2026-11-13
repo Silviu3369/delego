@@ -8,6 +8,7 @@
 #   - crates/delego-artifacts/tests/store.rs: the content store killed at every step (T2.12)
 #   - apps/engine/tests/w1.rs: W1 through ctl on the fake server of every family (T2.16)
 #   - crates/delego-runtime/tests/engine.rs: the recorded round trip over HTTP
+#   - crates/delego-tools/tests/repository.rs: the repository connector against its fake (T4.3)
 # Usage: bash ci/network-suite.sh [runs]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,6 +16,7 @@ cd "$(dirname "$0")/.."
 runs="${1:-20}"
 cargo build -q -p delego-models --tests
 cargo build -q -p delego-runtime --tests
+cargo build -q -p delego-tools --tests
 cargo build -q -p delego-engine --features dev-approvals,dev-fakes --tests
 for i in $(seq 1 "$runs"); do
   echo "== network suite run $i/$runs"
@@ -23,5 +25,6 @@ for i in $(seq 1 "$runs"); do
   cargo test -q -p delego-engine --features dev-approvals,dev-fakes --test providers
   cargo test -q -p delego-artifacts --test store
   cargo test -q -p delego-engine --features dev-approvals,dev-fakes --test w1
+  cargo test -q -p delego-tools --test repository
 done
 echo "network suite: $runs consecutive runs passed"

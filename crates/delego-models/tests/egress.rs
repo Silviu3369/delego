@@ -463,3 +463,62 @@ async fn q19_proxies_from_the_environment_are_never_used() {
         "the proxy got no connection"
     );
 }
+
+/// M4 T4.3: a PUT carries its method and its body (a connector creates a file with one), under
+/// the same rules as every request.
+#[tokio::test]
+async fn a_put_sends_its_method_and_its_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let head_end = loop {
+            if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+            let n = socket.read(&mut buffer).await.expect("read");
+            assert!(n > 0, "the request ended early");
+            request.extend_from_slice(&buffer[..n]);
+        };
+        let head = String::from_utf8_lossy(&request[..head_end]).to_string();
+        let length: usize = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+        while request.len() < head_end + length {
+            let n = socket.read(&mut buffer).await.expect("read body");
+            assert!(n > 0, "the body ended early");
+            request.extend_from_slice(&buffer[..n]);
+        }
+        let method = head.split_whitespace().next().unwrap_or("").to_string();
+        let body = String::from_utf8_lossy(&request[head_end..head_end + length]).to_string();
+        let reply = format!("{method} {body}");
+        let answer = format!(
+            "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        );
+        socket.write_all(answer.as_bytes()).await.expect("write");
+        let _ = socket.shutdown().await;
+    });
+    let client = loopback_client(FakeLookup::new(&[("repository.test", &[&["127.0.0.1"]])]));
+    let response = client
+        .send(HttpRequest {
+            method: Method::Put,
+            url: format!("http://repository.test:{port}/contents/a.json"),
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: br#"{"content":"e30="}"#.to_vec(),
+        })
+        .await
+        .expect("send");
+    assert_eq!(response.status, 201);
+    assert_eq!(
+        response.body().await.expect("body"),
+        br#"PUT {"content":"e30="}"#
+    );
+}

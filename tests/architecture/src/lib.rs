@@ -120,6 +120,8 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
         "delego-tools",
         Allowed::Only(&[
             "delego-domain",
+            // Its egress client only, for connectors (decided 13 Nov 2026, M4 T4.0).
+            "delego-models",
             "delego-policy",
             "delego-ledger",
             "delego-storage",

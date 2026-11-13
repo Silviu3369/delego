@@ -3,10 +3,16 @@
 //! 2026); everywhere else a connector is known by its id and what it does, and the person sees
 //! the label it gives.
 //!
-//! At T4.2 a connector is only what Core needs to add an account for it: its id, its label and
-//! the check of the one destination an account may write to. Its tool arrives at T4.3.
+//! Each connector gives Core what it needs to add an account for it (its id, its label and the
+//! check of the one destination an account may write to, T4.2) and its tool (T4.3): the
+//! repository connector's is [`RepositoryPublish`], `repository.publish`.
 
+mod base64;
 mod github;
+
+#[cfg(feature = "dev-fakes")]
+pub use github::{FakeRepository, RepositoryFault, SeenRequest};
+pub use github::{RepositoryPublish, TOOL_ID as REPOSITORY_PUBLISH, connector_limits};
 
 /// What Core and the window know about a connector.
 #[derive(Clone, Copy, Debug)]
