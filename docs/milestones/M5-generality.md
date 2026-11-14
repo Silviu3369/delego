@@ -98,7 +98,7 @@ Done early (14 Nov 2026): the `rmcp` spike. It can run over Delego's egress clie
 
 Done when: the ADR is accepted; the tests pass; the task page shows the wait and what to do; Silviu tries it with the fake repository in a development build.
 
-**Status (14 Nov 2026).** Built; Silviu tries it next. ADR-033 was accepted with Silviu's choices (14 Nov 2026, each as recommended): a new operation status `AWAITING_ACCOUNT`, and a missing token, 401, 403 (not a rate limit) and 404 as the refusals that wait. One refinement, kept within the ADR: from `AWAITING_ACCOUNT` the operation goes back to `PROPOSED`, never straight to DISPATCHING. So M1's invariant "DISPATCHING only from PROPOSED or a consumed approval" stands, and authority is decided again by the ordinary policy.
+**Status (14 Nov 2026).** Done. Silviu watched the window test t51 run, by his choice instead of a prepared demo, and accepted it. ADR-033 was accepted with Silviu's choices (14 Nov 2026, each as recommended): a new operation status `AWAITING_ACCOUNT`, and a missing token, 401, 403 (not a rate limit) and 404 as the refusals that wait. One refinement, kept within the ADR: from `AWAITING_ACCOUNT` the operation goes back to `PROPOSED`, never straight to DISPATCHING. So M1's invariant "DISPATCHING only from PROPOSED or a consumed approval" stands, and authority is decided again by the ordinary policy.
 - **Domain and storage:**
   - the transition table, tested over all 81 pairs;
   - migration 0012 rebuilds `operations` for the new status, following SQLite's documented procedure: the runner turns foreign keys off around the migration's transaction and runs `PRAGMA foreign_key_check` before the commit (`StorageError::BrokenForeignKeys` otherwise);
