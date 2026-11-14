@@ -157,13 +157,20 @@ Silviu tries the whole flow here, on the release build (moved from T4.6, 13 Nov 
 - **On the repository, checked independently with `gh`:** one new commit adding one file, `delego/delego-op-01a1d982-…/q3-revenue-development.json`, 666 bytes, whose SHA-256 equals the artifact's; README untouched. The receipt (`found_by: create`), `ctl run check` and `ctl events verify` (26 events) passed.
 - **Reconciliation by query:** on a copy of the data, cut to the state right after a crash that followed the PUT (the operation DISPATCHING with its attempt open), a release Core marked the operation `UNKNOWN` (`interrupted`). The run waited for `RECONCILIATION`; the query found the same bytes (`found_by: lookup`, the same blob, no commit), and the run finished with its check passed. The repository still had two commits. The copy was then deleted.
 - **How it was started:** at Silviu's choice (14 Nov 2026: he prepares nothing and only approves), both tasks were submitted through `ctl`, so the desktop's "Publish this version…" and its brief were not used live; the window test `t46_w2_runs_from_a_reports_page_to_its_receipt` covers them on the fake repository. Silviu accepted T4.7 this way (14 Nov 2026), without a second live publication.
-- **Found while preparing:** tests that failed before their end left fake tokens in Credential Manager. A guard (`TestToken` in the engine's test support) now deletes them, also when a test fails.
+- **Found while preparing:** fake tokens were left in Credential Manager by tests. A guard (`TestToken` in the engine's test support) now deletes them, also when a test fails. T4.8 found the likelier cause: Windows can undo a delete made while other credentials change (`ideas.md` I-11); the tests now change credentials one at a time.
 
 ## T4.8 — Gate tests and review walkthrough
 
 - Q4, Q5, Q6 by id; the recovery, network and UI suites looped 20 times; `docs/review/M4-first-side-effect.md`: a plain-language walkthrough of the write path, from the proposal to the receipt (the approval and its digest, the connector, the deterministic name, reconciliation, the account and its token), linked to code and tests, as for M1 to M3.
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
+
+**Status (14 Nov 2026).** Done locally; Windows CI waits for the 1 December budget reset.
+- **The suites, 20 consecutive local runs each:** the network suite (1,380 tests); the recovery suite with the connector (480 tests, after the fix below); the UI suite (160 tests, the eight window tests t41, t42 and t46 included).
+- **Found:** the recovery suite failed once in its first 20 runs. A fake token stored by one test was missing when the worker read it 30 s later, while other tests stored and deleted theirs; nothing was published, but the test expected a publication. A spike showed Windows Credential Manager losing or undoing credential changes made at the same time. Silviu decided (14 Nov 2026): the tests change credentials one at a time, under a lock shared by every test process (`credential_lock`, `apps/engine/tests/common/mod.rs`), and confirm each change by reading it back; the product's side is `ideas.md` I-11, decided in M5. The recovery suite then passed 20 consecutive runs from zero.
+- **Gates by id:** Q4, Q5 and Q6 pass by id (`cargo test -p delego-engine --features dev-approvals,dev-fakes --test security -- q04 q05 q06`).
+- **The token and the destination** (exit gate item): the token goes from the Windows prompt to Credential Manager only (`q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_only`). A run reads it only while its account holds, and it is stored nowhere (`the_worker_resolves_the_account_credential_and_it_is_stored_nowhere`). Since T4.8, after a publication through the repository connector it was only in the `Authorization` header of the repository's requests: in no request body, nothing sent to the model, nowhere in the data folder (`w2_publishes_the_handed_over_version_once_approved_receipted_and_checked`). The destination comes from the account, pinned by Core; the model and a run's content cannot choose it (`a_task_binds_a_tool_to_an_account_only_never_to_a_credential_it_names`, Q4, Q5, Q6).
+- **Walkthrough:** [`docs/review/M4-first-side-effect.md`](../review/M4-first-side-effect.md), for Silviu to read.
 
 ---
 
@@ -172,8 +179,8 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] One real write to a disposable destination: approved in the native confirmation, executed once or reconciled, receipted, auditable (W2 live, T4.7, 14 Nov 2026; [evidence](evidence/M4-W2-live-gemini-3.5-flash-openai-chat.json))
 - [x] Q4, Q5 and Q6 pass on Windows CI (run 43508718376, 13 Nov 2026)
 - [x] Stray typing cannot approve the native confirmation (T4.1's window test; passed locally, 5 UI-suite runs in a row, and on Windows CI run 43474601379, 13 Nov 2026)
-- [ ] The recovery suite with the connector, the network suite and the UI suite each pass 20 consecutive local runs
-- [ ] The token never crosses the WebView or the pipe, and the destination never comes from the model or from content (tests)
+- [x] The recovery suite with the connector, the network suite and the UI suite each pass 20 consecutive local runs (T4.8, 14 Nov 2026)
+- [x] The token never crosses the WebView or the pipe, and the destination never comes from the model or from content (tests; T4.8, 14 Nov 2026)
 - [ ] `docs/review/M4-first-side-effect.md` written, and Silviu confirms he can follow it
 
 Then the M5 task list is written, using what M4 taught us.

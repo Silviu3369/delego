@@ -6,22 +6,104 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+/// Every change to a test credential, in every test process, made one at a time.
+///
+/// Windows Credential Manager can lose or undo changes made at the same time (14 Nov 2026,
+/// T4.8): a token one test stored was missing 30 s later while other tests stored and deleted
+/// theirs, which failed a recovery test once in 20 runs; in a spike, deletes that had succeeded
+/// were undone and one process's credentials stayed missing for 25 s (`ideas.md` I-11). Tests
+/// therefore change credentials, themselves or through Core (an account removed), only while
+/// holding this: an exclusive lock on one file of the target's temporary directory, released
+/// when the guard is dropped or the process ends. Never take it while a [`TestToken`] may be
+/// dropped in the same scope: its drop takes it too.
+pub struct CredentialLock(std::fs::File);
+
+pub fn credential_lock() -> CredentialLock {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(dir).expect("target tmp dir");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("test-credentials.lock"))
+        .expect("the credential lock file");
+    file.lock().expect("lock the test credentials");
+    CredentialLock(file)
+}
+
+impl Drop for CredentialLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Repeats `change` until `name` reads as `expected` (`None`: absent) three times in a row,
+/// 50 ms apart, for at most 10 s.
+fn settle(name: &str, expected: Option<&str>, change: impl Fn()) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut in_a_row = 0;
+    change();
+    while in_a_row < 3 {
+        std::thread::sleep(Duration::from_millis(50));
+        let read = delego_win::credentials::read_credential(name)
+            .ok()
+            .map(|found| found.map(|credential| credential.secret));
+        if read.as_ref().map(Option::as_deref) == Some(expected) {
+            in_a_row += 1;
+        } else {
+            in_a_row = 0;
+            assert!(
+                Instant::now() < deadline,
+                "the test credential {name} did not settle"
+            );
+            change();
+        }
+    }
+}
+
 /// A fake token a test stores in Windows Credential Manager, deleted when this is dropped, also
-/// when the test fails before its end, so no test token is left on the computer (found on
-/// 14 Nov 2026: six were left by tests that failed). Its name is unique to the test process.
+/// when the test fails before its end. Its name is unique to the test process. Storing and
+/// deleting take the [`credential_lock`] and are confirmed by reading back.
 pub struct TestToken(pub String);
 
 impl TestToken {
     pub fn store(name: &str, value: &str) -> TestToken {
-        delego_win::credentials::write_credential(name, value).expect("store a test token");
+        let _lock = credential_lock();
+        settle(name, Some(value), || {
+            delego_win::credentials::write_credential(name, value).expect("store a test token");
+        });
         TestToken(name.to_string())
     }
 }
 
 impl Drop for TestToken {
     fn drop(&mut self) {
-        let _ = delego_win::credentials::delete_credential(&self.0);
+        let _lock = credential_lock();
+        let name = self.0.clone();
+        settle(&name, None, || {
+            let _ = delego_win::credentials::delete_credential(&name);
+        });
     }
+}
+
+/// Every file under `dir` (database, its WAL, logs) is searched for `needle` as UTF-8 and UTF-16.
+pub fn appears_anywhere(dir: &std::path::Path, needle: &str) -> Vec<String> {
+    let utf16: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).expect("dir").flatten() {
+                pending.push(entry.path());
+            }
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
+            if has(needle.as_bytes()) || has(&utf16) {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found
 }
 
 pub fn engine() -> Command {

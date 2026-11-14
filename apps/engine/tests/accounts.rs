@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{Core, TestToken, ctl, fresh_dir};
+use common::{Core, TestToken, credential_lock, ctl, fresh_dir};
 use delego_win::credentials::read_credential;
 use serde_json::Value;
 use std::path::Path;
@@ -92,10 +92,14 @@ fn an_account_is_added_listed_shown_and_removed_through_ctl() {
     // A token stored as the shell's prompt or save-key.ps1 stores it, then removed with the
     // account: Delego no longer lists the account, and the token is gone from this computer.
     let _token = TestToken::store(&credential, "fake-token-for-a-test");
-    let removed = answered(&dir, &["account", "remove", &id]);
-    assert_eq!(removed["account_id"], id.as_str());
-    assert_eq!(removed["token_deleted"], true, "{removed}");
-    assert!(read_credential(&credential).expect("read").is_none());
+    {
+        // Core deletes the token: a credential change, so one at a time (common::credential_lock).
+        let _lock = credential_lock();
+        let removed = answered(&dir, &["account", "remove", &id]);
+        assert_eq!(removed["account_id"], id.as_str());
+        assert_eq!(removed["token_deleted"], true, "{removed}");
+        assert!(read_credential(&credential).expect("read").is_none());
+    }
     assert_eq!(
         answered(&dir, &["account", "list"])["accounts"],
         serde_json::json!([])
@@ -127,7 +131,10 @@ fn removing_an_account_whose_token_was_never_stored_deletes_nothing() {
         .as_str()
         .expect("id")
         .to_string();
-    let removed = answered(&dir, &["account", "remove", &id]);
+    let removed = {
+        let _lock = credential_lock();
+        answered(&dir, &["account", "remove", &id])
+    };
     assert_eq!(removed["token_deleted"], false, "{removed}");
     assert_eq!(removed["token_problem"], Value::Null, "{removed}");
 }

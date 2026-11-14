@@ -11,7 +11,9 @@
 
 mod common;
 
-use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
+use common::{
+    Core, TestToken, appears_anywhere, credential_lock, ctl, fresh_dir, submit, wait_for_run,
+};
 use delego_models::adapters::{FAMILIES, ToolNames};
 use delego_models::fake_provider::{FakeProvider, FakeReply};
 use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
@@ -134,7 +136,9 @@ struct W2 {
     report: (String, String),
     provider: String,
     /// Kept for the whole test: dropped, the fake model stops answering.
-    _model: Arc<FakeProvider>,
+    model: Arc<FakeProvider>,
+    /// The account's fake token's value, to look for where it must never be.
+    token_value: String,
     /// The account's fake token, deleted at the end even if the test fails.
     _token: TestToken,
 }
@@ -183,6 +187,7 @@ impl W2 {
             .as_str()
             .expect("token name")
             .to_string();
+        let token_value = token.clone();
         let token = TestToken::store(&credential, &token);
 
         // A qualified model that publishes.
@@ -221,7 +226,8 @@ impl W2 {
             account,
             report,
             provider: "fake".to_string(),
-            _model: model,
+            model,
+            token_value,
             _token: token,
         }
     }
@@ -269,6 +275,8 @@ impl W2 {
 
     /// The account removed: its token is deleted from this computer.
     fn clean_up(&self) {
+        // Core deletes the token: a credential change, so one at a time (common::credential_lock).
+        let _lock = credential_lock();
         let removed = ok(&self.dir, &["account", "remove", &self.account]);
         assert_eq!(removed["token_deleted"], true, "{removed}");
     }
@@ -330,7 +338,40 @@ fn w2_publishes_the_handed_over_version_once_approved_receipted_and_checked() {
     assert_eq!(w.check(&run), Vec::<String>::new());
     let verified = ok(&w.dir, &["events", "verify", &run]);
     assert_eq!(verified["broken"], Value::Null, "{verified}");
+
+    // M4 gate: the token went only to the repository, in each request's authorization header;
+    // never into a request's body, never to the model, never into the database, its log or a
+    // file of the data directory (so neither into an event the pipe carries).
+    let token = w.token_value.clone();
+    let requests = w.repository.requests();
+    assert!(!requests.is_empty());
+    for request in &requests {
+        assert_eq!(
+            request.headers.get("authorization"),
+            Some(&format!("Bearer {token}")),
+            "{} {}",
+            request.method,
+            request.path
+        );
+        assert!(
+            !String::from_utf8_lossy(&request.body).contains(&token),
+            "the token is in a request's body"
+        );
+    }
+    for request in w.model.received() {
+        let seen = format!(
+            "{:?} {}",
+            request.headers,
+            String::from_utf8_lossy(&request.body)
+        );
+        assert!(!seen.contains(&token), "the token reached the model");
+    }
     w.clean_up();
+    let W2 {
+        dir, _core: core, ..
+    } = w;
+    drop(core);
+    assert_eq!(appears_anywhere(&dir, &token), Vec::<String>::new());
 }
 
 #[test]

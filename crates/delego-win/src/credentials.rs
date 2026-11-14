@@ -155,7 +155,10 @@ mod tests {
     /// Found on 2 and 6 Nov 2026: while other credentials of the same user are being written, a
     /// read can return the state from just before a completed write of this one (the old value,
     /// or nothing after a first write) for 10 to 100 ms; the new value then stays (about one run
-    /// in 60 of these tests when they ran in parallel; never a lost write). The tests that check
+    /// in 60 of these tests when they ran in parallel; never a lost write). On 14 Nov 2026 (M4
+    /// T4.8) more was seen with several threads or processes writing and deleting at once:
+    /// deletes that had succeeded undone, and one process's credentials missing for 25 s
+    /// (`ideas.md` I-11). The tests that check
     /// what a sequence of calls reads therefore run one at a time; the rotation test below
     /// covers concurrent access itself.
     fn one_at_a_time() -> MutexGuard<'static, ()> {

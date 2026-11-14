@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
+use common::{Core, TestToken, appears_anywhere, ctl, fresh_dir, submit, wait_for_run};
 use serde_json::{Value, json};
 
 fn effects(dir: &std::path::Path, tool: &str) -> usize {
@@ -539,26 +539,6 @@ fn the_tool_catalogue_shows_each_tool_and_its_use() {
         (&json!(2), &json!(1), &json!(1), &json!(1)),
         "{write}"
     );
-}
-
-/// Every file under `dir` (database, its WAL, logs) is searched for `needle` as UTF-8 and UTF-16.
-fn appears_anywhere(dir: &std::path::Path, needle: &str) -> Vec<String> {
-    let utf16: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut found = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(path) = pending.pop() {
-        if path.is_dir() {
-            for entry in std::fs::read_dir(&path).expect("dir").flatten() {
-                pending.push(entry.path());
-            }
-        } else if let Ok(bytes) = std::fs::read(&path) {
-            let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
-            if has(needle.as_bytes()) || has(&utf16) {
-                found.push(path.display().to_string());
-            }
-        }
-    }
-    found
 }
 
 /// An account added through ctl (M4 T4.2), under a name unique to this test process; its id

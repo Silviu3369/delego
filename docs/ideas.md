@@ -18,6 +18,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-8 | Positioning: EU / Benelux professionals | Before any public release (ADR-025) |
 | I-9 | A native confirmation that stray typing cannot approve | Implemented 13 Nov 2026 (M4 T4.1): a box to tick, and the approve button enabled only a second after it |
 | I-10 | A run that waits for its account and goes on after a new token | Deferred by Silviu on 13 Nov 2026 (M4 T4.6) to M5: it changes M1's operation state machine |
+| I-11 | Confirm every credential write and delete by reading it back | Deferred by Silviu on 14 Nov 2026 (M4 T4.8) to M5, after a careful spike |
 
 ---
 
@@ -93,3 +94,18 @@ Accountants, lawyers and consultants who must keep client data confidential. Loc
 - **Requirement.** A refused token (or an account removed or changed) makes the run wait with `CONNECTION_REQUIRED`, showing which account and why; entering a new token for that account queues the run again; the same step is dispatched again only after a new approval of the same digest, and never twice if the first call's outcome was not definite. Tested with the fake repository (a 401 answered, a token entered, the run going on, one file).
 - **Cheapest way.** A tool failure class for "the person must fix the account" (the effect certainly did not happen); the dispatcher ends the attempt and returns the operation to a state that can be dispatched again, which changes the operation state machine of M1 (`architecture.md` §8.3.1: today DISPATCHING never goes back) and so needs an ADR; the engine waits `CONNECTION_REQUIRED`; "Enter the token…" tells Core, which queues the waiting runs of that account.
 - **Where.** Silviu decided (13 Nov 2026, T4.6): deferred to M5, with the state machine change discussed as an ADR. Until then the task page shows the failure, its reason and what to do.
+
+## I-11 — Confirm every credential write and delete by reading it back
+
+**Found (14 Nov 2026, M4 T4.8).** The recovery suite failed once in 20 runs. A fake account token stored by one test was missing when the worker read it 30 s later (5 reads, 20 ms apart, all "not found"), while other tests stored and deleted their own tokens. Nothing was published: the call needs the token, and the operation failed before any request. The test, though, expected a publication.
+
+A spike outside the repository (synthetic names, every credential deleted after) then wrote, read and deleted generic credentials from several threads and processes at once:
+- credentials whose delete had succeeded were there again afterwards (23 of them, in the in-process and multi-process runs alike);
+- in one run of four processes, one process's credentials, written once, read as missing for all 25 s;
+- with one writer and only readers, nothing was lost.
+
+ADR-021 knew only a short stale read (10 to 100 ms) during a replacement. The exact mechanism is not known.
+
+- **Requirement.** A token a person enters is stored only if it reads back as entered. Removing an account says its token is deleted only if it then reads as absent. Either failure is shown with what to do, never as success. Tested against a credential store that loses or undoes a change.
+- **Cheapest way.** In `delego-win`'s credential functions (or `delego-secrets`): after a write, read back until it holds (writing again if not), for a bounded time; after a delete, read until absent. A careful spike of what Windows does under concurrent changes comes first, to size those bounds. ADR-021 amended.
+- **Where.** Silviu decided (14 Nov 2026, T4.8): decided in M5, after that spike. Until then the tests change credentials one at a time and confirm each change (`apps/engine/tests/common/mod.rs`, `credential_lock`). A token missing at a call fails the operation before any request (`credential_unavailable`), so nothing is sent without it.
