@@ -170,7 +170,8 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - **Found:** the recovery suite failed once in its first 20 runs. A fake token stored by one test was missing when the worker read it 30 s later, while other tests stored and deleted theirs; nothing was published, but the test expected a publication. A spike showed Windows Credential Manager losing or undoing credential changes made at the same time. Silviu decided (14 Nov 2026): the tests change credentials one at a time, under a lock shared by every test process (`credential_lock`, `apps/engine/tests/common/mod.rs`), and confirm each change by reading it back; the product's side is `ideas.md` I-11, decided in M5. The recovery suite then passed 20 consecutive runs from zero.
 - **Gates by id:** Q4, Q5 and Q6 pass by id (`cargo test -p delego-engine --features dev-approvals,dev-fakes --test security -- q04 q05 q06`).
 - **The token and the destination** (exit gate item): the token goes from the Windows prompt to Credential Manager only (`q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_only`). A run reads it only while its account holds, and it is stored nowhere (`the_worker_resolves_the_account_credential_and_it_is_stored_nowhere`). Since T4.8, after a publication through the repository connector it was only in the `Authorization` header of the repository's requests: in no request body, nothing sent to the model, nowhere in the data folder (`w2_publishes_the_handed_over_version_once_approved_receipted_and_checked`). The destination comes from the account, pinned by Core; the model and a run's content cannot choose it (`a_task_binds_a_tool_to_an_account_only_never_to_a_credential_it_names`, Q4, Q5, Q6).
-- **Walkthrough:** [`docs/review/M4-first-side-effect.md`](../review/M4-first-side-effect.md), for Silviu to read.
+- **Walkthrough:** [`docs/review/M4-first-side-effect.md`](../review/M4-first-side-effect.md); Silviu confirmed he can follow it (14 Nov 2026).
+- **Left:** one push to `main` after the 1 December budget reset; once Windows CI passes on it, the M4 gate has passed and the M5 task list is written.
 
 ---
 
@@ -181,6 +182,6 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] Stray typing cannot approve the native confirmation (T4.1's window test; passed locally, 5 UI-suite runs in a row, and on Windows CI run 43474601379, 13 Nov 2026)
 - [x] The recovery suite with the connector, the network suite and the UI suite each pass 20 consecutive local runs (T4.8, 14 Nov 2026)
 - [x] The token never crosses the WebView or the pipe, and the destination never comes from the model or from content (tests; T4.8, 14 Nov 2026)
-- [ ] `docs/review/M4-first-side-effect.md` written, and Silviu confirms he can follow it
+- [x] `docs/review/M4-first-side-effect.md` written, and Silviu confirms he can follow it (14 Nov 2026)
 
 Then the M5 task list is written, using what M4 taught us.
