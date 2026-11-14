@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `account.resume`: only the account. It carries no token and grants nothing: each\noperation queued again still needs a new decision (ADR-033).",
+  "properties": {
+    "account_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "account_id"
+  ],
+  "title": "AccountResume",
+  "type": "object"
+}

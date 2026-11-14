@@ -70,6 +70,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0011_accounts.sql",
         sql: include_str!("../../../migrations/0011_accounts.sql"),
     },
+    Migration {
+        version: 12,
+        name: "0012_awaiting_account.sql",
+        sql: include_str!("../../../migrations/0012_awaiting_account.sql"),
+    },
 ];
 
 const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -99,7 +104,22 @@ pub fn schema_version(connection: &Connection) -> Result<u32, StorageError> {
 ///
 /// Refuses a database whose recorded version is newer than this build knows, and a database
 /// whose recorded history names a different file for a version this build knows.
+///
+/// Foreign keys are off while the migrations run and on again afterwards, whatever happened:
+/// SQLite's documented way to rebuild a table that other tables reference (migration 12). The
+/// pragma has no effect inside a transaction, so it is set around it. Invariant: before the
+/// commit, `PRAGMA foreign_key_check` must find nothing, so no migration leaves a reference
+/// broken; otherwise nothing is applied.
 pub(crate) fn migrate(connection: &mut Connection, now: Timestamp) -> Result<(), StorageError> {
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let result = migrate_in_transaction(connection, now);
+    let restored = connection.pragma_update(None, "foreign_keys", true);
+    result?;
+    restored?;
+    Ok(())
+}
+
+fn migrate_in_transaction(connection: &mut Connection, now: Timestamp) -> Result<(), StorageError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute_batch(CREATE_HISTORY)?;
 
@@ -138,6 +158,13 @@ pub(crate) fn migrate(connection: &mut Connection, now: Timestamp) -> Result<(),
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
             params![migration.version, migration.name, now.unix_millis()],
         )?;
+    }
+    let broken = transaction
+        .prepare("PRAGMA foreign_key_check")?
+        .query_map([], |_| Ok(()))?
+        .count();
+    if broken > 0 {
+        return Err(StorageError::BrokenForeignKeys { rows: broken });
     }
     transaction.commit()?;
     Ok(())

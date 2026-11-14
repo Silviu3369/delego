@@ -12,7 +12,7 @@ import { TERMINAL, ago, eventWithKind, localTime, phaseText, stateWords, waiting
 
 type Column = { id: string; title: string; holds: (run: RunSummary) => boolean };
 
-const NEEDS_YOU = ["APPROVAL", "USER_INPUT", "RECONCILIATION"];
+const NEEDS_YOU = ["APPROVAL", "USER_INPUT", "RECONCILIATION", "CONNECTION_REQUIRED"];
 
 export const COLUMNS: Column[] = [
   { id: "queued", title: "Not started", holds: (run) => run.status === "QUEUED" },

@@ -17,9 +17,10 @@
 
 use crate::events::{self, LedgerError, NewEvent, StreamId};
 use crate::operations::{Fence, OperationRecord, check_fence, find_by_id};
+use crate::runs::set_run_status;
 use delego_domain::{
     ApprovalId, AttemptId, ConnectionId, DataClass, EventId, GrantId, OperationId, OperationStatus,
-    RunId, Timestamp, WorkspaceId,
+    RunId, RunStatus, Timestamp, WaitingReason, WorkspaceId,
 };
 use delego_policy::{
     ApprovalDecision, ApprovalReason, ApprovalRecord, Basis, BoundRule, Decision, DenyReason,
@@ -89,6 +90,15 @@ pub enum AttemptResult {
     },
     /// The effect may or may not have happened; the operation becomes (or stays) UNKNOWN.
     Unknown { error_class: String },
+    /// The effect certainly did not happen and the account must be fixed (its token is not
+    /// stored, or the service refused it before writing anything): the operation waits for its
+    /// account, with no attempt open (ADR-033). Only for a DISPATCHING operation: an UNKNOWN
+    /// one never waits for its account, since its first outcome is not known. `reason` is the
+    /// tool's own words, never a secret.
+    AccountRequired {
+        error_class: String,
+        reason: Option<String>,
+    },
 }
 
 /// What a reconciliation query established for an UNKNOWN operation.
@@ -516,6 +526,17 @@ pub fn end_attempt(
                 record.status.as_str()
             )));
         }
+        // Invariant (ADR-033): only a DISPATCHING operation waits for its account. An UNKNOWN
+        // one keeps its unknown outcome; a refusal met while re-sending it proves nothing about
+        // the first attempt.
+        if matches!(result, AttemptResult::AccountRequired { .. })
+            && record.status != OperationStatus::Dispatching
+        {
+            return Err(LedgerError::InvalidOperation(format!(
+                "only a DISPATCHING operation waits for its account, not {}",
+                record.status.as_str()
+            )));
+        }
         let changed = tx.execute(
             "UPDATE attempts SET ended_at = ?1, outcome = ?2, error_class = ?3
              WHERE id = ?4 AND operation_id = ?5 AND ended_at IS NULL",
@@ -526,12 +547,16 @@ pub fn end_attempt(
                     AttemptResult::Failed { .. } => "FAILED",
                     AttemptResult::Retry { .. } => "RETRY",
                     AttemptResult::Unknown { .. } => "UNKNOWN",
+                    AttemptResult::AccountRequired { .. } => "ACCOUNT_REQUIRED",
                 },
                 match &result {
                     AttemptResult::Succeeded { .. } => None,
                     AttemptResult::Failed { error_class, .. }
                     | AttemptResult::Retry { error_class, .. }
-                    | AttemptResult::Unknown { error_class } => Some(error_class.clone()),
+                    | AttemptResult::Unknown { error_class }
+                    | AttemptResult::AccountRequired { error_class, .. } => {
+                        Some(error_class.clone())
+                    }
                 },
                 attempt.to_string(),
                 record.id
@@ -583,7 +608,103 @@ pub fn end_attempt(
                 let payload = for_operation(&record.id, payload);
                 append_with_payload(tx, event_id, run, &kind, &payload, now)?;
             }
+            AttemptResult::AccountRequired {
+                error_class,
+                reason,
+            } => {
+                set_status(tx, &mut record, OperationStatus::AwaitingAccount)?;
+                let kind = status_event_kind(OperationStatus::AwaitingAccount);
+                let mut payload = json!({ "error_class": error_class });
+                if let Some(reason) = reason {
+                    payload["reason"] = Value::String(reason);
+                }
+                let payload = for_operation(&record.id, payload);
+                append_with_payload(tx, event_id, run, &kind, &payload, now)?;
+            }
         }
+        Ok(record)
+    })
+}
+
+/// AWAITING_ACCOUNT → PROPOSED, and the run WAITING → QUEUED, in one transaction: the person
+/// entered a new token for the account (ADR-033). Only for an operation of `run` that waits for
+/// its account while `run` waits with `CONNECTION_REQUIRED`; nothing else moves it back, so a
+/// worker that finds it waiting leaves it waiting. From PROPOSED the dispatcher decides its
+/// authority again: the approval consumed by the first attempt is never used again. The event
+/// `operation.proposed` is repeated with the first one's payload and `after`. Not fenced: no
+/// worker holds a waiting run.
+pub fn account_ready(
+    database: &Database,
+    run: RunId,
+    operation: OperationId,
+    operation_event: EventId,
+    run_event: EventId,
+    now: Timestamp,
+) -> Result<OperationRecord, LedgerError> {
+    database.writer().transact(move |tx| {
+        let mut record = find_by_id(tx, operation)?.ok_or(LedgerError::UnknownOperation)?;
+        if record.run_id != run.to_string() {
+            return Err(LedgerError::UnknownOperation);
+        }
+        if record.status != OperationStatus::AwaitingAccount {
+            return Err(LedgerError::InvalidOperation(format!(
+                "the operation does not wait for its account: it is {}",
+                record.status.as_str()
+            )));
+        }
+        let (status, waiting): (String, Option<String>) = tx.query_row(
+            "SELECT status, waiting_reason FROM runs WHERE id = ?1",
+            params![run.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if status != RunStatus::Waiting.as_str()
+            || waiting.as_deref() != Some(WaitingReason::ConnectionRequired.as_str())
+        {
+            return Err(LedgerError::InvalidOperation(format!(
+                "the run does not wait for a connection: it is {status}"
+            )));
+        }
+        set_status(tx, &mut record, OperationStatus::Proposed)?;
+        let mut payload =
+            last_payload_of(tx, operation, "operation.proposed")?.unwrap_or_else(|| json!({}));
+        payload["after"] = Value::String(OperationStatus::AwaitingAccount.as_str().to_string());
+        let payload = for_operation(&record.id, payload);
+        let stream = StreamId::Run(run);
+        let kind = status_event_kind(OperationStatus::Proposed);
+        append_with_payload(tx, operation_event, stream, &kind, &payload, now)?;
+        let from = set_run_status(tx, run, RunStatus::Queued, None)?;
+        let payload = json!({
+            "from": from.as_str(),
+            "reason": WaitingReason::ConnectionRequired.as_str(),
+        });
+        append_with_payload(tx, run_event, stream, "run.requeued", &payload, now)?;
+        Ok(record)
+    })
+}
+
+/// AWAITING_ACCOUNT → FAILED: the account the operation waited for was removed or changed, so a
+/// new token can no longer help (ADR-033). Fenced, like every write of a worker.
+pub fn fail_awaiting_account(
+    database: &Database,
+    fence: Fence,
+    operation: OperationId,
+    error_class: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<OperationRecord, LedgerError> {
+    let error_class = error_class.to_string();
+    database.writer().transact(move |tx| {
+        let mut record = owned_operation(tx, fence, operation)?;
+        if record.status != OperationStatus::AwaitingAccount {
+            return Err(LedgerError::InvalidOperation(format!(
+                "the operation does not wait for its account: it is {}",
+                record.status.as_str()
+            )));
+        }
+        set_status(tx, &mut record, OperationStatus::Failed)?;
+        let kind = status_event_kind(OperationStatus::Failed);
+        let payload = for_operation(&record.id, json!({ "error_class": error_class }));
+        append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
         Ok(record)
     })
 }

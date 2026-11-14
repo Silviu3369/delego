@@ -40,6 +40,11 @@ pub enum StorageError {
     },
     /// The writer thread stopped (it panicked or the database was closed).
     WriterStopped,
+    /// A migration would have left rows referring to rows that do not exist; nothing was
+    /// applied.
+    BrokenForeignKeys {
+        rows: usize,
+    },
 }
 
 impl From<rusqlite::Error> for StorageError {
@@ -65,6 +70,10 @@ impl fmt::Display for StorageError {
                 "migration {version} is recorded as `{recorded}` but this build has `{expected}`"
             ),
             StorageError::WriterStopped => write!(f, "the database writer has stopped"),
+            StorageError::BrokenForeignKeys { rows } => write!(
+                f,
+                "a migration would leave {rows} rows referring to rows that do not exist; nothing was applied"
+            ),
         }
     }
 }

@@ -98,6 +98,40 @@ Done early (14 Nov 2026): the `rmcp` spike. It can run over Delego's egress clie
 
 Done when: the ADR is accepted; the tests pass; the task page shows the wait and what to do; Silviu tries it with the fake repository in a development build.
 
+**Status (14 Nov 2026).** Built; Silviu tries it next. ADR-033 was accepted with Silviu's choices (14 Nov 2026, each as recommended): a new operation status `AWAITING_ACCOUNT`, and a missing token, 401, 403 (not a rate limit) and 404 as the refusals that wait. One refinement, kept within the ADR: from `AWAITING_ACCOUNT` the operation goes back to `PROPOSED`, never straight to DISPATCHING. So M1's invariant "DISPATCHING only from PROPOSED or a consumed approval" stands, and authority is decided again by the ordinary policy.
+- **Domain and storage:**
+  - the transition table, tested over all 81 pairs;
+  - migration 0012 rebuilds `operations` for the new status, following SQLite's documented procedure: the runner turns foreign keys off around the migration's transaction and runs `PRAGMA foreign_key_check` before the commit (`StorageError::BrokenForeignKeys` otherwise);
+  - a test upgrades a version-11 database holding an operation, its attempt and its approval.
+- **Ledger:**
+  - `AttemptResult::AccountRequired`, allowed only from DISPATCHING;
+  - `account_ready`: back to PROPOSED and the run queued, in one transaction, only while the run waits with `CONNECTION_REQUIRED`;
+  - `fail_awaiting_account`;
+  - cancelling closes a waiting operation.
+- **Dispatcher:**
+  - `ToolFailure::Account` and `Outcome::AwaitingAccount`;
+  - only an account binding waits; another connection fails as before;
+  - a removed or changed account fails the operation;
+  - a refusal while re-sending an UNKNOWN operation leaves it UNKNOWN;
+  - failpoint `dispatch.after_account_wait`.
+- **Engine:** waits with `CONNECTION_REQUIRED` and the operation, step, account and reason.
+- **Connector:** 401, 403 and 404 are account failures.
+- **Protocol and Core:**
+  - `account.resume` / `account.resumed`;
+  - Core makes each waiting operation an intent again and queues its run;
+  - removing an account queues its waiting runs so they fail at once;
+  - `ctl account resume <id>`;
+  - the shell sends `account.resume` after storing a token, with the account id only, and says how many tasks go on.
+- **Window:**
+  - the task page's "Waiting for an account" card: which account, why, what to do;
+  - "Needs an account" under Needs you in the Control room and Work.
+- **Tests:**
+  - domain, storage, ledger (5), dispatcher (6), connector, engine and Q8;
+  - W2 through `ctl` (a refused token, then a token that works: two calls to the same path, one file; an account removed while waiting);
+  - recovery `q01_w2_killed_around_the_wait_for_the_account_publishes_once_after_a_new_token`;
+  - the window test `t51_a_publication_waits_for_its_account_on_the_task_page` (in `ci/ui-suite.sh`).
+  - Two existing tests changed with the decided behaviour: an account without a stored token now waits (`a_missing_account_credential_waits_for_the_token_before_the_call_is_made`, which was `..._fails_...`), and Q8's token test expects `account.resume` after `account.get` (its invariant, no token on the pipe, still asserted).
+
 ## T5.2 — Credential changes confirmed (`ideas.md` I-11)
 
 - A careful spike, outside the repository, of what Windows Credential Manager does when changes happen at the same time: lost writes, undone deletes, how long a stale view lasts. Measured on this machine and recorded in `sources.md`.

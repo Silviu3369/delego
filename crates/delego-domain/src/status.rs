@@ -189,11 +189,15 @@ pub enum OperationStatus {
     /// Closed before dispatch because its run was cancelled. Distinct from `Denied`, so the
     /// audit trail never shows a cancellation as a refusal.
     Cancelled,
+    /// The attempt ended with "nothing happened, the account must be fixed" (the token is not
+    /// stored, or the service refused it before writing anything); no attempt is open. It waits
+    /// for the person's new token (ADR-033).
+    AwaitingAccount,
 }
 
 impl OperationStatus {
     /// Every status, once.
-    pub const ALL: [OperationStatus; 8] = [
+    pub const ALL: [OperationStatus; 9] = [
         OperationStatus::Proposed,
         OperationStatus::Denied,
         OperationStatus::AwaitingApproval,
@@ -202,6 +206,7 @@ impl OperationStatus {
         OperationStatus::Failed,
         OperationStatus::Unknown,
         OperationStatus::Cancelled,
+        OperationStatus::AwaitingAccount,
     ];
 
     /// The name stored in the database and shown in the audit trail.
@@ -215,6 +220,7 @@ impl OperationStatus {
             OperationStatus::Failed => "FAILED",
             OperationStatus::Unknown => "UNKNOWN",
             OperationStatus::Cancelled => "CANCELLED",
+            OperationStatus::AwaitingAccount => "AWAITING_ACCOUNT",
         }
     }
 
@@ -242,7 +248,10 @@ impl OperationStatus {
     /// `AwaitingApproval` (an approval was consumed); `Unknown` never goes back to
     /// `Dispatching` (no blind retry after an ambiguous side effect: re-sending with the same
     /// idempotency key is a reconciliation step that stays in `Unknown` until the outcome is
-    /// established); only operations that were never dispatched can be cancelled.
+    /// established); only operations without an effect can be cancelled (never dispatched, or
+    /// waiting for their account); an operation waiting for its account goes back only to
+    /// `Proposed`, so its authority is decided again and a consumed approval is never reused
+    /// (ADR-033).
     pub const fn check_transition(self, to: OperationStatus) -> Result<(), TransitionError> {
         use OperationStatus::*;
         let allowed = match (self, to) {
@@ -266,6 +275,14 @@ impl OperationStatus {
             // The run was cancelled before this operation was dispatched.
             (Proposed, Cancelled) => true,
             (AwaitingApproval, Cancelled) => true,
+            // ADR-033: nothing happened and the account must be fixed; the attempt is closed.
+            (Dispatching, AwaitingAccount) => true,
+            // The person entered a new token: the intent stands, its authority is decided again.
+            (AwaitingAccount, Proposed) => true,
+            // The account was removed or changed meanwhile.
+            (AwaitingAccount, Failed) => true,
+            // The run was cancelled while the operation waited for its account.
+            (AwaitingAccount, Cancelled) => true,
             _ => false,
         };
         if allowed {
@@ -347,6 +364,13 @@ mod tests {
             // Decided 1 Nov 2026: cancelling a run closes undispatched operations.
             (Proposed, Cancelled),
             (AwaitingApproval, Cancelled),
+            // ADR-033 (14 Nov 2026): an operation whose account must be fixed waits; a new
+            // token makes it an intent again, to be authorised again; it can fail or be
+            // cancelled meanwhile.
+            (Dispatching, AwaitingAccount),
+            (AwaitingAccount, Proposed),
+            (AwaitingAccount, Failed),
+            (AwaitingAccount, Cancelled),
         ]
     };
 
@@ -374,6 +398,7 @@ mod tests {
             OperationStatus::Failed => 5,
             OperationStatus::Unknown => 6,
             OperationStatus::Cancelled => 7,
+            OperationStatus::AwaitingAccount => 8,
         }
     }
 
@@ -440,7 +465,7 @@ mod tests {
             OPERATION_ALLOWED.len(),
             "the table lists a pair twice"
         );
-        assert_eq!(allowed + forbidden, 64);
+        assert_eq!(allowed + forbidden, 81);
     }
 
     #[test]
@@ -507,7 +532,27 @@ mod tests {
             .into_iter()
             .filter(|from| from.check_transition(Cancelled).is_ok())
             .collect();
-        assert_eq!(sources, vec![Proposed, AwaitingApproval]);
+        // ADR-033: an operation waiting for its account has no effect and no open attempt.
+        assert_eq!(sources, vec![Proposed, AwaitingApproval, AwaitingAccount]);
+    }
+
+    #[test]
+    fn awaiting_account_comes_only_from_dispatching_and_ends_only_in_a_new_decision() {
+        use OperationStatus::*;
+        let into: Vec<OperationStatus> = OperationStatus::ALL
+            .into_iter()
+            .filter(|from| from.check_transition(AwaitingAccount).is_ok())
+            .collect();
+        assert_eq!(into, vec![Dispatching]);
+        let out: Vec<OperationStatus> = OperationStatus::ALL
+            .into_iter()
+            .filter(|to| AwaitingAccount.check_transition(*to).is_ok())
+            .collect();
+        // Never straight back to Dispatching: the policy decides again from Proposed, so the
+        // approval consumed by the first attempt is never used twice (ADR-033).
+        assert_eq!(out, vec![Proposed, Failed, Cancelled]);
+        assert!(!AwaitingAccount.is_terminal());
+        assert!(Unknown.check_transition(AwaitingAccount).is_err());
     }
 
     #[test]

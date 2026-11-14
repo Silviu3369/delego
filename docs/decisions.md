@@ -42,6 +42,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 030 | Update mechanism | Open |
 | 031 | Capability intake from public sources | Accepted |
 | 032 | Command Center as an agent platform; watchlist instead of a fixed layout | Accepted |
+| 033 | An operation that waits for its account | Accepted |
 
 ---
 
@@ -294,3 +295,28 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 **Decision** (Silviu, 8 Nov 2026). The desktop app follows `ux.md`: the structure Operate (Control room, Work, Workflows), Build (Agents with Skills and Agent Studio, Connections with Models, Tools, Tool servers and Accounts), Knowledge (Library), Govern (Permissions, Activity); work is assigned to agents through a structured form and a brief that Core composes and checks; agents get tools only through their skills, narrowed by the agent and the person's rules, and every tool is a governed object with its effect, origin, review and usage (`ux.md` §5); MCP tool servers appear as connections, remote first, local only after ADR-028; the four voices (person, model text, Core-drawn cards, untrusted content) stay visually distinct and only Core-drawn cards carry actions; personalisation is a watchlist of pinned objects, not a widget editor.
 **Consequences.** `architecture.md` §16 now points to `ux.md` and keeps what each place must show. New protocol pieces follow, each its own task with tests (`ux.md` §9): a brief check without starting a task, `RunSummary` with phase and last activity, a link between tasks, watchlist storage, a read-only tool catalogue with usage counts. Agents are app presets in M3 and agent definitions in Core from M5 (`architecture.md` §7). No change to ADR-008, ADR-012 or ADR-014: the WebView still holds no authority, approvals still complete only in the native confirmation, and MCP stays one connector mechanism behind the dispatcher.
 **History.** 8 Nov 2026: proposed after Silviu chose the agent-platform direction; accepted the same day, with tools for agents made explicit at his request. Same day, after trying T3.6a: talking to agents (instruct, clarify, answer their questions) added to `ux.md` §4.3a and T3.6b, and words made "clear, still technical" (`ux.md` §2.11).
+
+## ADR-033 — An operation that waits for its account
+
+**Status.** Accepted (Silviu, 14 Nov 2026, M5 T5.1; from `ideas.md` I-10).
+**Problem.** When a service refuses an account's token, or the token is not stored at all, the operation fails for good (FAILED). The run ends without its effect. The person must enter a new token and start the work again: a new task and a new approval. The operation state machine of M1 (`architecture.md` §8.3.1) has no way back from DISPATCHING.
+**Decision.**
+1. **A new non-terminal operation status, `AWAITING_ACCOUNT`.** An operation enters it only from DISPATCHING, when its attempt ends with "the effect certainly did not happen, and the account must be fixed". That is either the token not stored (the credential cannot be read) or the tool saying the service refused the account before writing anything. The tool says so itself, with a failure class of its own (`ToolFailure::Account`); the dispatcher never guesses. For the repository connector that means:
+   - 401 (the token was refused: expired or revoked);
+   - 403 that is not a rate limit (the token lacks the permission);
+   - 404 for a repository the token cannot see.
+
+   The attempt is closed, so a DISPATCHING operation still always has exactly one open attempt, and an `AWAITING_ACCOUNT` one has none.
+2. **The run waits with `CONNECTION_REQUIRED`.** Its detail names the operation, the step, the account and the reason (the tool's words, never a secret).
+3. **The person's new token starts it again.** "Enter the token…" for that account, or `ctl account resume <id>`, tells Core. In one transaction per run, Core moves the waiting operation back to `PROPOSED` and queues the run. Nothing moves it back on its own: a worker that finds it waiting leaves it waiting.
+4. **Authority is decided again.** From `PROPOSED` the policy decides as for any intent: a new approval of the same digest, or a usable standing grant (for a tainted run, one that fixes everything; `security.md` §3). The approval consumed by the first attempt is never used again. The operation keeps its id and idempotency key, so the second attempt goes to the same path.
+5. **The account may be gone.** If the account was removed or changed meanwhile, the operation fails with `account_unavailable`. If the run is cancelled, it closes as CANCELLED.
+6. **Unchanged.** DISPATCHING is still reached only from `PROPOSED` (the policy allowed it) or `AWAITING_APPROVAL` (an approval was consumed). An ambiguous outcome is still UNKNOWN and reconciled; UNKNOWN never returns to DISPATCHING, and never enters `AWAITING_ACCOUNT`. A refusal met while re-sending an UNKNOWN operation leaves it UNKNOWN. "No blind retry" holds, because `AWAITING_ACCOUNT` is reached only from a definite "nothing happened".
+
+**Consequences.**
+- The operation transition table gains four rows: DISPATCHING → `AWAITING_ACCOUNT`, and `AWAITING_ACCOUNT` → `PROPOSED`, FAILED or CANCELLED.
+- Migration 0012 rebuilds `operations` for the new status in its CHECK, following SQLite's documented procedure: foreign keys off around the migration's transaction, `PRAGMA foreign_key_check` before the commit.
+- The protocol gains `account.resume`.
+- The repository connector classifies 401, 403 and 404 as account failures.
+- The task page says which account and what to do.
+- Tests: the domain table over every pair; ledger, dispatcher and engine tests; W2 through `ctl` with a refused token, then a new one; recovery with the worker killed around the new transitions.

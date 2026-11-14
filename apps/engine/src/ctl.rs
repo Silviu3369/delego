@@ -7,12 +7,12 @@ use crate::paths::Paths;
 use clap::{Subcommand, ValueEnum};
 use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
-    AccountAdd, AccountGet, AccountList, AccountRemove, ApprovalList, ArtifactGet, ArtifactList,
-    DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, EventsVerify, HealthGet, InboxAdd,
-    Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet, ProviderList,
-    ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunGet,
-    RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit, ToolList,
-    WatchedItem, WatchlistGet, WatchlistSet,
+    AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, ApprovalList, ArtifactGet,
+    ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, EventsVerify, HealthGet,
+    InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
+    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
+    RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit,
+    ToolList, WatchedItem, WatchlistGet, WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -198,6 +198,10 @@ pub enum AccountCommand {
     /// Stops Delego from using the account and deletes its token from this computer. Revokes
     /// nothing at the service.
     Remove { id: String },
+    /// After a new token was stored with `save-key.ps1` (the desktop's "Enter the token…" does
+    /// this itself): the runs waiting for the account go on, each asking again for its
+    /// authority (ADR-033).
+    Resume { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -445,6 +449,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }),
         CtlCommand::Account(AccountCommand::Remove { id }) => {
             Message::AccountRemove(AccountRemove {
+                account_id: id.clone(),
+            })
+        }
+        CtlCommand::Account(AccountCommand::Resume { id }) => {
+            Message::AccountResume(AccountResume {
                 account_id: id.clone(),
             })
         }

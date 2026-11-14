@@ -205,7 +205,17 @@ impl Drop for Core {
 
 /// Polls `run show` until `done` holds for its body, for up to 30 s.
 pub fn wait_for_run(dir: &Path, run: &str, done: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    wait_for_run_up_to(dir, run, Duration::from_secs(60), done)
+}
+
+/// [`wait_for_run`] for up to `timeout`: for a wait that includes a lease expiring.
+pub fn wait_for_run_up_to(
+    dir: &Path,
+    run: &str,
+    timeout: Duration,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + timeout;
     loop {
         let (code, lines, stderr) = ctl(dir, &["run", "show", run]);
         assert_eq!(code, Some(0), "{stderr} {lines:?}");

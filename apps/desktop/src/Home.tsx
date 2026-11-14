@@ -1,4 +1,4 @@
-import { CircleCheck, CircleQuestionMark, FileText } from "lucide-react";
+import { CircleCheck, CircleQuestionMark, FileText, KeyRound } from "lucide-react";
 import { AGENTS, agentName, cap } from "./presets";
 import { AgentTile } from "./Agents";
 import type { ApprovalView, ArtifactSummary, RunSummary } from "./core";
@@ -65,9 +65,10 @@ export function Home({
   const all = runs.value?.runs ?? [];
   const unknown = all.filter((r) => r.waiting_reason === "RECONCILIATION");
   const questions = all.filter((r) => r.waiting_reason === "USER_INPUT");
+  const accounts = all.filter((r) => r.waiting_reason === "CONNECTION_REQUIRED");
   const live = all.filter((r) => !TERMINAL.includes(r.status));
   const finished = all.filter((r) => TERMINAL.includes(r.status));
-  const needs = pending.length + unknown.length + questions.length;
+  const needs = pending.length + unknown.length + questions.length + accounts.length;
 
   return (
     <section className="page" aria-labelledby="control-title">
@@ -126,6 +127,17 @@ export function Home({
               }
             >
               <p className="warning">{`Unknown outcome in "${run.goal}": Delego is checking what really happened.`}</p>
+            </DelegoCard>
+          ))}
+          {accounts.map((run) => (
+            <DelegoCard key={run.run_id} label="Waiting for an account" icon={KeyRound} tone="auth"
+              actions={
+                <button type="button" className="btn" onClick={() => onOpenRun(run.run_id)}>
+                  Open its run
+                </button>
+              }
+            >
+              <p>{`"${run.goal}" waits for an account: enter a new token for it in Connections, Accounts. Nothing was sent.`}</p>
             </DelegoCard>
           ))}
         </div>

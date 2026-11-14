@@ -1382,3 +1382,135 @@ fn t46_w2_runs_from_a_reports_page_to_its_receipt() {
         "Check passed: exactly the handed-over version was published, once.".to_string(),
     ]);
 }
+
+/// M5 T5.1 (ADR-033) in the real window: the repository refuses the account's token, so the
+/// publication waits for its account; the task page says which account, why and what to do.
+/// The person stores a token that works (the Windows prompt cannot be driven by a test, so the
+/// test stores it and sends what "Enter the token..." sends, `account resume`); the page then
+/// asks again, the native confirmation approves, and the receipt shows one file.
+#[test]
+fn t51_a_publication_waits_for_its_account_on_the_task_page() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "account-wait");
+    let token = format!("ui-wait-token-{}", std::process::id());
+    let repository = fake_repository(&token);
+    let api = repository.base_url();
+    let _core = Core::start_with_env(&dir, &[("DELEGO_DEV_REPOSITORY_API", &api)]);
+
+    let report_text = r#"{"title":"Q3 revenue"}"#;
+    let report_run = submit(
+        &dir,
+        &json!({
+            "goal": "Write the Q3 report.",
+            "config": {
+                "system": [],
+                "tools": ["artifact.write"],
+                "max_class": "R2",
+                "data_class": "INTERNAL",
+                "budgets": {"model_calls": 3, "tool_calls": 2, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 1},
+                "model_script": [
+                    {"tool_calls": [{"name": "artifact.write", "arguments": {"path": "reports/q3.json", "media_type": "application/json", "content": report_text}}]},
+                    {"text": "Written."}
+                ]
+            }
+        }),
+    );
+    wait_for_run(&dir, &report_run, |body| body["status"] == "SUCCEEDED");
+    let artifact = answered(&dir, &["artifact", "list"])["artifacts"][0]["artifact_id"]
+        .as_str()
+        .expect("artifact")
+        .to_string();
+    let connector = answered(&dir, &["account", "list"])["connectors"][0]["connector"]
+        .as_str()
+        .expect("connector")
+        .to_string();
+    let name = format!("ui-wait-{}", std::process::id());
+    let added = answered(
+        &dir,
+        &[
+            "account",
+            "add",
+            &name,
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    let account = added["account"]["account_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let credential = added["account"]["credential_ref"]
+        .as_str()
+        .expect("token name")
+        .to_string();
+    // A token the repository refuses, as it refuses an expired one.
+    let refused = TestToken::store(&credential, "a-token-the-repository-refuses");
+    let run = submit(
+        &dir,
+        &json!({
+            "goal": "Publish the Q3 report.",
+            "acceptance": {"required_receipts": ["repository.publish"]},
+            "config": {
+                "system": [],
+                "tools": ["repository.publish"],
+                "max_class": "R3",
+                "data_class": "INTERNAL",
+                "budgets": {"model_calls": 4, "tool_calls": 3, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+                "connections": {"repository.publish": {"connection_id": account}},
+                "model_script": [
+                    {"tool_calls": [{"name": "repository.publish", "arguments": {"artifact": artifact}}]},
+                    {"text": "Published."}
+                ]
+            }
+        }),
+    );
+
+    // Approved once in the native confirmation; the refused token makes it wait.
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Open run Publish the Q3 report.");
+    window.wait_for(&["Approval needed: repository.publish to owner/repository".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    window.approve_in_confirmation_of(PUBLISH_LABEL);
+    let waiting = wait_for_run(&dir, &run, |body| {
+        body["waiting_reason"] == "CONNECTION_REQUIRED"
+    });
+    let reason = waiting["detail"]["detail"]["reason"]
+        .as_str()
+        .expect("why")
+        .to_string();
+    assert!(reason.contains("(401)"), "{reason}");
+    window.wait_for(&[
+        "Waiting for an account".to_string(),
+        format!("It waits for the account {name} (owner/repository)."),
+        format!("Why: {reason}"),
+        "Enter a new token for it in Connections, Accounts. Nothing was sent; once the token is stored, Delego asks you again to approve before it acts.".to_string(),
+    ]);
+    assert!(repository.paths().is_empty(), "nothing written");
+
+    // The token that works, and Delego told: the page asks again.
+    drop(refused);
+    let _works = TestToken::store(&credential, &token);
+    let resumed = answered(&dir, &["account", "resume", &account]);
+    assert_eq!(resumed["requeued_runs"], json!([run]), "{resumed}");
+    window.wait_for(&["Approval needed: repository.publish to owner/repository".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    window.approve_in_confirmation_of(PUBLISH_LABEL);
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE", "WAITING"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    let paths = repository.paths();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(
+        repository.file(&paths[0]).as_deref(),
+        Some(report_text.as_bytes())
+    );
+    window.wait_for(&[
+        "Published to owner/repository".to_string(),
+        paths[0].clone(),
+    ]);
+}

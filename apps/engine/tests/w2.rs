@@ -140,7 +140,7 @@ struct W2 {
     /// The account's fake token's value, to look for where it must never be.
     token_value: String,
     /// The account's fake token, deleted at the end even if the test fails.
-    _token: TestToken,
+    token: TestToken,
 }
 
 impl W2 {
@@ -228,7 +228,7 @@ impl W2 {
             provider: "fake".to_string(),
             model,
             token_value,
-            _token: token,
+            token,
         }
     }
 
@@ -393,4 +393,125 @@ fn a_w2_run_that_publishes_another_artifact_fails_its_check() {
         "{problems:?}"
     );
     w.clean_up();
+}
+
+/// M5 T5.1 (ADR-033): the repository refuses the account's token. The publication waits for the
+/// account and says why; nothing is written. The person stores a token that works and tells
+/// Delego (`account resume`, as the desktop's "Enter the token..." does); the same publication
+/// asks for a new approval and, approved, creates the file once, at the same path.
+#[test]
+fn a_refused_token_waits_for_the_account_and_a_new_one_publishes_once() {
+    let w = W2::start("refused", false);
+    let credential = w.token.0.clone();
+    // A token the repository refuses, as it refuses an expired or revoked one.
+    let _refused = TestToken::store(&credential, "a-token-the-repository-refuses");
+    let run = submit(&w.dir, &w.task());
+
+    wait_for_run(&w.dir, &run, |body| body["waiting_reason"] == "APPROVAL");
+    let first = ok(&w.dir, &["approval", "list"])["approvals"][0]["approval_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    ok(&w.dir, &["approval", "decide", &first, "approve"]);
+    let waiting = wait_for_run(&w.dir, &run, |body| {
+        body["waiting_reason"] == "CONNECTION_REQUIRED"
+    });
+    let detail = &waiting["detail"]["detail"];
+    assert_eq!(detail["account"], w.account.as_str(), "{waiting}");
+    assert!(
+        detail["reason"].as_str().unwrap_or("").contains("(401)"),
+        "{waiting}"
+    );
+    assert!(w.repository.paths().is_empty(), "nothing written");
+
+    // Told before a token that works: still waiting, nothing asked again.
+    let told = ok(&w.dir, &["account", "resume", &w.account]);
+    assert_eq!(told["requeued_runs"], json!([run]), "{told}");
+    let waiting = wait_for_run(&w.dir, &run, |body| {
+        body["waiting_reason"] == "APPROVAL" || body["waiting_reason"] == "CONNECTION_REQUIRED"
+    });
+    // A new decision is asked first; approve it and the refused token makes it wait again.
+    if waiting["waiting_reason"] == "APPROVAL" {
+        let again = ok(&w.dir, &["approval", "list"])["approvals"][0]["approval_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        assert_ne!(again, first, "a new approval, never the consumed one");
+        ok(&w.dir, &["approval", "decide", &again, "approve"]);
+        wait_for_run(&w.dir, &run, |body| {
+            body["waiting_reason"] == "CONNECTION_REQUIRED"
+        });
+    }
+    assert!(w.repository.paths().is_empty(), "still nothing written");
+
+    // The person stores the token that works, then tells Delego.
+    let _works = TestToken::store(&credential, &w.token_value);
+    let told = ok(&w.dir, &["account", "resume", &w.account]);
+    assert_eq!(told["requeued_runs"], json!([run]), "{told}");
+    let (approval, done) = w.approve_and_finish(&run);
+    assert_ne!(approval["approval_id"], first.as_str());
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+
+    // One file with exactly the handed-over bytes, at the one path of the operation.
+    let paths = w.repository.paths();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(
+        w.repository.file(&paths[0]).as_deref(),
+        Some(REPORT.as_bytes())
+    );
+    let puts: Vec<String> = w
+        .repository
+        .requests()
+        .iter()
+        .filter(|request| request.method == "PUT")
+        .map(|request| request.path.clone())
+        .collect();
+    assert!(puts.len() >= 2, "{puts:?}");
+    assert!(
+        puts.iter().all(|path| path == &puts[0]),
+        "every attempt goes to the same path: {puts:?}"
+    );
+    assert_eq!(w.check(&run), Vec::<String>::new());
+    let verified = ok(&w.dir, &["events", "verify", &run]);
+    assert_eq!(verified["broken"], Value::Null, "{verified}");
+    w.clean_up();
+}
+
+/// M5 T5.1 (ADR-033): an account removed while a publication waits for it: the run goes on at
+/// once and its publication fails, since no token can help any more; nothing is written, and
+/// W2's check by code says so (this task has no acceptance of its own, so the run itself ends
+/// when the model does).
+#[test]
+fn a_publication_waiting_for_a_removed_account_fails() {
+    let w = W2::start("removed", false);
+    let _refused = TestToken::store(&w.token.0, "a-token-the-repository-refuses");
+    let run = submit(&w.dir, &w.task());
+    wait_for_run(&w.dir, &run, |body| body["waiting_reason"] == "APPROVAL");
+    let approval = ok(&w.dir, &["approval", "list"])["approvals"][0]["approval_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    ok(&w.dir, &["approval", "decide", &approval, "approve"]);
+    wait_for_run(&w.dir, &run, |body| {
+        body["waiting_reason"] == "CONNECTION_REQUIRED"
+    });
+    w.clean_up();
+    let done = wait_for_run(&w.dir, &run, |body| {
+        !["QUEUED", "ACTIVE", "WAITING"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(
+        done["detail"]["effects"]["completed"],
+        json!([]),
+        "the publication did not happen: {done}"
+    );
+    assert!(w.repository.paths().is_empty(), "nothing written");
+    let problems = w.check(&run);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("publication")),
+        "{problems:?}"
+    );
+    let failed = ok(&w.dir, &["events", "verify", &run]);
+    assert_eq!(failed["broken"], Value::Null, "{failed}");
 }

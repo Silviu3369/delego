@@ -608,7 +608,9 @@ fn the_worker_resolves_the_account_credential_and_it_is_stored_nowhere() {
 }
 
 #[test]
-fn a_missing_account_credential_fails_the_call_before_it_is_made() {
+/// Since M5 T5.1 (ADR-033) an account whose token is not stored makes the run wait for it
+/// (CONNECTION_REQUIRED) instead of failing; the call is never made.
+fn a_missing_account_credential_waits_for_the_token_before_the_call_is_made() {
     let dir = fresh_dir("engine-e2e", "no-credential");
     let _core = Core::start(&dir);
     // An account whose token was never stored.
@@ -621,8 +623,17 @@ fn a_missing_account_credential_fails_the_call_before_it_is_made() {
         .expect("id")
         .to_string();
     ctl(&dir, &["approval", "decide", &approval, "approve"]);
-    let end = wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
-    assert_eq!(end["detail"]["reason"], "completion_checks_failed");
+    let waiting = wait_for_run(&dir, &run, |body| {
+        body["waiting_reason"] == "CONNECTION_REQUIRED"
+    });
+    assert_eq!(waiting["detail"]["detail"]["account"], account.as_str());
+    assert!(
+        waiting["detail"]["detail"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not stored"),
+        "{waiting}"
+    );
     assert_eq!(effects(&dir, "fake.write_idempotent"), 0);
 }
 

@@ -478,6 +478,13 @@ fn round_trip_of_every_message_kind() {
             token_deleted: true,
             token_problem: None,
         }),
+        Message::AccountResume(AccountResume {
+            account_id: "c".to_string(),
+        }),
+        Message::AccountResumed(AccountResumed {
+            account_id: "c".to_string(),
+            requeued_runs: vec!["r".to_string()],
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);

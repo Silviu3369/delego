@@ -418,11 +418,12 @@ Implemented in `delego-domain` (`RunStatus::check_transition`, `OperationStatus:
 | --- | --- |
 | PROPOSED | DENIED, AWAITING_APPROVAL, DISPATCHING (policy allowed), CANCELLED (run cancelled) |
 | AWAITING_APPROVAL | DISPATCHING (approval consumed in the same transaction), DENIED (denied, expired or revoked), CANCELLED (run cancelled) |
-| DISPATCHING | SUCCEEDED (receipt), FAILED (definite failure), UNKNOWN (ambiguous outcome) |
+| DISPATCHING | SUCCEEDED (receipt), FAILED (definite failure), UNKNOWN (ambiguous outcome), AWAITING_ACCOUNT (definite: nothing happened, and the account must be fixed; ADR-033) |
+| AWAITING_ACCOUNT | PROPOSED (the person entered a new token: authority is decided again), FAILED (the account was removed or changed), CANCELLED (run cancelled) |
 | UNKNOWN | SUCCEEDED, FAILED (outcome established by reconciliation) |
 | DENIED, CANCELLED, SUCCEEDED, FAILED | none (terminal) |
 
-Retries of a dispatching operation are new attempts of the same operation; the operation stays DISPATCHING. UNKNOWN never returns to DISPATCHING. A DISPATCHING operation always has exactly one open attempt: a retry closes one attempt and opens the next in the same transaction (T1.7). So after a crash, an open attempt means the outcome is unknown, and the operation becomes UNKNOWN; there is no in-between state to guess about.
+Retries of a dispatching operation are new attempts of the same operation; the operation stays DISPATCHING. UNKNOWN never returns to DISPATCHING. An operation that waits for its account (ADR-033, M5 T5.1) has no open attempt. It goes back to PROPOSED only when the person enters a new token for that account. The policy then decides again, and the approval consumed by the first attempt is never reused. A DISPATCHING operation always has exactly one open attempt: a retry closes one attempt and opens the next in the same transaction (T1.7). So after a crash, an open attempt means the outcome is unknown, and the operation becomes UNKNOWN; there is no in-between state to guess about.
 
 Decided by Silviu on 1 Nov 2026 (the open questions of T0.4):
 

@@ -1562,3 +1562,101 @@ async fn the_reason_of_a_definite_tool_failure_reaches_the_model() {
     assert_eq!(result["error"], "definite");
     assert_eq!(result["reason"], "injected failure before the effect");
 }
+
+/// ADR-033 (M5 T5.1): a tool bound to an account whose token is not stored makes the run wait
+/// with CONNECTION_REQUIRED, naming the operation, its step, the account and why. Only the
+/// person's new token (Core's `account_ready`) queues it again; the step then asks for a new
+/// decision and, still without a token, waits for the account again. Nothing reaches the tool.
+#[tokio::test]
+async fn a_run_waits_for_its_account_and_asks_again_after_a_new_token() {
+    let account = ConnectionId::new(&mut SystemIds);
+    let w = world(
+        "account",
+        receipts(&["fake.write_idempotent"]),
+        |config, _| {
+            config.connections.insert(
+                "fake.write_idempotent".to_string(),
+                ConnectionConfig {
+                    connection_id: account.to_string(),
+                    credential: "delego/account/engine-test".to_string(),
+                    destination: Some("owner/repository".to_string()),
+                },
+            );
+        },
+        |_, _| {
+            ScriptedModel::new([
+                ok(scripts::tool_call("c1", "fake.write_idempotent", WRITE)),
+                ok(scripts::text("Done.")),
+            ])
+        },
+    );
+    let workspace: WorkspaceId = ledger::first_workspace(&w.database.reader().expect("reader"))
+        .expect("read")
+        .expect("workspace")
+        .parse()
+        .expect("id");
+    ledger::add_account(
+        &w.database,
+        workspace,
+        ledger::NewAccount {
+            id: account,
+            name: "engine-test".to_string(),
+            connector: "connector-a".to_string(),
+            destination: "owner/repository".to_string(),
+        },
+        event(),
+        w.clock.now(),
+    )
+    .expect("account");
+
+    let Drive::Waiting {
+        reason: WaitingReason::Approval,
+        detail,
+    } = w.drive().await
+    else {
+        panic!("the write waits for approval");
+    };
+    w.approve(&detail, ApprovalDecision::Approved);
+    let Drive::Waiting { reason, detail } = w.drive().await else {
+        panic!("the run waits");
+    };
+    assert_eq!(reason, WaitingReason::ConnectionRequired);
+    assert_eq!(detail["account"], account.to_string().as_str());
+    assert_eq!(detail["step_key"], "tool-1-0");
+    assert!(
+        detail["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not stored"),
+        "{detail}"
+    );
+    assert_eq!(w.status(), RunStatus::Waiting);
+
+    let operation = detail["operation"]
+        .as_str()
+        .expect("operation")
+        .parse()
+        .expect("id");
+    ledger::account_ready(
+        &w.database,
+        w.run,
+        operation,
+        event(),
+        event(),
+        w.clock.now(),
+    )
+    .expect("the person's new token");
+    let Drive::Waiting {
+        reason: WaitingReason::Approval,
+        detail,
+    } = w.drive().await
+    else {
+        panic!("authority is decided again");
+    };
+    w.approve(&detail, ApprovalDecision::Approved);
+    let Drive::Waiting { reason, .. } = w.drive().await else {
+        panic!("still no token");
+    };
+    assert_eq!(reason, WaitingReason::ConnectionRequired);
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 0);
+}

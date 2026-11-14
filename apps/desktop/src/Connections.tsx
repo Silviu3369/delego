@@ -452,8 +452,14 @@ function AccountCard({ account, onRemoved }: { account: AccountView; onRemoved: 
   const [removing, setRemoving] = useState(false);
   const enterToken = () => {
     setOutcome(null);
-    call<{ credential_ref: string }>("token_enter", { account_id: account.account_id })
-      .then((answer) => setOutcome(`Token stored in Windows Credential Manager as ${answer.body.credential_ref}. Delego never shows it.`))
+    call<{ credential_ref: string; resumed_runs?: number }>("token_enter", { account_id: account.account_id })
+      .then((answer) => {
+        const stored = `Token stored in Windows Credential Manager as ${answer.body.credential_ref}. Delego never shows it.`;
+        const resumed = answer.body.resumed_runs ?? 0;
+        // ADR-033: tasks that waited for this account go on, each asking again before it acts.
+        const going = resumed === 0 ? "" : ` ${resumed === 1 ? "1 task" : `${resumed} tasks`} waiting for this account ${resumed === 1 ? "goes" : "go"} on; each asks for your approval again before it acts.`;
+        setOutcome(stored + going);
+      })
       .catch((error: unknown) => setOutcome(`Not stored: ${describe(error)}`));
   };
   const remove = () => {

@@ -10,7 +10,7 @@
 #[path = "../../apps/engine/tests/common/mod.rs"]
 mod common;
 
-use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
+use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run, wait_for_run_up_to};
 use delego_storage::rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -586,4 +586,105 @@ fn q03_w2_a_response_lost_after_the_write_is_reconciled_never_written_twice() {
         Some(RepositoryFault::DropAfterWrite),
         true,
     );
+}
+/// M5 T5.1 (ADR-033), gate Q1 for the new transitions, with real processes:
+/// 1. the worker is killed just after a refused token made the publication wait for its account,
+///    before the run recorded its wait; the worker Core starts again finds the operation waiting
+///    and makes the run wait for the account;
+/// 2. Core and its worker are stopped and started again while the run waits: it still waits,
+///    and nothing was written;
+/// 3. a token that works and `account resume` lead to a new approval, and one file is created,
+///    at the operation's one path.
+#[test]
+fn q01_w2_killed_around_the_wait_for_the_account_publishes_once_after_a_new_token() {
+    let name = "account-wait";
+    let dir = fresh_dir("recovery-w2", name);
+    let token = format!("recovery-token-{}-{name}", std::process::id());
+    let repository = fake_repository(&token);
+    let (artifact, account, stored) = w2_prepare(&dir, &repository, &token, name);
+    // A token the repository refuses, as it refuses an expired one.
+    let refused = TestToken::store(&stored.0, "a-token-the-repository-refuses");
+
+    let state = dir.join("failpoints");
+    std::fs::create_dir_all(&state).expect("state dir");
+    let state_text = state.to_string_lossy().into_owned();
+    let api = repository.base_url();
+    let run = {
+        let _core = Core::start_with_env(
+            &dir,
+            &[
+                ("DELEGO_DEV_REPOSITORY_API", api.as_str()),
+                (
+                    "DELEGO_FAILPOINTS",
+                    "dispatch.after_account_wait=abort-once",
+                ),
+                ("DELEGO_FAILPOINTS_STATE", &state_text),
+            ],
+        );
+        let run = submit(
+            &dir,
+            &json!({
+                "goal": "Publish the report.",
+                "acceptance": {"required_receipts": [PUBLISH]},
+                "config": {
+                    "system": [],
+                    "tools": [PUBLISH],
+                    "max_class": "R3",
+                    "data_class": "INTERNAL",
+                    "budgets": {"model_calls": 4, "tool_calls": 3, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+                    "connections": {PUBLISH: {"connection_id": account}},
+                    "model_script": [
+                        {"tool_calls": [{"name": PUBLISH, "arguments": {"artifact": artifact}}]},
+                        done()
+                    ]
+                }
+            }),
+        );
+        wait_for_run(&dir, &run, |body| body["waiting_reason"] == "APPROVAL");
+        let first = pending_approvals(&dir)[0]["approval_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        decide(&dir, &first, "approve");
+        // The worker dies at the failpoint; the next one waits for the lease, then for the
+        // account.
+        let waiting = wait_for_run_up_to(&dir, &run, Duration::from_secs(90), |body| {
+            body["waiting_reason"] == "CONNECTION_REQUIRED"
+        });
+        assert!(
+            state.join("dispatch.after_account_wait.hit").exists(),
+            "the worker was never killed at the failpoint"
+        );
+        assert_eq!(waiting["detail"]["detail"]["account"], account.as_str());
+        run
+    };
+
+    // Core and its worker stopped and started again: the run still waits, nothing written.
+    let _core = Core::start_with_env(&dir, &[("DELEGO_DEV_REPOSITORY_API", api.as_str())]);
+    let (_, lines, _) = ctl(&dir, &["run", "show", &run]);
+    assert_eq!(lines[0]["body"]["waiting_reason"], "CONNECTION_REQUIRED");
+    assert!(repository.paths().is_empty(), "nothing written");
+
+    // The token that works, and Delego told: a new approval, then one file.
+    drop(refused);
+    let _works = TestToken::store(&stored.0, &token);
+    let resumed = ok(&dir, &["account", "resume", &account]);
+    assert_eq!(resumed["requeued_runs"], json!([run]), "{resumed}");
+    let end = approve_until_finished(&dir, &run);
+    assert_eq!(end["status"], "SUCCEEDED", "{end}");
+    let paths = repository.paths();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(repository.file(&paths[0]).as_deref(), Some(REPORT));
+    let puts: Vec<String> = repository
+        .requests()
+        .iter()
+        .filter(|request| request.method == "PUT")
+        .map(|request| request.path.clone())
+        .collect();
+    assert_eq!(puts.len(), 2, "refused once, created once: {puts:?}");
+    assert_eq!(puts[0], puts[1], "both attempts at the same path");
+    assert_eq!(unfinished_operations(&dir), 0);
+    let verified = ok(&dir, &["events", "verify", &run]);
+    assert_eq!(verified["broken"], Value::Null);
+    drop(stored);
 }

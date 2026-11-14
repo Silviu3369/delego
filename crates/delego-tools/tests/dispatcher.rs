@@ -1394,3 +1394,340 @@ async fn an_account_binding_is_used_only_while_its_account_is_active_and_unchang
         "the tool was never called"
     );
 }
+
+// --- ADR-033 (M5 T5.1): an operation that waits for its account. ---
+
+const ACCOUNT_TOKEN: &str = "delego/account/w2-test";
+const OLD_TOKEN: &str = "token-refused-by-the-service";
+const NEW_TOKEN: &str = "token-the-service-accepts";
+const NOTE: &str = r#"{"note":"q3"}"#;
+const REFUSED: &str = "the service refused the account's token (401)";
+
+/// R3 on its account: the service refuses every token but `NEW_TOKEN`, before writing anything.
+/// It records each call's idempotency key and the token it got.
+#[derive(Default)]
+struct RefusesOldTokens {
+    calls: Mutex<Vec<(String, String)>>,
+}
+
+impl Tool for RefusesOldTokens {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.account_write".to_string(),
+            version: "1".to_string(),
+            operation: "write".to_string(),
+            class: SideEffectClass::R3,
+            egress: true,
+            destination_argument: None,
+            schema: json!({
+                "type": "object",
+                "properties": {"note": {"type": "string"}},
+                "required": ["note"],
+                "additionalProperties": false
+            }),
+            idempotent: true,
+            queryable: false,
+            artifact_arguments: Vec::new(),
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            let token = invocation
+                .credential
+                .map(|secret| secret.expose().to_string())
+                .unwrap_or_default();
+            let key = invocation.idempotency_key.to_string();
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((key.clone(), token.clone()));
+            if token == NEW_TOKEN {
+                Ok(ToolOutcome::Done {
+                    receipt: json!({ "key": key }),
+                })
+            } else {
+                Err(ToolFailure::Account(REFUSED.to_string()))
+            }
+        })
+    }
+}
+
+/// R2 on its account: the first call's answer is lost; re-sending it meets a refused token.
+#[derive(Default)]
+struct LostThenRefused {
+    calls: AtomicUsize,
+}
+
+impl Tool for LostThenRefused {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.account_record".to_string(),
+            version: "1".to_string(),
+            operation: "record".to_string(),
+            class: SideEffectClass::R2,
+            egress: false,
+            destination_argument: None,
+            schema: json!({
+                "type": "object",
+                "properties": {"note": {"type": "string"}},
+                "required": ["note"],
+                "additionalProperties": false
+            }),
+            idempotent: true,
+            queryable: false,
+            artifact_arguments: Vec::new(),
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        _invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(ToolFailure::Ambiguous("response lost".to_string()))
+            } else {
+                Err(ToolFailure::Account(REFUSED.to_string()))
+            }
+        })
+    }
+}
+
+struct AccountWorld {
+    w: World,
+    account: String,
+    tool: Arc<RefusesOldTokens>,
+    lost: Arc<LostThenRefused>,
+    credentials: Arc<MemoryCredentials>,
+}
+
+/// Both tools bound to an active account whose token is `token` (`None`: not stored).
+fn account_world(name: &str, token: Option<&str>) -> AccountWorld {
+    let mut w = world(name, Limits::default());
+    let tool = Arc::new(RefusesOldTokens::default());
+    let lost = Arc::new(LostThenRefused::default());
+    let mut registry = Registry::new();
+    registry.register(tool.clone()).expect("register");
+    registry.register(lost.clone()).expect("register");
+    let stored: Vec<(&str, &str)> = token.map(|t| (ACCOUNT_TOKEN, t)).into_iter().collect();
+    let credentials = Arc::new(MemoryCredentials::new(&stored));
+    w.dispatcher = Dispatcher::new(
+        w.database.clone(),
+        registry,
+        credentials.clone(),
+        w.clock.clone(),
+        Limits::default(),
+    );
+    w.run.envelope.tools = vec![
+        "test.account_write".to_string(),
+        "test.account_record".to_string(),
+    ];
+    let added = delego_ledger::add_account(
+        &w.database,
+        w.run.workspace,
+        delego_ledger::NewAccount {
+            id: ConnectionId::new(&mut SystemIds),
+            name: "w2-test".to_string(),
+            connector: "connector-a".to_string(),
+            destination: "owner/repository".to_string(),
+        },
+        event(),
+        w.now(),
+    )
+    .expect("account");
+    let binding = ConnectionBinding {
+        id: added.id.parse().expect("id"),
+        credential: CredentialRef::new(ACCOUNT_TOKEN),
+        destination: Some("owner/repository".to_string()),
+    };
+    for tool in ["test.account_write", "test.account_record"] {
+        w.run.connections.insert(tool.to_string(), binding.clone());
+    }
+    AccountWorld {
+        w,
+        account: added.id,
+        tool,
+        lost,
+        credentials,
+    }
+}
+
+fn awaiting_account(outcome: &Outcome) -> (OperationId, String) {
+    match outcome {
+        Outcome::AwaitingAccount { operation, reason } => (*operation, reason.clone()),
+        other => panic!("expected to wait for the account, got {other:?}"),
+    }
+}
+
+impl World {
+    fn status_of(&self, operation: OperationId) -> String {
+        self.raw()
+            .query_row(
+                "SELECT status FROM operations WHERE id = ?1",
+                params![operation.to_string()],
+                |r| r.get(0),
+            )
+            .expect("status")
+    }
+
+    /// The run waits for its connection, as the engine makes it wait; then the person's new
+    /// token makes `operation` an intent again, as Core does.
+    fn token_entered(&self, operation: OperationId) {
+        delego_ledger::wait(
+            &self.database,
+            self.run.fence,
+            delego_domain::WaitingReason::ConnectionRequired,
+            json!({ "operation": operation.to_string() }),
+            event(),
+            self.now(),
+        )
+        .expect("wait");
+        delego_ledger::account_ready(
+            &self.database,
+            self.run.fence.run,
+            operation,
+            event(),
+            event(),
+            self.now(),
+        )
+        .expect("ready");
+    }
+
+    /// An approval asked for `step`, approved; then the step dispatched again.
+    async fn approved(&self, step: &str, tool: &str, arguments: &str) -> (ApprovalId, Outcome) {
+        let Outcome::AwaitingApproval { approval, .. } = self.dispatch(step, tool, arguments).await
+        else {
+            panic!("an R3 action needs approval");
+        };
+        self.approve(approval, ApprovalDecision::Approved);
+        (approval, self.dispatch(step, tool, arguments).await)
+    }
+}
+
+#[tokio::test]
+async fn a_refused_token_waits_for_the_account_and_a_new_one_needs_a_new_decision() {
+    let a = account_world("account-refused", Some(OLD_TOKEN));
+    let w = &a.w;
+    let (first, outcome) = w.approved("write", "test.account_write", NOTE).await;
+    let (op, reason) = awaiting_account(&outcome);
+    assert_eq!(reason, REFUSED);
+    assert_eq!(w.status_of(op), "AWAITING_ACCOUNT");
+
+    // Driven again before a new token: it waits again, and the service is not called again.
+    awaiting_account(&w.dispatch("write", "test.account_write", NOTE).await);
+    assert_eq!(a.tool.calls.lock().expect("calls").len(), 1);
+
+    // The person enters a new token: the same operation's authority is decided again.
+    a.credentials.set(ACCOUNT_TOKEN, NEW_TOKEN);
+    w.token_entered(op);
+    let Outcome::AwaitingApproval {
+        operation,
+        approval: second,
+    } = w.dispatch("write", "test.account_write", NOTE).await
+    else {
+        panic!("a new approval is asked");
+    };
+    assert_eq!(operation, op, "the same operation");
+    assert_ne!(second, first, "the consumed approval is never used again");
+    w.approve(second, ApprovalDecision::Approved);
+    let (done, receipt) = succeeded(&w.dispatch("write", "test.account_write", NOTE).await);
+    assert_eq!(done, op);
+    let key = idempotency_key(op);
+    assert_eq!(receipt["key"], key.as_str());
+    assert_eq!(
+        *a.tool.calls.lock().expect("calls"),
+        vec![
+            (key.clone(), OLD_TOKEN.to_string()),
+            (key, NEW_TOKEN.to_string())
+        ],
+        "two calls with the same idempotency key, the second with the new token"
+    );
+    let attempts: Vec<(i64, Option<String>)> = attempts_of(&w.raw(), op)
+        .expect("attempts")
+        .into_iter()
+        .map(|attempt| (attempt.n, attempt.outcome))
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            (1, Some("ACCOUNT_REQUIRED".to_string())),
+            (2, Some("SUCCEEDED".to_string()))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_account_whose_token_is_not_stored_waits_without_reaching_the_service() {
+    let a = account_world("account-no-token", None);
+    let w = &a.w;
+    let (_, outcome) = w.approved("write", "test.account_write", NOTE).await;
+    let (op, reason) = awaiting_account(&outcome);
+    assert!(reason.contains("not stored"), "{reason}");
+    assert!(a.tool.calls.lock().expect("calls").is_empty());
+    let payload = delego_ledger::last_payload_of(&w.raw(), op, "operation.awaiting_account")
+        .expect("read")
+        .expect("event");
+    assert_eq!(payload["error_class"], "credential_unavailable");
+}
+
+#[tokio::test]
+async fn an_operation_waiting_for_a_removed_account_fails() {
+    let a = account_world("account-removed", Some(OLD_TOKEN));
+    let w = &a.w;
+    let (_, outcome) = w.approved("write", "test.account_write", NOTE).await;
+    let (op, _) = awaiting_account(&outcome);
+    delego_ledger::remove_account(&w.database, w.run.workspace, &a.account, event(), w.now())
+        .expect("remove");
+    let outcome = w.dispatch("write", "test.account_write", NOTE).await;
+    assert!(
+        matches!(&outcome, Outcome::Failed { error_class, .. } if error_class == "account_unavailable"),
+        "{outcome:?}"
+    );
+    assert_eq!(w.status_of(op), "FAILED");
+    assert_eq!(a.tool.calls.lock().expect("calls").len(), 1);
+}
+
+#[tokio::test]
+async fn a_refusal_met_while_re_sending_an_unknown_operation_leaves_it_unknown() {
+    let a = account_world("account-unknown", Some(OLD_TOKEN));
+    let w = &a.w;
+    let Outcome::Unknown { operation } = w.dispatch("record", "test.account_record", NOTE).await
+    else {
+        panic!("a lost answer is an unknown outcome");
+    };
+    let outcome = w.reconcile("record", "test.account_record", NOTE).await;
+    assert!(matches!(outcome, Outcome::Unknown { .. }), "{outcome:?}");
+    assert_eq!(w.status_of(operation), "UNKNOWN");
+    assert_eq!(a.lost.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn without_an_account_a_refused_credential_is_a_definite_failure() {
+    let mut w = world("no-account-refused", Limits::default());
+    let tool = Arc::new(RefusesOldTokens::default());
+    let mut registry = Registry::new();
+    registry.register(tool.clone()).expect("register");
+    w.dispatcher = Dispatcher::new(
+        w.database.clone(),
+        registry,
+        w.credentials.clone(),
+        w.clock.clone(),
+        Limits::default(),
+    );
+    w.run.envelope.tools = vec!["test.account_write".to_string()];
+    let binding = w.run.connections["test.echo"].clone();
+    w.run
+        .connections
+        .insert("test.account_write".to_string(), binding);
+    let (_, outcome) = w.approved("write", "test.account_write", NOTE).await;
+    assert!(
+        matches!(&outcome, Outcome::Failed { error_class, .. } if error_class == "account_refused"),
+        "nothing a new token for an account could fix: {outcome:?}"
+    );
+}

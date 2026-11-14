@@ -79,7 +79,9 @@
         "account.get",
         "account.state",
         "account.remove",
-        "account.removed"
+        "account.removed",
+        "account.resume",
+        "account.resumed"
       ],
       "type": "string"
     }

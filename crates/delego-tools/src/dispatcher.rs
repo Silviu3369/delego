@@ -51,6 +51,28 @@ use std::time::Duration;
 /// The longest reason of a definite tool failure that is kept and shown to the model.
 pub const MAX_FAILURE_REASON_CHARS: usize = 500;
 
+/// Why an operation waits when its account's token cannot be read (ADR-033).
+const TOKEN_NOT_STORED: &str =
+    "the account's token is not stored on this computer: enter it in Connections, Accounts";
+
+/// Whether `binding` is one of Delego's accounts (its token in the account namespace), the only
+/// kind of connection a person can fix by entering a new token (ADR-033).
+fn is_account(binding: &ConnectionBinding) -> bool {
+    binding
+        .credential
+        .name()
+        .starts_with(ledger::ACCOUNT_CREDENTIAL_PREFIX)
+}
+
+/// At most [`MAX_FAILURE_REASON_CHARS`] characters of a tool's words.
+fn kept_reason(text: &str) -> String {
+    let mut kept: String = text.chars().take(MAX_FAILURE_REASON_CHARS).collect();
+    if kept.len() < text.len() {
+        kept.push('…');
+    }
+    kept
+}
+
 /// Failpoints at the boundaries of architecture.md §8.5, for the recovery tests (gate Q1).
 /// `abort` stops the process there; at [`failpoints::AFTER_INVOKE`], `error` and `drop` also
 /// lose the tool's response.
@@ -60,6 +82,9 @@ pub mod failpoints {
     pub const BEFORE_INVOKE: &str = "dispatch.before_invoke";
     pub const AFTER_INVOKE: &str = "dispatch.after_invoke";
     pub const AFTER_RECEIPT: &str = "dispatch.after_receipt";
+    /// Just after an attempt ended with "the account must be fixed" was committed, before the
+    /// run records its wait (ADR-033).
+    pub const AFTER_ACCOUNT_WAIT: &str = "dispatch.after_account_wait";
 }
 
 /// The account a tool uses in this run, from the run's pinned configuration. Model output never
@@ -164,6 +189,13 @@ pub enum Outcome {
     /// The run was cancelled before this operation was dispatched.
     Cancelled {
         operation: OperationId,
+    },
+    /// The effect certainly did not happen and the account must be fixed: the run waits with
+    /// CONNECTION_REQUIRED until the person enters a new token (ADR-033). `reason` is the
+    /// tool's words or what Delego found, never a secret.
+    AwaitingAccount {
+        operation: OperationId,
+        reason: String,
     },
 }
 
@@ -455,8 +487,84 @@ impl Dispatcher {
                 self.authorise_and_call(run, &checked, operation, record.status)
                     .await
             }
+            OperationStatus::AwaitingAccount => {
+                self.still_awaiting_account(run, &checked, operation)
+            }
             _ => self.settled_outcome(run, operation, &record),
         }
+    }
+
+    /// An operation found waiting for its account (ADR-033). Invariant: it is never dispatched
+    /// from here: only the person's new token moves it back to PROPOSED (Core,
+    /// `ledger::account_ready`). If its account was removed or changed meanwhile, a new token
+    /// cannot help, so it fails.
+    fn still_awaiting_account(
+        &self,
+        run: &RunContext,
+        checked: &Checked<'_>,
+        operation: OperationId,
+    ) -> Result<Outcome, DispatchError> {
+        if let Some(binding) = checked.connection.as_ref().filter(|b| is_account(b))
+            && self.account_in_force(binding).is_err()
+        {
+            ledger::fail_awaiting_account(
+                &self.database,
+                run.fence,
+                operation,
+                "account_unavailable",
+                event_id(),
+                self.now(),
+            )?;
+            return Ok(Outcome::Failed {
+                operation,
+                error_class: "account_unavailable".to_string(),
+            });
+        }
+        let reader = self.database.reader()?;
+        Ok(Outcome::AwaitingAccount {
+            operation,
+            reason: Self::account_reason(&reader, operation)?,
+        })
+    }
+
+    /// What the operation's wait for its account says: the tool's words, else its class.
+    fn account_reason(
+        reader: &delego_storage::rusqlite::Connection,
+        operation: OperationId,
+    ) -> Result<String, DispatchError> {
+        let payload = ledger::last_payload_of(reader, operation, "operation.awaiting_account")?;
+        Ok(payload
+            .and_then(|p| {
+                p["reason"]
+                    .as_str()
+                    .or_else(|| p["error_class"].as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "the account must be fixed".to_string()))
+    }
+
+    /// Ends the open attempt with "nothing happened, the account must be fixed": the
+    /// operation waits for its account (ADR-033).
+    fn wait_for_account(
+        &self,
+        run: &RunContext,
+        operation: OperationId,
+        attempt: AttemptId,
+        error_class: &str,
+        reason: &str,
+    ) -> Result<Outcome, DispatchError> {
+        let reason = kept_reason(reason);
+        self.end(
+            run,
+            operation,
+            attempt,
+            AttemptResult::AccountRequired {
+                error_class: error_class.to_string(),
+                reason: Some(reason.clone()),
+            },
+        )?;
+        failpoint::hit(failpoints::AFTER_ACCOUNT_WAIT);
+        Ok(Outcome::AwaitingAccount { operation, reason })
     }
 
     /// Step 4: the step's operation, created in PROPOSED the first time.
@@ -522,6 +630,10 @@ impl Dispatcher {
             },
             OperationStatus::Cancelled => Outcome::Cancelled { operation },
             OperationStatus::Unknown => Outcome::Unknown { operation },
+            OperationStatus::AwaitingAccount => Outcome::AwaitingAccount {
+                operation,
+                reason: Self::account_reason(&reader, operation)?,
+            },
             OperationStatus::Dispatching => {
                 let open = ledger::attempts_of(&reader, operation)?
                     .into_iter()
@@ -753,6 +865,19 @@ impl Dispatcher {
         loop {
             let credential = match self.credential(checked) {
                 Ok(credential) => credential,
+                // ADR-033: an account whose token is not stored waits for the person's token;
+                // nothing was sent.
+                Err("credential_unavailable")
+                    if checked.connection.as_ref().is_some_and(is_account) =>
+                {
+                    return self.wait_for_account(
+                        run,
+                        operation,
+                        attempt,
+                        "credential_unavailable",
+                        TOKEN_NOT_STORED,
+                    );
+                }
                 Err(class) => {
                     self.end(
                         run,
@@ -789,6 +914,20 @@ impl Dispatcher {
                 }
                 Err(ToolFailure::Definite(reason)) => {
                     return self.fail(run, operation, attempt, "definite", Some(&reason));
+                }
+                // ADR-033: nothing happened and the account must be fixed. Only an account can
+                // be fixed by the person's new token; any other connection fails for good.
+                Err(ToolFailure::Account(reason)) => {
+                    if checked.connection.as_ref().is_some_and(is_account) {
+                        return self.wait_for_account(
+                            run,
+                            operation,
+                            attempt,
+                            "account_refused",
+                            &reason,
+                        );
+                    }
+                    return self.fail(run, operation, attempt, "account_refused", Some(&reason));
                 }
                 Err(ToolFailure::Ambiguous(_)) => {
                     self.end(
@@ -844,13 +983,7 @@ impl Dispatcher {
         error_class: &str,
         reason: Option<&str>,
     ) -> Result<Outcome, DispatchError> {
-        let reason = reason.map(|text| {
-            let mut kept: String = text.chars().take(MAX_FAILURE_REASON_CHARS).collect();
-            if kept.len() < text.len() {
-                kept.push('…');
-            }
-            kept
-        });
+        let reason = reason.map(kept_reason);
         self.end(
             run,
             operation,
@@ -982,7 +1115,11 @@ impl Dispatcher {
                 Err(ToolFailure::Definite(reason)) => {
                     self.fail(run, operation, attempt, "definite", Some(&reason))
                 }
-                Err(ToolFailure::Transient(_) | ToolFailure::Ambiguous(_)) => {
+                // A refused account while re-sending says nothing about the first attempt:
+                // the outcome stays unknown (ADR-033).
+                Err(
+                    ToolFailure::Transient(_) | ToolFailure::Ambiguous(_) | ToolFailure::Account(_),
+                ) => {
                     self.end(
                         run,
                         operation,

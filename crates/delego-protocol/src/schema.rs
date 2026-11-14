@@ -5,17 +5,18 @@
 
 use crate::message::{
     AccountAdd, AccountAdded, AccountGet, AccountList, AccountListing, AccountRemove,
-    AccountRemoved, AccountView, ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending,
-    ArtifactContent, ArtifactGet, ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet,
-    DataPolicyState, DocumentAdd, DocumentAdded, DocumentList, DocumentListing, ErrorBody,
-    EventsVerified, EventsVerify, HealthGet, HealthStatus, InboxAdd, InboxAdded, ModelEnable,
-    ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd,
-    ProviderAdded, ProviderGet, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
-    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
-    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
-    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
-    ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    AccountRemoved, AccountResume, AccountResumed, AccountView, ApprovalDecide, ApprovalDecided,
+    ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet, ArtifactList, ArtifactListing,
+    DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentList,
+    DocumentListing, ErrorBody, EventsVerified, EventsVerify, HealthGet, HealthStatus, InboxAdd,
+    InboxAdded, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText,
+    ProviderAdd, ProviderAdded, ProviderGet, ProviderList, ProviderListing, ProviderModelList,
+    ProviderModels, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated,
+    ProviderView, RunAnswer, RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked,
+    RunEvents, RunGet, RunList, RunListing, RunState, RunWatch, SkillEnable, SkillEnabled,
+    SkillImport, SkillImported, SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit,
+    TaskSubmitted, ToolList, ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello,
+    WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -202,6 +203,10 @@ enum Kind {
     AccountRemove,
     #[serde(rename = "account.removed")]
     AccountRemoved,
+    #[serde(rename = "account.resume")]
+    AccountResume,
+    #[serde(rename = "account.resumed")]
+    AccountResumed,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -300,5 +305,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("account.state.json", value(schema_for!(AccountView))),
         ("account.remove.json", value(schema_for!(AccountRemove))),
         ("account.removed.json", value(schema_for!(AccountRemoved))),
+        ("account.resume.json", value(schema_for!(AccountResume))),
+        ("account.resumed.json", value(schema_for!(AccountResumed))),
     ]
 }

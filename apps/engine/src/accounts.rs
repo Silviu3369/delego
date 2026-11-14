@@ -1,5 +1,5 @@
 //! Accounts through Core (M4 T4.2; security.md §8.1): `account.add`, `account.list`,
-//! `account.get` and `account.remove`.
+//! `account.get`, `account.remove` and, since M5 T5.1, `account.resume`.
 //!
 //! - An account names a connector of this build and the one destination it may write to, as
 //!   that connector checks it; the name a person gives becomes the token's name,
@@ -10,12 +10,19 @@
 //!   Credential Manager; it revokes nothing at the service, and the answer says whether a token
 //!   was deleted.
 //! - Each change is an event on the workspace stream (the ledger records it).
+//! - A run whose operation waits for its account (ADR-033) goes on only after the person's new
+//!   token: `account.resume` (sent by the shell once it stored the token) makes each such
+//!   operation an intent again and queues its run; the operation's authority is then decided
+//!   again. Removing the account queues those runs too, so their operations fail at once.
 
-use delego_domain::{ConnectionId, EventId, SystemIds, Timestamp, WorkspaceId};
+use delego_domain::{
+    ConnectionId, EventId, OperationId, OperationStatus, RunId, SystemIds, Timestamp,
+    WaitingReason, WorkspaceId,
+};
 use delego_ledger::{self as ledger, AccountRecord, LedgerError, NewAccount};
 use delego_protocol::{
     AccountAdd, AccountAdded, AccountGet, AccountListing, AccountRemove, AccountRemoved,
-    AccountView, ConnectorView, ErrorCode, Message,
+    AccountResume, AccountResumed, AccountView, ConnectorView, ErrorCode, Message,
 };
 use delego_secrets::{CredentialRef, CredentialStore};
 use delego_storage::Database;
@@ -147,6 +154,11 @@ pub fn remove(
                 (false, Some(error.to_string()))
             }
         };
+    // Runs waiting for this account can no longer be helped by a token: queued again, their
+    // operations fail with `account_unavailable` (ADR-033).
+    for run in runs_waiting_for(database, &account.id)? {
+        ledger::requeue(database, run.0, EventId::new(&mut SystemIds), now).map_err(refusal)?;
+    }
     Ok(Message::AccountRemoved(AccountRemoved {
         account_id: account.id,
         name: account.name,
@@ -248,4 +260,84 @@ pub fn pin_handover(
         config.system.push(line);
     }
     Ok(())
+}
+
+/// The runs waiting with `CONNECTION_REQUIRED` whose pinned connections name `account_id`, each
+/// with its operations waiting for an account.
+fn runs_waiting_for(
+    database: &Database,
+    account_id: &str,
+) -> Result<Vec<(RunId, Vec<OperationId>)>, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let mut found = Vec::new();
+    for text in ledger::runs_waiting(&reader, WaitingReason::ConnectionRequired).map_err(refusal)? {
+        let run: RunId = text.parse().map_err(|_| internal("run id"))?;
+        let Some(record) = ledger::run(&reader, run).map_err(refusal)? else {
+            continue;
+        };
+        let bound = record.pinned_config["connections"]
+            .as_object()
+            .is_some_and(|connections| {
+                connections
+                    .values()
+                    .any(|binding| binding["connection_id"] == account_id)
+            });
+        if !bound {
+            continue;
+        }
+        let mut waiting = Vec::new();
+        for operation in ledger::operations_of(&reader, run).map_err(refusal)? {
+            if operation.status == OperationStatus::AwaitingAccount {
+                waiting.push(operation.id.parse().map_err(|_| internal("operation id"))?);
+            }
+        }
+        found.push((run, waiting));
+    }
+    Ok(found)
+}
+
+/// `account.resume` (ADR-033): the person entered a new token for the account. Every operation
+/// of a run waiting for it becomes an intent again and the run is queued, in one transaction
+/// per operation (`ledger::account_ready`). It grants nothing: each operation's authority is
+/// decided again, and the approval its first attempt consumed is never used again.
+pub fn resume(
+    database: &Database,
+    workspace: WorkspaceId,
+    resume: &AccountResume,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let account = ledger::account(&reader, &resume.account_id)
+        .map_err(refusal)?
+        .filter(|account| {
+            account.removed_at.is_none() && account.workspace_id == workspace.to_string()
+        })
+        .ok_or_else(|| {
+            (
+                ErrorCode::NotFound,
+                format!("no active account `{}`", resume.account_id),
+            )
+        })?;
+    drop(reader);
+    let mut requeued_runs = Vec::new();
+    for (run, operations) in runs_waiting_for(database, &account.id)? {
+        // A run waits on one operation at a time: the step it was taking.
+        let Some(operation) = operations.first() else {
+            continue;
+        };
+        ledger::account_ready(
+            database,
+            run,
+            *operation,
+            EventId::new(&mut SystemIds),
+            EventId::new(&mut SystemIds),
+            now,
+        )
+        .map_err(refusal)?;
+        requeued_runs.push(run.to_string());
+    }
+    Ok(Message::AccountResumed(AccountResumed {
+        account_id: account.id,
+        requeued_runs,
+    }))
 }

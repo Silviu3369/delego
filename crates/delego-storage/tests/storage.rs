@@ -495,3 +495,140 @@ fn data_version_changes_only_after_another_connection_commits() {
     );
     assert_eq!(data_version(&watcher).expect("v4"), after);
 }
+
+/// M5 T5.1 (ADR-033): migration 12 rebuilds `operations` so its status may be
+/// AWAITING_ACCOUNT. A database of version 11 holding an operation with its attempt and its
+/// approval keeps all three unchanged; every foreign key still holds and is still enforced; the
+/// table keeps its index and its one-operation-per-step rule.
+#[test]
+fn migration_12_keeps_every_operation_attempt_and_approval() {
+    let path = fresh_path("migration-12");
+    let (run, operation) = {
+        let connection = Connection::open(&path).expect("raw");
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .expect("foreign keys");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT;",
+            )
+            .expect("history");
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 11) {
+            connection
+                .execute_batch(migration.sql)
+                .expect(migration.name);
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, 1)",
+                    params![migration.version, migration.name],
+                )
+                .expect("record");
+        }
+        assert_eq!(schema_version(&connection).expect("version"), 11);
+        let run = seed_run(&connection, "ACTIVE", None);
+        let operation = id();
+        connection
+            .execute(
+                "INSERT INTO operations (id, run_id, step_key, kind, digest, status, idempotency_key, receipt_ref, created_at)
+                 VALUES (?1, ?2, 'tool-1-0', 'TOOL', ?3, 'DISPATCHING', ?4, NULL, 7)",
+                params![operation, run, vec![9u8; 32], format!("delego-op-{operation}")],
+            )
+            .expect("operation");
+        connection
+            .execute(
+                "INSERT INTO attempts (id, operation_id, n, started_at, ended_at, outcome, error_class)
+                 VALUES (?1, ?2, 1, 8, NULL, NULL, NULL)",
+                params![id(), operation],
+            )
+            .expect("attempt");
+        connection
+            .execute(
+                "INSERT INTO approvals (id, operation_id, digest, policy_version, decision, approver, created_at, expires_at, decided_at, consumed_at)
+                 VALUES (?1, ?2, ?3, 'delego.policy.v1', 'APPROVED', 'desktop', 5, 99, 6, 8)",
+                params![id(), operation, vec![9u8; 32]],
+            )
+            .expect("approval");
+        (run, operation)
+    };
+
+    drop(Database::open(&path, &NOW).expect("upgrade"));
+
+    let connection = Connection::open(&path).expect("raw");
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .expect("foreign keys");
+    assert_eq!(
+        schema_version(&connection).expect("version"),
+        MIGRATIONS.last().expect("migrations").version
+    );
+    let kept: (String, String, Vec<u8>, String, String, i64) = connection
+        .query_row(
+            "SELECT run_id, step_key, digest, status, idempotency_key, created_at FROM operations WHERE id = ?1",
+            params![operation],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .expect("the operation is kept");
+    assert_eq!(
+        kept,
+        (
+            run.clone(),
+            "tool-1-0".to_string(),
+            vec![9u8; 32],
+            "DISPATCHING".to_string(),
+            format!("delego-op-{operation}"),
+            7
+        )
+    );
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |r| r.get(0)).expect(sql) };
+    assert_eq!(count("SELECT count(*) FROM attempts"), 1);
+    assert_eq!(count("SELECT count(*) FROM approvals"), 1);
+    let broken: i64 = connection
+        .prepare("PRAGMA foreign_key_check")
+        .expect("check")
+        .query_map([], |_| Ok(()))
+        .expect("rows")
+        .count() as i64;
+    assert_eq!(broken, 0, "every foreign key holds");
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'operations_by_run'"
+        ),
+        1
+    );
+
+    // The new status is accepted; an unknown one is still refused.
+    connection
+        .execute(
+            "UPDATE operations SET status = 'AWAITING_ACCOUNT' WHERE id = ?1",
+            params![operation],
+        )
+        .expect("AWAITING_ACCOUNT");
+    assert!(
+        connection
+            .execute(
+                "UPDATE operations SET status = 'LOST' WHERE id = ?1",
+                params![operation],
+            )
+            .is_err()
+    );
+    // One operation per step, and foreign keys from attempts and approvals, still enforced.
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO operations (id, run_id, step_key, kind, digest, status, idempotency_key, created_at)
+                 VALUES (?1, ?2, 'tool-1-0', 'TOOL', ?3, 'PROPOSED', 'k', 9)",
+                params![id(), run, vec![1u8; 32]],
+            )
+            .is_err(),
+        "a second operation for the same step"
+    );
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO attempts (id, operation_id, n, started_at) VALUES (?1, ?2, 1, 1)",
+                params![id(), id()],
+            )
+            .is_err(),
+        "an attempt of no operation"
+    );
+}

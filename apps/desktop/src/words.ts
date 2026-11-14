@@ -27,7 +27,7 @@ export function waitingText(reason: string | null): string | null {
     case "PROVIDER_UNAVAILABLE":
       return "The model provider is unavailable or refused the key; it continues when the provider works again.";
     case "CONNECTION_REQUIRED":
-      return "An account must be set up again before it can go on: enter a new token in Connections, Accounts.";
+      return "It waits for an account: enter a new token for it in Connections, Accounts. Nothing was sent; Delego then asks you again before it acts.";
     default:
       return `It waits (${reason}).`;
   }
@@ -57,6 +57,9 @@ export function stateWords(status: string, waitingReason: string | null): { word
       }
       if (waitingReason === "RECONCILIATION") {
         return { words: "Outcome unknown", tone: "warn" };
+      }
+      if (waitingReason === "CONNECTION_REQUIRED") {
+        return { words: "Needs an account", tone: "auth" };
       }
       return { words: "Waiting", tone: "plain" };
     default:

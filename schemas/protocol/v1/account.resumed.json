@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `account.resumed`: the runs that waited for the account and are queued again.",
+  "properties": {
+    "account_id": {
+      "type": "string"
+    },
+    "requeued_runs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "account_id",
+    "requeued_runs"
+  ],
+  "title": "AccountResumed",
+  "type": "object"
+}

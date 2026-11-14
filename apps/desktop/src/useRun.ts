@@ -159,7 +159,7 @@ export function stepsOf(events: EventView[]): Step[] {
       if (event.kind === "operation.succeeded") {
         step.receipt = (payload.receipt ?? null) as Receipt | null;
       }
-      if (event.kind === "operation.failed" || event.kind === "operation.denied") {
+      if (event.kind === "operation.failed" || event.kind === "operation.denied" || event.kind === "operation.awaiting_account") {
         const why = payload.reason ?? payload.error_class;
         step.reason = typeof why === "string" ? why : null;
       }

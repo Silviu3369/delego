@@ -15,6 +15,10 @@
 //!   error after sending) is ambiguous, and the operation is reconciled by reading the path:
 //!   [`Tool::query`] finds the same bytes (it happened), nothing in a repository it can see (it
 //!   did not), or anything else (still unknown).
+//! - **The account:** a refusal a new token can fix, answered before anything was written (401:
+//!   the token refused; 403 that is not a rate limit: a permission missing; 404: the repository
+//!   not visible to the token), is an account failure: the operation waits for the person's new
+//!   token, then needs a new decision (ADR-033). Any other 4xx is definite.
 //! - **Egress:** HTTPS to GitHub's API on the internet only, through the model gateway's one
 //!   reviewed client (security.md §11: no proxy, addresses checked when connecting, redirects
 //!   within the origin, bounded sizes and times). The token goes only in the `Authorization`
@@ -398,17 +402,18 @@ impl RepositoryPublish {
                         .to_string(),
                 )),
             },
-            401 => Err(ToolFailure::Definite(
+            // ADR-033: refusals a new token can fix make the operation wait for its account.
+            401 => Err(ToolFailure::Account(
                 "GitHub refused the account's token (401): it may have expired or been revoked; enter a new token in Connections, Accounts".to_string(),
             )),
             403 | 429 if rate_limited || status == 429 => Err(ToolFailure::Transient(format!(
                 "GitHub's rate limit ({status}); nothing was written"
             ))),
-            403 => Err(ToolFailure::Definite(
-                "the account's token may not write to this repository (403): it needs Contents: Read and write".to_string(),
+            403 => Err(ToolFailure::Account(
+                "the account's token may not write to this repository (403): it needs Contents: Read and write; enter a token that has it in Connections, Accounts".to_string(),
             )),
-            404 => Err(ToolFailure::Definite(format!(
-                "GitHub does not show the repository {} to this token (404)",
+            404 => Err(ToolFailure::Account(format!(
+                "GitHub does not show the repository {} to this token (404): enter a token that can see it in Connections, Accounts",
                 target.repository
             ))),
             400..=499 => Err(ToolFailure::Definite(format!(

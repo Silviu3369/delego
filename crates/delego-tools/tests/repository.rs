@@ -422,12 +422,37 @@ async fn a_different_file_at_the_path_is_never_overwritten() {
     assert_eq!(b.requests(), [put_of(&path), get_of(&path)]);
 }
 
+/// ADR-033 (M5 T5.1): a refusal a new token can fix (the token refused, lacking the
+/// permission, or not seeing the repository) makes the operation wait for its account; it says
+/// why, writes nothing and is not retried.
 #[tokio::test]
-async fn every_refusal_is_definite_says_why_and_writes_nothing() {
+async fn a_refused_token_waits_for_the_account_says_why_and_writes_nothing() {
     for (status, says) in [
         (401, "token"),
         (403, "Contents: Read and write"),
         (404, "does not show the repository"),
+    ] {
+        let b = bench(&format!("account-{status}")).await;
+        b.fake
+            .inject(answer(status, json!({"message": "refused by the fake"})));
+        let outcome = b.publish("publish").await;
+        let Outcome::AwaitingAccount { operation, reason } = &outcome else {
+            panic!("{status}: expected to wait for the account, got {outcome:?}");
+        };
+        assert!(reason.contains(says), "{status}: {reason}");
+        assert!(!reason.contains(TOKEN), "{status}: {reason}");
+        assert!(b.fake.paths().is_empty(), "{status}: nothing written");
+        assert_eq!(
+            b.requests(),
+            vec![put_of(&b.file_of(*operation))],
+            "{status}: not retried"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_refusal_is_definite_says_why_and_writes_nothing() {
+    for (status, says) in [
         (409, "refused the file (409)"),
         (400, "refused the file (400)"),
         (422, "refused the file (422)"),

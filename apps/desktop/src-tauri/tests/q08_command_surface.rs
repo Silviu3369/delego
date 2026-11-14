@@ -22,9 +22,9 @@ use delego_client::shell::{EnteredKey, KeyFor, KeyPrompt, Pick};
 use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
-    AccountView, ApprovalDecided, ApprovalPending, ApprovalView, DocumentAdded, Envelope,
-    ErrorBody, ErrorCode, HealthStatus, InboxAdded, Message, ProviderView, SkillImported,
-    SkillView,
+    AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending, ApprovalView,
+    DocumentAdded, Envelope, ErrorBody, ErrorCode, HealthStatus, InboxAdded, Message, ProviderView,
+    SkillImported, SkillView,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -55,8 +55,8 @@ enum Answer {
     Providers,
     /// `account.state` for `account.get` of `c-good` (its token named `delego/account/w2-test`),
     /// and of two records whose token name is not the account's own: `c-outside` (another
-    /// application's namespace) and `c-other` (another account's name); `not_found` for
-    /// anything else (T4.2).
+    /// application's namespace) and `c-other` (another account's name); `account.resumed` with
+    /// one run for `account.resume` (M5 T5.1); `not_found` for anything else (T4.2).
     Accounts,
 }
 
@@ -230,6 +230,13 @@ impl FakeCore {
                                             message: "the fake Core knows nothing".to_string(),
                                         }),
                                     },
+                                    // One run waited for the account (ADR-033).
+                                    Message::AccountResume(resume) => {
+                                        Message::AccountResumed(AccountResumed {
+                                            account_id: resume.account_id.clone(),
+                                            requeued_runs: vec!["r-waiting".to_string()],
+                                        })
+                                    }
                                     _ => Message::Error(ErrorBody {
                                         code: ErrorCode::NotFound,
                                         message: "the fake Core knows nothing".to_string(),
@@ -1113,7 +1120,7 @@ fn q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_on
     .expect("stored");
     assert_eq!(
         answer,
-        json!({"kind": "key.stored", "body": {"account_id": "c-good", "credential_ref": "delego/account/w2-test"}})
+        json!({"kind": "key.stored", "body": {"account_id": "c-good", "credential_ref": "delego/account/w2-test", "resumed_runs": 1}})
     );
     assert_eq!(
         *stored.lock().expect("log"),
@@ -1130,11 +1137,19 @@ fn q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_on
             credential_ref: "delego/account/w2-test".to_string()
         }
     );
-    assert_eq!(kinds(&core), ["account.get"]);
+    // Core is asked for the account's record, then told the token was entered so the runs
+    // waiting for the account go on (ADR-033): the account's id only, never the token.
+    assert_eq!(kinds(&core), ["account.get", "account.resume"]);
     for envelope in core.received() {
         let sent = serde_json::to_string(&envelope.message.body().expect("body")).expect("json");
         assert!(!sent.contains(TOKEN), "the token crossed the pipe: {sent}");
     }
+    assert_eq!(
+        core.received()[1].message,
+        Message::AccountResume(AccountResume {
+            account_id: "c-good".to_string()
+        })
+    );
 
     // A token name outside the account's own (another application's, another account's), or an
     // account Core does not know: no prompt, nothing stored.

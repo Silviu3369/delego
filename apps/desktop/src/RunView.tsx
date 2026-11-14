@@ -1,4 +1,4 @@
-import { Activity, ArrowLeft, ListChecks, PackageCheck, Pin } from "lucide-react";
+import { Activity, ArrowLeft, KeyRound, ListChecks, PackageCheck, Pin } from "lucide-react";
 import { useEffect, useState } from "react";
 import { agentById, agentName } from "./presets";
 import { call, type AccountView, type ArtifactContent, type DocumentView, type PassageText, type Pinned } from "./core";
@@ -224,6 +224,23 @@ function NotPublishedView({ step }: { step: Step }) {
   );
 }
 
+/** A run waiting for its account (ADR-033, M5 T5.1): which account, why, and what to do. The
+ * account's name comes from the token the run pinned (`delego/account/<name>`), the reason from
+ * the connector's words that Core recorded. */
+function AccountWaitView({ detail, pinned }: { detail: unknown; pinned: Pinned | null | undefined }) {
+  const wait = (detail ?? {}) as { detail?: { account?: string | null; reason?: string | null } };
+  const accountId = wait.detail?.account ?? null;
+  const binding = Object.values(pinned?.connections ?? {}).find((connection) => connection.account === accountId);
+  const name = binding?.credential.startsWith("delego/account/") ? binding.credential.slice("delego/account/".length) : accountId ?? "its account";
+  return (
+    <DelegoCard label="Waiting for an account" icon={KeyRound} tone="auth">
+      <p>{`It waits for the account ${name}${binding?.destination ? ` (${binding.destination})` : ""}.`}</p>
+      {wait.detail?.reason && <p className="small">{`Why: ${wait.detail.reason}`}</p>}
+      <p className="small">Enter a new token for it in Connections, Accounts. Nothing was sent; once the token is stored, Delego asks you again to approve before it acts.</p>
+    </DelegoCard>
+  );
+}
+
 /** "Publish this version…" (M4 T4.6): a task for Courier with exactly this report version,
  * through the brief. The version, the account and the model are chosen here; Core checks the
  * artifact and the account, and pins both, when it reads the task. */
@@ -428,6 +445,7 @@ export function RunView({
         </button>
       </header>
       {state && waitingText(state.waiting_reason) && <p className="muted">{waitingText(state.waiting_reason)}</p>}
+      {state?.status === "WAITING" && state.waiting_reason === "CONNECTION_REQUIRED" && <AccountWaitView detail={state.detail} pinned={pinned} />}
 
       <div className="task-cols">
         <div className="task-main">

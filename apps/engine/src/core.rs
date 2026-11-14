@@ -458,6 +458,7 @@ impl CoreState {
                 | Message::WatchlistSet(_)
                 | Message::AccountAdd(_)
                 | Message::AccountRemove(_)
+                | Message::AccountResume(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -531,13 +532,24 @@ impl CoreState {
             }
             Message::AccountList(_) => crate::accounts::list(&self.database),
             Message::AccountGet(get) => crate::accounts::get(&self.database, get),
-            Message::AccountRemove(remove) => crate::accounts::remove(
-                &self.database,
-                self.workspace,
-                self.credentials.as_ref(),
-                remove,
-                self.now(),
-            ),
+            Message::AccountRemove(remove) => {
+                let answer = crate::accounts::remove(
+                    &self.database,
+                    self.workspace,
+                    self.credentials.as_ref(),
+                    remove,
+                    self.now(),
+                );
+                // Runs that waited for the account were queued: let a worker fail them now.
+                self.wake.notify_one();
+                answer
+            }
+            Message::AccountResume(resume) => {
+                let answer =
+                    crate::accounts::resume(&self.database, self.workspace, resume, self.now());
+                self.wake.notify_one();
+                answer
+            }
             _ => Err((
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),

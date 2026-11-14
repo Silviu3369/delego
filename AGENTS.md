@@ -77,7 +77,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
 # documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL] | list; inbox add <file> (T3.9); skill import <folder> | list | enable <digest>; tool list (T3.7)
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)
-# accounts (T4.2): account add <name> --connector <id> --destination <d> | list | show <id> | remove <id>
+# accounts (T4.2): account add <name> --connector <id> --destination <d> | list | show <id> | remove <id> | resume <id> (M5 T5.1: after save-key.ps1, the runs waiting for it go on)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings

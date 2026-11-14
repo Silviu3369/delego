@@ -484,6 +484,21 @@ impl<G: ModelGateway> Engine<G> {
                                 json!({ "operation": operation.to_string(), "step_key": step });
                             return self.wait(fence, WaitingReason::Reconciliation, detail);
                         }
+                        // ADR-033: nothing happened and the account must be fixed; the run waits
+                        // for the person's new token, which Core turns into a new decision.
+                        Outcome::AwaitingAccount { operation, reason } => {
+                            let account = config
+                                .connections
+                                .get(&call.name)
+                                .map(|connection| connection.connection_id.clone());
+                            let detail = json!({
+                                "operation": operation.to_string(),
+                                "step_key": step,
+                                "account": account,
+                                "reason": reason,
+                            });
+                            return self.wait(fence, WaitingReason::ConnectionRequired, detail);
+                        }
                         Outcome::Succeeded { .. } => {
                             ledger::taint(
                                 &self.database,

@@ -75,7 +75,7 @@ fn run_status(tx: &Transaction<'_>, run: RunId) -> Result<RunStatus, LedgerError
         .ok_or_else(|| LedgerError::InvalidOperation("stored run status".to_string()))
 }
 
-fn set_run_status(
+pub(crate) fn set_run_status(
     tx: &Transaction<'_>,
     run: RunId,
     to: RunStatus,
@@ -310,8 +310,9 @@ pub fn request_cancel(
     })
 }
 
-/// Closes the fenced run as CANCELLED or EXPIRED: its never-dispatched operations become
-/// CANCELLED; the others are listed, not changed. One event, `run.cancelled` or `run.expired`,
+/// Closes the fenced run as CANCELLED or EXPIRED: its operations without an effect (never
+/// dispatched, or waiting for their account, ADR-033) become CANCELLED; the others are listed,
+/// not changed. One event, `run.cancelled` or `run.expired`,
 /// carries the lists.
 pub fn close(
     database: &Database,
@@ -332,7 +333,9 @@ pub fn close(
         let mut closure = Closure::default();
         for operation in operations_in(tx, fence.run)? {
             match operation.status {
-                OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
+                OperationStatus::Proposed
+                | OperationStatus::AwaitingApproval
+                | OperationStatus::AwaitingAccount => {
                     operation
                         .status
                         .check_transition(OperationStatus::Cancelled)

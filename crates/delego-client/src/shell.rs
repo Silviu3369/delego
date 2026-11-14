@@ -29,13 +29,13 @@
 use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
 use delego_protocol::{
-    AccountAdd, AccountGet, AccountList, AccountRemove, ApprovalAnswer, ApprovalDecide,
-    ApprovalList, ApprovalView, ArtifactGet, ArtifactList, DataPolicyGet, DataPolicySet,
-    DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify, HealthGet, InboxAdd, Message,
-    ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet, ProviderList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList,
-    RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit, ToolList, WatchlistGet,
-    WatchlistSet,
+    AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, ApprovalAnswer,
+    ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList, DataPolicyGet,
+    DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify, HealthGet,
+    InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
+    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
+    RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
+    TaskSubmit, ToolList, WatchlistGet, WatchlistSet,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1144,9 +1144,35 @@ pub async fn enter_token(
         credential_ref: own.clone(),
     };
     prompt_and_store(prompted, prompt, store).await?;
+    // ADR-033: the runs waiting for this account go on, each asking again for its authority.
+    // The message names the account only, never the token.
+    let not_told = |why: String| {
+        Rejection::new(
+            "not_resumed",
+            format!(
+                "the token was stored, but Delego could not tell the runs waiting for the \
+                 account: {why}; enter the token again to retry"
+            ),
+        )
+    };
+    let resumed = link
+        .request(Message::AccountResume(AccountResume {
+            account_id: account.account_id.clone(),
+        }))
+        .await
+        .map_err(|error| not_told(error.to_string()))?;
+    let requeued = match resumed.message {
+        Message::AccountResumed(resumed) => resumed.requeued_runs.len(),
+        Message::Error(error) => return Err(not_told(error.message)),
+        other => return Err(not_told(format!("Core answered `{}`", other.kind()))),
+    };
     Ok(json!({
         "kind": "key.stored",
-        "body": {"account_id": account.account_id, "credential_ref": own}
+        "body": {
+            "account_id": account.account_id,
+            "credential_ref": own,
+            "resumed_runs": requeued
+        }
     }))
 }
 

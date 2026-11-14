@@ -2,13 +2,14 @@
 
 use delego_domain::{
     ApprovalId, AttemptId, Clock, ConnectionId, DataClass, EventId, GrantId, OperationId,
-    OperationStatus, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
+    OperationStatus, RunId, RunStatus, SystemIds, TaskId, Timestamp, WaitingReason, WorkspaceId,
 };
 use delego_ledger::{
     AttemptResult, Fence, Ledger, LedgerError, NewApproval, NewEvent, NewOperation, OperationKind,
-    Settlement, StreamId, approvals_of, attempts_of, begin_attempt, close_unapproved,
-    decide_approval, end_attempt, grants_of, insert_grant, last_payload_of, pending_approvals,
-    propose, receipt_of, record_decision, revoke_grant, settle, verify_chain,
+    Settlement, StreamId, account_ready, approvals_of, attempts_of, begin_attempt, close,
+    close_unapproved, decide_approval, end_attempt, fail_awaiting_account, grants_of, insert_grant,
+    last_payload_of, pending_approvals, propose, receipt_of, record_decision, revoke_grant, settle,
+    verify_chain, wait,
 };
 use delego_policy::{
     ApprovalDecision, ApprovalReason, Basis, BoundRule, Decision, DenyReason, Grant,
@@ -1008,4 +1009,363 @@ fn grants_round_trip_and_revocation_is_recorded() {
     let check = verify_chain(&raw(&s), &stream).expect("verify");
     assert!(check.broken.is_none());
     assert_eq!(check.events, 2);
+}
+
+// ADR-033 (M5 T5.1): an operation that waits for its account.
+
+/// An operation dispatched with policy's allowance, and its open attempt.
+fn dispatching(s: &Setup, step: &str) -> (OperationId, AttemptId) {
+    let op = proposed(s, step, DIGEST);
+    let attempt = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::ClassDefault),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("dispatch");
+    (op, attempt.id.parse().expect("attempt id"))
+}
+
+fn account_required() -> AttemptResult {
+    AttemptResult::AccountRequired {
+        error_class: "account_refused".to_string(),
+        reason: Some("the service refused the account's token (401)".to_string()),
+    }
+}
+
+fn run_status(s: &Setup) -> String {
+    raw(s)
+        .query_row(
+            "SELECT status FROM runs WHERE id = ?1",
+            params![s.fence.run.to_string()],
+            |r| r.get(0),
+        )
+        .expect("run status")
+}
+
+/// The run waits for a connection, as the engine makes it wait.
+fn wait_for_connection(s: &Setup, op: OperationId) {
+    wait(
+        &s.database,
+        s.fence,
+        WaitingReason::ConnectionRequired,
+        json!({ "operation": op.to_string() }),
+        event(),
+        NOW,
+    )
+    .expect("wait");
+}
+
+#[test]
+fn an_account_failure_closes_the_attempt_and_waits_only_from_dispatching() {
+    let s = setup("account-wait");
+    let (op, attempt) = dispatching(&s, "a");
+    let record = end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        attempt,
+        account_required(),
+        event(),
+        NOW,
+    )
+    .expect("waits");
+    assert_eq!(record.status, OperationStatus::AwaitingAccount);
+    let attempts: Vec<(i64, bool, Option<String>, Option<String>)> = attempts_of(&raw(&s), op)
+        .expect("attempts")
+        .into_iter()
+        .map(|a| (a.n, a.ended_at.is_some(), a.outcome, a.error_class))
+        .collect();
+    assert_eq!(
+        attempts,
+        [(
+            1,
+            true,
+            Some("ACCOUNT_REQUIRED".to_string()),
+            Some("account_refused".to_string())
+        )],
+        "the attempt is closed: no attempt is open while the operation waits"
+    );
+    let payload = last_payload_of(&raw(&s), op, "operation.awaiting_account")
+        .expect("read")
+        .expect("event");
+    assert_eq!(payload["error_class"], "account_refused");
+    assert_eq!(
+        payload["reason"],
+        "the service refused the account's token (401)"
+    );
+    // It is never dispatched again by itself, nor settled.
+    assert!(
+        begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::ClassDefault),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        )
+        .is_err()
+    );
+    assert!(
+        settle(
+            &s.database,
+            s.fence,
+            op,
+            Settlement::DidNotHappen,
+            event(),
+            NOW
+        )
+        .is_err()
+    );
+    assert_eq!(status(&s, op), "AWAITING_ACCOUNT");
+
+    // An UNKNOWN operation never waits for its account: its first outcome is not known, so a
+    // refusal met while re-sending it leaves it UNKNOWN.
+    let (unknown, first) = dispatching(&s, "b");
+    end_attempt(
+        &s.database,
+        s.fence,
+        unknown,
+        first,
+        AttemptResult::Unknown {
+            error_class: "timeout".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("unknown");
+    let resend = begin_attempt(
+        &s.database,
+        s.fence,
+        unknown,
+        allow(Basis::ClassDefault),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("re-send");
+    assert!(
+        end_attempt(
+            &s.database,
+            s.fence,
+            unknown,
+            resend.id.parse().expect("id"),
+            account_required(),
+            event(),
+            NOW
+        )
+        .is_err()
+    );
+    assert_eq!(status(&s, unknown), "UNKNOWN");
+}
+
+#[test]
+fn a_new_token_makes_the_waiting_operation_an_intent_again_and_queues_its_run() {
+    let s = setup("account-ready");
+    let run = s.fence.run;
+    let (op, attempt) = dispatching(&s, "a");
+    // Dispatching, not waiting: refused.
+    assert!(account_ready(&s.database, run, op, event(), event(), NOW).is_err());
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        attempt,
+        account_required(),
+        event(),
+        NOW,
+    )
+    .expect("waits");
+    // The run is not waiting for a connection yet: refused, nothing changes.
+    assert!(account_ready(&s.database, run, op, event(), event(), NOW).is_err());
+    assert_eq!(status(&s, op), "AWAITING_ACCOUNT");
+    assert_eq!(run_status(&s), "ACTIVE");
+
+    wait_for_connection(&s, op);
+    let record = account_ready(&s.database, run, op, event(), event(), LATER).expect("ready");
+    assert_eq!(record.status, OperationStatus::Proposed);
+    assert_eq!(run_status(&s), "QUEUED");
+    let again = last_payload_of(&raw(&s), op, "operation.proposed")
+        .expect("read")
+        .expect("event");
+    assert_eq!(again["after"], "AWAITING_ACCOUNT");
+    assert_eq!(again["kind"], "TOOL");
+    // Done once: the second finds nothing waiting.
+    assert!(account_ready(&s.database, run, op, event(), event(), LATER).is_err());
+    assert!(
+        verify_chain(&raw(&s), &StreamId::Run(run))
+            .expect("chain")
+            .broken
+            .is_none()
+    );
+}
+
+#[test]
+fn a_run_waiting_for_something_else_is_not_queued_by_a_token() {
+    let s = setup("account-other-wait");
+    let (op, attempt) = dispatching(&s, "a");
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        attempt,
+        account_required(),
+        event(),
+        NOW,
+    )
+    .expect("waits");
+    wait(
+        &s.database,
+        s.fence,
+        WaitingReason::Approval,
+        json!({}),
+        event(),
+        NOW,
+    )
+    .expect("wait");
+    assert!(account_ready(&s.database, s.fence.run, op, event(), event(), NOW).is_err());
+    assert_eq!(status(&s, op), "AWAITING_ACCOUNT");
+    assert_eq!(run_status(&s), "WAITING");
+}
+
+#[test]
+fn the_approval_used_by_the_first_attempt_is_never_used_again() {
+    let s = setup("account-approval");
+    let (op, first) = awaiting(&s, "a", DIGEST, LATER);
+    approve(&s, first);
+    let attempt = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::Approval(first)),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("dispatch with the approval");
+    end_attempt(
+        &s.database,
+        s.fence,
+        op,
+        attempt.id.parse().expect("id"),
+        account_required(),
+        event(),
+        NOW,
+    )
+    .expect("waits");
+    wait_for_connection(&s, op);
+    account_ready(&s.database, s.fence.run, op, event(), event(), NOW).expect("ready");
+
+    // From PROPOSED the dispatcher decides again; the consumed approval is not authority.
+    assert!(
+        begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::Approval(first)),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW
+        )
+        .is_err(),
+        "a consumed approval is never used twice"
+    );
+    let second = ApprovalId::new(&mut SystemIds);
+    record_decision(
+        &s.database,
+        s.fence,
+        op,
+        require(),
+        Some(NewApproval {
+            id: second,
+            expires_at: LATER,
+            subject: json!({ "tool": "fake.write", "step": "a" }),
+        }),
+        event(),
+        NOW,
+    )
+    .expect("a new approval is asked");
+    approve(&s, second);
+    let again = begin_attempt(
+        &s.database,
+        s.fence,
+        op,
+        allow(Basis::Approval(second)),
+        AttemptId::new(&mut SystemIds),
+        event(),
+        NOW,
+    )
+    .expect("dispatch with the new approval");
+    assert_eq!(again.n, 2, "the second attempt of the same operation");
+    let approvals: Vec<(String, bool)> = approvals_of(&raw(&s), op)
+        .expect("approvals")
+        .into_iter()
+        .map(|a| (a.id.to_string(), a.consumed_at.is_some()))
+        .collect();
+    assert_eq!(
+        approvals,
+        [(first.to_string(), true), (second.to_string(), true)]
+    );
+}
+
+#[test]
+fn a_waiting_operation_fails_when_its_account_is_gone_and_is_cancelled_with_its_run() {
+    let s = setup("account-close");
+    let (gone, attempt) = dispatching(&s, "a");
+    end_attempt(
+        &s.database,
+        s.fence,
+        gone,
+        attempt,
+        account_required(),
+        event(),
+        NOW,
+    )
+    .expect("waits");
+    let record = fail_awaiting_account(
+        &s.database,
+        s.fence,
+        gone,
+        "account_unavailable",
+        event(),
+        NOW,
+    )
+    .expect("fails");
+    assert_eq!(record.status, OperationStatus::Failed);
+    let payload = last_payload_of(&raw(&s), gone, "operation.failed")
+        .expect("read")
+        .expect("event");
+    assert_eq!(payload["error_class"], "account_unavailable");
+    // Only a waiting operation fails this way.
+    let (other, _) = dispatching(&s, "b");
+    assert!(
+        fail_awaiting_account(
+            &s.database,
+            s.fence,
+            other,
+            "account_unavailable",
+            event(),
+            NOW
+        )
+        .is_err()
+    );
+
+    let (waiting, attempt) = dispatching(&s, "c");
+    end_attempt(
+        &s.database,
+        s.fence,
+        waiting,
+        attempt,
+        account_required(),
+        event(),
+        NOW,
+    )
+    .expect("waits");
+    let closure = close(&s.database, s.fence, RunStatus::Cancelled, event(), NOW).expect("cancel");
+    assert!(closure.cancelled.contains(&waiting.to_string()));
+    assert_eq!(status(&s, waiting), "CANCELLED");
 }

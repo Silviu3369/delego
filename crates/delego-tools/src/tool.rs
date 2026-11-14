@@ -109,6 +109,12 @@ pub enum ToolFailure {
     /// The effect may or may not have happened (the operation becomes `UNKNOWN`). A call that
     /// does not answer in time is treated the same way by the dispatcher.
     Ambiguous(String),
+    /// The effect certainly did not happen, and the account the call used must be fixed: the
+    /// service refused its token (expired or revoked), the token lacks a permission, or the
+    /// destination is not visible to it. For a tool bound to an account the operation waits for
+    /// the person's new token (ADR-033); otherwise it fails like `Definite`. Never for an
+    /// answer that may follow a write. The text is the tool's words, never a secret.
+    Account(String),
 }
 
 /// The answer to a reconciliation query.

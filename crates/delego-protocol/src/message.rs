@@ -181,11 +181,17 @@ pub enum Message {
     AccountRemove(AccountRemove),
     /// The account was removed.
     AccountRemoved(AccountRemoved),
+    /// The person entered a new token for the account (ADR-033): every operation waiting for
+    /// it becomes an intent again, whose authority is decided again, and its run is queued.
+    /// Sent by the shell once it stored the token, or by `ctl account resume`.
+    AccountResume(AccountResume),
+    /// The runs queued again.
+    AccountResumed(AccountResumed),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 77] = [
+    pub const KINDS: [&'static str; 79] = [
         "error",
         "health.get",
         "health.status",
@@ -263,6 +269,8 @@ impl Message {
         "account.state",
         "account.remove",
         "account.removed",
+        "account.resume",
+        "account.resumed",
     ];
 
     /// The `kind` field for this message.
@@ -345,6 +353,8 @@ impl Message {
             Message::AccountState(_) => "account.state",
             Message::AccountRemove(_) => "account.remove",
             Message::AccountRemoved(_) => "account.removed",
+            Message::AccountResume(_) => "account.resume",
+            Message::AccountResumed(_) => "account.resumed",
         }
     }
 
@@ -428,6 +438,8 @@ impl Message {
             Message::AccountState(body) => serde_json::to_value(body),
             Message::AccountRemove(body) => serde_json::to_value(body),
             Message::AccountRemoved(body) => serde_json::to_value(body),
+            Message::AccountResume(body) => serde_json::to_value(body),
+            Message::AccountResumed(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -529,6 +541,8 @@ impl Message {
             "account.state" => parse("account.state", body).map(Message::AccountState),
             "account.remove" => parse("account.remove", body).map(Message::AccountRemove),
             "account.removed" => parse("account.removed", body).map(Message::AccountRemoved),
+            "account.resume" => parse("account.resume", body).map(Message::AccountResume),
+            "account.resumed" => parse("account.resumed", body).map(Message::AccountResumed),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -984,6 +998,22 @@ pub struct AccountRemoved {
     /// Why the token could not be deleted, when it could not (never the token).
     #[serde(default)]
     pub token_problem: Option<String>,
+}
+
+/// Body of `account.resume`: only the account. It carries no token and grants nothing: each
+/// operation queued again still needs a new decision (ADR-033).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountResume {
+    pub account_id: String,
+}
+
+/// Body of `account.resumed`: the runs that waited for the account and are queued again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountResumed {
+    pub account_id: String,
+    pub requeued_runs: Vec<String>,
 }
 
 /// Body of `provider.add`. Never carries a key: `credential_ref` names an entry in the OS
