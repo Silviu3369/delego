@@ -184,4 +184,4 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] The token never crosses the WebView or the pipe, and the destination never comes from the model or from content (tests; T4.8, 14 Nov 2026)
 - [x] `docs/review/M4-first-side-effect.md` written, and Silviu confirms he can follow it (14 Nov 2026)
 
-Then the M5 task list is written, using what M4 taught us.
+Then the M5 task list is written, using what M4 taught us. (Written early, on 14 Nov 2026, while the gate waited for Windows CI: [`M5-generality.md`](M5-generality.md); Silviu agreed to it as it is.)

@@ -1,0 +1,232 @@
+# M5 — Generality
+
+Status: **next milestone.** The task list was written on 14 November 2026, while M4's gate waited for Windows CI after the 1 December budget reset. M5 starts when M4's gate passes (`architecture.md` §21: a milestone does not start until the previous gate passes).
+
+Written from:
+- `architecture.md` §1.5 (W3), §12 (skills), §13 (memory), §14 (routines) and §21;
+- ADR-014 (MCP), ADR-017 (memory), ADR-019 (routines) and ADR-028 (local MCP servers);
+- `security.md` §10 (MCP) and §11 (egress);
+- the M5 items of `ux.md` (§4.4, §4.5, §4.7, §5.6, §9);
+- `quality-gates.md` (Q14);
+- `ideas.md` I-3, I-10 and I-11;
+- what M4 taught us.
+
+Objective: show that Delego's core is not built for reports. It does that through four pieces:
+- **W3**, a workload with other tools and another kind of result: a table extracted from documents, by a new agent, Collator;
+- **curated memory**, kept only on the person's yes;
+- **a first routine**, which fires on a schedule and creates ordinary tasks;
+- **an MCP client** for remote tool servers.
+
+All of them use the same engine, policy, dispatcher and ledger as W1 and W2, with no logic for one workload in the core.
+
+Gates to pass (`architecture.md` §21):
+- **Q14** (routine reliability: duplicate ticks, a Core restart, missed firings, overlap, daylight-saving time forward and backward);
+- **no report-specific logic in core**, checked by a test (T5.5);
+- **W3 end to end from the window;**
+- **one remote MCP server's tool used in a run,** reviewed first.
+
+Silviu's decisions for this list (14 Nov 2026, each as recommended):
+- **W3 is a table from documents.** From synthetic documents (supplier offers, invoices), one row per item, columns with a fixed schema, every cell citing the passage it came from; a table artifact, checked by code.
+- **The first routine is read-only, weekly.** For example, every Monday at 09:00, an Investigator report on the inbox's new files. No external effect runs unattended. A routine that publishes comes later, with its approval at enabling.
+- **Only remote MCP servers in M5.** Local servers stay disabled until ADR-028 decides their containment, in a later milestone.
+- **The first remote MCP server is Microsoft Learn's** (`https://learn.microsoft.com/api/mcp`): official documentation search, no authentication, no charge (Microsoft's page, updated 22 May 2026). Its tool list may change, which also tests the rule that a changed tool is reviewed before use.
+
+Rules for this milestone:
+
+- **Synthetic data only,** as before. Questions sent to a remote MCP server in live tests are public questions (for example about Windows or Microsoft 365 features), never content from documents.
+- **A tool server is added by a person, in the app,** never by a model; every tool is reviewed before use; its annotations are hints, never authority (`security.md` §10).
+- **Memory is kept only on the person's yes** (ADR-017). Model confidence never counts as verification.
+- **A routine creates ordinary tasks** with the unique key `(routine_version, scheduled_instant)` (ADR-019), runs only while Core runs, and never catches up silently.
+- **No workload names in the core.** Workload logic lives in skills, their checks by code and the app's agent presets, never in the engine, policy, dispatcher or ledger.
+- Window tests and credentials follow M4's rules: one window at a time, keyboard and mouse left alone; test credentials changed one at a time (`credential_lock`).
+- CI budget as in `AGENTS.md`: a new month from 1 December; one push to `main` per finished task.
+
+---
+
+## What M4 taught us (applied below)
+
+1. **Every model answer taints the run**, so in practice only a grant that fixes everything lets a run act alone (found at T4.5). A read tool that sends a query off the machine (an MCP search) is egress, so in a tainted run each call would ask the person. T5.0 decides how such a call is allowed, before the MCP client is built.
+2. **Windows Credential Manager can lose or undo changes made at the same time** (T4.8, `ideas.md` I-11). The product's credential writes and deletes are confirmed by reading back (T5.2) before more connections store tokens.
+3. **A refused token should not end the work** (`ideas.md` I-10). It changes M1's operation state machine, so it comes early (T5.1), before more connectors depend on that machine.
+4. **Live checks find what fakes miss, and copies make them safe.** The reconciliation was proven live on a copy of the data. W3, memory, the routine and the MCP server each run live early in their task, not at the gate.
+5. **Shared resources need tests to take turns.** Windows, the desktop window and Credential Manager are shared by every test process. A new shared resource (the clock of routines, a tool server's port) gets the same treatment from its first test.
+6. **What a person must do is planned and kept few.** In M5 Silviu approves memory items, enables the routine, reviews the MCP tools, and tries each screen.
+7. **The CI budget runs out mid-month.** Pushes to `main` stay at task ends, and the local suites remain the main check.
+
+---
+
+## T5.0 — Re-verify and decide
+
+- From current official documentation, with dates, into `sources.md`:
+  - **the MCP specification:** its current version, the Streamable HTTP transport (sessions, server-sent events, errors) and tool listing and change notification;
+  - **`rmcp`:** its current release, licence and whether its transport-agnostic Streamable HTTP client can run over Delego's own egress client (`security.md` §11: one client and resolver), rather than its default HTTP backend;
+  - **the Microsoft Learn MCP Server:** its tools as `tools/list` returns them, its terms of use and limits;
+  - **time zones and daylight-saving time on Windows** for routines: the IANA database, and how a non-existent or repeated local time is handled.
+- **Decisions for Silviu,** each with options and a recommendation before anything is built:
+  - **The MCP client.** Recommendation: `rmcp` with its transport-agnostic client over Delego's egress client if it supports that cleanly; otherwise the small JSON-RPC subset Delego needs, written in `delego-mcp`. ADR-014 is amended either way: it pins `rmcp` 1.x, and `rmcp` is at 3.x (3.10.0 on 12 Nov 2026).
+  - **A read tool that sends a query off the machine, in a tainted run.** Options:
+    - (a) ask for each call;
+    - (b) a standing grant that fixes the tool server and caps the data class the run may hold (for example only `PUBLIC` data in the run), so nothing internal can be in the query;
+    - (c) another policy bound on the query.
+    Recommendation: (b), as an amendment to `security.md` §3 refinement 3, tested in Q5 and Q6 style. It changes the policy, so it is Silviu's.
+  - **The table artifact.** Recommendation: JSON with the column schema, the rows, and a citation per cell (a source and passage), media type `application/json` checked by the skill's schema. A CSV view in the app, never a second source of truth.
+  - **Per-value provenance (`ideas.md` I-3).** Recommendation: it stays an idea; W3 uses the run-level taint of M1.
+  - **I-10's state machine change**, as an ADR (T5.1); **I-11's spike** plan (T5.2).
+
+Done when: `sources.md` has the facts; each decision is recorded (ADR amendments, `security.md`, `architecture.md`).
+
+## T5.1 — A run that waits for its account (`ideas.md` I-10)
+
+- An ADR for the operation state machine (`architecture.md` §8.3.1). A tool failure class "the person must fix the account" for an effect that certainly did not happen (a 401 or 403 answered before anything was written). The operation goes back to a state that can be dispatched again, and is never sent twice when the first outcome was not definite.
+- The run waits with `CONNECTION_REQUIRED`, showing which account and why. "Enter the token…" for that account queues its waiting runs. The same step needs a new approval of the same digest before it is sent again.
+- Tests first: the fake repository answers 401; a token is entered; the run goes on; one file. The recovery cases are run again with a worker killed around the new transitions.
+
+Done when: the ADR is accepted; the tests pass; the task page shows the wait and what to do; Silviu tries it with the fake repository in a development build.
+
+## T5.2 — Credential changes confirmed (`ideas.md` I-11)
+
+- A careful spike, outside the repository, of what Windows Credential Manager does when changes happen at the same time: lost writes, undone deletes, how long a stale view lasts. Measured on this machine and recorded in `sources.md`.
+- Writes and deletes in `delego-win` (or `delego-secrets`) are confirmed by reading back, with bounds sized by the spike:
+  - a token or key is "stored" only if it reads back as entered;
+  - removing an account says its token is deleted only if it then reads as absent;
+  - either failure is shown with what to do.
+- ADR-021 is amended. Tests use a credential store that loses or undoes a change.
+
+Done when: the spike is recorded; the tests pass; Q8's key and token tests still pass; Silviu reviews the change in `delego-win`.
+
+## T5.3 — Agent definitions in Core
+
+- Agents move from presets of the app into Core (`ux.md` §4.4): name, purpose, skill, a narrowed tool list (only narrowing the skill's tools), model, limits capped by the skill. Each one is versioned and pinned by a run like a skill.
+- Protocol: agent add, list, get, update, retire. Core derives the agent's authority and shows it; the WebView never sends authority, only choices.
+- Investigator and Courier become first-party definitions. Collator comes with T5.4.
+
+Done when: tasks name an agent by id and Core pins it; a tool the skill does not name cannot be added (tests); Agents and Assign work read Core's definitions.
+
+## T5.4 — W3: the table skill and its check
+
+- A first-party skill `delego/extract-table` (Collator):
+  - it reads documents with the existing read tools;
+  - it writes one table artifact with the schema of T5.0, every cell citing a passage that a tool returned in the run;
+  - its `delego.yaml` names its tools and the capabilities it needs (`structured_output` if T5.0's facts call for it).
+- Its check by code, in `delego-skills`: the table matches its column schema; every cell's citation is a passage the run read; no tool outside the skill; a context manifest per model call; the event chain.
+- Evals as real runs against a scripted model, positive and negative (a cell without a citation, a citation to a passage never read, a wrong column), as for the evidence report (T2.15).
+
+Done when: the evals pass, with each negative case failing for exactly its reasons.
+
+## T5.5 — W3 through `ctl`, live, and no report-specific logic in core
+
+- W3 through `ctl` on synthetic documents (a fictional company's supplier offers and invoices, added to the Library), then live on a qualified model.
+- Everything W3 finds that assumes a report in the engine, policy, dispatcher, ledger, context builder or protocol is moved into the skill layer or made general. Each one is a small change with its test.
+- The gate's check: an architecture test that refuses workload terms (report, citation, table, finding and the like) in the core crates' code. The words are listed in the test and kept current. Workload logic stays in skills, their checks and the app's presets.
+
+Done when: W3 passes its check live (evidence in `docs/milestones/evidence/`, like W1's); the architecture test passes and fails on a deliberate violation.
+
+## T5.6 — W3 from the window
+
+- Collator in Assign work and Agents.
+- The table on the task page and in the Library (Reports, or a Tables tab): columns, rows, each cell's citation opening its passage, the check by code. A CSV copy is offered through the Windows save dialog, never written by the page.
+- A window test (in `ci/ui-suite.sh`) runs W3 on a fake provider to its check.
+
+Done when: the window test passes; Silviu tries it on the release build.
+
+## T5.7 — Curated memory in Core
+
+- `memory_items` (ADR-017, `architecture.md` §13): each item holds
+  - the exact statement and its scope (workspace);
+  - its sources (passages);
+  - the run that proposed it and its taint;
+  - its status (proposed, kept, rejected, superseded, expired), with who decided and when.
+- A tool `memory.propose` (R2, inside Delego): a model may only propose. A candidate becomes memory only on the person's yes. Updates supersede, never overwrite. Deleting a source marks the items derived from it for review. Candidates from tainted runs are marked tainted.
+- The context builder includes kept memory items in their own slot, listed in the context manifest; W1's input gains approved memory (`architecture.md` §1.5).
+- Tests first for each rule: no memory without a yes, supersession, expiry, source deletion, taint, and the manifest.
+
+Done when: the tests pass; a W1 run through `ctl` uses a kept item and its manifest lists it.
+
+## T5.8 — Memory from the window
+
+- Library → Memory (`ux.md` §4.7): proposed facts with their passage and the run that proposed them; keep, reject, correct (a new version) or set an expiry; kept items with their history.
+- Keeping an item is the person's decision in the app. Whether it needs the native confirmation is decided here with Silviu: an item reaches later model calls, but it is not an action outside Delego.
+- A window test: a scripted run proposes an item; it is kept in the window; the next run's manifest lists it.
+
+Done when: the window test passes; Silviu tries it.
+
+## T5.9 — Routines in Core (Q14)
+
+- Routine definitions (`architecture.md` §14). Each routine stores:
+  - its version and its agent;
+  - its trigger (weekly or daily at a local time) and its IANA time zone;
+  - its authority envelope;
+  - its overlap, missed-run and retry policies.
+- A scheduler in Core. Each firing creates an ordinary task with the unique key `(routine_version, scheduled_instant)`. Times are stored in UTC with the original time zone. A non-existent or repeated local time at a daylight-saving change is handled as T5.0 records. The defaults: no overlap, and no hidden catch-up.
+- **Read-only only in M5:** a routine whose agent's tools go above R2 cannot be enabled (refused with the reason).
+- Gate Q14 in `tests/recovery/` with a test clock: duplicate ticks, a Core restart, missed firings, overlap, daylight-saving time forward and backward; one task per key, every time.
+
+Done when: Q14 passes, looped 20 times with the recovery suite.
+
+## T5.10 — The first routine from the window
+
+- Workflows (`ux.md` §4.5): a schedule trigger for an agent, shown with what it may do, when it fires next, what it does when the PC was off (nothing, said plainly) and what it created.
+- The first routine, enabled by Silviu: Investigator, every Monday at 09:00 (Europe/Brussels), on the inbox's new files.
+- A window test with the test clock; a live firing a few minutes ahead on the release build.
+
+Done when: the window test passes; the live firing created exactly one task, which passed its check; Silviu enables the weekly routine.
+
+## T5.11 — MCP client for remote servers
+
+- `delego-mcp`, built as T5.0 decided, over Delego's egress client (HTTPS, platform certificates, bounded sizes and times, no proxy). MCP types never leave the crate (ADR-014).
+- A tool server is a connection (`security.md` §10). It holds:
+  - a Delego-assigned identity and its endpoint;
+  - its protocol version and its health;
+  - its tools with their schemas by digest, each with the person's review: reads only, writes inside Delego, or acts outside Delego, and whether it sends data off the machine.
+  The server's own name is a label only.
+- MCP tools go through the dispatcher like every tool. Their class comes from the review, never from annotations. A changed tool list or schema blocks the changed tools until reviewed again. Their output and metadata are untrusted and taint the run. The policy of T5.0 decides when a call that sends data off the machine runs alone.
+- Tests first, against a fake MCP server on loopback:
+  - an unreviewed tool is refused;
+  - a changed schema is blocked;
+  - annotations never grant;
+  - oversized and malformed answers are refused;
+  - a server that goes away gives a clear failure;
+  - the egress rules hold;
+  - the contract suite runs in `ci/network-suite.sh`.
+
+Done when: the tests pass and the network suite passes 20 consecutive runs.
+
+## T5.12 — Tool servers from the window, Microsoft Learn live
+
+- Connections → Tool servers (`ux.md` §5.6). Add a remote server (a person's action); see its tools; review each one; changes waiting for review; revoke. Local servers are shown as not available yet, with the reason (ADR-028).
+- A first-party skill, or the evidence-report skill extended, so an agent can use a reviewed MCP search tool. It is granted only through the skill (`ux.md` §5.3).
+- Live: Silviu adds the Microsoft Learn MCP Server and reviews its tools. A run answers a public question with a cited Learn article, under the T5.0 policy (the approval or grant shown on the task page).
+- A window test with the fake MCP server.
+
+Done when: the window test passes; the live run is recorded as evidence; Silviu tries the screens.
+
+## T5.13 — Broader skill import, and skills written in Agent Studio
+
+- Import: references and assets loaded on demand within the workspace's policy (`architecture.md` §12, progressive loading); dependency constraints if a skill needs one; a skill that names an MCP tool is enabled only once that tool is reviewed.
+- Agent Studio (`ux.md` §4.4, §5.3): a skill written in the app becomes a skill version like an imported one: pinned by digest, validated, tested by its evals, then enabled. Tools never come from skill text alone.
+- Disabling a tool in the catalogue (`ux.md` §8): refused for new calls, recorded, shown.
+
+Done when: the tests pass; a skill written in Agent Studio runs; Silviu tries it.
+
+## T5.14 — Gate tests and review walkthrough
+
+- Q14 by id; the recovery, network and UI suites looped 20 times.
+- The architecture test of T5.5.
+- `docs/review/M5-generality.md`: a plain-language walkthrough, as for M1 to M4. It covers how W3 runs on the same core, how memory is kept and used, how a routine fires once, and how an MCP tool is reviewed, called and contained, linked to code and tests.
+
+Done when: the gates pass on Windows CI and the walkthrough is written.
+
+---
+
+## M5 exit gate
+
+- [ ] Q14 passes (routine reliability), on Windows CI
+- [ ] No report-specific logic in core: the architecture test of T5.5 passes and fails on a deliberate violation
+- [ ] W3 succeeds end to end from the window, and live (evidence)
+- [ ] Memory: an item is kept only on the person's yes, and a later run's manifest lists it
+- [ ] The first routine fired live and created exactly one task, which passed its check
+- [ ] A remote MCP server's tool, reviewed, was used in a run under the policy of T5.0 (evidence)
+- [ ] The recovery, network and UI suites each pass 20 consecutive local runs
+- [ ] `docs/review/M5-generality.md` written, and Silviu confirms he can follow it
+
+Then the M6 task list is written, using what M5 taught us.
