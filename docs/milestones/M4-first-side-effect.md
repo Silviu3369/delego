@@ -151,6 +151,14 @@ Done when: the live write is recorded as evidence in `docs/milestones/evidence/`
 
 Silviu tries the whole flow here, on the release build (moved from T4.6, 13 Nov 2026): the hand-over from a W1 report's page, the brief, and the approval in the hardened confirmation (the box, the second before the button is enabled, "Not now").
 
+**Status (14 Nov 2026).** The live write is done and recorded: [evidence](evidence/M4-W2-live-gemini-3.5-flash-openai-chat.json). On `target/live-data` with the release build (Silviu's own data in `%LOCALAPPDATA%\Delego` untouched), synthetic documents and `gemini-3.5-flash` on `openai-chat`:
+- **W1:** a synthetic Q3 report, `reports/q3-revenue-development.json` version 1; its check passed.
+- **W2:** Courier's task follows the W1 run and names only the artifact and the account; Core pinned the version, path, hash, destination and credential. Silviu approved the publication in the release desktop's native confirmation (`approver: desktop (native confirmation)`, the approval used once, for its digest). The box, the second before the button is enabled and "Not now" worked; he pressed "Not now" once first, which left the approval pending.
+- **On the repository, checked independently with `gh`:** one new commit adding one file, `delego/delego-op-01a1d982-…/q3-revenue-development.json`, 666 bytes, whose SHA-256 equals the artifact's; README untouched. The receipt (`found_by: create`), `ctl run check` and `ctl events verify` (26 events) passed.
+- **Reconciliation by query:** on a copy of the data, cut to the state right after a crash that followed the PUT (the operation DISPATCHING with its attempt open), a release Core marked the operation `UNKNOWN` (`interrupted`). The run waited for `RECONCILIATION`; the query found the same bytes (`found_by: lookup`, the same blob, no commit), and the run finished with its check passed. The repository still had two commits. The copy was then deleted.
+- **How it was started:** at Silviu's choice (14 Nov 2026: he prepares nothing and only approves), both tasks were submitted through `ctl`, so the desktop's "Publish this version…" and its brief were not used live; the window test `t46_w2_runs_from_a_reports_page_to_its_receipt` covers them on the fake repository. Silviu accepted T4.7 this way (14 Nov 2026), without a second live publication.
+- **Found while preparing:** tests that failed before their end left fake tokens in Credential Manager. A guard (`TestToken` in the engine's test support) now deletes them, also when a test fails.
+
 ## T4.8 — Gate tests and review walkthrough
 
 - Q4, Q5, Q6 by id; the recovery, network and UI suites looped 20 times; `docs/review/M4-first-side-effect.md`: a plain-language walkthrough of the write path, from the proposal to the receipt (the approval and its digest, the connector, the deterministic name, reconciliation, the account and its token), linked to code and tests, as for M1 to M3.
@@ -161,7 +169,7 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 
 ## M4 exit gate
 
-- [ ] One real write to a disposable destination: approved in the native confirmation, executed once or reconciled, receipted, auditable (W2 live, T4.7)
+- [x] One real write to a disposable destination: approved in the native confirmation, executed once or reconciled, receipted, auditable (W2 live, T4.7, 14 Nov 2026; [evidence](evidence/M4-W2-live-gemini-3.5-flash-openai-chat.json))
 - [x] Q4, Q5 and Q6 pass on Windows CI (run 43508718376, 13 Nov 2026)
 - [x] Stray typing cannot approve the native confirmation (T4.1's window test; passed locally, 5 UI-suite runs in a row, and on Windows CI run 43474601379, 13 Nov 2026)
 - [ ] The recovery suite with the connector, the network suite and the UI suite each pass 20 consecutive local runs

@@ -1,0 +1,115 @@
+{
+  "date": "2026-11-14",
+  "what": "W2 live (M4 T4.7): a synthetic W1 report handed over to Courier and published to the disposable repository, approved by Silviu in the release desktop's native confirmation; then the same operation reconciled by query on a copy of the data",
+  "data": "target/live-data: release Core, worker and desktop (release build of commit d4a9027, T4.6), Silviu's provider keys and the account's token in Windows Credential Manager; never his own data in %LOCALAPPDATA%\\Delego",
+  "documents": "synthetic (q3-results.md: a fictional company's Q3 revenue figures)",
+  "how_started": "at Silviu's choice (14 Nov 2026, \"I prepare, he only approves\"), the agent submitted both tasks through ctl task submit; Courier's task has the hand-over's shape (follows the W1 run, names only the artifact id and the account id; Core pinned the version, the path, the hash, the destination and the credential). The desktop's \"Publish this version...\" button was not pressed live; the window test t46_w2_runs_from_a_reports_page_to_its_receipt covers it on the fake repository",
+  "w1": {
+    "run_id": "01a1d981-fa45-716e-84bc-716f18838302",
+    "goal": "Using the document q3-results.md: how did revenue develop in Q3? Write an evidence report.",
+    "model": { "provider": "gemini", "protocol": "openai-chat", "model": "gemini-3.5-flash" },
+    "skill": { "id": "delego/evidence-report", "version": "1.0.0", "digest": "e6044774275e9c0e33404174a1e20db34ea0b1f2e74114f0a52cd2812a4fbd7f" },
+    "model_calls": 4,
+    "tool_operations": [
+      { "id": "inbox.read", "class": "R1", "status": "FAILED", "note": "the model asked the inbox for the document, which is in the Library, not the inbox; it then searched" },
+      { "id": "workspace.search", "class": "R1", "status": "SUCCEEDED" },
+      { "id": "source.read", "class": "R1", "status": "SUCCEEDED" },
+      { "id": "artifact.write", "class": "R2", "status": "SUCCEEDED" }
+    ],
+    "events": 38,
+    "status": "SUCCEEDED",
+    "run_check": "passed",
+    "report": {
+      "artifact_id": "01a1d982-3043-7229-8fbd-fd7610d8cbd1",
+      "path": "reports/q3-revenue-development.json",
+      "version": 1,
+      "media_type": "application/json",
+      "sha256": "2c6dc4c49a95c336ee40c952287ec3c02fe734f18edda735285a83c8c50939e3"
+    }
+  },
+  "w2": {
+    "run_id": "01a1d982-6d79-73e2-a5ae-f4dc78da7fca",
+    "follows": "01a1d981-fa45-716e-84bc-716f18838302",
+    "goal": "Publish reports/q3-revenue-development.json (version 1) to Silviu3369/delego-w2-test.",
+    "model": { "provider": "gemini", "protocol": "openai-chat", "model": "gemini-3.5-flash" },
+    "skill": { "id": "delego/publish-report", "version": "1.0.0", "digest": "2623fcff17a0f4c803ed4bed811be6656ee9ffa0ebd5a030ec99577a9db28d7f" },
+    "account": {
+      "id": "01a1d97c-8333-7793-89e6-838876642e67",
+      "name": "w2-test",
+      "connector": "github.contents",
+      "destination": "Silviu3369/delego-w2-test",
+      "credential_ref": "delego/account/w2-test"
+    },
+    "pinned_by_core": {
+      "connections": { "repository.publish": { "account": "01a1d97c-8333-7793-89e6-838876642e67", "credential": "delego/account/w2-test", "destination": "Silviu3369/delego-w2-test" } },
+      "handover": { "artifact_id": "01a1d982-3043-7229-8fbd-fd7610d8cbd1", "path": "reports/q3-revenue-development.json", "version": 1, "sha256": "2c6dc4c49a95c336ee40c952287ec3c02fe734f18edda735285a83c8c50939e3" },
+      "max_class": "R3",
+      "tools": ["repository.publish"]
+    },
+    "model_calls": 2,
+    "operation": {
+      "id": "01a1d982-7404-7362-9c11-fcd15d244ea0",
+      "tool": "repository.publish",
+      "class": "R3",
+      "step_key": "tool-1-0",
+      "idempotency_key": "delego-op-01a1d982-7404-7362-9c11-fcd15d244ea0",
+      "digest": "3a099ca5dd23317cd877d0948d87b0c7082aedcdebaab0a1425a8007a398dd6d",
+      "policy": "REQUIRE_APPROVAL (SIDE_EFFECT; the run was tainted by the model's answer, and no grant applied)",
+      "attempts": 1
+    },
+    "approval": {
+      "id": "01a1d982-7412-773e-9f36-9fcf2b539630",
+      "digest": "3a099ca5dd23317cd877d0948d87b0c7082aedcdebaab0a1425a8007a398dd6d",
+      "approver": "desktop (native confirmation)",
+      "decision": "APPROVED",
+      "requested_at": "2026-11-14T10:02:47Z",
+      "decided_at": "2026-11-14T10:15:25Z",
+      "consumed_at": "2026-11-14T10:15:25Z"
+    },
+    "receipt": {
+      "repository": "Silviu3369/delego-w2-test",
+      "path": "delego/delego-op-01a1d982-7404-7362-9c11-fcd15d244ea0/q3-revenue-development.json",
+      "commit": "e3a1b0b794020b168ec141f73e54634ee6403c3d",
+      "blob": "404864f88bf28720c6ae9904ecd44d211b56c823",
+      "size": 666,
+      "artifact_id": "01a1d982-3043-7229-8fbd-fd7610d8cbd1",
+      "artifact_version": 1,
+      "artifact_sha256": "2c6dc4c49a95c336ee40c952287ec3c02fe734f18edda735285a83c8c50939e3",
+      "api_version": "2026-03-10",
+      "found_by": "create",
+      "address": "https://github.com/Silviu3369/delego-w2-test/blob/main/delego/delego-op-01a1d982-7404-7362-9c11-fcd15d244ea0/q3-revenue-development.json"
+    },
+    "events": 26,
+    "status": "SUCCEEDED",
+    "run_check": "passed (ctl run check: no problems)",
+    "event_chain": "intact (ctl events verify: 26 events, none broken)"
+  },
+  "repository_checked_independently": {
+    "how": "gh api with Silviu's own GitHub sign-in, read only, after the run",
+    "commits": [
+      { "sha": "e3a1b0b794020b168ec141f73e54634ee6403c3d", "date": "2026-11-14T10:15:27Z", "message": "Delego: publish reports/q3-revenue-development.json (version 1, operation delego-op-01a1d982-7404-7362-9c11-fcd15d244ea0)" },
+      { "sha": "d575bf2024c1", "date": "2026-11-13T15:54:14Z", "message": "Initial commit" }
+    ],
+    "files_changed_by_the_commit": ["added delego/delego-op-01a1d982-7404-7362-9c11-fcd15d244ea0/q3-revenue-development.json"],
+    "published_file": { "size": 666, "blob": "404864f88bf28720c6ae9904ecd44d211b56c823", "sha256": "2c6dc4c49a95c336ee40c952287ec3c02fe734f18edda735285a83c8c50939e3" },
+    "result": "one file, created once; its bytes' SHA-256 equals the artifact's; README.md untouched"
+  },
+  "reconciliation_by_query": {
+    "where": "a copy of target/live-data (database taken with SQLite's backup API from a read-only connection, the run folder with the pipe name left out), deleted afterwards; the live data was only read",
+    "state_made": "the state right after a crash that followed the PUT: the Courier run's events cut after event 18 (operation.dispatching, attempt 1), the operation DISPATCHING with its attempt open, the run ACTIVE with the expired lease of a stopped worker",
+    "core": "a release Core started on the copy, then stopped by its PID",
+    "events_after_the_cut": [
+      "run.lease_claimed",
+      "operation.unknown (error_class interrupted)",
+      "run.waiting (RECONCILIATION, the operation and step tool-1-0)",
+      "run.lease_released",
+      "run.lease_claimed",
+      "operation.succeeded (receipt found_by lookup, commit null, the same blob 404864f88bf28720c6ae9904ecd44d211b56c823, size 666, artifact_sha256 2c6dc4c4...)",
+      "run.requeued, run.active, Courier's second model call, run.succeeded (checks passed; effects: the publication completed, none unknown)"
+    ],
+    "repository_after": "still 2 commits, the last e3a1b0b794020b168ec141f73e54634ee6403c3d: nothing written",
+    "event_chain": "intact (33 events)",
+    "run_check": "passed"
+  },
+  "hardened_confirmation": "Silviu (14 Nov 2026): the box to tick, the approve button enabled a second after it, and \"Not now\" all worked; he pressed \"Not now\" once before approving. \"Not now\" sends nothing to Core (shell.rs), so it leaves no event; the approval stayed pending until he approved"
+}
