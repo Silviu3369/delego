@@ -75,6 +75,19 @@ Rules for this milestone:
 
 Done when: `sources.md` has the facts; each decision is recorded (ADR amendments, `security.md`, `architecture.md`).
 
+**Status (14 Nov 2026).** Done.
+- **Facts:** four new sections in `sources.md`: MCP (the `2026-07-28` revision and the legacy ones), `rmcp`, Microsoft Learn's server, and time zones.
+- **Decisions** (Silviu, 14 Nov 2026, each as recommended):
+  - the MCP client is `rmcp` 3.x, client side only, over Delego's egress client, speaking both eras (ADR-014 amended);
+  - a read tool that sends a query off the machine may run in a tainted run under a grant that fixes its server, tool and destination, only while the run may read nothing above `PUBLIC` (`security.md` §3, refinement 3);
+  - the table is one JSON artifact with a column schema, rows and a passage per cell (`architecture.md` §1.5);
+  - per-value provenance stays an idea (`ideas.md` I-3).
+- **Found:**
+  - Microsoft Learn's server is legacy: it negotiates `2025-06-18` with a session and has no `server/discover`. So the client must speak both eras.
+  - Using that server means agreeing to the Microsoft Learn Terms of Use. Silviu accepts them by adding the server himself at T5.12. The probe here made two protocol-only connections (the handshake and the tool list, no question).
+  - `rmcp` releases often (10 minor versions in three months), hence the pinned version.
+  - The time zone library for T5.9 is likely `jiff` (`Unlicense OR MIT`; it bundles the IANA database on Windows). It is added then, with its `dependencies.md` entry.
+
 Done early (14 Nov 2026): the `rmcp` spike. It can run over Delego's egress client through its `StreamableHttpClient` trait, with 4 new crates, all on the licence allow-list ([`M5-spikes.md`](M5-spikes.md) §1).
 
 ## T5.1 — A run that waits for its account (`ideas.md` I-10)

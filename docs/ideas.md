@@ -10,7 +10,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | --- | --- | --- |
 | I-1 | Delego Gate: MCP proxy for existing agents | M1 gate passed |
 | I-2 | Plan approvals (first use of ADR-031) | Decided 8 Nov 2026: reasons in T3.6; plan approvals at the first workload with two or more R3 actions per run |
-| I-3 | Per-value provenance (CaMeL-style planner/quarantine split) | W3 design in M5 (decided at M5 T5.0) |
+| I-3 | Per-value provenance (CaMeL-style planner/quarantine split) | Decided 14 Nov 2026 (M5 T5.0): it stays an idea; W3 uses the run-level taint of M1. Decide when a workload needs values from untrusted content to steer actions |
 | I-4 | Model report card from real runs ("can this run locally?") | M2 qualification suite works |
 | I-5 | Deterministic external naming and draft-first connectors | Deterministic naming taken into M4 T4.3 (Silviu chose a private GitHub repository as the first connector, 13 Nov 2026); draft-first stays an idea |
 | I-6 | Sans-IO run engine with deterministic simulation | Start of T1.8 |

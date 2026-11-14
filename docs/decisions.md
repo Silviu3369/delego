@@ -128,6 +128,11 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 
 **Decision.** MCP is one connector mechanism, implemented with the official Rust SDK `rmcp` (1.x, exact version pinned). MCP tools go through the dispatcher like every other tool. MCP is not Delego's internal bus, and MCP types never leave `delego-mcp` (ADR-027).
 **Introduced.** M5. Containment of local MCP server processes: ADR-028.
+**Amended** (Silviu, 14 Nov 2026, M5 T5.0):
+- **Version.** `rmcp` 3.x, not 1.x (3.10.0 was published on 12 Nov 2026). The exact version is pinned: the newest release at least two weeks old when T5.11 starts; minor updates once per milestone (`dependencies.md`).
+- **Client side only, over Delego's own HTTP client.** `default-features = false` with `client` and `transport-streamable-http-client`, never the `reqwest` backend. `delego-mcp` implements `rmcp`'s `StreamableHttpClient` over Delego's egress client (`security.md` §11), with Delego's own size and time limits.
+- **Both eras.** The client speaks the modern revision `2026-07-28` (stateless, per-request `_meta`) and the legacy ones (`initialize`, `Mcp-Session-Id`). Microsoft Learn's server negotiates `2025-06-18`. The era is detected as the specification says (`sources.md`).
+- **If that fails.** If `rmcp`'s client cannot run both eras over Delego's client, T5.11 stops and Silviu decides. The alternative is a small client of Delego's own.
 
 ## ADR-015 — Model gateway
 

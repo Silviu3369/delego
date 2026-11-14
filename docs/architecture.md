@@ -94,6 +94,10 @@ These test the platform; they do not define its domain.
 
 **W3 — Generality.** Introduced after W1 and W2 are stable. Materially different from report writing (different tools, different output contract, for example a structured data extraction into a table artifact). Purpose: expose hidden report-specific assumptions in the core.
 
+As decided (Silviu, 14 Nov 2026, M5 T5.0), W3 is a table extracted from documents by the agent Collator.
+- **The artifact.** One JSON artifact holding a column schema (name, type, description) and the rows. Every cell holds its value and the passage it came from (`source_id`, `passage`). The skill's output schema checks it; the media type is `application/json`.
+- **In the app.** It is shown as a table, with a CSV copy on offer. The CSV is never a second source of truth.
+
 ---
 
 ## 2. Constraints
@@ -719,7 +723,7 @@ Failpoints are compiled only in test builds (a `failpoints` cargo feature that r
 | Model vendor SDKs | None (ADR-027) | Decided |
 | Lints | Workspace lints; clippy `disallowed-types` for sockets | Decided |
 | SSE parsing | Small in-house parser, fuzzed | Decided (small, security-relevant input) |
-| MCP | rmcp (official Rust SDK, 1.x) | Candidate, pin exact version |
+| MCP | rmcp (official Rust SDK, 3.x, client side only over Delego's egress client; ADR-014 amended 14 Nov 2026) | Candidate, pin exact version |
 | Named pipes | `tokio::net::windows::named_pipe` + `delego-win` for security attributes | Decided |
 | Windows APIs | `windows` / `windows-sys` crates, only inside `delego-win` | Decided |
 | Credentials | Windows Credential Manager, generic credentials kept on this computer only; DPAPI for opaque provider state | Decided (ADR-021, M2 T2.1) |
