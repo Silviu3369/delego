@@ -1,6 +1,6 @@
 # M5 — Generality
 
-Status: **next milestone.** The task list was written on 14 November 2026, while M4's gate waited for Windows CI after the 1 December budget reset. M5 starts when M4's gate passes (`architecture.md` §21: a milestone does not start until the previous gate passes).
+Status: **current milestone** (M4's gate passed on 14 November 2026, Windows CI run 43622359584). The task list was written the same day, while M4's gate waited for Windows CI.
 
 Written from:
 - `architecture.md` §1.5 (W3), §12 (skills), §13 (memory), §14 (routines) and §21;

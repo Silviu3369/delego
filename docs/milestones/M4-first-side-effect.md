@@ -1,6 +1,6 @@
 # M4 — First side effect (W2)
 
-Status: **current milestone** (started on 13 November 2026, after M3's gate; task list written from `architecture.md` §1.5 (W2) and §21, `quality-gates.md` (Q4, Q5, Q6), `ideas.md` I-5 and I-9, the M4 items of `ux.md`, and what M3 taught us)
+Status: **gate passed on 14 November 2026** (Windows CI run 43622359584). Started on 13 November 2026, after M3's gate (task list written from `architecture.md` §1.5 (W2) and §21, `quality-gates.md` (Q4, Q5, Q6), `ideas.md` I-5 and I-9, the M4 items of `ux.md`, and what M3 taught us)
 Objective: Delego's first real write outside itself. W2 publishes the exact version of a W1 report to a disposable private GitHub repository (Silviu's choice, 13 Nov 2026): approved in the native confirmation, executed once or reconciled, receipted and auditable. The approval shows the destination, the account and the artifact's hash; it is bound to the action digest; an ambiguous outcome is reconciled, never blindly retried.
 
 Gates to pass: Q4 (isolation), Q5 (injection), Q6 (egress), and W2 live: one real write to a disposable destination, approved, executed once or reconciled, receipted, auditable (`architecture.md` §21).
@@ -165,13 +165,13 @@ Silviu tries the whole flow here, on the release build (moved from T4.6, 13 Nov 
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
-**Status (14 Nov 2026).** Done locally; Windows CI waits for the 1 December budget reset.
+**Status (14 Nov 2026).** Done; Windows CI passed (run 43622359584).
 - **The suites, 20 consecutive local runs each:** the network suite (1,380 tests); the recovery suite with the connector (480 tests, after the fix below); the UI suite (160 tests, the eight window tests t41, t42 and t46 included).
 - **Found:** the recovery suite failed once in its first 20 runs. A fake token stored by one test was missing when the worker read it 30 s later, while other tests stored and deleted theirs; nothing was published, but the test expected a publication. A spike showed Windows Credential Manager losing or undoing credential changes made at the same time. Silviu decided (14 Nov 2026): the tests change credentials one at a time, under a lock shared by every test process (`credential_lock`, `apps/engine/tests/common/mod.rs`), and confirm each change by reading it back; the product's side is `ideas.md` I-11, decided in M5. The recovery suite then passed 20 consecutive runs from zero.
 - **Gates by id:** Q4, Q5 and Q6 pass by id (`cargo test -p delego-engine --features dev-approvals,dev-fakes --test security -- q04 q05 q06`).
 - **The token and the destination** (exit gate item): the token goes from the Windows prompt to Credential Manager only (`q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_only`). A run reads it only while its account holds, and it is stored nowhere (`the_worker_resolves_the_account_credential_and_it_is_stored_nowhere`). Since T4.8, after a publication through the repository connector it was only in the `Authorization` header of the repository's requests: in no request body, nothing sent to the model, nowhere in the data folder (`w2_publishes_the_handed_over_version_once_approved_receipted_and_checked`). The destination comes from the account, pinned by Core; the model and a run's content cannot choose it (`a_task_binds_a_tool_to_an_account_only_never_to_a_credential_it_names`, Q4, Q5, Q6).
 - **Walkthrough:** [`docs/review/M4-first-side-effect.md`](../review/M4-first-side-effect.md); Silviu confirmed he can follow it (14 Nov 2026).
-- **Left:** one push to `main` after the 1 December budget reset; once Windows CI passes on it, the M4 gate has passed and the M5 task list is written.
+- **Windows CI:** passed (run 43622359584, 14 Nov 2026), after Silviu moved the month's CI stop from 80% to 98% so the work did not wait for 1 December. The M4 gate has passed.
 
 ---
 

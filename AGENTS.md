@@ -16,7 +16,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M4 — `docs/milestones/M4-first-side-effect.md`.** (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026.)
+**Current milestone: M5 — `docs/milestones/M5-generality.md`.** (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584.)
 Update this line when a milestone gate passes.
 
 ## How to work
