@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
 use serde_json::{Value, json};
 
 fn effects(dir: &std::path::Path, tool: &str) -> usize {
@@ -611,7 +611,7 @@ fn the_worker_resolves_the_account_credential_and_it_is_stored_nowhere() {
     let secret = format!("e2e-secret-{}-do-not-store", std::process::id());
     let core = Core::start(&dir);
     let (account, name) = test_account(&dir, "credential");
-    delego_win::credentials::write_credential(&name, &secret).expect("store the test key");
+    let token = TestToken::store(&name, &secret);
     let run = submit(&dir, &write_task_with_account(&account));
     wait_for_run(&dir, &run, |body| body["waiting_reason"] == "APPROVAL");
     let (_, lines, _) = ctl(&dir, &["approval", "list"]);
@@ -623,7 +623,7 @@ fn the_worker_resolves_the_account_credential_and_it_is_stored_nowhere() {
     // Succeeding needs the credential: the dispatcher resolves it before the call.
     wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
     drop(core);
-    delego_win::credentials::delete_credential(&name).expect("clean up");
+    drop(token);
     assert_eq!(appears_anywhere(&dir, &secret), Vec::<String>::new());
 }
 

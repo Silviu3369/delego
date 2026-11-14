@@ -10,8 +10,8 @@
 
 mod common;
 
-use common::{Core, ctl, fresh_dir};
-use delego_win::credentials::{read_credential, write_credential};
+use common::{Core, TestToken, ctl, fresh_dir};
+use delego_win::credentials::read_credential;
 use serde_json::Value;
 use std::path::Path;
 
@@ -91,7 +91,7 @@ fn an_account_is_added_listed_shown_and_removed_through_ctl() {
 
     // A token stored as the shell's prompt or save-key.ps1 stores it, then removed with the
     // account: Delego no longer lists the account, and the token is gone from this computer.
-    write_credential(&credential, "fake-token-for-a-test").expect("store a fake token");
+    let _token = TestToken::store(&credential, "fake-token-for-a-test");
     let removed = answered(&dir, &["account", "remove", &id]);
     assert_eq!(removed["account_id"], id.as_str());
     assert_eq!(removed["token_deleted"], true, "{removed}");

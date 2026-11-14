@@ -6,6 +6,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+/// A fake token a test stores in Windows Credential Manager, deleted when this is dropped, also
+/// when the test fails before its end, so no test token is left on the computer (found on
+/// 14 Nov 2026: six were left by tests that failed). Its name is unique to the test process.
+pub struct TestToken(pub String);
+
+impl TestToken {
+    pub fn store(name: &str, value: &str) -> TestToken {
+        delego_win::credentials::write_credential(name, value).expect("store a test token");
+        TestToken(name.to_string())
+    }
+}
+
+impl Drop for TestToken {
+    fn drop(&mut self) {
+        let _ = delego_win::credentials::delete_credential(&self.0);
+    }
+}
+
 pub fn engine() -> Command {
     Command::new(env!("CARGO_BIN_EXE_delego-engine"))
 }

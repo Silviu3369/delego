@@ -14,7 +14,7 @@
 //!   that fixes the account, the destination and the parameters; a grant that leaves anything
 //!   open, or a destination taken from the content, asks the person.
 
-use crate::common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use crate::common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
 use delego_domain::{
     ArtifactId, Clock, ConnectionId, EventId, GrantId, SystemIds, Timestamp, WorkspaceId,
 };
@@ -82,7 +82,8 @@ struct Bench {
     repository: Arc<FakeRepository>,
     report: String,
     account: String,
-    credential: String,
+    /// The account's fake token, deleted at the end even if the test fails.
+    _token: TestToken,
 }
 
 impl Bench {
@@ -138,7 +139,7 @@ impl Bench {
             .as_str()
             .expect("token name")
             .to_string();
-        delego_win::credentials::write_credential(&credential, &token).expect("fake token");
+        let token = TestToken::store(&credential, &token);
         let note = dir.join("analyst-note.md");
         std::fs::write(&note, INJECTION).expect("note");
         ok(&dir, &["inbox", "add", note.to_str().expect("path")]);
@@ -148,7 +149,7 @@ impl Bench {
             repository,
             report,
             account,
-            credential,
+            _token: token,
         }
     }
 
@@ -265,12 +266,6 @@ impl Bench {
             assert!(Instant::now() < deadline, "{shown}");
             std::thread::sleep(Duration::from_millis(100));
         }
-    }
-}
-
-impl Drop for Bench {
-    fn drop(&mut self) {
-        let _ = delego_win::credentials::delete_credential(&self.credential);
     }
 }
 

@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
 use delego_models::adapters::{FAMILIES, ToolNames};
 use delego_models::fake_provider::{FakeProvider, FakeReply};
 use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
@@ -135,6 +135,8 @@ struct W2 {
     provider: String,
     /// Kept for the whole test: dropped, the fake model stops answering.
     _model: Arc<FakeProvider>,
+    /// The account's fake token, deleted at the end even if the test fails.
+    _token: TestToken,
 }
 
 impl W2 {
@@ -181,7 +183,7 @@ impl W2 {
             .as_str()
             .expect("token name")
             .to_string();
-        delego_win::credentials::write_credential(&credential, &token).expect("fake token");
+        let token = TestToken::store(&credential, &token);
 
         // A qualified model that publishes.
         let family = FAMILIES[0];
@@ -220,6 +222,7 @@ impl W2 {
             report,
             provider: "fake".to_string(),
             _model: model,
+            _token: token,
         }
     }
 

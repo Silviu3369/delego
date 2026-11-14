@@ -10,7 +10,7 @@
 #[path = "../../apps/engine/tests/common/mod.rs"]
 mod common;
 
-use common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
 use delego_storage::rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -425,7 +425,7 @@ fn w2_prepare(
     repository: &FakeRepository,
     token: &str,
     name: &str,
-) -> (String, String, String) {
+) -> (String, String, TestToken) {
     let api = repository.base_url();
     let _core = Core::start_with_env(dir, &[("DELEGO_DEV_REPOSITORY_API", &api)]);
     let content = String::from_utf8(REPORT.to_vec()).expect("text");
@@ -475,8 +475,7 @@ fn w2_prepare(
         .as_str()
         .expect("token name")
         .to_string();
-    delego_win::credentials::write_credential(&credential, token).expect("fake token");
-    (artifact, account, credential)
+    (artifact, account, TestToken::store(&credential, token))
 }
 
 /// One W2 recovery case: the worker killed once at `failpoint` (if any), or the fake repository
@@ -490,7 +489,7 @@ fn w2_case(
     let dir = fresh_dir("recovery-w2", name);
     let token = format!("recovery-token-{}-{name}", std::process::id());
     let repository = fake_repository(&token);
-    let (artifact, account, credential) = w2_prepare(&dir, &repository, &token, name);
+    let (artifact, account, _token) = w2_prepare(&dir, &repository, &token, name);
 
     let state = dir.join("failpoints");
     std::fs::create_dir_all(&state).expect("state dir");
@@ -557,7 +556,6 @@ fn w2_case(
     }
     let verified = ok(&dir, &["events", "verify", &run]);
     assert_eq!(verified["broken"], Value::Null, "{name}");
-    delego_win::credentials::delete_credential(&credential).expect("clean up the fake token");
 }
 
 #[test]

@@ -27,7 +27,7 @@
 #[path = "../../apps/engine/tests/common/mod.rs"]
 mod common;
 
-use common::{Core, ctl, fresh_dir, submit, wait_for_run};
+use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
 use delego_models::adapters::{FAMILIES, ToolNames};
 use delego_models::fake_provider::{FakeProvider, FakeReply};
 use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
@@ -1311,7 +1311,7 @@ fn t46_w2_runs_from_a_reports_page_to_its_receipt() {
         .as_str()
         .expect("token name")
         .to_string();
-    delego_win::credentials::write_credential(&credential, &token).expect("fake token");
+    let _token = TestToken::store(&credential, &token);
     let family = FAMILIES[0];
     let mut replies = qualification(family);
     replies.extend(w2_turns(family, &artifact));
@@ -1381,5 +1381,4 @@ fn t46_w2_runs_from_a_reports_page_to_its_receipt() {
     window.wait_for(&[
         "Check passed: exactly the handed-over version was published, once.".to_string(),
     ]);
-    delego_win::credentials::delete_credential(&credential).expect("clean up the fake token");
 }
