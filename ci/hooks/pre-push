@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Before a push to main, the CI budget (AGENTS.md, "CI usage"): CI runs only for pushes to
 # main, so pushes to other branches (wip) are not checked, nor pushes that change only
-# documentation (CI ignores them). At 80% or more of the month's included Actions usage the
+# documentation (CI ignores them). At 98% or more of the month's included Actions usage the
 # push to main is refused: the work goes to wip until the next month. When the usage cannot be
 # read, the push goes ahead with a warning. Enabled with: git config core.hooksPath ci/hooks
 set -uo pipefail
@@ -28,7 +28,7 @@ status=$?
 case "$status" in
   0) exit 0 ;;
   2)
-    echo "pre-push: 80% or more of this month's Actions usage: no push to main; push to wip instead." >&2
+    echo "pre-push: 98% or more of this month's Actions usage: no push to main; push to wip instead." >&2
     exit 1
     ;;
   *)

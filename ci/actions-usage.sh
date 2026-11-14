@@ -4,11 +4,11 @@
 # 6 Nov 2026: Windows 2-core $0.010 a minute, Linux 2-core $0.006; each job rounded up to a
 # whole minute; runs in public repositories are free and not counted).
 #
-# The CI strategy (AGENTS.md, "CI usage"): under 50% normal; 50-80% only task ends and gates;
-# 80% and above no push to main. ci/hooks/pre-push runs this before every push to main.
+# The CI strategy (AGENTS.md, "CI usage"): under 50% normal; 50-98% only task ends and gates;
+# 98% and above no push to main (Silviu, 14 Nov 2026; 80% until then). ci/hooks/pre-push runs this before every push to main.
 #
 # Usage: bash ci/actions-usage.sh
-# Exit: 0 under 80%, 2 at or above 80%, 1 when the usage cannot be read.
+# Exit: 0 under 98%, 2 at or above 98%, 1 when the usage cannot be read.
 set -euo pipefail
 
 since="$(date -u +%Y-%m-01)"
@@ -48,7 +48,7 @@ awk -F'\t' -v since="$since" '
     printf "actions-usage: since %s: %d Windows, %d Linux, %d other job minutes; $%.2f of $12.00 (%d%%)\n", \
       since, windows, linux, other, cost / 1000, percent
     if (other > 0) print "actions-usage: other runners counted at the Windows rate; check their real price" > "/dev/stderr"
-    if (percent >= 80) { print "actions-usage: 80% or more: no push to main this month (work goes to wip)"; exit 2 }
-    if (percent >= 50) { print "actions-usage: 50-80%: push to main only at task ends and gates, no manual runs"; exit 0 }
+    if (percent >= 98) { print "actions-usage: 98% or more: no push to main this month (work goes to wip)"; exit 2 }
+    if (percent >= 50) { print "actions-usage: 50-98%: push to main only at task ends and gates, no manual runs"; exit 0 }
     print "actions-usage: under 50%: normal"
   }' "$jobs_file"
