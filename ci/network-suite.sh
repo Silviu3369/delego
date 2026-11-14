@@ -19,6 +19,7 @@ cargo build -q -p delego-runtime --tests
 cargo build -q -p delego-tools --tests
 cargo build -q -p delego-engine --features dev-approvals,dev-fakes --tests
 for i in $(seq 1 "$runs"); do
+  rm -rf target/tmp # test data of the previous run (see ci/check-all.sh)
   echo "== network suite run $i/$runs"
   cargo test -q -p delego-models --test egress --test gateway --test tls --test contract --test conformance
   cargo test -q -p delego-runtime --test engine -- a_fixture_round_trip_over_http

@@ -12,6 +12,7 @@ runs="${1:-20}"
 features="dev-approvals,dev-fakes,failpoints"
 cargo build -q -p delego-engine --features "$features" --tests
 for i in $(seq 1 "$runs"); do
+  rm -rf target/tmp # test data of the previous run (see ci/check-all.sh)
   echo "== recovery suite run $i/$runs"
   cargo test -q -p delego-engine --features "$features" --test recovery
   cargo test -q -p delego-tools --test dispatcher -- q03_

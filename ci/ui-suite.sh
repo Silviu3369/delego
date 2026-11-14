@@ -19,6 +19,7 @@ npm --prefix apps/desktop run build
 cargo build -q -p delego-desktop
 cargo build -q -p delego-engine --features "$features" --tests
 for i in $(seq 1 "$runs"); do
+  rm -rf target/tmp # test data of the previous run (see ci/check-all.sh)
   echo "== UI suite run $i/$runs"
   cargo test -q -p delego-engine --features "$features" --test ui
 done

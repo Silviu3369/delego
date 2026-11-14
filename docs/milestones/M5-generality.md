@@ -75,6 +75,8 @@ Rules for this milestone:
 
 Done when: `sources.md` has the facts; each decision is recorded (ADR amendments, `security.md`, `architecture.md`).
 
+Done early (14 Nov 2026): the `rmcp` spike. It can run over Delego's egress client through its `StreamableHttpClient` trait, with 4 new crates, all on the licence allow-list ([`M5-spikes.md`](M5-spikes.md) §1).
+
 ## T5.1 — A run that waits for its account (`ideas.md` I-10)
 
 - An ADR for the operation state machine (`architecture.md` §8.3.1). A tool failure class "the person must fix the account" for an effect that certainly did not happen (a 401 or 403 answered before anything was written). The operation goes back to a state that can be dispatched again, and is never sent twice when the first outcome was not definite.
@@ -93,6 +95,8 @@ Done when: the ADR is accepted; the tests pass; the task page shows the wait and
 - ADR-021 is amended. Tests use a credential store that loses or undoes a change.
 
 Done when: the spike is recorded; the tests pass; Q8's key and token tests still pass; Silviu reviews the change in `delego-win`.
+
+Done early (14 Nov 2026): the spike. With one writer nothing is lost; under concurrent changes about 1 in 25,000 to 165,000 is lost or undone, and some become visible only after up to about 70 ms ([`M5-spikes.md`](M5-spikes.md) §2).
 
 ## T5.3 — Agent definitions in Core
 

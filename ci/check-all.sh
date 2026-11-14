@@ -4,6 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Test data of earlier runs is not kept: every test makes its own folders under target/tmp (one
+# per test and process) and leaves them, so they grew to thousands of folders and many gigabytes
+# (14 Nov 2026). Each run starts with it empty; a failed run's data stays until the next run.
+rm -rf target/tmp
+
 step() {
   echo "== $*"
   if ! "$@"; then
