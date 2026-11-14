@@ -18,7 +18,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-8 | Positioning: EU / Benelux professionals | Before any public release (ADR-025) |
 | I-9 | A native confirmation that stray typing cannot approve | Implemented 13 Nov 2026 (M4 T4.1): a box to tick, and the approve button enabled only a second after it |
 | I-10 | A run that waits for its account and goes on after a new token | Decided 14 Nov 2026: ADR-033 (an `AWAITING_ACCOUNT` operation status), built in M5 T5.1 |
-| I-11 | Confirm every credential write and delete by reading it back | Deferred by Silviu on 14 Nov 2026 (M4 T4.8) to M5, after a careful spike; M5 T5.2 |
+| I-11 | Confirm every credential write and delete by reading it back | Built 14 Nov 2026 in M5 T5.2 (ADR-021 amended) |
 
 ---
 

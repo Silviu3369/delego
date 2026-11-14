@@ -8,6 +8,7 @@
 
 use std::io;
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
 use windows_sys::Win32::Security::Credentials::{
     CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_ENTERPRISE, CRED_PERSIST_LOCAL_MACHINE,
@@ -143,6 +144,142 @@ pub fn delete_credential(target: &str) -> io::Result<bool> {
     Ok(true)
 }
 
+// --- Confirmed changes (M5 T5.2, `ideas.md` I-11, ADR-021 as amended). ---
+//
+// Measured on 14 Nov 2026 (`docs/milestones/M5-spikes.md` §2): with changes made at the same time
+// by several threads or processes, Windows Credential Manager loses or undoes about one change
+// in 25,000 to 165,000 (a write that succeeded is never visible; a delete that succeeded leaves
+// the credential), and a change can become visible only after up to about 70 ms. With one
+// writer nothing was lost. Other programs can change credentials at any moment, so every
+// change Delego makes is confirmed by reading it back.
+
+/// The three operations a confirmed change runs on. Windows Credential Manager is
+/// [`WindowsVault`]; a test gives one that loses or undoes changes.
+pub trait Vault {
+    fn write(&self, target: &str, secret: &str) -> io::Result<()>;
+    /// Whether `target` now reads as `expected` (`None`: absent). Never hands the secret out.
+    fn reads_as(&self, target: &str, expected: Option<&str>) -> io::Result<bool>;
+    /// `false` if there was nothing to delete.
+    fn delete(&self, target: &str) -> io::Result<bool>;
+}
+
+/// Windows Credential Manager, through this module's functions.
+pub struct WindowsVault;
+
+impl Vault for WindowsVault {
+    fn write(&self, target: &str, secret: &str) -> io::Result<()> {
+        write_credential(target, secret)
+    }
+
+    fn reads_as(&self, target: &str, expected: Option<&str>) -> io::Result<bool> {
+        match (read_credential(target)?, expected) {
+            (None, None) => Ok(true),
+            (Some(stored), Some(expected)) => {
+                let same = stored.secret == expected;
+                // The copy read back is the secret: overwritten before it is dropped.
+                let mut bytes = stored.secret.into_bytes();
+                bytes.fill(0);
+                Ok(same)
+            }
+            (Some(stored), None) => {
+                let mut bytes = stored.secret.into_bytes();
+                bytes.fill(0);
+                Ok(false)
+            }
+            (None, Some(_)) => Ok(false),
+        }
+    }
+
+    fn delete(&self, target: &str) -> io::Result<bool> {
+        delete_credential(target)
+    }
+}
+
+/// How a change is confirmed: it must read back as made `in_a_row` times in a row, read every
+/// `poll`, within `within` of the change.
+#[derive(Clone, Copy, Debug)]
+pub struct Confirmation {
+    pub within: Duration,
+    pub poll: Duration,
+    pub in_a_row: u32,
+}
+
+/// What Delego uses: about four times the slowest change seen to become visible (about 70 ms).
+pub const CONFIRMATION: Confirmation = Confirmation {
+    within: Duration::from_millis(250),
+    poll: Duration::from_millis(10),
+    in_a_row: 3,
+};
+
+/// The two tries a change gets: made, and if it does not read back, made once more.
+const TRIES: u32 = 2;
+
+/// Writes `secret` as `target` and confirms it.
+///
+/// Invariant: `Ok` only when the credential then reads back as `secret`, `in_a_row` times in a
+/// row. A write that does not read back is made once more; still not, it is an error, so the
+/// person is told the key was not stored. The error never contains the secret.
+pub fn write_confirmed(
+    vault: &dyn Vault,
+    target: &str,
+    secret: &str,
+    how: &Confirmation,
+) -> io::Result<()> {
+    for _ in 0..TRIES {
+        vault.write(target, secret)?;
+        if settles(vault, target, Some(secret), how)? {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other(
+        "Windows did not keep it: it did not read back as written, even when written again; \
+         nothing is in use, so try again",
+    ))
+}
+
+/// Deletes `target` and confirms it is gone; `Ok(false)` if there was nothing to delete.
+///
+/// Invariant: `Ok` only when the credential then reads as absent, `in_a_row` times in a row. A
+/// delete that leaves it is made once more; still there, it is an error, so the person is told
+/// to delete it in Credential Manager.
+pub fn delete_confirmed(vault: &dyn Vault, target: &str, how: &Confirmation) -> io::Result<bool> {
+    let mut deleted = false;
+    for _ in 0..TRIES {
+        deleted |= vault.delete(target)?;
+        if settles(vault, target, None, how)? {
+            return Ok(deleted);
+        }
+    }
+    Err(io::Error::other(
+        "Windows still has it after it was deleted twice; delete it in Credential Manager",
+    ))
+}
+
+/// Whether `target` reads as `expected` `how.in_a_row` times in a row within `how.within`.
+fn settles(
+    vault: &dyn Vault,
+    target: &str,
+    expected: Option<&str>,
+    how: &Confirmation,
+) -> io::Result<bool> {
+    let deadline = Instant::now() + how.within;
+    let mut in_a_row = 0;
+    loop {
+        if vault.reads_as(target, expected)? {
+            in_a_row += 1;
+            if in_a_row >= how.in_a_row {
+                return Ok(true);
+            }
+        } else {
+            in_a_row = 0;
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(how.poll);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +394,179 @@ mod tests {
         let too_large = "k".repeat(MAX_CREDENTIAL_BYTES / 2 + 1);
         assert!(write_credential(&name, &too_large).is_err());
         delete_credential(&name).expect("clean up");
+    }
+
+    // --- M5 T5.2 (ideas.md I-11, ADR-021 as amended): changes confirmed by reading back. ---
+
+    /// A vault that misbehaves as Windows was seen to under concurrent changes (M5-spikes.md
+    /// §2), counted in calls rather than time so the tests are exact: the first `lose_writes`
+    /// writes are lost; the first `undo_deletes` deletes succeed but the credential stays; after
+    /// each change, the first `stale_reads` reads still show the state before it.
+    #[derive(Default)]
+    struct Flaky {
+        value: Mutex<Option<String>>,
+        before: Mutex<Option<String>>,
+        lose_writes: Mutex<u32>,
+        undo_deletes: Mutex<u32>,
+        stale_reads: u32,
+        stale_left: Mutex<u32>,
+        writes: Mutex<u32>,
+        deletes: Mutex<u32>,
+    }
+
+    impl Flaky {
+        fn with(value: Option<&str>) -> Flaky {
+            Flaky {
+                value: Mutex::new(value.map(str::to_string)),
+                ..Flaky::default()
+            }
+        }
+        fn count(cell: &Mutex<u32>) -> u32 {
+            *cell.lock().expect("count")
+        }
+        fn take(cell: &Mutex<u32>) -> bool {
+            let mut left = cell.lock().expect("left");
+            if *left > 0 {
+                *left -= 1;
+                true
+            } else {
+                false
+            }
+        }
+        fn changed(&self, before: Option<String>) {
+            *self.before.lock().expect("before") = before;
+            *self.stale_left.lock().expect("stale") = self.stale_reads;
+        }
+    }
+
+    impl Vault for Flaky {
+        fn write(&self, _target: &str, secret: &str) -> io::Result<()> {
+            *self.writes.lock().expect("writes") += 1;
+            let before = self.value.lock().expect("value").clone();
+            if !Flaky::take(&self.lose_writes) {
+                *self.value.lock().expect("value") = Some(secret.to_string());
+            }
+            self.changed(before);
+            Ok(())
+        }
+        fn reads_as(&self, _target: &str, expected: Option<&str>) -> io::Result<bool> {
+            let seen = if Flaky::take(&self.stale_left) {
+                self.before.lock().expect("before").clone()
+            } else {
+                self.value.lock().expect("value").clone()
+            };
+            Ok(seen.as_deref() == expected)
+        }
+        fn delete(&self, _target: &str) -> io::Result<bool> {
+            *self.deletes.lock().expect("deletes") += 1;
+            let before = self.value.lock().expect("value").clone();
+            if !Flaky::take(&self.undo_deletes) {
+                *self.value.lock().expect("value") = None;
+            }
+            self.changed(before.clone());
+            Ok(before.is_some())
+        }
+    }
+
+    /// Fast enough for tests, long enough for every scripted stale read.
+    const QUICK: Confirmation = Confirmation {
+        within: Duration::from_millis(500),
+        poll: Duration::from_millis(1),
+        in_a_row: 3,
+    };
+
+    #[test]
+    fn a_write_windows_keeps_is_confirmed_with_one_write_even_if_shown_late() {
+        let vault = Flaky {
+            stale_reads: 20,
+            ..Flaky::with(Some("old"))
+        };
+        write_confirmed(&vault, "t", "new", &QUICK).expect("confirmed");
+        assert_eq!(Flaky::count(&vault.writes), 1);
+        assert_eq!(vault.value.lock().expect("value").as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_lost_write_is_written_again_and_then_confirmed() {
+        let vault = Flaky {
+            lose_writes: Mutex::new(1),
+            ..Flaky::with(None)
+        };
+        write_confirmed(&vault, "t", "new", &QUICK).expect("confirmed");
+        assert_eq!(Flaky::count(&vault.writes), 2);
+    }
+
+    #[test]
+    fn a_write_windows_never_keeps_is_an_error_after_two_tries() {
+        let vault = Flaky {
+            lose_writes: Mutex::new(u32::MAX),
+            ..Flaky::with(Some("old"))
+        };
+        let error = write_confirmed(&vault, "t", "new", &QUICK).expect_err("not kept");
+        assert!(error.to_string().contains("did not keep"), "{error}");
+        assert!(
+            !error.to_string().contains("new"),
+            "never the secret: {error}"
+        );
+        assert_eq!(Flaky::count(&vault.writes), 2);
+    }
+
+    #[test]
+    fn a_value_must_read_back_several_times_in_a_row() {
+        // The first two reads after the write still show the old value; only the three good
+        // reads in a row after them confirm it, with no second write.
+        let vault = Flaky {
+            stale_reads: 2,
+            ..Flaky::with(Some("old"))
+        };
+        write_confirmed(&vault, "t", "new", &QUICK).expect("confirmed");
+        assert_eq!(Flaky::count(&vault.writes), 1);
+    }
+
+    #[test]
+    fn a_delete_is_confirmed_absent_and_an_undone_one_is_done_again() {
+        let kept = Flaky::with(Some("token"));
+        assert!(delete_confirmed(&kept, "t", &QUICK).expect("deleted"));
+        assert_eq!(Flaky::count(&kept.deletes), 1);
+
+        let undone = Flaky {
+            undo_deletes: Mutex::new(1),
+            ..Flaky::with(Some("token"))
+        };
+        assert!(delete_confirmed(&undone, "t", &QUICK).expect("deleted"));
+        assert_eq!(Flaky::count(&undone.deletes), 2);
+        assert!(undone.value.lock().expect("value").is_none());
+
+        let absent = Flaky::with(None);
+        assert!(!delete_confirmed(&absent, "t", &QUICK).expect("nothing to delete"));
+    }
+
+    #[test]
+    fn a_delete_windows_never_keeps_is_an_error_after_two_tries() {
+        let vault = Flaky {
+            undo_deletes: Mutex::new(u32::MAX),
+            ..Flaky::with(Some("token"))
+        };
+        let error = delete_confirmed(&vault, "t", &QUICK).expect_err("still there");
+        assert!(error.to_string().contains("still has"), "{error}");
+        assert_eq!(Flaky::count(&vault.deletes), 2);
+    }
+
+    #[test]
+    fn confirmed_changes_round_trip_in_credential_manager() {
+        let _serial = one_at_a_time();
+        let name = target("confirmed");
+        let _cleanup = Cleanup(&name);
+        let _ = delete_credential(&name);
+        write_confirmed(&WindowsVault, &name, "confirmed-value-1", &CONFIRMATION).expect("write");
+        assert!(
+            WindowsVault
+                .reads_as(&name, Some("confirmed-value-1"))
+                .expect("read")
+        );
+        write_confirmed(&WindowsVault, &name, "confirmed-value-2", &CONFIRMATION).expect("replace");
+        assert!(delete_confirmed(&WindowsVault, &name, &CONFIRMATION).expect("delete"));
+        assert!(!delete_confirmed(&WindowsVault, &name, &CONFIRMATION).expect("delete again"));
+        assert!(WindowsVault.reads_as(&name, None).expect("read"));
     }
 }

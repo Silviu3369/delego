@@ -4,8 +4,10 @@ use crate::{CredentialError, CredentialRef, CredentialStore, Secret};
 use std::time::Duration;
 
 /// How often a "not found" is retried, and how long apart: a read during a replacement can find
-/// the credential missing for a moment (measured in the ADR-021 spike).
-const ATTEMPTS: u32 = 5;
+/// the credential missing for a moment (measured in the ADR-021 spike). About 250 ms in all,
+/// since a change was seen to become visible only after up to about 70 ms while others were
+/// changing credentials (M5 T5.2, `docs/milestones/M5-spikes.md` §2).
+const ATTEMPTS: u32 = 13;
 const PAUSE: Duration = Duration::from_millis(20);
 
 /// Resolves references in Windows Credential Manager, as the current user.
@@ -26,9 +28,12 @@ impl CredentialStore for WindowsCredentials {
         Err(CredentialError::NotFound)
     }
 
+    /// Deleted only if it then reads as absent (M5 T5.2, `ideas.md` I-11): an account's removal
+    /// says its token is deleted only when it is gone.
     fn delete(&self, reference: &CredentialRef) -> Result<bool, CredentialError> {
+        use delego_win::credentials::{CONFIRMATION, WindowsVault, delete_confirmed};
         // The OS error never contains the secret.
-        delego_win::credentials::delete_credential(reference.name())
+        delete_confirmed(&WindowsVault, reference.name(), &CONFIRMATION)
             .map_err(|error| CredentialError::Unavailable(error.to_string()))
     }
 }

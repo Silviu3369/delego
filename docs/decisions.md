@@ -185,6 +185,13 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 
 **Found later (2 and 6 Nov 2026, a test failing about once in 60 runs locally and once in CI).** While other credentials of the same user are being written, a read can return the state from just before a *completed* write of this credential: the old value after a replacement, or nothing after a first write, for 10 to 100 ms; afterwards the new value stays. No write was ever lost (re-read after 0.1, 1 and 3 s). Delego cannot detect such a stale read, so for a moment after the user replaces a key a call may still use the old one and fail with an authentication error; the tests that check a sequence of reads run one at a time (`delego-win`, `delego-secrets`), and clean up their credentials even when they fail.
 **Also found:** `save-key.ps1` passes the key to `cmdkey` on its command line, where process-creation auditing can record it. Whatever is decided, the script writes the credential through `CredWrite` instead.
+**Amended** (Silviu, 14 Nov 2026, M5 T5.2, from `ideas.md` I-11): every change is confirmed by reading it back.
+- **Why.** Measured on 14 Nov 2026 (`docs/milestones/M5-spikes.md` §2, `sources.md`): with several threads or processes changing credentials at once, Windows Credential Manager loses or undoes about one change in 25,000 to 165,000, and a change can become visible only after up to about 70 ms. A write that succeeded may never be visible; a delete that succeeded may leave the credential. With one writer nothing was lost. Other programs can change the user's credentials at any moment, so no Delego write or delete is trusted until it reads back.
+- **A write** (`delego_win::credentials::write_confirmed`) is kept only when the credential then reads back as written three times in a row within 250 ms. Otherwise it is written once more and checked again. Still not, it is an error, and the person is told the key was not stored.
+- **A delete** (`delete_confirmed`) counts only when the credential then reads as absent. An account's removal therefore says its token is deleted only when it is gone; otherwise the window tells the person to delete it in Credential Manager.
+- **Resolving** a credential retries a "not found" for about 250 ms (it was 100 ms).
+- **Where.** The desktop's key and token store and `delego-secrets`' delete use it, and `save-key.ps1` does the same in its own C#. The tests use a vault that loses writes, undoes deletes and shows a stale state.
+
 **Recommendation.** (a) for credentials, with a short retry on "not found" when resolving; DPAPI for opaque provider state at rest. Secrets longer than 2,560 bytes (OAuth, M4) are decided with ADR-022.
 
 ## ADR-022 — OAuth redirect for native app

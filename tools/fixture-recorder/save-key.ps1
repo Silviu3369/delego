@@ -84,6 +84,49 @@ public static class DelegoCredential {
     }
 
     public static bool Delete(string target) { return CredDelete(target, GENERIC, 0); }
+
+    // Whether the credential reads back as `secret`, compared byte by byte where Windows keeps
+    // it; the expected bytes are zeroed afterwards. Never returns the secret.
+    public static bool Matches(string target, string secret) {
+        byte[] expected = System.Text.Encoding.Unicode.GetBytes(secret);
+        IntPtr p;
+        try {
+            if (!CredRead(target, GENERIC, 0, out p)) return false;
+            try {
+                var c = (CREDENTIAL_OUT)Marshal.PtrToStructure(p, typeof(CREDENTIAL_OUT));
+                bool same = c.CredentialBlobSize == expected.Length;
+                for (int i = 0; same && i < expected.Length; i++) {
+                    same = Marshal.ReadByte(c.CredentialBlob, i) == expected[i];
+                }
+                return same;
+            } finally { CredFree(p); }
+        } finally {
+            for (int i = 0; i < expected.Length; i++) { expected[i] = 0; }
+        }
+    }
+
+    // Writes and confirms it (M5 T5.2, ideas.md I-11): Windows can lose a write made while other
+    // programs change credentials, so it must read back as written three times in a row within
+    // 250 ms; otherwise it is written once more; still not, an error. As Delego does
+    // (delego_win::credentials::write_confirmed).
+    public static void WriteConfirmed(string target, string secret) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Write(target, secret);
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(250);
+            int inARow = 0;
+            while (true) {
+                if (Matches(target, secret)) {
+                    inARow++;
+                    if (inARow >= 3) return;
+                } else {
+                    inARow = 0;
+                }
+                if (DateTime.UtcNow >= deadline) break;
+                System.Threading.Thread.Sleep(10);
+            }
+        }
+        throw new InvalidOperationException("Windows did not keep it: it did not read back as written, even when written again");
+    }
 }
 '@
 
@@ -91,7 +134,7 @@ if ($SelfTest) {
     # Uses a fake value; never a real key.
     $name = "delego/test/save-key-selftest-$PID"
     $value = "fake-key-for-the-self-test-123"
-    [DelegoCredential]::Write($name, $value)
+    [DelegoCredential]::WriteConfirmed($name, $value)
     $meta = [DelegoCredential]::Describe($name)
     $back = [DelegoCredential]::ReadForSelfTest($name)
     [void][DelegoCredential]::Delete($name)
@@ -122,7 +165,15 @@ try {
         Start-Sleep -Seconds 4
         exit 1
     }
-    [DelegoCredential]::Write($Target, $plain)
+    try {
+        [DelegoCredential]::WriteConfirmed($Target, $plain)
+    } catch {
+        $plain = $null
+        Write-Host ""
+        Write-Host "  Windows nu a pastrat cheia (nu se citeste inapoi la fel). Nu se foloseste nimic; incearca din nou." -ForegroundColor Yellow
+        Start-Sleep -Seconds 6
+        exit 1
+    }
     $plain = $null
 } finally {
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)

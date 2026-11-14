@@ -145,6 +145,20 @@ Done when: the spike is recorded; the tests pass; Q8's key and token tests still
 
 Done early (14 Nov 2026): the spike. With one writer nothing is lost; under concurrent changes about 1 in 25,000 to 165,000 is lost or undone, and some become visible only after up to about 70 ms ([`M5-spikes.md`](M5-spikes.md) §2).
 
+**Status (14 Nov 2026).** Done. Silviu reviewed and approved the change in `delego-win` (14 Nov 2026). The spike's facts are in `sources.md`, and ADR-021 is amended.
+- **In `delego-win/src/credentials.rs`:**
+  - a small `Vault` trait with three operations (write; reads as, which compares without handing the secret out and overwrites the copy read; delete), and `WindowsVault`;
+  - `write_confirmed` and `delete_confirmed`: the change must read back as made three times in a row within 250 ms (about four times the slowest seen), else it is made once more, else it is an error that says what to do.
+- **Callers:**
+  - the desktop's key and token store uses `write_confirmed`, so "Enter the key…" and "Enter the token…" report "stored" only when it reads back;
+  - `delego-secrets`' delete uses `delete_confirmed`, so an account's removal says its token is deleted only when it is gone;
+  - resolving retries a "not found" for about 250 ms (it was 100 ms);
+  - `save-key.ps1` confirms the same way, in its own C# (`Matches`, `WriteConfirmed`), and its self-test passes.
+- **Tests:**
+  - against a vault that loses the first write, never keeps a write, undoes a delete once or always, and shows the state before a change for 2 to 20 reads;
+  - a round trip of confirmed changes in Credential Manager itself;
+  - Q8's key and token tests unchanged and passing.
+
 ## T5.3 — Agent definitions in Core
 
 - Agents move from presets of the app into Core (`ux.md` §4.4): name, purpose, skill, a narrowed tool list (only narrowing the skill's tools), model, limits capped by the skill. Each one is versioned and pinned by a run like a skill.

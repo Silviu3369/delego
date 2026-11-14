@@ -181,10 +181,11 @@ pub fn native_key_prompt() -> PromptKey {
 }
 
 /// Windows Credential Manager, a generic credential kept on this computer only, as Delego reads
-/// it (ADR-021).
+/// it (ADR-021). Stored only if it then reads back as entered (M5 T5.2, `ideas.md` I-11).
 pub fn native_key_store() -> StoreKey {
+    use delego_win::credentials::{CONFIRMATION, WindowsVault, write_confirmed};
     Arc::new(|target: &str, key: &EnteredKey| {
-        delego_win::credentials::write_credential(target, key.as_str())
+        write_confirmed(&WindowsVault, target, key.as_str(), &CONFIRMATION)
             .map_err(|error| error.to_string())
     })
 }

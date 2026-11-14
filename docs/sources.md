@@ -270,6 +270,12 @@ Public sources only (ADR-031), paraphrased. Rows marked *secondary* are summarie
 | --- | --- | --- |
 | `jiff` 0.2.44, `Unlicense OR MIT`. On Windows it uses the bundled `jiff-tzdb` (feature `tzdb-bundle-platform`, on by default), "for platforms where it is known that there is no canonical copy of the Time Zone Database. For example, Windows". Its default for a local time that does not exist or occurs twice is `tz::Disambiguation::Compatible`: in a spring-forward gap the time after the gap, in a fall-back fold the earlier one; `to_ambiguous_zoned` gives more control. Zoned values print with the IANA name in brackets (RFC 9557 style). How it maps the Windows zone to an IANA name: to check at T5.9 | [docs.rs, `jiff`](https://docs.rs/jiff/latest/jiff/) | T5.9 |
 
+## Windows Credential Manager under concurrent changes (measured 14 Nov 2026, M5 T5.2)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| Measured on this computer with scratch programs calling `delego_win::credentials` (synthetic names; all deleted afterwards). One writer: 2,660 changes, nothing lost, every change visible at once. Eight writer threads in one process: 147,325 changes; 4 writes never became visible within 2 s, 2 deletes left the credential (it was still there at the end), 13 writes were visible only after a delay, the slowest after 63 ms. Four processes with four writers each: 331,502 changes; 1 write lost, 1 delete undone, slowest visibility 67 ms. Credentials written once and not touched again were not lost in these runs. An earlier cruder run found 23 credentials present after their deletes succeeded, and one process's credentials missing for 25 s. The mechanism is not documented; the behaviour is | `docs/milestones/M5-spikes.md` §2 | ADR-021 amendment: `write_confirmed`, `delete_confirmed`, the 250 ms resolve retry |
+
 ## To verify (added 1 Nov 2026 for v0.3.1, not yet read)
 
 These facts were used in v0.3.1 from general knowledge. Read the source and move the row to the right section with its date before the task that depends on it.
