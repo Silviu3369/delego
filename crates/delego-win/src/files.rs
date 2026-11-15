@@ -1,13 +1,16 @@
 //! The desktop shell's file and folder picker (M3 T3.7): the Windows Common Item Dialog
 //! (`IFileOpenDialog`), the picker Microsoft recommends instead of `GetOpenFileNameW`
 //! (sources.md, T3.0). The person chooses; the WebView never names a path (security.md §6).
+//! Since M5 T5.6 also its save form (`IFileSaveDialog`, [`save`]), for a copy the shell writes.
 //!
 //! Only the desktop enables this module (cargo feature `dialogs`).
 //!
 //! Invariant: [`choose`] returns `Ok(Some(path))` only for an item the person picked in the
 //! dialog and that is a file system path (`FOS_FORCEFILESYSTEM`): a file that exists, or a
-//! folder. Cancel, Escape and the close button give `Ok(None)`; every failure is an error, and
-//! nothing is chosen.
+//! folder. [`save`] returns one only for a file system path the person chose to save to, after
+//! the dialog asked them to confirm replacing an existing file (`FOS_OVERWRITEPROMPT`). Cancel,
+//! Escape and the close button give `Ok(None)`; every failure is an error, and nothing is
+//! chosen.
 
 use std::ffi::OsString;
 use std::io;
@@ -20,8 +23,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-    FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NOREADONLYRETURN,
+    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+    IFileOpenDialog, IFileSaveDialog, IShellItem, SIGDN_FILESYSPATH,
 };
 use windows::core::{HRESULT, PCWSTR};
 
@@ -138,6 +142,12 @@ pub fn choose(owner: isize, choice: &Choice<'_>) -> io::Result<Option<PathBuf>> 
     }
     // SAFETY: the dialog closed with a choice, so it has a result.
     let item = unsafe { dialog.GetResult() }.map_err(com_error)?;
+    file_system_path(&item).map(Some)
+}
+
+/// The file system path of a shell item the dialog returned (`FOS_FORCEFILESYSTEM`).
+#[allow(unsafe_code)]
+fn file_system_path(item: &IShellItem) -> io::Result<PathBuf> {
     // SAFETY: `item` is the chosen shell item; with `FOS_FORCEFILESYSTEM` it has a file system
     // path. The returned string is allocated by COM and freed below with `CoTaskMemFree`.
     let name = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.map_err(com_error)?;
@@ -148,5 +158,71 @@ pub fn choose(owner: isize, choice: &Choice<'_>) -> io::Result<Option<PathBuf>> 
         CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
         path
     };
-    Ok(Some(PathBuf::from(path)))
+    Ok(PathBuf::from(path))
+}
+
+/// Where the person is asked to save a file (M5 T5.6): the dialog's title, the name it
+/// suggests, its extension without the dot, and the file type it offers.
+pub struct Save<'a> {
+    pub title: &'a str,
+    pub file_name: &'a str,
+    pub extension: &'a str,
+    pub filter: (&'a str, &'a str),
+}
+
+/// Shows the save dialog, modal to `owner` (0 for none), and waits for the person. Returns the
+/// path they chose, or `None` when they cancelled. Writing the file is the caller's.
+#[allow(unsafe_code)]
+pub fn save(owner: isize, request: &Save<'_>) -> io::Result<Option<PathBuf>> {
+    let _apartment = Apartment::enter();
+    // SAFETY: COM is initialised on this thread (`_apartment`, or the thread's own apartment);
+    // `FileSaveDialog` is the class id of the Common Item Dialog's save form and
+    // `IFileSaveDialog` its interface; no outer object.
+    let dialog: IFileSaveDialog =
+        unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(com_error)?;
+    let title = wide(request.title)?;
+    let file_name = wide(request.file_name)?;
+    let extension = wide(request.extension)?;
+    let (filter_name, filter_spec) = (wide(request.filter.0)?, wide(request.filter.1)?);
+    // SAFETY: `dialog` is a live interface; the options are flags of `FILEOPENDIALOGOPTIONS`.
+    let options = unsafe { dialog.GetOptions() }.map_err(com_error)?;
+    // SAFETY: as above.
+    unsafe {
+        dialog.SetOptions(
+            options
+                | FOS_OVERWRITEPROMPT
+                | FOS_NOREADONLYRETURN
+                | FOS_FORCEFILESYSTEM
+                | FOS_PATHMUSTEXIST
+                | FOS_NOCHANGEDIR,
+        )
+    }
+    .map_err(com_error)?;
+    // SAFETY: each text is NUL-terminated UTF-16 that lives until this function returns; the
+    // dialog copies it.
+    unsafe { dialog.SetTitle(PCWSTR::from_raw(title.as_ptr())) }.map_err(com_error)?;
+    // SAFETY: as above.
+    unsafe { dialog.SetFileName(PCWSTR::from_raw(file_name.as_ptr())) }.map_err(com_error)?;
+    // SAFETY: as above.
+    unsafe { dialog.SetDefaultExtension(PCWSTR::from_raw(extension.as_ptr())) }
+        .map_err(com_error)?;
+    let specs = [COMDLG_FILTERSPEC {
+        pszName: PCWSTR::from_raw(filter_name.as_ptr()),
+        pszSpec: PCWSTR::from_raw(filter_spec.as_ptr()),
+    }];
+    // SAFETY: the `COMDLG_FILTERSPEC` points into `filter_name` and `filter_spec`, which live
+    // until this function returns; the dialog copies the filter.
+    unsafe { dialog.SetFileTypes(&specs) }.map_err(com_error)?;
+    let owner = (owner != 0).then_some(HWND(owner as *mut core::ffi::c_void));
+    // SAFETY: `owner` is the shell's own window or none; `Show` returns when the dialog closes.
+    if let Err(error) = unsafe { dialog.Show(owner) } {
+        if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+            return Ok(None);
+        }
+        return Err(com_error(error));
+    }
+    // SAFETY: the dialog closed with a choice, so it has a result.
+    let item = unsafe { dialog.GetResult() }.map_err(com_error)?;
+    file_system_path(&item).map(Some)
 }

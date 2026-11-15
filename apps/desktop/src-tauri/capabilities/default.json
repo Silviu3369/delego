@@ -42,6 +42,7 @@
     "allow-account-remove",
     "allow-agent-list",
     "allow-agent-get",
+    "allow-table-save-csv",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

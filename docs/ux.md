@@ -137,6 +137,12 @@ Models (provider, where it runs, format, qualification per capability, a paused 
 
 ### 4.7 Library
 
+Since M5 T5.6 the first tab is **Reports and tables**. A table (W3) is shown as a table:
+- each cell's citation opens its passage, and a cell the documents do not give shows a dash;
+- under it, its gaps and **Save a CSV copy…**. The shell reads the table from Core, asks where to save it in the Windows save dialog and writes the file; the page never writes one and learns only its name.
+
+The task page shows the same, with the check by code: "Check passed: the table and its citations hold." Collator is chosen in Assign work and in Agents like Investigator.
+
 Reports (versions, producing task and agent, evidence, safe text preview), Documents (class, origin, version, passages; added through the Windows file dialog with a class chosen by the person, T3.7; a file for the inbox added the same way, T3.9, marked not verified once a run has read it), Memory (M5: proposed facts with their passage, kept only on the person's yes).
 
 ### 4.8 Permissions

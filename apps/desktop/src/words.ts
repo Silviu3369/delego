@@ -154,8 +154,8 @@ const TOOL_WORDS: Record<string, string> = {
   "workspace.search": "Searched your documents",
   "source.read": "Read a document",
   "inbox.read": "Read a file from the inbox",
-  "artifact.write": "Wrote a report version",
-  "repository.publish": "Published a report version",
+  "artifact.write": "Wrote an output version",
+  "repository.publish": "Published an output version",
 };
 
 /** A step's name: what it did in words, with the tool's own name beside it. */
@@ -174,8 +174,8 @@ const TOOL_ABILITY: Record<string, string> = {
   "workspace.search": "Search your documents",
   "source.read": "Read a document",
   "inbox.read": "Read a file from the inbox",
-  "artifact.write": "Write a report version",
-  "repository.publish": "Publish one report version to the account's repository",
+  "artifact.write": "Write an output version (a report, a table)",
+  "repository.publish": "Publish one output version to the account's repository",
 };
 
 /** What a tool lets an agent do, for a brief; the tool's own name beside it. */

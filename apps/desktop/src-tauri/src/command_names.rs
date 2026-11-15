@@ -44,4 +44,5 @@ pub const COMMANDS: &[&str] = &[
     "inbox_choose",
     "agent_list",
     "agent_get",
+    "table_save_csv",
 ];

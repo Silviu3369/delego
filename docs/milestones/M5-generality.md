@@ -379,6 +379,26 @@ Done when: W3 passes its check live (evidence in `docs/milestones/evidence/`, li
 
 Done when: the window test passes; Silviu tries it on the release build.
 
+**Status (15 Nov 2026).** Built; Silviu has yet to try it on the release build.
+- **Collator** is chosen in Assign work and Agents like Investigator, with its starting points. A task names the agent in Core.
+- **The table** on the task page and in the Library's **Reports and tables**:
+  - each cell's citation opens its passage, and a cell the documents do not give shows a dash;
+  - the gaps follow, and the check by code says what it proves for a table;
+  - the output view tells a table from a report by its shape.
+- **The CSV copy:**
+  - The shell's `table_save_csv` reads the table from Core, makes the copy and asks where in the Windows save dialog. That dialog is new in `delego-win`: `files::save`, `IFileSaveDialog`, which asks before replacing a file; its `unsafe` blocks are for Silviu's review. The shell then writes the file.
+  - The copy is UTF-8 with a byte order mark, comma-separated, as the computer's list separator is. A value a spreadsheet would run as a formula is written as text.
+  - The page names only the artifact and learns only the file's name.
+- **Words:** the tool steps say "output version" rather than "report version", and the Library and the Control room say "outputs" where both kinds are meant.
+- **Tests:**
+  - the copy's unit tests (columns, a blank for a missing cell, quoting, formulas);
+  - Q8 for the new command: a path from the WebView is refused, and the copy is written where the dialog says;
+  - the window test `t53_w3_runs_from_the_window_and_its_table_is_saved_as_csv`: work assigned to Collator from its card, the run followed to its end, a cell's passage opened, the check by code, and the CSV copy saved through the real save dialog with its exact bytes checked.
+- **Found while writing the window test:**
+  - The open dialog's test helper filled the first `Edit` inside a `ComboBox`. In the save dialog that is the address bar's hidden one, so the dialog saved under its suggested name in its own folder: once in Silviu's Documents, a test copy deleted at once, and once in a test folder.
+  - The file name box is now the visible `Edit` with id 1001, filled as typing fills it (`EM_REPLACESEL`, which notifies the dialog, where `WM_SETTEXT` does not) and read back before Save is pressed.
+  - The open dialog's helper takes only a visible box too.
+
 ## T5.17 — Standing grants a person can see, create and revoke (audit F4)
 
 - First, the revocation rule, decided by Silviu. Today a revoked grant denies every action in its scope for ever, even one with a fresh approval (rule 6 of `delego-policy`). The choice:

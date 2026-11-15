@@ -23,8 +23,9 @@ use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending,
-    ApprovalView, DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode, HealthStatus,
-    InboxAdded, Message, ProviderAdded, ProviderView, SkillImported, SkillView, change_subject,
+    ApprovalView, ArtifactContent, DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode,
+    HealthStatus, InboxAdded, Message, ProviderAdded, ProviderView, SkillImported, SkillView,
+    change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -58,6 +59,9 @@ enum Answer {
     /// application's namespace) and `c-other` (another account's name); `account.resumed` with
     /// one run for `account.resume` (M5 T5.1); `not_found` for anything else (T4.2).
     Accounts,
+    /// `artifact.content` with a one-row table for `artifact.get` (M5 T5.6); `not_found` for
+    /// anything else.
+    Table,
     /// The three changes that widen where data may go (M5 T5.16): `confirmation_required`
     /// without `confirmed`, their answer with it; `data_policy.state` for `data_policy.get`
     /// (INTERNAL: LOCAL); `not_found` for anything else.
@@ -239,6 +243,37 @@ impl FakeCore {
                                         Message::AccountResumed(AccountResumed {
                                             account_id: resume.account_id.clone(),
                                             requeued_runs: vec!["r-waiting".to_string()],
+                                        })
+                                    }
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
+                                Answer::Table => match &envelope.message {
+                                    Message::ArtifactGet(get) => {
+                                        Message::ArtifactContent(ArtifactContent {
+                                            artifact_id: get.artifact_id.clone(),
+                                            run_id: None,
+                                            path: "tables/offers.json".to_string(),
+                                            version: 1,
+                                            media_type: "application/json".to_string(),
+                                            sha256: "ab".repeat(32),
+                                            bytes: 10,
+                                            text: Some(
+                                                json!({
+                                                    "title": "Offers", "question": "Compare.", "gaps": [],
+                                                    "columns": [
+                                                        {"name": "supplier", "type": "text", "description": "Who."},
+                                                        {"name": "unit_price", "type": "number", "description": "Euro."}
+                                                    ],
+                                                    "rows": [[
+                                                        {"column": "supplier", "value": "=cmd", "source_id": "s", "passage": 0},
+                                                        {"column": "unit_price", "value": "12.50", "source_id": "s", "passage": 1}
+                                                    ]]
+                                                })
+                                                .to_string(),
+                                            ),
                                         })
                                     }
                                     _ => Message::Error(ErrorBody {
@@ -528,6 +563,8 @@ fn valid(command: &str) -> (Value, &'static str) {
         "document_choose" => (json!({"data_class": "CONFIDENTIAL"}), "document.add"),
         "skill_choose" => (json!({}), "skill.import"),
         "inbox_choose" => (json!({}), "inbox.add"),
+        // M5 T5.6: the shell first reads the table from Core.
+        "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
         "watchlist_set" => (
             json!({"items": [{"kind": "run", "id": run}, {"kind": "agent", "id": "investigator"}]}),
             "watchlist.set",
@@ -973,6 +1010,69 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
         .find(|text| text.confirm_label == "Allow INTERNAL to REMOTE")
         .expect("the policy's confirmation");
     assert!(policy.content.contains("Now: LOCAL"), "{}", policy.content);
+}
+
+/// M5 T5.6: a table's CSV copy is written by the shell, where the person chose in its save
+/// dialog; the WebView names only the artifact and learns only the file's name.
+#[test]
+fn q08_a_tables_csv_copy_is_saved_only_where_the_shells_dialog_says() {
+    let core = FakeCore::start("table-csv");
+    core.answer_with(Answer::Table);
+    let shown: Arc<Mutex<Vec<Pick>>> = Arc::new(Mutex::new(Vec::new()));
+    let folder = core.dir.join("private-folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let target = folder.join("offers.csv");
+    let (_app, main, _link) = app_with(
+        &core,
+        never_shown(),
+        choosing(target.clone(), shown.clone()),
+    );
+
+    // A path from the WebView is refused before any dialog opens.
+    for args in [
+        json!({"artifact_id": "a-table", "path": "C:\\Windows\\x.csv"}),
+        json!({"path": "C:\\Windows\\x.csv"}),
+    ] {
+        let refused =
+            invoke(&main, "table_save_csv", json!({"args": args}), LOCAL).expect_err("refused");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+    assert!(
+        shown.lock().expect("log").is_empty(),
+        "no dialog for bad arguments"
+    );
+    assert!(core.received().is_empty(), "nothing reached Core");
+
+    let saved = invoke(
+        &main,
+        "table_save_csv",
+        json!({"args": {"artifact_id": "a-table"}}),
+        LOCAL,
+    )
+    .expect("saved");
+    assert_eq!(*shown.lock().expect("log"), vec![Pick::TableCsv]);
+    assert_eq!(saved["kind"], "table.saved", "{saved}");
+    assert_eq!(saved["body"]["name"], "offers.csv");
+    assert_eq!(saved["body"]["rows"], 1);
+    assert!(!saved.to_string().contains("private-folder"), "{saved}");
+    let written = std::fs::read_to_string(&target).expect("the copy");
+    assert_eq!(
+        written, "\u{feff}supplier,unit_price\r\n'=cmd,12.50\r\n",
+        "a formula from the table is written as text"
+    );
+
+    // Something that is not a table has no copy, and no dialog opens.
+    core.answer_with(Answer::Added);
+    let before = shown.lock().expect("log").len();
+    let refused = invoke(
+        &main,
+        "table_save_csv",
+        json!({"args": {"artifact_id": "a-table"}}),
+        LOCAL,
+    )
+    .expect_err("not a table");
+    assert_eq!(refused["code"], "not_found", "{refused}");
+    assert_eq!(shown.lock().expect("log").len(), before);
 }
 
 #[test]

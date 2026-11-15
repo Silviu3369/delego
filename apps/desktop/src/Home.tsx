@@ -186,7 +186,7 @@ export function Home({
         <h3 id="reports-title" className="block-title">
           Latest outputs
         </h3>
-        {reports.value !== null && reports.value.artifacts.length === 0 && <p className="muted">No reports yet.</p>}
+        {reports.value !== null && reports.value.artifacts.length === 0 && <p className="muted">No outputs yet.</p>}
         <ul className="rows">
           {reports.value?.artifacts.slice(0, 5).map((artifact) => (
             <li key={artifact.artifact_id} className="row-item">

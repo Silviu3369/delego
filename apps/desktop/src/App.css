@@ -301,3 +301,6 @@ span.block { display: block; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+/* M5 T5.6: a table output, scrolled sideways inside its card rather than the page. */
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.output-table td { vertical-align: top; }

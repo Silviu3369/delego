@@ -40,6 +40,7 @@ export type Command =
   | "account_list"
   | "agent_list"
   | "agent_get"
+  | "table_save_csv"
   | "account_add"
   | "account_remove"
   | "key_enter"

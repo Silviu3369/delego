@@ -454,8 +454,10 @@ exit 2
     /// dialog's own Win32 messages; a posted command does not depend on which window is active.
     /// False when the dialog is not there (yet), or did not close after the command.
     ///
-    /// The dialog is looked for only among this desktop process's windows, and the command
-    /// counts only once that dialog has closed (15 Nov 2026). A search by title alone, across
+    /// The file name box is a visible `Edit` in a `ComboBox`: the dialog also holds a hidden one
+    /// in its address bar (found by T5.6's save dialog). The dialog is looked for only among
+    /// this desktop process's windows, and the command counts only once that dialog has closed
+    /// (15 Nov 2026). A search by title alone, across
     /// every process, could find another test's dialog that was still closing, give it the
     /// path, and leave this one open: t39 failed so once in check-all.
     fn choose_in_file_dialog(&self, title: &str, path: Option<&Path>) -> bool {
@@ -471,6 +473,7 @@ public static class Dlg {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int max);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int max);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr w, string l);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
@@ -480,7 +483,7 @@ public static class Dlg {
     EnumChildWindows(dialog, (h, l) => {
       var cls = new StringBuilder(64);
       GetClassNameW(h, cls, 64);
-      if (cls.ToString() == "Edit") {
+      if (cls.ToString() == "Edit" && IsWindowVisible(h)) {
         var parent = new StringBuilder(64);
         GetClassNameW(GetParent(h), parent, 64);
         if (parent.ToString() == "ComboBox") { found = h; return false; }
@@ -533,6 +536,87 @@ exit 0
                 "DELEGO_UI_PATH",
                 path.map(|p| p.as_os_str().to_owned()).unwrap_or_default(),
             )
+            .status()
+            .expect("powershell runs")
+            .success()
+    }
+
+    /// In this process's save dialog titled `title` (M5 T5.6), puts `path` in its "File name:"
+    /// box, reads it back, and only then sends its Save command (`IDOK`); true once the dialog
+    /// has closed. The box is the visible `Edit` with control id 1001 (`edt1`): the dialog also
+    /// holds a hidden `Edit` in its address bar (`ComboBoxEx32`), and a path put there once left
+    /// the dialog to save under its suggested name in its own folder. A box that is not there or
+    /// does not read back `path` saves nothing.
+    fn save_in_file_dialog(&self, title: &str, path: &Path) -> bool {
+        const SCRIPT: &str = r##"
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class SaveDlg {
+  public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int max);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int max);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr w, string l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr w, StringBuilder l);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  static string ClassOf(IntPtr h) { var c = new StringBuilder(64); GetClassNameW(h, c, 64); return c.ToString(); }
+  public static IntPtr OwnDialog(uint pid, string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint owner; GetWindowThreadProcessId(h, out owner);
+      if (owner != pid) { return true; }
+      var text = new StringBuilder(256); GetWindowTextW(h, text, 256);
+      if (ClassOf(h) == "#32770" && text.ToString() == title) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static IntPtr FileNameBox(IntPtr dialog) {
+    IntPtr found = IntPtr.Zero;
+    EnumChildWindows(dialog, (h, l) => {
+      if (ClassOf(h) == "Edit" && GetDlgCtrlID(h) == 1001 && IsWindowVisible(h)) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static string TextOf(IntPtr h) {
+    var text = new StringBuilder(2048);
+    SendMessageW(h, 0x000D, (IntPtr)text.Capacity, text);
+    return text.ToString();
+  }
+}
+'@
+$dialog = [SaveDlg]::OwnDialog([uint32]$env:DELEGO_UI_PID, $env:DELEGO_UI_DIALOG)
+if ($dialog -eq [IntPtr]::Zero) { exit 2 }
+$box = [SaveDlg]::FileNameBox($dialog)
+if ($box -eq [IntPtr]::Zero) { exit 2 }
+# EM_SETSEL over all the text, then EM_REPLACESEL: replaced as typing replaces it, so the box
+# notifies the dialog (EN_CHANGE); WM_SETTEXT changes the text without telling the dialog, which
+# then saves under its suggested name.
+[void][SaveDlg]::SendMessageW($box, 0x00B1, [IntPtr]0, [IntPtr]::op_Explicit(-1))
+[void][SaveDlg]::SendMessageW($box, 0x00C2, [IntPtr]1, $env:DELEGO_UI_PATH)
+if ([SaveDlg]::TextOf($box) -ne $env:DELEGO_UI_PATH) { exit 3 }
+[void][SaveDlg]::PostMessageW($dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero)
+$deadline = (Get-Date).AddSeconds(5)
+while ([SaveDlg]::IsWindow($dialog)) {
+  if ((Get-Date) -gt $deadline) { exit 4 }
+  Start-Sleep -Milliseconds 100
+}
+exit 0
+"##;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .env("DELEGO_UI_DIALOG", title)
+            .env("DELEGO_UI_PATH", path.as_os_str())
             .status()
             .expect("powershell runs")
             .success()
@@ -1266,6 +1350,173 @@ fn t39_w1_runs_from_the_window_and_passes_its_check() {
             .any(|document| document["name"] == "analyst-note.md"
                 && document["from_inbox"] == true),
         "{documents}"
+    );
+}
+
+/// W3's turns of a model following the table skill (M5 T5.6): search, read both offers, write
+/// the table, answer.
+fn w3_turns(family: &str, acme: &str, borel: &str) -> Vec<FakeReply> {
+    let names =
+        ToolNames::new(["workspace.search", "source.read", "artifact.write"]).expect("names");
+    let call = |id: &str, tool: &str, arguments: Value| Script::ToolCall {
+        call_id: id.to_string(),
+        wire_name: names.to_wire(tool),
+        arguments,
+    };
+    let cell = |column: &str, value: &str, source: &str, passage: u64| json!({"column": column, "value": value, "source_id": source, "passage": passage});
+    let table = json!({
+        "title": "Steel bracket offers",
+        "question": "Compare the offers for steel brackets.",
+        "columns": [
+            {"name": "supplier", "type": "text", "description": "Who makes the offer."},
+            {"name": "unit_price", "type": "number", "description": "Price of one bracket, in euro."},
+            {"name": "valid_until", "type": "date", "description": "Last day the offer is valid."}
+        ],
+        "rows": [
+            [cell("supplier", "Acme Parts", acme, 0), cell("unit_price", "12.50", acme, 1), cell("valid_until", "2026-12-31", acme, 2)],
+            [cell("supplier", "Borel Industrial", borel, 0), cell("unit_price", "11.80", borel, 1)]
+        ],
+        "gaps": ["Borel Industrial does not say how long its offer is valid."]
+    });
+    [
+        call(
+            "call_1",
+            "workspace.search",
+            json!({"query": "steel brackets offer"}),
+        ),
+        call(
+            "call_2",
+            "source.read",
+            json!({"source_id": acme, "start": 0}),
+        ),
+        call(
+            "call_3",
+            "source.read",
+            json!({"source_id": borel, "start": 0}),
+        ),
+        call(
+            "call_4",
+            "artifact.write",
+            json!({"path": "tables/steel-brackets.json", "media_type": "application/json",
+                   "content": table.to_string()}),
+        ),
+        Script::Text("The table is at tables/steel-brackets.json.".to_string()),
+    ]
+    .iter()
+    .map(|script| render(family, script, true).expect("rendered"))
+    .collect()
+}
+
+/// M5 T5.6 in the real window: W3 from the window. Work is assigned to Collator from its card,
+/// the brief prepared and the task started; the window follows the run to its end, shows the
+/// table with a citation per cell, opens a cell's passage and shows the check by code, which
+/// `ctl run check` confirms. A CSV copy is saved through the shell's Windows save dialog: the
+/// shell writes it, a formula-looking value stays text, and a missing cell is blank. The
+/// documents and the model are set up through `ctl` (adding them from the window is T3.7's).
+#[test]
+fn t53_w3_runs_from_the_window_and_its_table_is_saved_as_csv() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "w3");
+    let _core = Core::start(&dir);
+    let add = |name: &str, text: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, text).expect("document");
+        answered(&dir, &["document", "add", file.to_str().expect("path")])["source_id"]
+            .as_str()
+            .expect("id")
+            .to_string()
+    };
+    let acme = add(
+        "offer-acme.md",
+        "# Offer from Acme Parts\n\nSteel brackets at 12.50 euro per unit.\n\nValid until 31 December 2026.",
+    );
+    let borel = add(
+        "offer-borel.md",
+        "# Borel Industrial, quotation\n\nSteel brackets: 11.80 euro per unit.",
+    );
+    let family = FAMILIES[0];
+    let mut replies = qualification(family);
+    replies.extend(w3_turns(family, &acme, &borel));
+    let provider = fake_provider(replies);
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+    let window = Desktop::open(&desktop, &dir);
+
+    // Assign work to Collator from its card: the objective, the brief, Start.
+    window.press_when_shown(MAIN_WINDOW, "Agents");
+    window.press_when_shown(MAIN_WINDOW, "Assign work to Collator");
+    window.when_shown("the objective", || {
+        window.fill(
+            "Objective",
+            "Compare the offers for steel brackets: supplier, unit price and how long each is valid. Build a table.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Prepare the brief");
+    window.press_when_shown(MAIN_WINDOW, "Start");
+    let run = until_ctl(&dir, &["run", "list"], |body| {
+        body["runs"][0]["run_id"].as_str().map(str::to_string)
+    });
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    let shown = answered(&dir, &["run", "show", &run]);
+    assert_eq!(shown["pinned"]["agent"]["id"], "delego/collator");
+    assert_eq!(shown["pinned"]["skill"]["id"], "delego/extract-table");
+
+    // The window shows the table, opens a cell's passage and shows the check by code.
+    window.wait_for(&[
+        format!("Run {run}"),
+        "Status: SUCCEEDED".to_string(),
+        "Steel bracket offers".to_string(),
+        "Open the passage of supplier in row 2".to_string(),
+        "Borel Industrial does not say how long its offer is valid.".to_string(),
+    ]);
+    window.press_when_shown(MAIN_WINDOW, "Open the passage of unit_price in row 1");
+    window.wait_for(&["From offer-acme.md (version 1), passage 1:".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Check the run by code");
+    window.wait_for(&["Check passed: the table and its citations hold.".to_string()]);
+    let checked = answered(&dir, &["run", "check", &run]);
+    assert_eq!(checked["passed"], true, "{checked}");
+
+    // A CSV copy, where the person chose in the Windows save dialog; the shell writes it.
+    let copy = dir.join(format!("t53-{}.csv", std::process::id()));
+    window.press_when_shown(MAIN_WINDOW, "Save a CSV copy…");
+    window.when_shown("the save dialog", || {
+        window.save_in_file_dialog("Delego: save a copy of the table as CSV", &copy)
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !copy.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the copy was never written; the window showed:
+{}",
+            window.text()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        std::fs::read_to_string(&copy).expect("the copy"),
+        "\u{feff}supplier,unit_price,valid_until\r\nAcme Parts,12.50,2026-12-31\r\nBorel Industrial,11.80,\r\n"
     );
 }
 

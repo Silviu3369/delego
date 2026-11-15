@@ -132,6 +132,16 @@ pub fn native_chooser() -> ChoosePath {
                 title: "Delego: add a file to the inbox",
                 filters: &documents,
             },
+            // M5 T5.6: where to save a table's CSV copy; the shell writes it.
+            Pick::TableCsv => {
+                let save = delego_win::files::Save {
+                    title: "Delego: save a copy of the table as CSV",
+                    file_name: "table.csv",
+                    extension: "csv",
+                    filter: ("CSV, comma-separated (*.csv)", "*.csv"),
+                };
+                return delego_win::files::save(owner, &save).ok().flatten();
+            }
         };
         delego_win::files::choose(owner, &choice).ok().flatten()
     })
@@ -426,6 +436,19 @@ async fn inbox_choose<R: Runtime>(
     shell::add_to_inbox(link.inner(), args, &ask).await
 }
 
+/// Saves a table's CSV copy (M5 T5.6): the WebView names only the artifact; the person chooses
+/// where in the Windows save dialog, and the shell writes the file.
+#[tauri::command]
+async fn table_save_csv<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::save_table_csv(link.inner(), args, &ask).await
+}
+
 /// Imports a skill (T3.7): the person chooses its folder in the native dialog.
 #[tauri::command]
 async fn skill_choose<R: Runtime>(
@@ -614,6 +637,7 @@ pub fn build<R: Runtime>(
             inbox_choose,
             agent_list,
             agent_get,
+            table_save_csv,
         ])
         .build(tauri::generate_context!())
 }

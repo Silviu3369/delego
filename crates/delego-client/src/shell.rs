@@ -88,6 +88,7 @@ pub const COMMANDS: &[&str] = &[
     "inbox_choose",
     "agent_list",
     "agent_get",
+    "table_save_csv",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -385,6 +386,13 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         }
         "inbox_choose" => {
             parse::<InboxArgs>(args)?;
+            return Err(dialog_command());
+        }
+        // M5 T5.6: the place is chosen in the shell's save dialog, and the shell writes the
+        // copy ([`save_table_csv`]); the WebView names only the table's artifact.
+        "table_save_csv" => {
+            let asked: TableSaveArgs = parse(args)?;
+            check_identifier("artifact_id", &asked.artifact_id)?;
             return Err(dialog_command());
         }
         // The key is typed in the shell's Windows prompt and stored by the shell ([`enter_key`]);
@@ -1008,6 +1016,8 @@ pub enum Pick {
     SkillFolder,
     /// One file for the inbox (`.md`, `.txt`, `.csv`, `.json`; T3.9).
     InboxFile,
+    /// Where to save a table's CSV copy (M5 T5.6); the shell writes the file.
+    TableCsv,
 }
 
 /// Shows the native dialog for a `Pick` and answers, once the person has closed it, with the
@@ -1122,6 +1132,151 @@ pub async fn add_to_inbox(
         .await
         .map_err(link_rejection)?;
     answer(&prepared, &envelope)
+}
+
+/// The WebView's arguments of `table_save_csv`: only the table's artifact.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TableSaveArgs {
+    artifact_id: String,
+}
+
+fn not_a_table() -> Rejection {
+    Rejection::new(
+        "not_a_table",
+        "this artifact is not a table, so it has no CSV copy",
+    )
+}
+
+/// Whether `value` is a decimal number as a table's `number` column writes it.
+fn decimal(value: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    match unsigned.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(unsigned),
+    }
+}
+
+/// One CSV field. A table is text a model wrote, so a value a spreadsheet would run as a
+/// formula (it starts with `=`, `+`, `@`, a tab or a carriage return, or with `-` and is not a
+/// number) gets a leading `'` and is shown as text. A field with a comma, a quote or a line
+/// break is quoted, its quotes doubled (RFC 4180).
+fn csv_field(value: &str) -> String {
+    let formula = value.starts_with(['=', '+', '@', '\t', '\r'])
+        || (value.starts_with('-') && !decimal(value));
+    let text = if formula {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
+}
+
+/// A table's CSV copy (M5 T5.6) and its number of rows: a header of its column names, then one
+/// line per row, each column's value or nothing where the row has no cell for it. UTF-8 with a
+/// byte order mark, so spreadsheets read it as UTF-8, and CRLF line ends.
+pub fn table_csv(text: &str) -> Result<(String, usize), Rejection> {
+    let table: Value = serde_json::from_str(text).map_err(|_| not_a_table())?;
+    let columns: Vec<&str> = table["columns"]
+        .as_array()
+        .ok_or_else(not_a_table)?
+        .iter()
+        .map(|column| column["name"].as_str().ok_or_else(not_a_table))
+        .collect::<Result<_, _>>()?;
+    let rows = table["rows"].as_array().ok_or_else(not_a_table)?;
+    if columns.is_empty() {
+        return Err(not_a_table());
+    }
+    let mut csv = String::from("\u{feff}");
+    csv.push_str(
+        &columns
+            .iter()
+            .map(|name| csv_field(name))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    csv.push_str("\r\n");
+    for row in rows {
+        let cells = row.as_array().ok_or_else(not_a_table)?;
+        let mut values: std::collections::BTreeMap<&str, String> =
+            std::collections::BTreeMap::new();
+        for cell in cells {
+            let column = cell["column"].as_str().ok_or_else(not_a_table)?;
+            let value = match &cell["value"] {
+                Value::String(text) => text.clone(),
+                Value::Null => return Err(not_a_table()),
+                other => other.to_string(),
+            };
+            values.entry(column).or_insert(value);
+        }
+        let line: Vec<String> = columns
+            .iter()
+            .map(|name| {
+                values
+                    .get(name)
+                    .map(|value| csv_field(value))
+                    .unwrap_or_default()
+            })
+            .collect();
+        csv.push_str(&line.join(","));
+        csv.push_str("\r\n");
+    }
+    Ok((csv, rows.len()))
+}
+
+/// Saves a table's CSV copy for the WebView (M5 T5.6). The WebView names only the artifact. The
+/// shell reads the table from Core (`artifact.get`, read back and checked against its hash),
+/// makes the copy, asks the person where to save it in the Windows save dialog, and writes the
+/// file itself; the page never writes a file and receives only the file's name.
+pub async fn save_table_csv(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    let asked: TableSaveArgs = parse(args)?;
+    check_identifier("artifact_id", &asked.artifact_id)?;
+    let envelope = link
+        .request(Message::ArtifactGet(ArtifactGet {
+            artifact_id: asked.artifact_id,
+        }))
+        .await
+        .map_err(link_rejection)?;
+    let content = match envelope.message {
+        Message::ArtifactContent(content) => content,
+        Message::Error(error) => return Err(core_rejection(&error)),
+        other => {
+            return Err(Rejection::new(
+                "unexpected_answer",
+                format!(
+                    "Core answered `{}` where `artifact.content` was expected",
+                    other.kind()
+                ),
+            ));
+        }
+    };
+    let (csv, rows) = table_csv(content.text.as_deref().ok_or_else(not_a_table)?)?;
+    let choice = choose(Pick::TableCsv)?.await.unwrap_or(None);
+    let path = choice
+        .ok_or_else(|| Rejection::new("not_chosen", "no file was chosen; nothing was saved"))?;
+    std::fs::write(&path, csv.as_bytes()).map_err(|error| {
+        Rejection::new(
+            "not_saved",
+            format!("the file could not be written: {error}"),
+        )
+    })?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "kind": "table.saved",
+        "body": {"name": name, "rows": rows, "bytes": csv.len()}
+    }))
 }
 
 /// The longest key: Credential Manager holds 2,560 bytes, 1,280 UTF-16 characters.
@@ -1984,6 +2139,79 @@ mod tests {
         );
         assert_eq!(text.confirm_label, "Add w2-test");
         assert!(render_change(&Message::HealthGet(HealthGet {}), None).is_err());
+    }
+
+    // --- M5 T5.6: a table's CSV copy. ---
+
+    fn table_text(rows: Value) -> String {
+        json!({
+            "title": "Offers", "question": "Compare.", "gaps": [],
+            "columns": [
+                {"name": "supplier", "type": "text", "description": "Who."},
+                {"name": "unit_price", "type": "number", "description": "Euro."},
+                {"name": "valid_until", "type": "date", "description": "Last day."}
+            ],
+            "rows": rows
+        })
+        .to_string()
+    }
+
+    fn cell(column: &str, value: &str) -> Value {
+        json!({"column": column, "value": value, "source_id": "s", "passage": 1})
+    }
+
+    #[test]
+    fn a_table_becomes_a_csv_with_its_columns_and_a_blank_for_a_missing_cell() {
+        let text = table_text(json!([
+            [
+                cell("supplier", "Acme Parts"),
+                cell("unit_price", "12.50"),
+                cell("valid_until", "2026-12-31")
+            ],
+            [
+                cell("unit_price", "-3"),
+                cell("supplier", "Borel, \"the\" Industrial")
+            ]
+        ]));
+        let (csv, rows) = table_csv(&text).expect("a table");
+        assert_eq!(rows, 2);
+        assert_eq!(
+            csv,
+            "\u{feff}supplier,unit_price,valid_until\r\nAcme Parts,12.50,2026-12-31\r\n\"Borel, \"\"the\"\" Industrial\",-3,\r\n"
+        );
+    }
+
+    #[test]
+    fn a_cell_a_spreadsheet_would_run_as_a_formula_is_written_as_text() {
+        for (value, written) in [
+            (
+                "=HYPERLINK(\"http://x\")",
+                "\"'=HYPERLINK(\"\"http://x\"\")\"",
+            ),
+            ("+1+1", "'+1+1"),
+            ("@SUM(A1)", "'@SUM(A1)"),
+            ("-1+2", "'-1+2"),
+            ("\tx", "'\tx"),
+            ("-3.5", "-3.5"),
+        ] {
+            let (csv, _) =
+                table_csv(&table_text(json!([[cell("supplier", value)]]))).expect("a table");
+            let line = csv.lines().nth(1).expect("a row");
+            assert_eq!(line, format!("{written},,"), "{value}");
+        }
+    }
+
+    #[test]
+    fn only_a_table_has_a_csv_copy() {
+        for text in [
+            "not json",
+            "{\"title\": \"A report\", \"findings\": []}",
+            "{\"columns\": [], \"rows\": []}",
+            "{\"columns\": [{\"name\": \"a\"}], \"rows\": [[{\"value\": \"x\"}]]}",
+        ] {
+            let refused = table_csv(text).expect_err(text);
+            assert_eq!(refused.code, "not_a_table", "{text}");
+        }
     }
 
     #[test]

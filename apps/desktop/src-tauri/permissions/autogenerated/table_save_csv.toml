@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-table-save-csv"
+description = "Enables the table_save_csv command without any pre-configured scope."
+commands.allow = ["table_save_csv"]
+
+[[permission]]
+identifier = "deny-table-save-csv"
+description = "Denies the table_save_csv command without any pre-configured scope."
+commands.deny = ["table_save_csv"]

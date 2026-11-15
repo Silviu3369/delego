@@ -22,20 +22,130 @@ import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, s
 type Citation = { source_id: string; passage: number };
 type Finding = { claim: string; citations: Citation[] };
 type Report = { title?: string; question?: string; summary?: string; findings?: Finding[]; gaps?: string[] };
+// M5 T5.6, W3: a table whose every cell cites its passage.
+type Column = { name: string; type?: string; description?: string };
+type Cell = { column: string; value: unknown; source_id: string; passage: number };
+type Table = { title?: string; question?: string; columns: Column[]; rows: Cell[][]; gaps?: string[] };
 
-function parseReport(text: string | null): Report | null {
+function parseJson(text: string | null): unknown {
   if (text === null) {
     return null;
   }
   try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === "object" && value !== null ? (value as Report) : null;
+    return JSON.parse(text) as unknown;
   } catch {
     return null;
   }
 }
 
-export function ReportView({ artifactId }: { artifactId: string }) {
+function parseReport(value: unknown): Report | null {
+  return typeof value === "object" && value !== null ? (value as Report) : null;
+}
+
+/** A table, when the output has columns and rows (W3); anything else is shown as a report. */
+function parseTable(value: unknown): Table | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const table = value as Partial<Table>;
+  return Array.isArray(table.columns) && Array.isArray(table.rows) ? (table as Table) : null;
+}
+
+function GapsList({ gaps }: { gaps: string[] | undefined }) {
+  if (!gaps || gaps.length === 0) {
+    return null;
+  }
+  return (
+    <>
+      <h5>Gaps</h5>
+      <ul>
+        {gaps.map((gap, index) => (
+          <li key={index}>{gap}</li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** A table's cells with their citations (M5 T5.6); a cell the documents do not give shows a dash. */
+function TableView({ table, names, open }: { table: Table; names: Record<string, string>; open: (citation: Citation) => void }) {
+  return (
+    <>
+      <h4 className="report-title">{table.title ?? "Table"}</h4>
+      {table.question && <p>{`Question: ${table.question}`}</p>}
+      <div className="table-scroll">
+        <table className="tbl output-table">
+          <thead>
+            <tr>
+              {table.columns.map((column) => (
+                <th key={column.name} scope="col" title={column.description}>
+                  {column.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.map((row, index) => (
+              <tr key={index}>
+                {table.columns.map((column) => {
+                  const cell = Array.isArray(row) ? row.find((item) => item.column === column.name) : undefined;
+                  if (!cell) {
+                    return (
+                      <td key={column.name} className="muted" aria-label={`${column.name} in row ${index + 1}: not given`}>
+                        —
+                      </td>
+                    );
+                  }
+                  return (
+                    <td key={column.name}>
+                      <span>{String(cell.value)}</span>{" "}
+                      <button
+                        type="button"
+                        className="citation"
+                        onClick={() => open({ source_id: cell.source_id, passage: cell.passage })}
+                        aria-label={`Open the passage of ${column.name} in row ${index + 1}`}
+                      >
+                        {`[${names[cell.source_id] ?? "a document"}, passage ${cell.passage}]`}
+                      </button>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <GapsList gaps={table.gaps} />
+    </>
+  );
+}
+
+/** "Save a CSV copy…" (M5 T5.6): the shell reads the table from Core, asks where in the Windows
+ * save dialog and writes the file; this page never writes one and learns only its name. */
+function SaveCsv({ artifactId }: { artifactId: string }) {
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const save = () => {
+    setOutcome(null);
+    call<{ name: string; rows: number }>("table_save_csv", { artifact_id: artifactId })
+      .then((answer) => setOutcome(`Saved ${answer.body.name}: ${answer.body.rows === 1 ? "1 row" : `${answer.body.rows} rows`} as CSV. The table in Delego stays the source; the copy is not kept in step.`))
+      .catch((error: unknown) => setOutcome(`Not saved: ${describe(error)}`));
+  };
+  return (
+    <div className="row">
+      <button type="button" className="btn" onClick={save}>
+        Save a CSV copy…
+      </button>
+      {outcome && (
+        <span className="small" role="status">
+          {outcome}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** An output of a run: a table (W3) or a report (W1), read back from Core with its citations. */
+export function OutputView({ artifactId }: { artifactId: string }) {
   const [content, setContent] = useState<ArtifactContent | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [passage, setPassage] = useState<PassageText | null>(null);
@@ -64,16 +174,24 @@ export function ReportView({ artifactId }: { artifactId: string }) {
   };
 
   if (problem) {
-    return <p role="alert">{`The report could not be read: ${problem}`}</p>;
+    return <p role="alert">{`The output could not be read: ${problem}`}</p>;
   }
   if (!content) {
-    return <p className="muted">Reading the report…</p>;
+    return <p className="muted">Reading the output…</p>;
   }
-  const report = parseReport(content.text);
+  const parsed = parseJson(content.text);
+  const table = parseTable(parsed);
+  const report = table ? null : parseReport(parsed);
   return (
     <div className="report">
       <p className="small muted">{`${content.path}, version ${content.version}, ${content.bytes} bytes, sha256 ${content.sha256.slice(0, 16)}…`}</p>
-      {report === null && <pre className="plain">{content.text ?? "(not text)"}</pre>}
+      {table === null && report === null && <pre className="plain">{content.text ?? "(not text)"}</pre>}
+      {table && (
+        <ModelText>
+          <TableView table={table} names={names} open={open} />
+        </ModelText>
+      )}
+      {table && <SaveCsv artifactId={artifactId} />}
       {report && (
         <ModelText>
           <h4 className="report-title">{report.title ?? "Report"}</h4>
@@ -97,16 +215,7 @@ export function ReportView({ artifactId }: { artifactId: string }) {
               </li>
             ))}
           </ol>
-          {(report.gaps ?? []).length > 0 && (
-            <>
-              <h5>Gaps</h5>
-              <ul>
-                {(report.gaps ?? []).map((gap, index) => (
-                  <li key={index}>{gap}</li>
-                ))}
-              </ul>
-            </>
-          )}
+          <GapsList gaps={report.gaps} />
         </ModelText>
       )}
       <div role="region" aria-live="polite" aria-label="Cited passage">
@@ -130,10 +239,22 @@ function checkWords(skill: string | null | undefined): { proves: string; passed:
       passed: "Check passed: exactly the handed-over version was published, once.",
     };
   }
+  // M5 T5.6, W3.
+  if (skill === "delego/extract-table") {
+    return {
+      proves: "The check proves every cell names a column the table declares, is written as that column's type says and cites a passage the run read; it does not prove the values are right.",
+      passed: "Check passed: the table and its citations hold.",
+    };
+  }
   return {
     proves: "The check proves every citation names a passage the run read; it does not prove the conclusions.",
     passed: "Check passed: the report and its citations hold.",
   };
+}
+
+/** What a run's output is called on its page, from its skill. */
+function outputName(skill: string | null | undefined): string {
+  return skill === "delego/extract-table" ? "Table" : "Report";
 }
 
 function CheckView({ runId, skill }: { runId: string; skill?: string | null }) {
@@ -485,9 +606,9 @@ export function RunView({
           </DelegoCard>
 
           {report && (
-            <section className="block" aria-label="Report">
-              <h3 className="block-title">Report</h3>
-              <ReportView artifactId={report} />
+            <section className="block" aria-label={outputName(pinned?.skill?.id)}>
+              <h3 className="block-title">{outputName(pinned?.skill?.id)}</h3>
+              <OutputView artifactId={report} />
               {finished && <CheckView runId={runId} skill={pinned?.skill?.id} />}
               {finished && <HandOver runId={runId} artifactId={report} pinned={pinned} onOpenRun={onOpenRun} />}
             </section>

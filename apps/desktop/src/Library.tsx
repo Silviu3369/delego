@@ -3,12 +3,13 @@ import { useState } from "react";
 import { call, type ArtifactSummary, type DocumentView, type RunSummary } from "./core";
 import { usePolled } from "./poll";
 import { agentName, cap } from "./presets";
-import { ReportView } from "./RunView";
+import { OutputView } from "./RunView";
 import { Glyph, PageHead, Planned, Untrusted } from "./ui";
 import { dataClassText, describe, localTime, sizeText } from "./words";
 
-// M3 T3.7 (ux.md §4.7): the Library. Reports, each with its version, the task that wrote it
-// and its agent, opened in the reader with its citations (shown as text, never as HTML).
+// M3 T3.7 (ux.md §4.7): the Library. Reports and, since M5 T5.6, tables, each with its version,
+// the task that wrote it and its agent, opened in the reader with its citations (shown as text,
+// never as HTML).
 // Documents, each once at its latest version, by file name; adding one takes a file the person
 // chooses in the shell's Windows dialog, with a class they choose. Memory arrives with M5.
 // T3.9: a file for the inbox, chosen in the same kind of dialog; an agent reads it only when the
@@ -24,8 +25,8 @@ function Reports({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const list = artifacts.value?.artifacts ?? [];
   return (
     <div className="stack">
-      {artifacts.problem && <p role="alert">{`The reports could not be read: ${artifacts.problem}`}</p>}
-      {artifacts.value && list.length === 0 && <p className="muted">No report yet. An agent's task writes one.</p>}
+      {artifacts.problem && <p role="alert">{`The outputs could not be read: ${artifacts.problem}`}</p>}
+      {artifacts.value && list.length === 0 && <p className="muted">No report or table yet. An agent's task writes one.</p>}
       <ul className="rows">
         {list.map((artifact) => {
           const run = runOf(artifact.run_id);
@@ -51,8 +52,8 @@ function Reports({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
         })}
       </ul>
       {open && (
-        <section className="card" aria-label="Report">
-          <ReportView artifactId={open} />
+        <section className="card" aria-label="Output">
+          <OutputView artifactId={open} />
         </section>
       )}
     </div>
@@ -197,7 +198,7 @@ function Documents() {
 export function LibraryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const [tab, setTab] = useState<Tab>("reports");
   const tabs: [Tab, string][] = [
-    ["reports", "Reports"],
+    ["reports", "Reports and tables"],
     ["documents", "Documents"],
     ["memory", "Memory"],
   ];
