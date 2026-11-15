@@ -37,6 +37,8 @@ export type Command =
   | "skill_choose"
   | "tool_list"
   | "account_list"
+  | "agent_list"
+  | "agent_get"
   | "account_add"
   | "account_remove"
   | "key_enter"
@@ -300,4 +302,22 @@ export type ToolView = {
   allowed: number;
   asked: number;
   refused: number;
+};
+
+/** An agent as Core defines it (M5 T5.3): its version, its skill, the tools it may use with what
+ * each may do (derived by Core: the skill's, narrowed), its default model and its limits. */
+export type CoreAgent = {
+  agent_id: string;
+  version: number;
+  name: string;
+  role: string;
+  purpose: string;
+  skill_id: string;
+  tools: { tool_id: string; class: string; egress: boolean }[];
+  narrowed: boolean;
+  max_class: string;
+  model: { provider_id: string; model_id: string } | null;
+  limits: { model_calls: number; tool_calls: number; total_tokens: number; max_output_tokens: number; model_attempts: number };
+  first_party: boolean;
+  created_at_ms: number;
 };

@@ -39,6 +39,8 @@
     "allow-account-list",
     "allow-account-add",
     "allow-account-remove",
+    "allow-agent-list",
+    "allow-agent-get",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

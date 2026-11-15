@@ -1149,6 +1149,9 @@ fn t39_w1_runs_from_the_window_and_passes_its_check() {
         "How did revenue develop in Q3? Write an evidence report. Read the inbox file analyst-note.md."
     );
     assert_eq!(shown["pinned"]["skill"]["id"], "delego/evidence-report");
+    // M5 T5.3: the window names the agent Core defines, and Core pins its version.
+    assert_eq!(shown["pinned"]["agent"]["id"], "delego/investigator");
+    assert_eq!(shown["pinned"]["agent"]["version"], 1);
     assert_eq!(shown["pinned"]["model"]["provider"], "fake");
     let documents = answered(&dir, &["document", "list"]);
     assert!(
@@ -1352,6 +1355,10 @@ fn t46_w2_runs_from_a_reports_page_to_its_receipt() {
     });
     let shown = answered(&dir, &["run", "show", &run]);
     assert_eq!(shown["follows"], report_run.as_str());
+    assert_eq!(
+        shown["pinned"]["agent"]["id"], "delego/courier",
+        "M5 T5.3: the agent from Core"
+    );
     assert_eq!(
         shown["pinned"]["handover"]["artifact_id"],
         artifact.as_str()

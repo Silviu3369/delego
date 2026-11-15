@@ -9,6 +9,15 @@ use std::process::Command;
 /// Directories never scanned: build output, VCS data and downloaded packages.
 const SKIPPED_DIRS: &[&str] = &["target", ".git", "node_modules"];
 
+/// Whether `dir` is another checkout inside this one (a git worktree or a clone): it has its own
+/// `.git` entry. Its files belong to that checkout, not to this workspace, so they are not
+/// scanned. Found on 14 Nov 2026: a worktree under the project folder made every rule report
+/// its copies of our own files. `q07_no_workspace_member_lies_in_another_checkout` makes sure
+/// this cannot hide a crate the workspace builds.
+fn another_checkout(dir: &Path) -> bool {
+    dir != workspace_root() && dir.join(".git").exists()
+}
+
 /// The binaries whose release builds must not contain test code.
 const RELEASE_BINARIES: &[&str] = &["delego-engine", "delego-desktop"];
 
@@ -65,7 +74,7 @@ fn files_where(wanted: &dyn Fn(&str) -> bool) -> Vec<PathBuf> {
             let name = entry.file_name().to_string_lossy().to_string();
             let file_type = entry.file_type().expect("file type is readable");
             if file_type.is_dir() {
-                if !SKIPPED_DIRS.contains(&name.as_str()) {
+                if !SKIPPED_DIRS.contains(&name.as_str()) && !another_checkout(&path) {
                     pending.push(path);
                 }
             } else if wanted(&name) {
@@ -115,6 +124,40 @@ fn assert_clean(rule: &str, violations: Vec<arch::Violation>) {
         violations.len(),
         violations.join("\n  ")
     );
+}
+
+/// The scan skips other checkouts inside this one (`another_checkout`); no crate the workspace
+/// builds may lie in one, so skipping them can never hide code from the other rules.
+#[test]
+fn q07_no_workspace_member_lies_in_another_checkout() {
+    let metadata = metadata();
+    let members: Vec<String> = metadata["workspace_members"]
+        .as_array()
+        .expect("workspace members")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let mut hidden = Vec::new();
+    for package in metadata["packages"].as_array().expect("packages") {
+        let id = package["id"].as_str().unwrap_or("");
+        if !members.iter().any(|member| member == id) {
+            continue;
+        }
+        let manifest = PathBuf::from(package["manifest_path"].as_str().expect("manifest path"));
+        let mut dir = manifest.parent();
+        while let Some(current) = dir {
+            if current == workspace_root() {
+                break;
+            }
+            if another_checkout(current) {
+                hidden.push(format!("{} lies in another checkout", manifest.display()));
+            }
+            dir = current.parent();
+        }
+    }
+    assert!(!members.is_empty(), "the workspace has members");
+    assert_clean("members in other checkouts", hidden);
 }
 
 #[test]

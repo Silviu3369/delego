@@ -1,15 +1,17 @@
 import { FileSearch, PackageCheck, Table2, type LucideIcon } from "lucide-react";
-import type { Pinned, RunSummary } from "./core";
+import type { CoreAgent, Pinned, RunSummary } from "./core";
+import { usePolled } from "./poll";
 import { TERMINAL } from "./words";
 
-// M3 T3.6b (ux.md §4.4): agents are presets of this app, labelled as such. A preset is a skill,
-// the limits a task starts with and the starting points the form offers; the model is chosen
-// for each task from the models enabled in Core (no model name is written here), and what the
-// agent may do is derived by Core from the skill's tools and the person's rules (task.brief).
-// Agent definitions stored in Core come with M5.
+// M3 T3.6b (ux.md §4.4): how each agent is shown: its icon, its starting points, what it reads
+// and hands back. Since M5 T5.3 the agent itself is defined in Core (`coreId`): its version,
+// skill, tools, default model and limits come from `agent_list`, and a task names the agent,
+// whose authority Core derives. The presets' limits are only a fallback while Core is read.
 
 export type AgentPreset = {
   id: string;
+  /** The agent's id in Core; null for a planned agent. */
+  coreId: string | null;
   name: string;
   role: string;
   purpose: string;
@@ -34,6 +36,7 @@ export type AgentPreset = {
 export const AGENTS: AgentPreset[] = [
   {
     id: "investigator",
+    coreId: "delego/investigator",
     name: "Investigator",
     role: "Evidence reports",
     purpose: "Answers a question from your documents and the files you add, with a citation for every claim.",
@@ -53,6 +56,7 @@ export const AGENTS: AgentPreset[] = [
   },
   {
     id: "courier",
+    coreId: "delego/courier",
     name: "Courier",
     role: "Publishes an exact version",
     purpose: "Publishes a checked report to an account's repository, exactly the version you saw, once you approve.",
@@ -68,6 +72,7 @@ export const AGENTS: AgentPreset[] = [
   },
   {
     id: "collator",
+    coreId: null,
     name: "Collator",
     role: "Tables from documents",
     purpose: "Builds a table from many documents, each cell traced to its passage.",
@@ -121,13 +126,29 @@ export function presetConfig(
     budgets,
     ask_user: askUser,
   };
-  if (agent.skill) {
+  // The agent in Core: Core pins its version, skill, tools and limits (M5 T5.3).
+  if (agent.coreId) {
+    config.agent = { id: agent.coreId };
+  } else if (agent.skill) {
     config.skill = { id: agent.skill };
   }
   if (choice) {
     config.model = choice;
   }
   return config;
+}
+
+/** The agents Core defines, by id (M5 T5.3). */
+export function useCoreAgents(): { byId: Map<string, CoreAgent>; problem: string | null; loaded: boolean } {
+  const listed = usePolled<{ agents: CoreAgent[] }>("agent_list");
+  const byId = new Map((listed.value?.agents ?? []).map((agent) => [agent.agent_id, agent]));
+  return { byId, problem: listed.problem, loaded: listed.value !== null };
+}
+
+/** An agent's Core definition in plain words: its version, its tools and their effect. */
+export function coreAgentText(agent: CoreAgent): string {
+  const tools = agent.tools.map((tool) => tool.tool_id).join(", ");
+  return `Defined in Core, version ${agent.version}${agent.first_party ? " (comes with Delego)" : ""}; it may use ${tools}${agent.narrowed ? ", a narrowing of its skill's tools" : ""}.`;
 }
 
 /** The configuration of a follow-up: the same inputs and limits as the run it follows. */

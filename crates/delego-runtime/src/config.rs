@@ -43,6 +43,21 @@ pub struct RunConfig {
     /// The artifact version handed over to the run (M4 T4.4, W2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<Handover>,
+    /// The agent the run follows (M5 T5.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentPin>,
+}
+
+/// The agent a run follows (M5 T5.3). A task names `id`; when Core creates the run it pins the
+/// agent's latest active version and records its version and name, whatever the task said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPin {
+    pub id: String,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// The artifact version a task hands over to its run (M4 T4.4, W2: the report a W1 run wrote,

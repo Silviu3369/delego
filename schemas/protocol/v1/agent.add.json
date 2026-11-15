@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "AgentLimits": {
+      "additionalProperties": false,
+      "description": "The limits a task of an agent starts with; Core keeps them within the skill's.",
+      "properties": {
+        "max_output_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_attempts": {
+          "description": "Attempts per model call, the first one included.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_calls",
+        "tool_calls",
+        "total_tokens",
+        "max_output_tokens",
+        "model_attempts"
+      ],
+      "type": "object"
+    },
+    "AgentModel": {
+      "additionalProperties": false,
+      "description": "The provider model an agent uses by default (M5 T5.3); a task may choose another.",
+      "properties": {
+        "model_id": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider_id",
+        "model_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `agent.add`. A person's choices only: no field grants authority.",
+  "properties": {
+    "limits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentLimits"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Absent: the skill's own limits."
+    },
+    "model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentModel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "name": {
+      "type": "string"
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "skill_id": {
+      "type": "string"
+    },
+    "tools": {
+      "default": null,
+      "description": "A narrowing of the skill's tools; absent: all of them.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "role",
+    "purpose",
+    "skill_id"
+  ],
+  "title": "AgentAdd",
+  "type": "object"
+}

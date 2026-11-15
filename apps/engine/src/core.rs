@@ -181,6 +181,8 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     }
     // The skills shipped with Delego, before any task can name one (T2.16).
     crate::first_party::install(&database, workspace, clock.now());
+    // The agents shipped with Delego, which follow those skills (M5 T5.3).
+    crate::agents::install(&database, workspace, clock.now());
     let tool_clock: Arc<dyn delego_domain::Clock> = Arc::new(SystemClock);
     let tools = crate::tools::descriptors(&paths, &database, &tool_clock);
     let builtin_tools = crate::tools::builtin_ids(&paths, &database, &tool_clock);
@@ -338,6 +340,9 @@ fn pinned_view(config: &Value) -> Value {
                 .collect::<serde_json::Map<String, Value>>()
         }),
         "handover": object("handover").cloned(),
+        "agent": object("agent").map(|agent| serde_json::json!({
+            "id": agent["id"], "version": agent["version"], "name": agent["name"]
+        })),
     })
 }
 
@@ -459,6 +464,9 @@ impl CoreState {
                 | Message::AccountAdd(_)
                 | Message::AccountRemove(_)
                 | Message::AccountResume(_)
+                | Message::AgentAdd(_)
+                | Message::AgentUpdate(_)
+                | Message::AgentRetire(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -543,6 +551,21 @@ impl CoreState {
                 // Runs that waited for the account were queued: let a worker fail them now.
                 self.wake.notify_one();
                 answer
+            }
+            Message::AgentAdd(add) => {
+                crate::agents::add(&self.database, self.workspace, &self.tools, add, self.now())
+            }
+            Message::AgentList(_) => crate::agents::list(&self.database, &self.tools),
+            Message::AgentGet(get) => crate::agents::get(&self.database, &self.tools, get),
+            Message::AgentUpdate(update) => crate::agents::update(
+                &self.database,
+                self.workspace,
+                &self.tools,
+                update,
+                self.now(),
+            ),
+            Message::AgentRetire(retire) => {
+                crate::agents::retire(&self.database, self.workspace, retire, self.now())
             }
             Message::AccountResume(resume) => {
                 let answer =
@@ -653,7 +676,9 @@ impl CoreState {
         }
         let mut config: RunConfig = serde_json::from_value(config.clone())
             .map_err(|error| (ErrorCode::InvalidBody, format!("config: {error}")))?;
-        // Before the model pin: the skill adds the capabilities the model must have.
+        // First the agent (its skill, tools, limits, default model), then the skill: it adds
+        // the capabilities the model must have, before the model pin (M5 T5.3).
+        crate::agents::pin_agent(&self.database, self.workspace, &mut config)?;
         crate::library::pin_skill(&self.database, &mut config)?;
         if let Some(choice) = &config.model {
             if config.model_script.is_some() {

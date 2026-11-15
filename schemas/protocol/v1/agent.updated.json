@@ -1,0 +1,174 @@
+{
+  "$defs": {
+    "AgentLimits": {
+      "additionalProperties": false,
+      "description": "The limits a task of an agent starts with; Core keeps them within the skill's.",
+      "properties": {
+        "max_output_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_attempts": {
+          "description": "Attempts per model call, the first one included.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_calls",
+        "tool_calls",
+        "total_tokens",
+        "max_output_tokens",
+        "model_attempts"
+      ],
+      "type": "object"
+    },
+    "AgentModel": {
+      "additionalProperties": false,
+      "description": "The provider model an agent uses by default (M5 T5.3); a task may choose another.",
+      "properties": {
+        "model_id": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider_id",
+        "model_id"
+      ],
+      "type": "object"
+    },
+    "AgentTool": {
+      "additionalProperties": false,
+      "description": "One tool an agent may use, as Core describes it.",
+      "properties": {
+        "class": {
+          "description": "`R0`…`R4`.",
+          "type": "string"
+        },
+        "egress": {
+          "description": "The request itself leaves the machine.",
+          "type": "boolean"
+        },
+        "tool_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id",
+        "class",
+        "egress"
+      ],
+      "type": "object"
+    },
+    "AgentView": {
+      "additionalProperties": false,
+      "description": "An agent at one version, with the authority Core derives for it: the skill's tools,\nnarrowed by the agent, never more.",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "first_party": {
+          "description": "It comes with Delego.",
+          "type": "boolean"
+        },
+        "limits": {
+          "$ref": "#/$defs/AgentLimits"
+        },
+        "max_class": {
+          "description": "The highest class among its tools.",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "type": "string"
+        },
+        "narrowed": {
+          "description": "Whether the agent narrowed its skill's tools.",
+          "type": "boolean"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "skill_id": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/AgentTool"
+          },
+          "type": "array"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_id",
+        "version",
+        "name",
+        "role",
+        "purpose",
+        "skill_id",
+        "tools",
+        "narrowed",
+        "max_class",
+        "limits",
+        "first_party",
+        "created_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `agent.updated`.",
+  "properties": {
+    "agent": {
+      "$ref": "#/$defs/AgentView"
+    }
+  },
+  "required": [
+    "agent"
+  ],
+  "title": "AgentUpdated",
+  "type": "object"
+}

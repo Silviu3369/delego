@@ -1,6 +1,6 @@
 import { ArrowLeft, Inbox, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
-import { AGENTS, HANDOVER_NOTE, agentById, presetConfig, type AgentPreset } from "./presets";
+import { AGENTS, HANDOVER_NOTE, agentById, coreAgentText, presetConfig, useCoreAgents, type AgentPreset } from "./presets";
 import { BriefCard } from "./Brief";
 import { call, type DocumentView, type ProviderView, type Task, type TaskBriefed } from "./core";
 import { INBOX_NOTE, useInboxAdd } from "./Library";
@@ -127,6 +127,22 @@ export function AssignWork({
   const { models, problem: modelProblem, loaded } = useModels();
   const flow = useBriefFlow(onOpenRun);
   const documents = usePolled<{ documents: DocumentView[] }>("document_list");
+  // M5 T5.3: the agent's definition in Core: its limits to start from, its default model.
+  const core = useCoreAgents();
+  const defined = agent.coreId ? (core.byId.get(agent.coreId) ?? null) : null;
+  const [fromCore, setFromCore] = useState<string | null>(null);
+  useEffect(() => {
+    if (defined && fromCore !== `${defined.agent_id}@${defined.version}`) {
+      setFromCore(`${defined.agent_id}@${defined.version}`);
+      setBudgets(defined.limits);
+      if (defined.model) {
+        const key = `${defined.model.provider_id}/${defined.model.model_id}`;
+        if (models.some((m) => `${m.provider}/${m.model}` === key)) {
+          setModelKey(key);
+        }
+      }
+    }
+  }, [defined, fromCore, models]);
   const inbox = useInboxAdd();
   const documentCount = documents.value?.documents.length ?? null;
 
@@ -194,7 +210,8 @@ export function AssignWork({
                 setBudgets(next.budgets);
               }}
             />
-            <p className="small muted">{`${agent.purpose} Agents are presets of this app in M3; their definitions move into Core in M5.`}</p>
+            <p className="small muted">{defined ? `${defined.purpose} ${coreAgentText(defined)}` : agent.purpose}</p>
+            {core.loaded && agent.coreId && !defined && <p role="alert">{`${agent.name} is not defined in Core (retired?); it cannot be given work.`}</p>}
             <p className="small muted">{HANDOVER_NOTE}</p>
           </fieldset>
 

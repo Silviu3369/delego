@@ -29,10 +29,10 @@
 use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
 use delego_protocol::{
-    AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, ApprovalAnswer,
-    ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList, DataPolicyGet,
-    DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify, HealthGet,
-    InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
+    AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, AgentGet, AgentList,
+    ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
+    DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
+    HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
     ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
     RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
     TaskSubmit, ToolList, WatchlistGet, WatchlistSet,
@@ -84,6 +84,8 @@ pub const COMMANDS: &[&str] = &[
     "key_enter",
     "token_enter",
     "inbox_choose",
+    "agent_list",
+    "agent_get",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -347,6 +349,17 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let remove: AccountRemove = parse(args)?;
             check_identifier("account_id", &remove.account_id)?;
             (Message::AccountRemove(remove), "account.removed")
+        }
+        // Agents (M5 T5.3): read only from the window for now; Core derives each one's
+        // authority. Changing an agent comes with Agent Studio.
+        "agent_list" => (
+            Message::AgentList(parse::<AgentList>(args)?),
+            "agent.listing",
+        ),
+        "agent_get" => {
+            let get: AgentGet = parse(args)?;
+            check_identifier("agent_id", &get.agent_id)?;
+            (Message::AgentGet(get), "agent.state")
         }
         // The file or folder is chosen by the person in the shell's native dialog
         // ([`add_document`], [`import_skill`]); the WebView's arguments never name a path, and

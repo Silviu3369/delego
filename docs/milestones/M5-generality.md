@@ -167,6 +167,31 @@ Done early (14 Nov 2026): the spike. With one writer nothing is lost; under conc
 
 Done when: tasks name an agent by id and Core pins it; a tool the skill does not name cannot be added (tests); Agents and Assign work read Core's definitions.
 
+**Status (14 Nov 2026).** Done. Silviu decided (14 Nov 2026, each as recommended):
+- an agent may have a default model, and Assign work may still choose another for a task;
+- the first-party agents can be changed, and each change is a new version that start-up never overwrites.
+
+What was built:
+- **Storage and ledger.** Migration 0013 adds the `agents` table, where a row is one version. The ledger (`delego_ledger::agents`) protects four rules:
+  - a version never changes, and a change is a new version;
+  - an agent's skill is fixed;
+  - retiring marks every version, and an id is never taken again;
+  - each change is an event on the workspace stream.
+- **Protocol:** `agent.add`, `agent.list`, `agent.get`, `agent.update` and `agent.retire`, with their answers; `AgentView` carries the authority Core derives (each tool's class and egress, the highest class).
+- **Core** (`apps/engine/src/agents.rs`):
+  - refuses a tool the skill does not request, limits above the skill's, an unknown or disabled skill, and a default model that is not enabled;
+  - installs Investigator and Courier at start-up, without a model (no model name in code), and leaves an existing agent as it is;
+  - pins a task's agent before the skill (`architecture.md` §8.2).
+- **`ctl`:** `agent list|show|add|update|retire`.
+- **Window:** the shell's read-only `agent_list` and `agent_get` (Q8 covers both); Agents and Assign work read Core's definitions; Assign work and the hand-over to Courier name the agent.
+- **Tests:**
+  - ledger (4) and storage (the new table);
+  - through `ctl`: the first-party agents and their derived authority; a person's agent narrowing its skill, with a wider tool, higher limits and an unknown skill refused; a task pinning an agent's version, with its tools and capped limits; a narrowed-away tool and another skill refused; a new version pinned by the next run while the first keeps its own; retiring; and a default model used unless the task chooses one, kept across a restart of Core;
+  - the window tests t39 and t46 now check that the run pinned the agent from Core.
+- **Found:**
+  - The architecture tests (Q7, Q20) also scanned another checkout inside the project folder: the worktree of an audit session (15 Nov 2026), whose copies of our files every rule reported. They now skip a directory with its own `.git`, and a new gate test (`q07_no_workspace_member_lies_in_another_checkout`) makes sure no crate the workspace builds can hide in one.
+  - Once that noise was gone, they caught a real slip: a vendor's protocol name written in the new agents test, which now takes the family from `FAMILIES`.
+
 ## T5.4 — W3: the table skill and its check
 
 - A first-party skill `delego/extract-table` (Collator):

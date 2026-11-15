@@ -1,0 +1,138 @@
+{
+  "$defs": {
+    "AgentLimits": {
+      "additionalProperties": false,
+      "description": "The limits a task of an agent starts with; Core keeps them within the skill's.",
+      "properties": {
+        "max_output_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_attempts": {
+          "description": "Attempts per model call, the first one included.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_calls",
+        "tool_calls",
+        "total_tokens",
+        "max_output_tokens",
+        "model_attempts"
+      ],
+      "type": "object"
+    },
+    "AgentModel": {
+      "additionalProperties": false,
+      "description": "The provider model an agent uses by default (M5 T5.3); a task may choose another.",
+      "properties": {
+        "model_id": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider_id",
+        "model_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `agent.update`: what is given changes; the skill never does.",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "all_tools": {
+      "default": false,
+      "description": "Back to all of the skill's tools.",
+      "type": "boolean"
+    },
+    "clear_model": {
+      "default": false,
+      "description": "No default model any more.",
+      "type": "boolean"
+    },
+    "limits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentLimits"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentModel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "name": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "purpose": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "role": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tools": {
+      "default": null,
+      "description": "A narrowing of the skill's tools.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "agent_id"
+  ],
+  "title": "AgentUpdate",
+  "type": "object"
+}

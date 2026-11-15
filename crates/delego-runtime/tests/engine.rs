@@ -227,6 +227,7 @@ fn config() -> RunConfig {
         approval_ttl_ms: None,
         skill: None,
         handover: None,
+        agent: None,
     }
 }
 

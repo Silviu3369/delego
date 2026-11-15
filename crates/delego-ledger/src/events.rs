@@ -101,6 +101,10 @@ pub enum LedgerError {
     UnknownAccount,
     /// An active account has this name, and so this token name.
     AccountExists,
+    /// No active agent with this id (M5 T5.3).
+    UnknownAgent,
+    /// An agent with this id exists or existed; ids are never taken again.
+    AgentExists,
 }
 
 impl From<StorageError> for LedgerError {
@@ -149,6 +153,8 @@ impl fmt::Display for LedgerError {
                 f,
                 "an account with this name exists; remove it first or choose another name"
             ),
+            LedgerError::UnknownAgent => write!(f, "no active agent with this id"),
+            LedgerError::AgentExists => write!(f, "an agent with this id exists or existed"),
         }
     }
 }

@@ -41,4 +41,6 @@ pub const COMMANDS: &[&str] = &[
     "key_enter",
     "token_enter",
     "inbox_choose",
+    "agent_list",
+    "agent_get",
 ];

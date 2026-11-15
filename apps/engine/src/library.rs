@@ -400,17 +400,17 @@ pub fn enable_skill(
 }
 
 /// Pins the enabled version of the skill a task names (see the module documentation).
-pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refusal> {
-    let Some(requested) = &config.skill else {
-        return Ok(());
-    };
+/// The enabled version of skill `id`, validated again from its stored bytes, and its digest.
+pub fn enabled_skill(
+    database: &Database,
+    id: &str,
+) -> Result<(delego_skills::Skill, String), Refusal> {
     let reader = database.reader().map_err(internal)?;
-    let record = store::enabled(&reader, &requested.id)
+    let record = store::enabled(&reader, id)
         .map_err(skill_refusal)?
         .ok_or_else(|| {
             invalid(format!(
-                "skill `{}` has no enabled version (`skill list`, `skill enable`)",
-                requested.id
+                "skill `{id}` has no enabled version (`skill list`, `skill enable`)"
             ))
         })?;
     let package = store::load(&reader, &record.digest).map_err(skill_refusal)?;
@@ -420,6 +420,14 @@ pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refu
             problems.join("; ")
         ))
     })?;
+    Ok((skill, record.digest))
+}
+
+pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refusal> {
+    let Some(requested) = &config.skill else {
+        return Ok(());
+    };
+    let (skill, digest) = enabled_skill(database, &requested.id)?;
     if config.tools.is_empty() {
         config.tools = skill.tools.clone();
     } else if let Some(extra) = config.tools.iter().find(|tool| !skill.tools.contains(tool)) {
@@ -454,7 +462,7 @@ pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refu
     config.skill = Some(SkillPin {
         id: skill.id,
         version: skill.version,
-        digest: record.digest,
+        digest,
         procedure: skill.procedure,
     });
     Ok(())

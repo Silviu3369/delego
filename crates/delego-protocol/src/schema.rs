@@ -5,18 +5,19 @@
 
 use crate::message::{
     AccountAdd, AccountAdded, AccountGet, AccountList, AccountListing, AccountRemove,
-    AccountRemoved, AccountResume, AccountResumed, AccountView, ApprovalDecide, ApprovalDecided,
-    ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet, ArtifactList, ArtifactListing,
-    DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentList,
-    DocumentListing, ErrorBody, EventsVerified, EventsVerify, HealthGet, HealthStatus, InboxAdd,
-    InboxAdded, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText,
-    ProviderAdd, ProviderAdded, ProviderGet, ProviderList, ProviderListing, ProviderModelList,
-    ProviderModels, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated,
-    ProviderView, RunAnswer, RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked,
-    RunEvents, RunGet, RunList, RunListing, RunState, RunWatch, SkillEnable, SkillEnabled,
-    SkillImport, SkillImported, SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit,
-    TaskSubmitted, ToolList, ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello,
-    WorkerWake,
+    AccountRemoved, AccountResume, AccountResumed, AccountView, AgentAdd, AgentAdded, AgentGet,
+    AgentList, AgentListing, AgentRetire, AgentRetired, AgentUpdate, AgentUpdated, AgentView,
+    ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet,
+    ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
+    DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
+    HealthGet, HealthStatus, InboxAdd, InboxAdded, ModelEnable, ModelEnabled, ModelQualified,
+    ModelQualify, PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList,
+    ProviderListing, ProviderModelList, ProviderModels, ProviderSetEnabled, ProviderTest,
+    ProviderTested, ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel,
+    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
+    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
+    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet,
+    WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -207,6 +208,26 @@ enum Kind {
     AccountResume,
     #[serde(rename = "account.resumed")]
     AccountResumed,
+    #[serde(rename = "agent.add")]
+    AgentAdd,
+    #[serde(rename = "agent.added")]
+    AgentAdded,
+    #[serde(rename = "agent.list")]
+    AgentList,
+    #[serde(rename = "agent.listing")]
+    AgentListing,
+    #[serde(rename = "agent.get")]
+    AgentGet,
+    #[serde(rename = "agent.state")]
+    AgentState,
+    #[serde(rename = "agent.update")]
+    AgentUpdate,
+    #[serde(rename = "agent.updated")]
+    AgentUpdated,
+    #[serde(rename = "agent.retire")]
+    AgentRetire,
+    #[serde(rename = "agent.retired")]
+    AgentRetired,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -307,5 +328,15 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("account.removed.json", value(schema_for!(AccountRemoved))),
         ("account.resume.json", value(schema_for!(AccountResume))),
         ("account.resumed.json", value(schema_for!(AccountResumed))),
+        ("agent.add.json", value(schema_for!(AgentAdd))),
+        ("agent.added.json", value(schema_for!(AgentAdded))),
+        ("agent.list.json", value(schema_for!(AgentList))),
+        ("agent.listing.json", value(schema_for!(AgentListing))),
+        ("agent.get.json", value(schema_for!(AgentGet))),
+        ("agent.state.json", value(schema_for!(AgentView))),
+        ("agent.update.json", value(schema_for!(AgentUpdate))),
+        ("agent.updated.json", value(schema_for!(AgentUpdated))),
+        ("agent.retire.json", value(schema_for!(AgentRetire))),
+        ("agent.retired.json", value(schema_for!(AgentRetired))),
     ]
 }

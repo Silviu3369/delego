@@ -262,6 +262,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
             procedure: skill.procedure.clone(),
         }),
         handover: None,
+        agent: None,
     };
     let run = start_run(
         &database,

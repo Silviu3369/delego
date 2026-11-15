@@ -307,7 +307,7 @@ function HandOver({ runId, artifactId, pinned, onOpenRun }: { runId: string; art
         data_class: pinned?.data_class ?? "INTERNAL",
         budgets: courier.budgets,
         ask_user: false,
-        skill: { id: courier.skill },
+        agent: { id: courier.coreId },
         ...(model ? { model: { provider: model.provider, model: model.model } } : {}),
         connections: { "repository.publish": { connection_id: chosen.account_id } },
         handover: { artifact_id: artifactId },

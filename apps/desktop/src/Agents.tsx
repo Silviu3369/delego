@@ -1,6 +1,6 @@
 import { ArrowLeft, MessageSquare, Pin, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AGENTS, HANDOVER_NOTE, agentById, agentState, presetConfig, type AgentPreset } from "./presets";
+import { AGENTS, HANDOVER_NOTE, agentById, agentState, presetConfig, useCoreAgents, type AgentPreset } from "./presets";
 import { Authority } from "./Brief";
 import { ToolsCatalogue } from "./Connections";
 import { SkillsList } from "./Skills";
@@ -108,7 +108,7 @@ export function AgentsPlace({ onOpenAgent, onAssign }: { onOpenAgent: (id: strin
         </article>
       </div>
       )}
-      {tab === "agents" && <p className="small muted">In M3 the agents are presets of this app; their definitions move into Core in M5.</p>}
+      {tab === "agents" && <p className="small muted">Each agent is defined in Core, versioned like a skill; its authority is derived from its skill's tools, never typed in. Changing one arrives with Agent Studio.</p>}
     </section>
   );
 }
@@ -150,6 +150,8 @@ export function AgentPage({
   onTalk: (agentId: string, message: string) => void;
 }) {
   const agent = agentById(agentId) ?? AGENTS[0];
+  const core = useCoreAgents();
+  const defined = agent.coreId ? (core.byId.get(agent.coreId) ?? null) : null;
   const listed = usePolled<{ runs: RunSummary[] }>("run_list");
   const runs = (listed.value?.runs ?? []).filter((run) => run.skill_id === agent.skill && agent.skill !== null);
   const state = agentState(agent, listed.value?.runs ?? []);
@@ -258,21 +260,25 @@ export function AgentPage({
 
       {tab === "configuration" && (
         <section className="card">
-          <h3 className="block-title">Configuration (an app preset)</h3>
+          <h3 className="block-title">{defined ? `Configuration (in Core, version ${defined.version})` : "Configuration"}</h3>
           <Facts
             rows={[
-              ["Skill", agent.skill ?? `none yet (${agent.planned})`],
-              ["Model", "chosen for each task among the models enabled in Core"],
-              ["Most it may do", effectText(agent.maxClass)],
+              ["Skill", defined?.skill_id ?? agent.skill ?? `none yet (${agent.planned})`],
+              ["Tools", defined ? defined.tools.map((tool) => `${tool.tool_id} (${tool.class}${tool.egress ? ", sends data off this computer" : ""})`).join(", ") : "—"],
+              ["Model", defined?.model ? `${defined.model.model_id} on ${defined.model.provider_id}, unless a task chooses another` : "chosen for each task among the models enabled in Core"],
+              ["Most it may do", effectText(defined?.max_class ?? agent.maxClass)],
               ["Reads", agent.reads],
               ["Hands back", agent.output],
               [
                 "Starting limits",
-                `${agent.budgets.model_calls} model calls, ${agent.budgets.tool_calls} tool calls, ${agent.budgets.total_tokens.toLocaleString()} tokens; the skill caps them`,
+                (() => {
+                  const limits = defined?.limits ?? agent.budgets;
+                  return `${limits.model_calls} model calls, ${limits.tool_calls} tool calls, ${limits.total_tokens.toLocaleString()} tokens; within the skill's`;
+                })(),
               ],
             ]}
           />
-          <p className="small muted">Changing an agent arrives with Agent Studio. <Planned when="M5" /></p>
+          <p className="small muted">Changing an agent arrives with Agent Studio; each change will be a new version, and a task keeps the version it started with.</p>
         </section>
       )}
 

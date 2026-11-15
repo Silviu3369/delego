@@ -118,7 +118,11 @@ Silviu's requirement (8 Nov 2026): the person must be able to talk to an agent o
 - **Agent page** also has a **Tools** tab (§5.4).
 - **Agent Studio**, in seven steps: identity (name, purpose, role icon, colour); skill; tools (the skill's tools, each of which can be switched off for this agent, §5.3); model (only models that passed the capabilities the skill needs); knowledge (documents per task, later collections); limits (capped by the skill); triggers (assignment; schedules in M5). The preview shows the agent's authority **as derived by Core** from the skill's tools and the person's rules; there is no field to type extra powers.
 - Agents are shown by role and icon, not with faces or emotions.
-- **M3:** agents are presets of the app (skill, qualified model, limits), labelled as such. **M5:** agent definitions stored in Core (`architecture.md` §7).
+- **M3:** agents are presets of the app (skill, qualified model, limits), labelled as such. **M5:** agent definitions stored in Core (`architecture.md` §7). Built in T5.3:
+  - **Agents** and **Assign work** read Core's definitions: the version, the skill, the tools with what each may do, the default model and the limits.
+  - **A task from the window names the agent.** Assign work starts from the agent's limits and its default model, which is preselected when it is enabled, and the person may choose another model.
+  - **What stays in the app:** the icon, the starting points and the texts about what an agent reads and hands back.
+  - **Changing an agent** comes with Agent Studio, through `ctl agent update` until then. Each change is a new version.
 - Agent names must not copy another product's: Investigator (evidence reports), Courier (sends an exact version, M4), Collator (tables, M5).
 
 ### 4.5 Workflows

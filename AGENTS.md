@@ -79,6 +79,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)
 # accounts (T4.2): account add <name> --connector <id> --destination <d> | list | show <id> | remove <id> | resume <id> (M5 T5.1: after save-key.ps1, the runs waiting for it go on)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
+# agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
+#   [--model-calls N --tool-calls N --total-tokens N --max-output-tokens N --model-attempts N] | update <id> [same, --all-tools, --clear-model] | retire <id>
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

@@ -7,7 +7,8 @@ use crate::paths::Paths;
 use clap::{Subcommand, ValueEnum};
 use delego_client::wire::{read_envelope, request, to_json, write_envelope};
 use delego_protocol::{
-    AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, ApprovalList, ArtifactGet,
+    AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, AgentAdd, AgentGet,
+    AgentLimits, AgentList, AgentModel, AgentRetire, AgentUpdate, ApprovalList, ArtifactGet,
     ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, EventsVerify, HealthGet,
     InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
     ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
@@ -33,6 +34,8 @@ pub enum CtlCommand {
     Provider(ProviderCommand),
     #[command(subcommand)]
     Account(AccountCommand),
+    #[command(subcommand)]
+    Agent(AgentCommand),
     #[command(subcommand)]
     Model(ModelCommand),
     #[command(subcommand)]
@@ -202,6 +205,115 @@ pub enum AccountCommand {
     /// this itself): the runs waiting for the account go on, each asking again for its
     /// authority (ADR-033).
     Resume { id: String },
+}
+
+/// The limits of an agent, all five together.
+#[derive(Debug, clap::Args)]
+pub struct LimitArgs {
+    #[arg(long)]
+    model_calls: Option<u32>,
+    #[arg(long)]
+    tool_calls: Option<u32>,
+    #[arg(long)]
+    total_tokens: Option<u64>,
+    #[arg(long)]
+    max_output_tokens: Option<u32>,
+    #[arg(long)]
+    model_attempts: Option<u32>,
+}
+
+impl LimitArgs {
+    /// `None` when none is given; all five when one is (an agent's limits are set together).
+    fn limits(&self) -> Result<Option<AgentLimits>, String> {
+        match (
+            self.model_calls,
+            self.tool_calls,
+            self.total_tokens,
+            self.max_output_tokens,
+            self.model_attempts,
+        ) {
+            (None, None, None, None, None) => Ok(None),
+            (Some(model_calls), Some(tool_calls), Some(total_tokens), Some(max_output_tokens), Some(model_attempts)) => {
+                Ok(Some(AgentLimits {
+                    model_calls,
+                    tool_calls,
+                    total_tokens,
+                    max_output_tokens,
+                    model_attempts,
+                }))
+            }
+            _ => Err("give all five limits together: --model-calls, --tool-calls, --total-tokens, --max-output-tokens, --model-attempts".to_string()),
+        }
+    }
+}
+
+/// A default model: both or neither.
+fn agent_model(
+    provider: &Option<String>,
+    model: &Option<String>,
+) -> Result<Option<AgentModel>, String> {
+    match (provider, model) {
+        (None, None) => Ok(None),
+        (Some(provider_id), Some(model_id)) => Ok(Some(AgentModel {
+            provider_id: provider_id.clone(),
+            model_id: model_id.clone(),
+        })),
+        _ => Err("give --provider and --model together".to_string()),
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// The active agents, each at its latest version, with the authority Core derives.
+    List,
+    /// One agent at its latest version.
+    Show { id: String },
+    /// Adds an agent that follows an enabled skill and may only narrow it.
+    Add {
+        name: String,
+        #[arg(long)]
+        skill: String,
+        #[arg(long, default_value = "")]
+        role: String,
+        #[arg(long, default_value = "")]
+        purpose: String,
+        /// Some of the skill's tools, comma-separated; without it, all of them.
+        #[arg(long, value_delimiter = ',')]
+        tools: Option<Vec<String>>,
+        /// Its default model (with --model); a task may choose another.
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[command(flatten)]
+        limits: LimitArgs,
+    },
+    /// Writes the next version of an agent: what is given changes, the rest stays.
+    Update {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        purpose: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        tools: Option<Vec<String>>,
+        /// Back to all of the skill's tools.
+        #[arg(long)]
+        all_tools: bool,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        /// No default model any more.
+        #[arg(long)]
+        clear_model: bool,
+        #[command(flatten)]
+        limits: LimitArgs,
+    },
+    /// Retires an agent: no new task follows it; its versions stay for its runs.
+    Retire { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -452,6 +564,53 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 account_id: id.clone(),
             })
         }
+        CtlCommand::Agent(AgentCommand::List) => Message::AgentList(AgentList {}),
+        CtlCommand::Agent(AgentCommand::Show { id }) => Message::AgentGet(AgentGet {
+            agent_id: id.clone(),
+        }),
+        CtlCommand::Agent(AgentCommand::Add {
+            name,
+            skill,
+            role,
+            purpose,
+            tools,
+            provider,
+            model,
+            limits,
+        }) => Message::AgentAdd(AgentAdd {
+            name: name.clone(),
+            role: role.clone(),
+            purpose: purpose.clone(),
+            skill_id: skill.clone(),
+            tools: tools.clone(),
+            model: agent_model(provider, model)?,
+            limits: limits.limits()?,
+        }),
+        CtlCommand::Agent(AgentCommand::Update {
+            id,
+            name,
+            role,
+            purpose,
+            tools,
+            all_tools,
+            provider,
+            model,
+            clear_model,
+            limits,
+        }) => Message::AgentUpdate(AgentUpdate {
+            agent_id: id.clone(),
+            name: name.clone(),
+            role: role.clone(),
+            purpose: purpose.clone(),
+            tools: tools.clone(),
+            all_tools: *all_tools,
+            model: agent_model(provider, model)?,
+            clear_model: *clear_model,
+            limits: limits.limits()?,
+        }),
+        CtlCommand::Agent(AgentCommand::Retire { id }) => Message::AgentRetire(AgentRetire {
+            agent_id: id.clone(),
+        }),
         CtlCommand::Account(AccountCommand::Resume { id }) => {
             Message::AccountResume(AccountResume {
                 account_id: id.clone(),

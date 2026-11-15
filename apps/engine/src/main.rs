@@ -2,6 +2,7 @@
 //! separate processes: `core`, `worker` and `ctl`.
 
 mod accounts;
+mod agents;
 mod approvals;
 mod brief;
 mod catalogue;

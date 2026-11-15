@@ -375,7 +375,11 @@ Status determines recovery. Phase never does. Escalation is a handoff outcome re
 
 ### 8.2 Pinning
 
-At run start, pin: agent definition version, skill digests, tool versions and schema digests, provider id, model id, protocol family, adapter version, model profile version, limits and workspace configuration. Since M2 T2.8 the model part is real: a task names a provider and a model, Core checks both are enabled and records protocol, adapter version and profile version in `pinned_config_json`; the worker uses exactly that, and if the provider or model is disabled or no longer has the pinned versions the run waits with `PROVIDER_UNAVAILABLE`, checked before any model operation exists. Enabling a provider queues such runs again. Since T2.15 a run can pin a skill (`RunConfig.skill`: id, version, package digest and procedure text), so it follows exactly that version whatever is enabled later. Record the policy version with every decision. Revocations stay live and are checked before every external effect.
+At run start, pin: agent definition version, skill digests, tool versions and schema digests, provider id, model id, protocol family, adapter version, model profile version, limits and workspace configuration. Since M2 T2.8 the model part is real: a task names a provider and a model, Core checks both are enabled and records protocol, adapter version and profile version in `pinned_config_json`; the worker uses exactly that, and if the provider or model is disabled or no longer has the pinned versions the run waits with `PROVIDER_UNAVAILABLE`, checked before any model operation exists. Enabling a provider queues such runs again. Since T2.15 a run can pin a skill (`RunConfig.skill`: id, version, package digest and procedure text), so it follows exactly that version whatever is enabled later. Since M5 T5.3 a task names an agent (`config.agent.id`). Core pins that agent's latest active version (`RunConfig.agent`: id, version, name) and applies it before the skill pin:
+- **Skill:** the agent's skill; a task naming another is refused.
+- **Tools:** the agent's narrowing of the skill's; a task may narrow them further, never widen them.
+- **Limits:** each one is the task's, at most the agent's.
+- **Model:** the task's choice, else the agent's default. Record the policy version with every decision. Revocations stay live and are checked before every external effect.
 
 ### 8.3 Consequential action protocol
 
@@ -495,6 +499,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `providers` | id, protocol, base_url, locality (local/lan/remote), credential_ref, enabled |
 | `data_policies` | workspace_id, policy_json (data class → allowed localities; absent: the defaults of `security.md` §9) |
 | `model_profiles` | id, provider_id, model_id, adapter_version, capabilities_json, qualified_at, qualification_report_ref |
+| `agents` | id (`delego/<name>` for a first-party agent, else a UUIDv7), version, workspace_id, name, role, purpose, skill_id, tools_json (a narrowing of the skill's tools, or NULL for all), model_json (a default model, or NULL), budgets_json, first_party, created_at, retired_at — M5 T5.3; a row is one version and never changes, a change is a new version, retiring marks every version |
 | `accounts` (connections) | id (a `ConnectionId`), workspace_id, name, connector, destination, credential_ref (always `delego/account/<name>`), created_at, removed_at — M4 T4.2; reviewed tool digests arrive with MCP servers (M5) |
 | `skills` | id, version, digest, state (imported/validated/enabled/deprecated/revoked), provenance_json |
 | `routines`, `firings` | routine version, trigger, timezone, envelope; firings unique (routine_version, scheduled_instant) |

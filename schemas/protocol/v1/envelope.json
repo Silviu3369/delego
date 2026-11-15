@@ -81,7 +81,17 @@
         "account.remove",
         "account.removed",
         "account.resume",
-        "account.resumed"
+        "account.resumed",
+        "agent.add",
+        "agent.added",
+        "agent.list",
+        "agent.listing",
+        "agent.get",
+        "agent.state",
+        "agent.update",
+        "agent.updated",
+        "agent.retire",
+        "agent.retired"
       ],
       "type": "string"
     }

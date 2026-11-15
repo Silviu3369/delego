@@ -267,6 +267,16 @@ async fn account_list(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
+async fn agent_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "agent_list", args).await
+}
+
+#[tauri::command]
+async fn agent_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "agent_get", args).await
+}
+
+#[tauri::command]
 async fn account_add(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "account_add", args).await
 }
@@ -559,6 +569,8 @@ pub fn build<R: Runtime>(
             key_enter,
             token_enter,
             inbox_choose,
+            agent_list,
+            agent_get,
         ])
         .build(tauri::generate_context!())
 }

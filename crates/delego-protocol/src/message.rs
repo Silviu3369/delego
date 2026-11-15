@@ -187,11 +187,27 @@ pub enum Message {
     AccountResume(AccountResume),
     /// The runs queued again.
     AccountResumed(AccountResumed),
+    /// Adds an agent (M5 T5.3): a person's choices only; Core derives its authority from its
+    /// skill's tools, narrowed.
+    AgentAdd(AgentAdd),
+    AgentAdded(AgentAdded),
+    /// The active agents, each at its latest version.
+    AgentList(AgentList),
+    AgentListing(AgentListing),
+    AgentGet(AgentGet),
+    /// One agent at its latest version, with the authority Core derives for it.
+    AgentState(AgentView),
+    /// Writes the next version of an agent: what is given changes, the rest stays.
+    AgentUpdate(AgentUpdate),
+    AgentUpdated(AgentUpdated),
+    /// Retires an agent: no new task follows it; its versions stay for the runs that pinned them.
+    AgentRetire(AgentRetire),
+    AgentRetired(AgentRetired),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 79] = [
+    pub const KINDS: [&'static str; 89] = [
         "error",
         "health.get",
         "health.status",
@@ -271,6 +287,16 @@ impl Message {
         "account.removed",
         "account.resume",
         "account.resumed",
+        "agent.add",
+        "agent.added",
+        "agent.list",
+        "agent.listing",
+        "agent.get",
+        "agent.state",
+        "agent.update",
+        "agent.updated",
+        "agent.retire",
+        "agent.retired",
     ];
 
     /// The `kind` field for this message.
@@ -355,6 +381,16 @@ impl Message {
             Message::AccountRemoved(_) => "account.removed",
             Message::AccountResume(_) => "account.resume",
             Message::AccountResumed(_) => "account.resumed",
+            Message::AgentAdd(_) => "agent.add",
+            Message::AgentAdded(_) => "agent.added",
+            Message::AgentList(_) => "agent.list",
+            Message::AgentListing(_) => "agent.listing",
+            Message::AgentGet(_) => "agent.get",
+            Message::AgentState(_) => "agent.state",
+            Message::AgentUpdate(_) => "agent.update",
+            Message::AgentUpdated(_) => "agent.updated",
+            Message::AgentRetire(_) => "agent.retire",
+            Message::AgentRetired(_) => "agent.retired",
         }
     }
 
@@ -440,6 +476,16 @@ impl Message {
             Message::AccountRemoved(body) => serde_json::to_value(body),
             Message::AccountResume(body) => serde_json::to_value(body),
             Message::AccountResumed(body) => serde_json::to_value(body),
+            Message::AgentAdd(body) => serde_json::to_value(body),
+            Message::AgentAdded(body) => serde_json::to_value(body),
+            Message::AgentList(body) => serde_json::to_value(body),
+            Message::AgentListing(body) => serde_json::to_value(body),
+            Message::AgentGet(body) => serde_json::to_value(body),
+            Message::AgentState(body) => serde_json::to_value(body),
+            Message::AgentUpdate(body) => serde_json::to_value(body),
+            Message::AgentUpdated(body) => serde_json::to_value(body),
+            Message::AgentRetire(body) => serde_json::to_value(body),
+            Message::AgentRetired(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -543,6 +589,16 @@ impl Message {
             "account.removed" => parse("account.removed", body).map(Message::AccountRemoved),
             "account.resume" => parse("account.resume", body).map(Message::AccountResume),
             "account.resumed" => parse("account.resumed", body).map(Message::AccountResumed),
+            "agent.add" => parse("agent.add", body).map(Message::AgentAdd),
+            "agent.added" => parse("agent.added", body).map(Message::AgentAdded),
+            "agent.list" => parse("agent.list", body).map(Message::AgentList),
+            "agent.listing" => parse("agent.listing", body).map(Message::AgentListing),
+            "agent.get" => parse("agent.get", body).map(Message::AgentGet),
+            "agent.state" => parse("agent.state", body).map(Message::AgentState),
+            "agent.update" => parse("agent.update", body).map(Message::AgentUpdate),
+            "agent.updated" => parse("agent.updated", body).map(Message::AgentUpdated),
+            "agent.retire" => parse("agent.retire", body).map(Message::AgentRetire),
+            "agent.retired" => parse("agent.retired", body).map(Message::AgentRetired),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1014,6 +1070,153 @@ pub struct AccountResume {
 pub struct AccountResumed {
     pub account_id: String,
     pub requeued_runs: Vec<String>,
+}
+
+/// The provider model an agent uses by default (M5 T5.3); a task may choose another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentModel {
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+/// The limits a task of an agent starts with; Core keeps them within the skill's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLimits {
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub total_tokens: u64,
+    pub max_output_tokens: u32,
+    /// Attempts per model call, the first one included.
+    pub model_attempts: u32,
+}
+
+/// One tool an agent may use, as Core describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTool {
+    pub tool_id: String,
+    /// `R0`…`R4`.
+    pub class: String,
+    /// The request itself leaves the machine.
+    pub egress: bool,
+}
+
+/// An agent at one version, with the authority Core derives for it: the skill's tools,
+/// narrowed by the agent, never more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentView {
+    pub agent_id: String,
+    pub version: u32,
+    pub name: String,
+    pub role: String,
+    pub purpose: String,
+    pub skill_id: String,
+    pub tools: Vec<AgentTool>,
+    /// Whether the agent narrowed its skill's tools.
+    pub narrowed: bool,
+    /// The highest class among its tools.
+    pub max_class: String,
+    #[serde(default)]
+    pub model: Option<AgentModel>,
+    pub limits: AgentLimits,
+    /// It comes with Delego.
+    pub first_party: bool,
+    pub created_at_ms: i64,
+}
+
+/// Body of `agent.add`. A person's choices only: no field grants authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAdd {
+    pub name: String,
+    pub role: String,
+    pub purpose: String,
+    pub skill_id: String,
+    /// A narrowing of the skill's tools; absent: all of them.
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub model: Option<AgentModel>,
+    /// Absent: the skill's own limits.
+    #[serde(default)]
+    pub limits: Option<AgentLimits>,
+}
+
+/// Body of `agent.added` and `agent.updated`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAdded {
+    pub agent: AgentView,
+}
+
+/// Body of `agent.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentList {}
+
+/// Body of `agent.listing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentListing {
+    pub agents: Vec<AgentView>,
+}
+
+/// Body of `agent.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentGet {
+    pub agent_id: String,
+}
+
+/// Body of `agent.update`: what is given changes; the skill never does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUpdate {
+    pub agent_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    /// A narrowing of the skill's tools.
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    /// Back to all of the skill's tools.
+    #[serde(default)]
+    pub all_tools: bool,
+    #[serde(default)]
+    pub model: Option<AgentModel>,
+    /// No default model any more.
+    #[serde(default)]
+    pub clear_model: bool,
+    #[serde(default)]
+    pub limits: Option<AgentLimits>,
+}
+
+/// Body of `agent.updated`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUpdated {
+    pub agent: AgentView,
+}
+
+/// Body of `agent.retire`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRetire {
+    pub agent_id: String,
+}
+
+/// Body of `agent.retired`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRetired {
+    pub agent_id: String,
+    pub name: String,
 }
 
 /// Body of `provider.add`. Never carries a key: `credential_ref` names an entry in the OS

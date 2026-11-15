@@ -75,6 +75,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0012_awaiting_account.sql",
         sql: include_str!("../../../migrations/0012_awaiting_account.sql"),
     },
+    Migration {
+        version: 13,
+        name: "0013_agents.sql",
+        sql: include_str!("../../../migrations/0013_agents.sql"),
+    },
 ];
 
 const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (

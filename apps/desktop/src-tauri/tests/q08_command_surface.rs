@@ -468,6 +468,8 @@ fn valid(command: &str) -> (Value, &'static str) {
             "account.add",
         ),
         "account_remove" => (json!({"account_id": run}), "account.remove"),
+        "agent_list" => (json!({}), "agent.list"),
+        "agent_get" => (json!({"agent_id": "delego/investigator"}), "agent.get"),
         // The token is typed in the shell's prompt; Core is only asked for the account's record.
         "token_enter" => (json!({"account_id": run}), "account.get"),
         // The path comes from the shell's dialog (the tests' always chooses one), never from here.
