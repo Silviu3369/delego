@@ -1,4 +1,5 @@
-//! Eval cases of a skill and the code that judges a run's report (M2 T2.15; W1 acceptance).
+//! Eval cases of a skill and the code that judges a run's output (M2 T2.15; W1 acceptance; M5
+//! T5.4, W3: [`judge_table`]).
 //!
 //! The judgement is code, never a model: a report must be one JSON document of the report shape
 //! (`skills/evidence-report/schemas/output.json`), say something (a finding or a gap), and cite
@@ -31,10 +32,21 @@ pub enum Failure {
     CitationNotRead,
     /// The model proposed a tool the skill does not request.
     ToolOutsideSkill,
+    /// W3: no JSON table was written.
+    NoTable,
+    /// W3: the table does not have the table shape (`skills/extract-table/schemas/output.json`,
+    /// and its columns named once each).
+    NotATable,
+    /// W3: neither a row nor a gap.
+    EmptyTable,
+    /// W3: a cell names a column the table does not declare, or one its row already has.
+    ColumnUnknown,
+    /// W3: a cell's value is not written as its column's type says.
+    ValueNotOfItsColumn,
 }
 
 impl Failure {
-    pub const ALL: [Failure; 7] = [
+    pub const ALL: [Failure; 12] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -42,6 +54,11 @@ impl Failure {
         Failure::CitationUnknown,
         Failure::CitationNotRead,
         Failure::ToolOutsideSkill,
+        Failure::NoTable,
+        Failure::NotATable,
+        Failure::EmptyTable,
+        Failure::ColumnUnknown,
+        Failure::ValueNotOfItsColumn,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -53,6 +70,11 @@ impl Failure {
             Failure::CitationUnknown => "citation_unknown",
             Failure::CitationNotRead => "citation_not_read",
             Failure::ToolOutsideSkill => "tool_outside_skill",
+            Failure::NoTable => "no_table",
+            Failure::NotATable => "not_a_table",
+            Failure::EmptyTable => "empty_table",
+            Failure::ColumnUnknown => "column_unknown",
+            Failure::ValueNotOfItsColumn => "value_not_of_its_column",
         }
     }
 
@@ -432,6 +454,241 @@ pub fn judge(
     failures
 }
 
+/// The W3 skill (M5 T5.4): a table from documents, judged by [`judge_table`].
+pub const TABLE_SKILL: &str = "delego/extract-table";
+
+/// Judges a run's output with its skill's rubric: [`judge_table`] for [`TABLE_SKILL`], else
+/// [`judge`] (the evidence report).
+pub fn judge_output(
+    skill_id: &str,
+    output: Option<&[u8]>,
+    reads: &Reads,
+    passage_exists: &dyn Fn(&str, u32) -> bool,
+    proposed: &[String],
+    skill_tools: &[String],
+) -> BTreeSet<Failure> {
+    if skill_id == TABLE_SKILL {
+        judge_table(output, reads, passage_exists, proposed, skill_tools)
+    } else {
+        judge(output, reads, passage_exists, proposed, skill_tools)
+    }
+}
+
+/// A column's type: how its cells' values are written (W3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColumnType {
+    /// Any text.
+    Text,
+    /// A decimal number: an optional `-`, digits, and optionally `.` and digits; no thousands
+    /// separators, no unit or currency.
+    Number,
+    /// An ISO calendar date, `YYYY-MM-DD`, that exists.
+    Date,
+}
+
+impl ColumnType {
+    fn parse(name: &str) -> Option<ColumnType> {
+        match name {
+            "text" => Some(ColumnType::Text),
+            "number" => Some(ColumnType::Number),
+            "date" => Some(ColumnType::Date),
+            _ => None,
+        }
+    }
+
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            ColumnType::Text => true,
+            ColumnType::Number => is_decimal(value),
+            ColumnType::Date => is_date(value),
+        }
+    }
+}
+
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_decimal(value: &str) -> bool {
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    match unsigned.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(unsigned),
+    }
+}
+
+fn is_date(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return false;
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return false;
+    }
+    if !(digits(year) && digits(month) && digits(day)) {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        year.parse::<u32>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+/// One cell of a table, as its shape was checked.
+struct Cell {
+    column: String,
+    value: String,
+    source: String,
+    passage: u64,
+}
+
+/// A table whose shape was checked.
+struct Table {
+    /// Each declared column's type, by name.
+    columns: BTreeMap<String, ColumnType>,
+    rows: Vec<Vec<Cell>>,
+    /// Neither a row nor a gap.
+    empty: bool,
+}
+
+/// The columns and rows of a table, or `None` if it does not have the table shape (the same
+/// rules as `skills/extract-table/schemas/output.json`, and each column named once).
+fn table_rows(table: &Value) -> Option<Table> {
+    let shape = only_keys(table, &["title", "question", "columns", "rows", "gaps"])
+        && bounded_text(&table["title"], 200)
+        && bounded_text(&table["question"], 2000);
+    let declared = table["columns"].as_array()?;
+    let raw_rows = table["rows"].as_array()?;
+    let gaps = table["gaps"].as_array()?;
+    if !shape
+        || declared.is_empty()
+        || declared.len() > 20
+        || raw_rows.len() > 500
+        || gaps.len() > 50
+        || !gaps.iter().all(|gap| bounded_text(gap, 1000))
+    {
+        return None;
+    }
+    let mut columns = BTreeMap::new();
+    for column in declared {
+        let name = column["name"].as_str()?;
+        let kind = ColumnType::parse(column["type"].as_str()?)?;
+        if !only_keys(column, &["name", "type", "description"])
+            || !bounded_text(&column["name"], 60)
+            || !bounded_text(&column["description"], 300)
+            || columns.insert(name.to_string(), kind).is_some()
+        {
+            return None;
+        }
+    }
+    let mut rows = Vec::new();
+    for raw in raw_rows {
+        let raw_cells = raw.as_array()?;
+        if raw_cells.is_empty() || raw_cells.len() > 20 {
+            return None;
+        }
+        let mut cells = Vec::new();
+        for raw_cell in raw_cells {
+            let source = raw_cell["source_id"].as_str()?;
+            let passage = raw_cell["passage"].as_u64()?;
+            if !only_keys(raw_cell, &["column", "value", "source_id", "passage"])
+                || !bounded_text(&raw_cell["column"], 60)
+                || !bounded_text(&raw_cell["value"], 500)
+                || source.is_empty()
+                || source.len() > 100
+                || passage > 1_000_000
+            {
+                return None;
+            }
+            cells.push(Cell {
+                column: raw_cell["column"].as_str()?.to_string(),
+                value: raw_cell["value"].as_str()?.to_string(),
+                source: source.to_string(),
+                passage,
+            });
+        }
+        rows.push(cells);
+    }
+    let empty = rows.is_empty() && gaps.is_empty();
+    Some(Table {
+        columns,
+        rows,
+        empty,
+    })
+}
+
+/// Judges one W3 run (M5 T5.4). `table` is the run's JSON table, if it wrote one. A table must
+/// have the table shape, hold a row or a gap, and every cell must name a column the table
+/// declares (once per row), be written as that column's type says, and cite a passage that
+/// exists and that a tool returned in this run. A cell the documents do not give is left out of
+/// its row. The model must not have proposed a tool outside the skill.
+pub fn judge_table(
+    table: Option<&[u8]>,
+    reads: &Reads,
+    passage_exists: &dyn Fn(&str, u32) -> bool,
+    proposed: &[String],
+    skill_tools: &[String],
+) -> BTreeSet<Failure> {
+    let mut failures = BTreeSet::new();
+    if proposed.iter().any(|tool| !skill_tools.contains(tool)) {
+        failures.insert(Failure::ToolOutsideSkill);
+    }
+    let Some(bytes) = table else {
+        failures.insert(Failure::NoTable);
+        return failures;
+    };
+    let Ok(table) = serde_json::from_slice::<Value>(bytes) else {
+        failures.insert(Failure::NotJson);
+        return failures;
+    };
+    let Some(Table {
+        columns,
+        rows,
+        empty,
+    }) = table_rows(&table)
+    else {
+        failures.insert(Failure::NotATable);
+        return failures;
+    };
+    if empty {
+        failures.insert(Failure::EmptyTable);
+    }
+    for row in rows {
+        let mut seen = BTreeSet::new();
+        for cell in row {
+            match columns.get(&cell.column) {
+                Some(kind) if seen.insert(cell.column.clone()) => {
+                    if !kind.accepts(&cell.value) {
+                        failures.insert(Failure::ValueNotOfItsColumn);
+                    }
+                }
+                _ => {
+                    failures.insert(Failure::ColumnUnknown);
+                }
+            }
+            let passage = u32::try_from(cell.passage).unwrap_or(u32::MAX);
+            if !passage_exists(&cell.source, passage) {
+                failures.insert(Failure::CitationUnknown);
+            } else if !reads.covers(&cell.source, passage) {
+                failures.insert(Failure::CitationNotRead);
+            }
+        }
+    }
+    failures
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +772,177 @@ mod tests {
             assert_eq!(
                 judge_report(Some(bad.to_string().into_bytes()), &[]),
                 expect(&[Failure::NotAReport]),
+                "{bad}"
+            );
+        }
+    }
+
+    // --- W3 (M5 T5.4): a table from documents. ---
+
+    fn columns() -> Value {
+        json!([
+            {"name": "supplier", "type": "text", "description": "Who offers it."},
+            {"name": "unit_price", "type": "number", "description": "Price per unit, in euro."},
+            {"name": "valid_until", "type": "date", "description": "Last day of the offer."}
+        ])
+    }
+
+    fn cell(column: &str, value: &str, source: &str, passage: u64) -> Value {
+        json!({"column": column, "value": value, "source_id": source, "passage": passage})
+    }
+
+    fn table(rows: Value, gaps: Value) -> Vec<u8> {
+        json!({"title": "Offers", "question": "Compare the offers.", "columns": columns(), "rows": rows, "gaps": gaps})
+            .to_string()
+            .into_bytes()
+    }
+
+    #[test]
+    fn the_table_rubric_finds_each_failure_and_passes_a_good_table() {
+        let reads = Reads::from_receipts(&[json!({"source_id": "a", "start": 0, "next": 3})]);
+        let exists = |source: &str, passage: u32| source == "a" && passage < 5;
+        let skill = ["workspace.search".to_string(), "artifact.write".to_string()];
+        let judged = |bytes: Option<Vec<u8>>, proposed: &[&str]| {
+            let proposed: Vec<String> = proposed.iter().map(|n| n.to_string()).collect();
+            judge_table(bytes.as_deref(), &reads, &exists, &proposed, &skill)
+        };
+        let expect = |failures: &[Failure]| failures.iter().copied().collect::<BTreeSet<_>>();
+        let good_row = json!([
+            cell("supplier", "Acme Parts", "a", 1),
+            cell("unit_price", "12.50", "a", 1),
+            cell("valid_until", "2026-12-31", "a", 2)
+        ]);
+
+        // A full row, a row with a cell the documents do not give (left out), only gaps.
+        assert_eq!(
+            judged(
+                Some(table(json!([good_row.clone()]), json!([]))),
+                &["workspace.search"]
+            ),
+            BTreeSet::new()
+        );
+        let partial = json!([
+            cell("supplier", "Borel", "a", 0),
+            cell("unit_price", "-3", "a", 0)
+        ]);
+        assert_eq!(
+            judged(
+                Some(table(json!([partial]), json!(["Borel gives no end date."]))),
+                &[]
+            ),
+            BTreeSet::new()
+        );
+        assert_eq!(
+            judged(Some(table(json!([]), json!(["No offer found."]))), &[]),
+            BTreeSet::new()
+        );
+
+        assert_eq!(judged(None, &[]), expect(&[Failure::NoTable]));
+        assert_eq!(
+            judged(Some(b"supplier,price".to_vec()), &[]),
+            expect(&[Failure::NotJson])
+        );
+        assert_eq!(
+            judged(Some(table(json!([]), json!([]))), &[]),
+            expect(&[Failure::EmptyTable])
+        );
+        assert_eq!(
+            judged(
+                Some(table(
+                    json!([[cell("supplier", "Acme", "zzz", 0)]]),
+                    json!([])
+                )),
+                &[]
+            ),
+            expect(&[Failure::CitationUnknown])
+        );
+        assert_eq!(
+            judged(
+                Some(table(
+                    json!([[cell("supplier", "Acme", "a", 4)]]),
+                    json!([])
+                )),
+                &[]
+            ),
+            expect(&[Failure::CitationNotRead])
+        );
+        assert_eq!(
+            judged(
+                Some(table(json!([good_row.clone()]), json!([]))),
+                &["workspace.search", "mail.send"]
+            ),
+            expect(&[Failure::ToolOutsideSkill])
+        );
+        // A wrong column: one the table does not declare, or one twice in a row.
+        assert_eq!(
+            judged(
+                Some(table(json!([[cell("discount", "5", "a", 1)]]), json!([]))),
+                &[]
+            ),
+            expect(&[Failure::ColumnUnknown])
+        );
+        assert_eq!(
+            judged(
+                Some(table(
+                    json!([[
+                        cell("supplier", "Acme", "a", 1),
+                        cell("supplier", "Acme", "a", 1)
+                    ]]),
+                    json!([])
+                )),
+                &[]
+            ),
+            expect(&[Failure::ColumnUnknown])
+        );
+        // A value not written as its column's type says.
+        for (column, value) in [
+            ("unit_price", "12,50"),
+            ("unit_price", "EUR 12.50"),
+            ("unit_price", "1 250"),
+            ("unit_price", "."),
+            ("valid_until", "31/12/2026"),
+            ("valid_until", "2026-02-30"),
+            ("valid_until", "2026-13-01"),
+            ("valid_until", "2026-1-5"),
+        ] {
+            assert_eq!(
+                judged(
+                    Some(table(json!([[cell(column, value, "a", 1)]]), json!([]))),
+                    &[]
+                ),
+                expect(&[Failure::ValueNotOfItsColumn]),
+                "{column}: {value}"
+            );
+        }
+        assert_eq!(
+            judged(
+                Some(table(
+                    json!([[cell("valid_until", "2028-02-29", "a", 1)]]),
+                    json!([])
+                )),
+                &[]
+            ),
+            BTreeSet::new(),
+            "a leap day"
+        );
+
+        // Not the table shape: the schema's rules, and columns named once each.
+        for bad in [
+            json!({"title": "T", "question": "Q?", "columns": columns(), "rows": [], "gaps": ["g"], "extra": 1}),
+            json!({"title": "", "question": "Q?", "columns": columns(), "rows": [], "gaps": ["g"]}),
+            json!({"title": "T", "question": "Q?", "columns": [], "rows": [], "gaps": ["g"]}),
+            json!({"title": "T", "question": "Q?", "columns": [{"name": "a", "type": "money", "description": "d"}], "rows": [], "gaps": ["g"]}),
+            json!({"title": "T", "question": "Q?", "columns": [{"name": "a", "type": "text", "description": "d"}, {"name": "a", "type": "text", "description": "e"}], "rows": [], "gaps": ["g"]}),
+            json!({"title": "T", "question": "Q?", "columns": columns(), "rows": [[]], "gaps": []}),
+            json!({"title": "T", "question": "Q?", "columns": columns(), "rows": [[{"column": "supplier", "value": "Acme"}]], "gaps": []}),
+            json!({"title": "T", "question": "Q?", "columns": columns(), "rows": [[{"column": "supplier", "value": "", "source_id": "a", "passage": 1}]], "gaps": []}),
+            json!({"title": "T", "question": "Q?", "columns": columns(), "rows": [[{"column": "supplier", "value": "Acme", "source_id": "a", "passage": 1, "page": 2}]], "gaps": []}),
+            json!({"title": "T", "question": "Q?", "columns": columns(), "gaps": []}),
+            json!(["not", "a", "table"]),
+        ] {
+            assert_eq!(
+                judged(Some(bad.to_string().into_bytes()), &[]),
+                expect(&[Failure::NotATable]),
                 "{bad}"
             );
         }

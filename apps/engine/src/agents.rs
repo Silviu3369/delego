@@ -55,7 +55,7 @@ struct FirstParty {
     limits: AgentLimits,
 }
 
-fn first_party() -> [FirstParty; 2] {
+fn first_party() -> [FirstParty; 3] {
     [
         FirstParty {
             id: "delego/investigator",
@@ -82,6 +82,21 @@ fn first_party() -> [FirstParty; 2] {
                 tool_calls: 2,
                 total_tokens: 60_000,
                 max_output_tokens: 2_000,
+                model_attempts: 2,
+            },
+        },
+        // W3 (M5 T5.4).
+        FirstParty {
+            id: "delego/collator",
+            name: "Collator",
+            role: "Tables from documents",
+            purpose: "Builds a table from your documents, one row per item, each cell traced to the passage it comes from.",
+            skill_id: "delego/extract-table",
+            limits: AgentLimits {
+                model_calls: 16,
+                tool_calls: 30,
+                total_tokens: 400_000,
+                max_output_tokens: 8_000,
                 model_attempts: 2,
             },
         },

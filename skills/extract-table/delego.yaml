@@ -1,0 +1,18 @@
+# Delego manifest of the first-party extract-table skill (architecture.md §12, W3; M5 T5.4).
+manifest: "1"
+id: delego/extract-table
+version: 1.0.0
+tools:
+  - workspace.search
+  - source.read
+  - artifact.write
+requires:
+  - tool_calling
+schemas:
+  output: schemas/output.json
+limits:
+  model_calls: 16
+  tool_calls: 30
+  total_tokens: 400000
+  max_output_tokens: 8000
+evals: evals/cases.json

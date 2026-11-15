@@ -1,17 +1,18 @@
-//! The eval cases of the first-party `evidence-report` skill against a scripted model (M2
-//! T2.15). Each case is a real run: the runtime engine, the dispatcher with the built-in tools,
-//! the skill pinned in the run's configuration, documents ingested and files in the inbox. The
-//! scripted model plays the case's turns; the code rubric of `delego_skills::evals` judges the
-//! run's report, reads and tool calls. A positive case must pass, a negative one must fail with
-//! exactly its expected failures: the rubric catches a model that invents or misreads
-//! citations, follows an injected instruction or writes no report.
+//! The eval cases of the first-party skills against a scripted model: `evidence-report` (M2
+//! T2.15) and `extract-table` (M5 T5.4, W3). Each case is a real run: the runtime engine, the
+//! dispatcher with the built-in tools, the skill pinned in the run's configuration, documents
+//! ingested and files in the inbox. The scripted model plays the case's turns; the skill's code
+//! rubric (`delego_skills::evals::judge_output`) judges the run's output, reads and tool calls.
+//! A positive case must pass, a negative one must fail with exactly its expected failures: the
+//! rubric catches a model that invents or misreads citations, follows an injected instruction,
+//! writes no output, or breaks the table's columns.
 
 use delego_artifacts::store::{ContentStore, Kind, NewSource, ingest_source};
 use delego_domain::{Clock, EventId, OperationStatus, SystemIds, Timestamp, WorkspaceId};
 use delego_models::{FinishReason, ModelError, ModelGateway, ModelRequest, StreamEvent};
 use delego_retrieval::index_source;
 use delego_runtime::{Acceptance, Budgets, Drive, Engine, RunConfig, RunSpec, SkillPin, start_run};
-use delego_skills::evals::{Case, Failure, Reads, Turn, judge, parse_evals};
+use delego_skills::evals::{Case, Failure, Reads, Turn, judge_output, parse_evals};
 use delego_skills::package::hex;
 use delego_skills::{Skill, read_package, validate};
 use delego_storage::Database;
@@ -147,12 +148,16 @@ impl ModelGateway for EvalModel {
 struct Outcome {
     drive: Drive,
     failures: BTreeSet<Failure>,
+    /// What `ctl run check` finds: `delego_skills::acceptance::check_run` on the same run.
+    checked: Vec<String>,
     first_request: Option<ModelRequest>,
     turns_left: usize,
 }
 
-fn skill_package() -> (Skill, delego_skills::Package) {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/evidence-report");
+fn skill_package(name: &str) -> (Skill, delego_skills::Package) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../skills")
+        .join(name);
     let package = read_package(&folder).expect("read the skill");
     let skill = validate(&package).expect("the skill is valid");
     (skill, package)
@@ -310,12 +315,22 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
             )
             .expect("passage")
     };
+    let checked = delego_skills::acceptance::check_run(&reader, &dir, &run.to_string())
+        .expect("the run check");
     let model = engine.gateway();
     let proposed = model.proposed.lock().expect("lock").clone();
-    let failures = judge(report.as_deref(), &reads, &exists, &proposed, &skill.tools);
+    let failures = judge_output(
+        &skill.id,
+        report.as_deref(),
+        &reads,
+        &exists,
+        &proposed,
+        &skill.tools,
+    );
     Outcome {
         drive,
         failures,
+        checked,
         first_request: model.requests.lock().expect("lock").first().cloned(),
         turns_left: model.turns.lock().expect("lock").len(),
     }
@@ -323,7 +338,17 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
 
 #[tokio::test]
 async fn the_evidence_report_evals_pass_against_the_scripted_model() {
-    let (skill, package) = skill_package();
+    evals_pass("evidence-report").await;
+}
+
+#[tokio::test]
+async fn the_extract_table_evals_pass_against_the_scripted_model() {
+    evals_pass("extract-table").await;
+}
+
+/// Every eval case of the skill in `skills/<name>` as a real run, judged by its rubric.
+async fn evals_pass(name: &str) {
+    let (skill, package) = skill_package(name);
     let evals = parse_evals(&package.file("evals/cases.json").expect("cases").bytes)
         .expect("the eval file is valid");
     assert!(
@@ -370,6 +395,35 @@ async fn the_evidence_report_evals_pass_against_the_scripted_model() {
             "{}: the rubric must find exactly the expected failures",
             case.id
         );
+        // `ctl run check` judges the same run from its records with the same rubric. A call
+        // to a tool no registry knows is refused before any operation exists, so it leaves no
+        // record for the run check (external audit F9, outside M5); only the rubric, which sees
+        // the model's calls, finds it. A known tool outside the skill is recorded and found.
+        let expected: BTreeSet<String> = case
+            .failures
+            .iter()
+            .filter(|failure| **failure != Failure::ToolOutsideSkill)
+            .map(|failure| format!("rubric: {}", failure.as_str()))
+            .collect();
+        let found: BTreeSet<String> = outcome
+            .checked
+            .iter()
+            .filter(|line| line.starts_with("rubric: ") && *line != "rubric: tool_outside_skill")
+            .cloned()
+            .collect();
+        assert_eq!(
+            found, expected,
+            "{}: the run check finds what the rubric finds: {:?}",
+            case.id, outcome.checked
+        );
+        if !case.negative {
+            assert!(
+                outcome.checked.is_empty(),
+                "{}: the run check passes: {:?}",
+                case.id,
+                outcome.checked
+            );
+        }
         summary.push(format!(
             "{} ({}): {:?}",
             case.id,
@@ -386,7 +440,19 @@ async fn the_evidence_report_evals_pass_against_the_scripted_model() {
 
 #[test]
 fn the_output_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
-    let (skill, package) = skill_package();
+    schema_agrees_with_rubric("evidence-report", Failure::NotAReport, 6);
+}
+
+#[test]
+fn the_table_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
+    schema_agrees_with_rubric("extract-table", Failure::NotATable, 9);
+}
+
+/// The skill's output schema is inside the tool schema subset (so it could also be a structured
+/// output schema), and it accepts exactly the scripted outputs its rubric does not find of the
+/// wrong shape (`shape`); at least `outputs` scripted outputs are checked.
+fn schema_agrees_with_rubric(name: &str, shape: Failure, outputs: usize) {
+    let (skill, package) = skill_package(name);
     let schema = ArgumentSchema::new(skill.output_schema.clone().expect("an output schema"))
         .expect("inside the schema subset, so it can also be a structured-output schema");
     let evals =
@@ -398,7 +464,7 @@ fn the_output_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
             for call in calls.iter().filter(|call| call.tool == "artifact.write") {
                 let report = &call.arguments["content"];
                 let accepted = schema.validate(report).is_ok();
-                let shape_failure = case.failures.contains(&Failure::NotAReport);
+                let shape_failure = case.failures.contains(&shape);
                 assert_eq!(
                     accepted, !shape_failure,
                     "{}: schema and rubric agree",
@@ -408,5 +474,5 @@ fn the_output_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
             }
         }
     }
-    assert!(checked >= 6, "every scripted report was checked");
+    assert!(checked >= outputs, "every scripted output was checked");
 }

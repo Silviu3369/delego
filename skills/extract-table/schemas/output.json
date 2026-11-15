@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "title": "Table from documents",
+  "description": "A table whose every cell cites the passage, read in the run that wrote it, its value comes from. A cell the documents do not give is left out of its row.",
+  "properties": {
+    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+    "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "columns": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 60},
+          "type": {"type": "string", "enum": ["text", "number", "date"]},
+          "description": {"type": "string", "minLength": 1, "maxLength": 300}
+        },
+        "required": ["name", "type", "description"],
+        "additionalProperties": false
+      }
+    },
+    "rows": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "properties": {
+            "column": {"type": "string", "minLength": 1, "maxLength": 60},
+            "value": {"type": "string", "minLength": 1, "maxLength": 500},
+            "source_id": {"type": "string", "minLength": 1, "maxLength": 100},
+            "passage": {"type": "integer", "minimum": 0, "maximum": 1000000}
+          },
+          "required": ["column", "value", "source_id", "passage"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {"type": "string", "minLength": 1, "maxLength": 1000}
+    }
+  },
+  "required": ["title", "question", "columns", "rows", "gaps"],
+  "additionalProperties": false
+}

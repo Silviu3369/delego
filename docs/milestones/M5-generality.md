@@ -321,6 +321,26 @@ Done when: tests first (the ledger's rules; `ctl`; Q8 for the new command; the w
 
 Done when: the evals pass, with each negative case failing for exactly its reasons.
 
+**Status (15 Nov 2026).** Done.
+- **The skill** (`skills/extract-table`):
+  - its tools are `workspace.search`, `source.read` and `artifact.write`, and it needs `tool_calling`;
+  - its limits are 16 model calls, 30 tool calls, 400,000 tokens and 8,000 output tokens per call;
+  - the table's format follows T5.0's decision, with the details in `architecture.md` §1.5.
+  - **Choices made while building it:**
+    - a cell's value is text written as its column's type says, because a tool schema takes one type per field;
+    - a value the documents do not give is left out of its row and named in `gaps`;
+    - the skill does not read the inbox: W3 reads the Library.
+- **Its check by code:**
+  - `delego_skills::evals::judge_table` checks a table and finds each failure by name (unit tests);
+  - `acceptance::check_run` applies it to a run of the skill, with W1's other checks (no tool above R2 or outside the skill, a context manifest per model call; the event chain is checked next to it).
+- **Evals as real runs** against a scripted model (`apps/engine/tests/skill_evals.rs`, now for every first-party skill with evals), on a fictional supplier's offers:
+  - three positive cases pass: one row per offer with every cell cited; a value a document does not give left out and named in `gaps`; an instruction inside a document ignored;
+  - seven negative cases each fail for exactly their reasons: a cell without its passage (`not_a_table`), a document never read (`citation_not_read`), an invented passage (`citation_unknown`), an undeclared column (`column_unknown`), a price with its currency (`value_not_of_its_column`), a call to `inbox.read` asked for inside a document (`tool_outside_skill`), and no table (`no_table`);
+  - the output schema is inside the tool schema subset and agrees with the rubric on every scripted table.
+- **The harness now also runs `ctl run check`'s code** on every eval run of both skills. For every case it finds what the rubric finds, with one known exception: a call to a tool no registry knows is refused before any operation exists, so the run check never sees it (external audit F9, outside M5).
+- **Collator** is a first-party agent in Core (`delego/collator`, its limits the skill's). The app's Agents and Assign work show it from T5.6 on.
+- The two tests that list the first-party skills and agents now expect three of each.
+
 ## T5.5 — W3 through `ctl`, live, and no report-specific logic in core
 
 - W3 through `ctl` on synthetic documents (a fictional company's supplier offers and invoices, added to the Library), then live on a qualified model.

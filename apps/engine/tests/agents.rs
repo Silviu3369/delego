@@ -98,6 +98,15 @@ fn the_first_party_agents_come_with_core_and_their_authority_is_derived() {
     assert_eq!(courier["tools"][0]["class"], "R3");
     assert_eq!(courier["tools"][0]["egress"], true);
     assert_eq!(courier["max_class"], "R3");
+    // W3 (M5 T5.4): Collator follows the table skill, which only reads and writes in Delego.
+    let collator = agent(&listing, "delego/collator");
+    assert_eq!(collator["skill_id"], "delego/extract-table");
+    assert_eq!(
+        tool_ids(collator),
+        ["workspace.search", "source.read", "artifact.write"]
+    );
+    assert_eq!(collator["max_class"], "R2");
+    assert_eq!(collator["model"], Value::Null, "no model name in code");
 }
 
 #[test]
@@ -176,7 +185,7 @@ fn a_persons_agent_only_narrows_its_skill() {
         .collect();
     assert_eq!(
         names,
-        ["Courier", "Investigator", "Reader"],
+        ["Collator", "Courier", "Investigator", "Reader"],
         "nothing else was added"
     );
 }

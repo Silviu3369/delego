@@ -45,6 +45,32 @@ pub const SKILLS: &[Bundled] = &[
             ),
         ],
     },
+    // W3 (M5 T5.4): a table from documents, every cell citing its passage.
+    Bundled {
+        name: "extract-table",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/extract-table/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/extract-table/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/extract-table/delego.yaml"),
+            ),
+            (
+                "evals/cases.json",
+                include_bytes!("../../../skills/extract-table/evals/cases.json"),
+            ),
+            (
+                "schemas/output.json",
+                include_bytes!("../../../skills/extract-table/schemas/output.json"),
+            ),
+        ],
+    },
     // W2 (M4 T4.4): publishes the report version handed over to the run.
     Bundled {
         name: "publish-report",

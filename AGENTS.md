@@ -97,7 +97,7 @@ cargo test -p delego-models --test conformance   # the qualification scenarios a
 cargo test -p delego-tools --test repository     # the repository connector's contract against its fake (T4.3)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test w2   # W2 through ctl on the fake repository (T4.4)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test security   # Q9, Q17 and, in development builds, Q4, Q5, Q6 (T4.5)
-cargo test -p delego-engine --test skill_evals   # the evidence-report skill's evals as real runs against a scripted model (T2.15)
+cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

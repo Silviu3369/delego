@@ -1,5 +1,6 @@
 //! A finished run judged by code against the skill it pinned (M2 T2.16: the W1 acceptance;
-//! M4 T4.4: the W2 acceptance of [`PUBLISH_SKILL`], in [`check_publication`]).
+//! M4 T4.4: the W2 acceptance of [`PUBLISH_SKILL`], in [`check_publication`]; M5 T5.4: the W3
+//! acceptance of [`crate::evals::TABLE_SKILL`], the same checks with the table's rubric).
 //!
 //! What is checked for W1, from the run's own records only: the run pinned a skill; no tool operation
 //! above R2 and none outside the skill's tools (from `operation.proposed`, which names each
@@ -9,7 +10,7 @@
 //! ([`crate::evals::judge`]): every citation an existing passage that a tool returned in this
 //! run. The event chain is checked by the ledger, next to this (`ctl run check`).
 
-use crate::evals::{Reads, judge};
+use crate::evals::{Reads, TABLE_SKILL, judge_output};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -95,10 +96,11 @@ pub fn check_run(
     }
 
     problems.extend(manifest_problems(connection, run)?);
-    problems.extend(report_problems(
+    problems.extend(output_problems(
         connection,
         data_dir,
         run,
+        pinned["skill"]["id"].as_str().unwrap_or(""),
         &used,
         &skill_tools,
     )?);
@@ -145,11 +147,13 @@ fn manifest_problems(connection: &Connection, run: &str) -> Result<Vec<String>, 
     Ok(problems)
 }
 
-/// W1: one JSON report, whose citations resolve to what the run read.
-fn report_problems(
+/// W1 and W3: one JSON output (a report, a table), judged by its skill's rubric: every citation
+/// resolves to what the run read.
+fn output_problems(
     connection: &Connection,
     data_dir: &Path,
     run: &str,
+    skill_id: &str,
     used: &[String],
     skill_tools: &[String],
 ) -> Result<Vec<String>, String> {
@@ -165,7 +169,12 @@ fn report_problems(
         .collect::<Result<_, _>>()
         .map_err(|error| error.to_string())?;
     if hashes.len() != 1 {
-        problems.push(format!("{} JSON reports, not one", hashes.len()));
+        let what = if skill_id == TABLE_SKILL {
+            "tables"
+        } else {
+            "reports"
+        };
+        problems.push(format!("{} JSON {what}, not one", hashes.len()));
     }
     let report = match hashes.first() {
         Some(hash) => {
@@ -186,7 +195,14 @@ fn report_problems(
             )
             .unwrap_or(false)
     };
-    for failure in judge(report.as_deref(), &reads, &exists, used, skill_tools) {
+    for failure in judge_output(
+        skill_id,
+        report.as_deref(),
+        &reads,
+        &exists,
+        used,
+        skill_tools,
+    ) {
         problems.push(format!("rubric: {}", failure.as_str()));
     }
     Ok(problems)
