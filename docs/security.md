@@ -94,6 +94,11 @@ Action digest; operation id; tool and version; schema digest; account; destinati
 
 Rules: one approval authorises one digest once. Editing creates a new proposal with a new digest. An expired, consumed or mismatched approval is rejected. A retry of the same operation stays part of the same approval; a new operation does not.
 
+A grant is held to the same moment (M5 T5.15, external audit F9):
+- The attempt that relies on a grant starts only if the grant is still neither revoked nor expired, checked in the transaction that opens it.
+- A retry after a transient failure is decided again. A revocation stops it. So does a grant that expired meanwhile: the action would now need an approval, so the operation fails (`approval_needed_before_retry`) and the model may propose it again.
+- An approved operation keeps its retries.
+
 ### 5.3 Completing a decision (ADR-012)
 
 The WebView is untrusted, and "approve" is a command it legitimately has, so Core-side validation cannot tell a real click from an injected script. Therefore:

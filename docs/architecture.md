@@ -397,7 +397,7 @@ A task from the desktop names an agent and carries choices only. Core refuses on
 7. `RequireApproval` → the run becomes WAITING(APPROVAL). The UI shows action, account, destination, data and artifact hash.
 8. The approval is stored against the digest, with expiry.
 9. Immediately before dispatch, policy runs again; revocations, expiry and budgets are rechecked.
-10. The approval is consumed atomically with the transition to `DISPATCHING`.
+10. The approval is consumed atomically with the transition to `DISPATCHING`. A grant the decision relied on is checked again in that same transaction: one revoked or expired since step 9 is not used (M5 T5.15).
 11. The credential reference is resolved inside the dispatcher, never in model context.
 12. The request is sent with an idempotency key when the target supports one.
 13. The receipt (or the error classification) is committed.
@@ -466,6 +466,13 @@ Delego does not promise exactly-once effects on arbitrary external APIs. It prov
 ### 8.6 Leases and fencing
 
 A worker claims a run with `UPDATE runs SET lease_owner=?, lease_expires_at=?, fence=fence+1 WHERE id=? AND (lease_owner IS NULL OR lease_expires_at < now)`. Every ledger write includes the fence it was claimed with and is rejected if the stored fence is higher. A worker renews its lease well before expiry; if renewal fails it stops dispatching new operations. Fencing cannot undo a request already accepted by an external system; that is what reconciliation is for.
+
+As built (M5 T5.15, external audit F1). The engine renews the lease at the start of every step and, while a model call or a tool call is awaited, every third of the lease (`Engine::keeping_lease`). So a call longer than the lease keeps it: one claim, no `LeaseLost`.
+- A renewal that finds the lease lost stops renewing.
+- The call is still awaited to its end, since dropping it could leave an effect half done. Its result is written only if the fence still holds.
+- The next step's renewal then stops the run before any new dispatch.
+
+Tests: `crates/delego-runtime/tests/engine.rs` (`a_model_call_longer_than_the_lease_keeps_it`, `a_tool_call_longer_than_the_lease_keeps_it`, `a_lease_lost_during_a_call_stops_the_run_before_any_new_dispatch`).
 
 ### 8.7 Budgets
 

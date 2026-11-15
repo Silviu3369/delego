@@ -35,6 +35,9 @@ const WRITE: &str = r#"{"to":"ops@example.test","body":"hi"}"#;
 
 struct TestClock(AtomicI64);
 
+/// How long the test grants hold.
+const GRANT_LIFETIME_MS: i64 = 3_600_000;
+
 impl Clock for TestClock {
     fn now(&self) -> Timestamp {
         Timestamp::from_unix_millis(self.0.load(Ordering::SeqCst))
@@ -160,6 +163,8 @@ impl Tool for Hang {
 struct RevokedMidway {
     database: Arc<Database>,
     grant: Mutex<Option<GrantId>>,
+    /// Instead of a revocation: the clock passes the grant's expiry while it runs (T5.15).
+    expire: Mutex<Option<Arc<TestClock>>>,
     calls: AtomicUsize,
 }
 
@@ -194,6 +199,9 @@ impl Tool for RevokedMidway {
                     Timestamp::from_unix_millis(START),
                 )
                 .expect("revoke");
+            }
+            if let Some(clock) = self.expire.lock().expect("clock").take() {
+                clock.advance(GRANT_LIFETIME_MS + 1);
             }
             Err(ToolFailure::Transient("busy".to_string()))
         })
@@ -273,6 +281,7 @@ fn world(name: &str, limits: Limits) -> World {
     let revoked_midway = Arc::new(RevokedMidway {
         database: database.clone(),
         grant: Mutex::new(None),
+        expire: Mutex::new(None),
         calls: AtomicUsize::new(0),
     });
     let mut registry = Registry::new();
@@ -392,7 +401,7 @@ impl World {
                 destination: None,
                 param_bounds: Vec::new(),
                 data_class: DataClass::Internal,
-                expires_at: Timestamp::from_unix_millis(START + 3_600_000),
+                expires_at: Timestamp::from_unix_millis(START + GRANT_LIFETIME_MS),
                 revoked_at: None,
             },
             event(),
@@ -800,6 +809,59 @@ async fn a_revocation_between_attempts_stops_the_retry() {
         1,
         "no attempt after the revocation"
     );
+}
+
+/// M5 T5.15 (external audit F9): a grant that expires between attempts stops the retry too.
+/// Without the grant the call would need an approval, so it is not repeated on the grant's
+/// authority; the operation fails and the model may propose it again.
+#[tokio::test]
+async fn a_grant_that_expires_between_attempts_stops_the_retry() {
+    let limits = Limits {
+        retry_delay: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let w = world("expired-midway", limits);
+    w.grant("test.revoked_midway");
+    *w.revoked_midway.expire.lock().expect("clock") = Some(w.clock.clone());
+    let outcome = w.dispatch("write", "test.revoked_midway", "{}").await;
+    assert!(
+        matches!(
+            &outcome,
+            Outcome::Failed { error_class, .. } if error_class == "approval_needed_before_retry"
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        w.revoked_midway.calls.load(Ordering::SeqCst),
+        1,
+        "no attempt after the grant expired"
+    );
+}
+
+/// The rule above keeps an approval's retries: the person approved the action, and a retry is
+/// the same action with the same key.
+#[tokio::test]
+async fn an_approved_write_is_still_retried_after_a_transient_failure() {
+    let limits = Limits {
+        retry_delay: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let w = world("approved-retry", limits);
+    let Outcome::AwaitingApproval { approval, .. } =
+        w.dispatch("send", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("an R3 write needs approval");
+    };
+    w.approve(approval, ApprovalDecision::Approved);
+    w.write.inject(Fault::Unavailable);
+    let (operation, _) = succeeded(&w.dispatch("send", "fake.write_idempotent", WRITE).await);
+    let outcomes: Vec<Option<String>> = attempts_of(&w.raw(), operation)
+        .expect("attempts")
+        .into_iter()
+        .map(|attempt| attempt.outcome)
+        .collect();
+    assert_eq!(outcomes, [Some("RETRY".into()), Some("SUCCEEDED".into())]);
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 1);
 }
 
 #[tokio::test]

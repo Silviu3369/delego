@@ -411,12 +411,38 @@ fn consume_approval(
     Ok(())
 }
 
+/// Checks, inside the transaction, that the grant `id` a decision relied on still holds: it
+/// exists, is not revoked and has not expired (M5 T5.15, external audit F9). The dispatcher
+/// read the grants and decided a moment before; a grant revoked or expired in between must
+/// not authorise the attempt, as an approval used or expired in between does not.
+fn check_grant(tx: &Transaction<'_>, id: GrantId, now: Timestamp) -> Result<(), LedgerError> {
+    let row: Option<(i64, Option<i64>)> = tx
+        .query_row(
+            "SELECT expires_at, revoked_at FROM grants WHERE id = ?1",
+            params![id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let unusable = |reason: &str| Err(LedgerError::GrantUnusable(reason.to_string()));
+    let Some((expires_at, revoked_at)) = row else {
+        return unusable("no such grant");
+    };
+    if revoked_at.is_some() {
+        return unusable("the grant was revoked");
+    }
+    if expires_at <= now.unix_millis() {
+        return unusable("the grant expired");
+    }
+    Ok(())
+}
+
 /// Opens an attempt of the operation (steps 9–10). `decision` is the policy recheck made
 /// immediately before.
 ///
 /// - From PROPOSED or AWAITING_APPROVAL the decision must be Allow and the operation moves to
 ///   DISPATCHING; from AWAITING_APPROVAL only by consuming an approval. If the basis is an
-///   approval, it is consumed here, in the same transaction.
+///   approval, it is consumed here, in the same transaction; if it is a grant, the grant must
+///   still hold ([`check_grant`]).
 /// - From UNKNOWN (re-sending with the same idempotency key, a reconciliation step) the status
 ///   does not change. The authority is the one used when the operation was first dispatched, so
 ///   the recheck only must not deny.
@@ -449,6 +475,9 @@ pub fn begin_attempt(
                         "an operation awaiting approval is dispatched only with its approval"
                             .to_string(),
                     );
+                }
+                if let Basis::Grant(id) = basis {
+                    check_grant(tx, *id, now)?;
                 }
                 set_status(tx, &mut record, OperationStatus::Dispatching)?;
                 status_event_kind(OperationStatus::Dispatching)

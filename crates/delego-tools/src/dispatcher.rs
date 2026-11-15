@@ -38,7 +38,9 @@ use delego_ledger::{
     OperationRecord, Settlement, ToolIdentity,
 };
 use delego_observability::failpoint::{self, Action as Failpoint};
-use delego_policy::{Action, Decision, DenyReason, Envelope, ParamValue, PolicyInput, decide};
+use delego_policy::{
+    Action, Basis, Decision, DenyReason, Envelope, ParamValue, PolicyInput, decide,
+};
 use delego_secrets::{CredentialRef, CredentialStore, Secret};
 use delego_storage::Database;
 use serde_json::{Value, json};
@@ -742,6 +744,13 @@ impl Dispatcher {
                 }
             }
             (Decision::Allow { .. }, _) => {
+                let approved = matches!(
+                    decision,
+                    Decision::Allow {
+                        basis: Basis::Approval(_),
+                        ..
+                    }
+                );
                 let attempt = AttemptId::new(&mut SystemIds);
                 ledger::begin_attempt(
                     &self.database,
@@ -752,7 +761,7 @@ impl Dispatcher {
                     event_id(),
                     self.now(),
                 )?;
-                self.call(run, checked, operation, attempt).await
+                self.call(run, checked, operation, attempt, approved).await
             }
         }
     }
@@ -854,12 +863,14 @@ impl Dispatcher {
     }
 
     /// Steps 11–13 from an open attempt: credential, call, receipt; transient failures retried.
+    /// `approved`: the attempt was allowed by the person's approval, which covers its retries.
     async fn call(
         &self,
         run: &RunContext,
         checked: &Checked<'_>,
         operation: OperationId,
         mut attempt: AttemptId,
+        approved: bool,
     ) -> Result<Outcome, DispatchError> {
         let mut number = 1;
         loop {
@@ -950,10 +961,21 @@ impl Dispatcher {
                     );
                 }
                 Err(ToolFailure::Transient(_)) => {
-                    // Step 9 again before the next attempt: a revocation stops the retry.
-                    if let Decision::Deny { reason, .. } = self.decide(run, checked, operation)? {
-                        let class = format!("denied_before_retry_{}", deny_reason(reason));
-                        return self.fail(run, operation, attempt, &class, None);
+                    // Step 9 again before the next attempt. Invariant: a retry is the same
+                    // action under the same authority. A revocation stops it. The person's
+                    // approval, once consumed, still covers it; a grant or the class default
+                    // must still allow it, so a grant that expired meanwhile stops it too
+                    // (M5 T5.15, external audit F9).
+                    match self.decide(run, checked, operation)? {
+                        Decision::Deny { reason, .. } => {
+                            let class = format!("denied_before_retry_{}", deny_reason(reason));
+                            return self.fail(run, operation, attempt, &class, None);
+                        }
+                        Decision::RequireApproval { .. } if !approved => {
+                            let class = "approval_needed_before_retry";
+                            return self.fail(run, operation, attempt, class, None);
+                        }
+                        _ => {}
                     }
                     tokio::time::sleep(self.limits.retry_delay).await;
                     let next = AttemptId::new(&mut SystemIds);

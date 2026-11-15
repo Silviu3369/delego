@@ -16,8 +16,8 @@ use delego_models::{
 };
 use delego_policy::ApprovalDecision;
 use delego_runtime::{
-    ASK_USER, Acceptance, Budgets, ConnectionConfig, Drive, Engine, RunConfig, RunSpec, SkillPin,
-    answer_approval, start_run,
+    ASK_USER, Acceptance, Budgets, ConnectionConfig, Drive, Engine, EngineError, RunConfig,
+    RunSpec, SkillPin, answer_approval, start_run,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const START: i64 = 1_793_500_000_000;
@@ -93,6 +93,89 @@ impl Tool for CancelDuringCall {
                 receipt: json!({"worked": true}),
             })
         })
+    }
+}
+
+/// How long a "long" call takes on the test clock: 50 s, longer than the 30 s lease, in five
+/// steps with a real pause after each, so the engine's lease renewal can run in between.
+const LONG_CALL_STEPS: i64 = 5;
+const LONG_CALL_STEP_MS: i64 = 10_000;
+
+async fn take_long(clock: &TestClock) {
+    for _ in 0..LONG_CALL_STEPS {
+        clock.0.fetch_add(LONG_CALL_STEP_MS, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+/// R1, local: a call that takes longer than the lease (external audit F1).
+struct LongCall {
+    clock: Arc<TestClock>,
+}
+
+impl Tool for LongCall {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "test.long_call".to_string(),
+            version: "1".to_string(),
+            operation: "work".to_string(),
+            class: SideEffectClass::R1,
+            egress: false,
+            destination_argument: None,
+            schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            idempotent: true,
+            queryable: false,
+            artifact_arguments: Vec::new(),
+        }
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        _invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        Box::pin(async move {
+            take_long(&self.clock).await;
+            Ok(ToolOutcome::Done {
+                receipt: json!({"worked": "long"}),
+            })
+        })
+    }
+}
+
+/// A provider whose first call takes longer than the lease (external audit F1). With
+/// `taken`, another worker claims the run during that call, after the lease expired.
+struct LongFirstCall {
+    inner: ScriptedModel,
+    clock: OnceLock<Arc<TestClock>>,
+    taken: Option<(Arc<Database>, RunId)>,
+    calls: AtomicUsize,
+}
+
+impl ModelGateway for LongFirstCall {
+    fn call(&self, request: ModelRequest) -> impl Future<Output = Reply> + Send {
+        let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+        let clock = self.clock.get().expect("clock set").clone();
+        let taken = self.taken.clone();
+        let reply = self.inner.call(request);
+        async move {
+            if first {
+                match taken {
+                    None => take_long(&clock).await,
+                    Some((database, run)) => {
+                        // The lease expires with no chance to renew it, and worker-b claims
+                        // the run; then the engine's renewal runs and finds it lost.
+                        clock.0.fetch_add(31_000, Ordering::SeqCst);
+                        let claimed =
+                            ledger::claim(&database, run, "worker-b", clock.now(), 30_000, event())
+                                .expect("claim");
+                        assert!(claimed.is_some(), "worker-b takes the expired lease");
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                }
+            }
+            reply.await
+        }
     }
 }
 
@@ -200,6 +283,7 @@ fn config() -> RunConfig {
             "fake.write_nonidempotent",
             "fake.slow",
             "test.cancel_during_call",
+            "test.long_call",
         ]
         .map(str::to_string)
         .to_vec(),
@@ -275,12 +359,15 @@ fn world<G: ModelGateway>(
         run: Mutex::new(Some(run)),
     });
     let mut registry = Registry::new();
-    let tools: [Arc<dyn Tool>; 5] = [
+    let tools: [Arc<dyn Tool>; 6] = [
         read.clone(),
         Arc::new(FakeWriteIdempotent::new(log.clone())),
         write_once.clone(),
         Arc::new(FakeSlow::new(log.clone())),
         cancel_tool,
+        Arc::new(LongCall {
+            clock: clock.clone(),
+        }),
     ];
     for tool in tools {
         registry.register(tool).expect("register");
@@ -292,7 +379,7 @@ fn world<G: ModelGateway>(
         clock.clone(),
         Limits::default(),
     );
-    let engine = Engine::new(
+    let mut engine = Engine::new(
         database.clone(),
         dispatcher,
         gateway(database.clone(), run),
@@ -301,6 +388,8 @@ fn world<G: ModelGateway>(
         "worker-a",
         30_000,
     );
+    // Real time is short in tests; a long call moves the test clock in steps (`take_long`).
+    engine.renew_lease_every(Duration::from_millis(10));
     World {
         database,
         path,
@@ -1660,4 +1749,98 @@ async fn a_run_waits_for_its_account_and_asks_again_after_a_new_token() {
     };
     assert_eq!(reason, WaitingReason::ConnectionRequired);
     assert_eq!(w.effects(FakeWriteIdempotent::ID), 0);
+}
+
+// --- External audit F1 (M5 T5.15): the lease is kept while a call is awaited. ---
+
+fn lease_claims<G: ModelGateway>(w: &World<G>) -> i64 {
+    w.count("SELECT count(*) FROM events WHERE kind = 'run.lease_claimed'")
+}
+
+fn set_clock(w: &World<LongFirstCall>) {
+    assert!(
+        w.engine.gateway().clock.set(w.clock.clone()).is_ok(),
+        "the clock is set once"
+    );
+}
+
+#[tokio::test]
+async fn a_model_call_longer_than_the_lease_keeps_it() {
+    let w = world(
+        "long-model-call",
+        Acceptance::default(),
+        |_, _| {},
+        |_, _| LongFirstCall {
+            inner: ScriptedModel::new([ok(scripts::text("Done after a long think."))]),
+            clock: OnceLock::new(),
+            taken: None,
+            calls: AtomicUsize::new(0),
+        },
+    );
+    set_clock(&w);
+    let result = w.engine.drive(w.run).await;
+    assert!(
+        matches!(result, Ok(Drive::Succeeded)),
+        "the run goes on after a call of {} s: {result:?}",
+        LONG_CALL_STEPS * LONG_CALL_STEP_MS / 1000
+    );
+    assert_eq!(lease_claims(&w), 1, "one claim, never taken again");
+}
+
+#[tokio::test]
+async fn a_tool_call_longer_than_the_lease_keeps_it() {
+    let w = scripted(
+        "long-tool-call",
+        receipts(&["test.long_call"]),
+        vec![
+            ok(scripts::tool_call("c1", "test.long_call", "{}")),
+            ok(scripts::text("Done.")),
+        ],
+    );
+    let result = w.engine.drive(w.run).await;
+    assert!(
+        matches!(result, Ok(Drive::Succeeded)),
+        "the run goes on after a long tool call: {result:?}"
+    );
+    assert_eq!(lease_claims(&w), 1);
+}
+
+#[tokio::test]
+async fn a_lease_lost_during_a_call_stops_the_run_before_any_new_dispatch() {
+    let w = world(
+        "lease-taken",
+        Acceptance::default(),
+        |_, _| {},
+        |database, run| LongFirstCall {
+            inner: ScriptedModel::new([
+                ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a"}"#)),
+                ok(scripts::text("done")),
+            ]),
+            clock: OnceLock::new(),
+            taken: Some((database, run)),
+            calls: AtomicUsize::new(0),
+        },
+    );
+    set_clock(&w);
+    let result = w.engine.drive(w.run).await;
+    assert!(
+        matches!(
+            result,
+            Err(EngineError::Ledger(
+                ledger::LedgerError::LeaseLost | ledger::LedgerError::StaleFence { .. }
+            ))
+        ),
+        "worker-b owns the run now: {result:?}"
+    );
+    assert_eq!(
+        w.effects(FakeRead::ID),
+        0,
+        "nothing dispatched after the loss"
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE kind = 'TOOL'"),
+        0
+    );
+    let holder = ledger::lease_holder(&w.raw(), w.run).expect("holder");
+    assert_eq!(holder.map(|(owner, _)| owner).as_deref(), Some("worker-b"));
 }

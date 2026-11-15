@@ -92,6 +92,9 @@ pub enum LedgerError {
     UnknownApproval,
     /// The approval exists but cannot authorise this dispatch; the reason says why.
     ApprovalUnusable(String),
+    /// The grant a decision relied on cannot authorise this dispatch now (revoked, expired or
+    /// unknown); the reason says why (M5 T5.15).
+    GrantUnusable(String),
     /// No open attempt with this id for the operation.
     UnknownAttempt,
     UnknownProvider,
@@ -142,6 +145,7 @@ impl fmt::Display for LedgerError {
             LedgerError::LeaseLost => write!(f, "the lease expired or was taken over"),
             LedgerError::UnknownApproval => write!(f, "unknown approval"),
             LedgerError::ApprovalUnusable(reason) => write!(f, "approval unusable: {reason}"),
+            LedgerError::GrantUnusable(reason) => write!(f, "grant unusable: {reason}"),
             LedgerError::UnknownAttempt => write!(f, "no open attempt with this id"),
             LedgerError::UnknownProvider => write!(f, "unknown provider"),
             LedgerError::ProviderExists => write!(

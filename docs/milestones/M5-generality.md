@@ -244,7 +244,16 @@ What was built:
 
 Done when: the tests pass; the recovery suite passes 20 consecutive runs.
 
-## T5.16 — A native confirmation for changes that widen where data may go (audit F2, second part)
+**Status (15 Nov 2026).** Built, tests first, each seen failing before its fix.
+- **The lease** (`crates/delego-runtime/src/engine.rs`, `keeping_lease`):
+  - The engine renews it every third of the lease while a model call, a tool call or a reconciliation is awaited.
+  - A renewal that finds it lost stops renewing, and the call is still awaited to its end.
+  - Three tests on the test clock, with a lease of 30 s:
+    - a model call of 50 s and a tool call of 50 s each end with one claim and no `LeaseLost` (before the fix: `LeaseLost`, as the audit found);
+    - a lease taken by another worker during a call stops the run with nothing dispatched after it.
+  - Looped 20 times.
+- **A grant re-checked when the attempt opens** (`delego-ledger`, `check_grant`): a revoked, expired or unknown grant gives `GrantUnusable` and changes nothing. The run's next step decides again.
+- **A retry decided again** (`delego-tools` dispatcher): a grant that expired between attempts stops the retry (`approval_needed_before_retry`), and an approved operation keeps its retries. Tests for both. — A native confirmation for changes that widen where data may go (audit F2, second part)
 
 - First, ADR-012 is amended (Silviu decides the text). The native confirmation then also covers three changes that widen where workspace data may go:
   - adding a provider (its endpoint, locality and authentication);

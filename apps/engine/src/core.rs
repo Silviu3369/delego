@@ -90,6 +90,7 @@ fn ledger_refusal(error: LedgerError) -> Refusal {
         | LedgerError::UnknownAccount => (ErrorCode::NotFound, error.to_string()),
         LedgerError::InvalidOperation(_)
         | LedgerError::ApprovalUnusable(_)
+        | LedgerError::GrantUnusable(_)
         | LedgerError::InvalidTransition(_)
         | LedgerError::ProviderExists
         | LedgerError::AccountExists => (ErrorCode::Conflict, error.to_string()),

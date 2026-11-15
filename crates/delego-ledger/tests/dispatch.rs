@@ -1369,3 +1369,64 @@ fn a_waiting_operation_fails_when_its_account_is_gone_and_is_cancelled_with_its_
     assert!(closure.cancelled.contains(&waiting.to_string()));
     assert_eq!(status(&s, waiting), "CANCELLED");
 }
+
+/// A grant for `fake.read` in the setup's workspace, valid until `expires_at`.
+fn read_grant(s: &Setup, expires_at: Timestamp) -> Grant {
+    Grant {
+        id: GrantId::new(&mut SystemIds),
+        workspace: s.workspace,
+        tool_id: "fake.read".to_string(),
+        operation: "read".to_string(),
+        connection: None,
+        destination: None,
+        param_bounds: Vec::new(),
+        data_class: DataClass::Internal,
+        expires_at,
+        revoked_at: None,
+    }
+}
+
+/// M5 T5.15 (external audit F9): the dispatcher reads the grants, decides, then opens the
+/// attempt. A grant revoked or expired in between is not used, as an approval is not.
+#[test]
+fn an_attempt_allowed_by_a_grant_starts_only_while_the_grant_holds() {
+    let s = setup("grant-recheck");
+    let start = |op: OperationId, grant: GrantId| {
+        begin_attempt(
+            &s.database,
+            s.fence,
+            op,
+            allow(Basis::Grant(grant)),
+            AttemptId::new(&mut SystemIds),
+            event(),
+            NOW,
+        )
+    };
+
+    let revoked = read_grant(&s, LATER);
+    insert_grant(&s.database, revoked.clone(), event(), NOW).expect("insert");
+    revoke_grant(&s.database, revoked.id, event(), NOW).expect("revoke");
+    let expired = read_grant(&s, NOW);
+    insert_grant(&s.database, expired.clone(), event(), NOW).expect("insert");
+    let unknown = GrantId::new(&mut SystemIds);
+    for (step, grant, why) in [
+        ("revoked", revoked.id, "revoked"),
+        ("expired", expired.id, "expired"),
+        ("unknown", unknown, "no such grant"),
+    ] {
+        let op = proposed(&s, step, DIGEST);
+        let result = start(op, grant);
+        assert!(
+            matches!(&result, Err(LedgerError::GrantUnusable(reason)) if reason.contains(why)),
+            "{step}: {result:?}"
+        );
+        assert_eq!(status(&s, op), "PROPOSED", "{step}: nothing changed");
+    }
+    assert_eq!(count(&s, "SELECT count(*) FROM attempts"), 0);
+
+    let valid = read_grant(&s, LATER);
+    insert_grant(&s.database, valid.clone(), event(), NOW).expect("insert");
+    let op = proposed(&s, "valid", DIGEST);
+    start(op, valid.id).expect("a grant that holds");
+    assert_eq!(status(&s, op), "DISPATCHING");
+}

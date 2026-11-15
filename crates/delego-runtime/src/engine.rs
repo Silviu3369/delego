@@ -43,7 +43,9 @@ use delego_tools::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The tool through which the model asks the user a question; handled by the engine.
 pub const ASK_USER: &str = "delego.ask_user";
@@ -270,6 +272,8 @@ pub struct Engine<G> {
     clock: Arc<dyn Clock>,
     worker: String,
     lease_ms: i64,
+    /// How often, in real time, the lease is renewed while a call is awaited.
+    renew_every: Duration,
 }
 
 impl<G: ModelGateway> Engine<G> {
@@ -290,7 +294,14 @@ impl<G: ModelGateway> Engine<G> {
             clock,
             worker: worker.to_string(),
             lease_ms,
+            renew_every: Duration::from_millis(u64::try_from(lease_ms / 3).unwrap_or(1).max(1)),
         }
+    }
+
+    /// Renews the lease every `every` while a call is awaited, instead of a third of the
+    /// lease. For tests, whose clock is not real time.
+    pub fn renew_lease_every(&mut self, every: Duration) {
+        self.renew_every = every;
     }
 
     pub fn gateway(&self) -> &G {
@@ -382,7 +393,10 @@ impl<G: ModelGateway> Engine<G> {
             tool: &call.name,
             arguments: &call.arguments,
         };
-        if let Outcome::Unknown { operation } = self.dispatcher.reconcile(&context, call).await? {
+        let reconciled = self
+            .keeping_lease(lease, self.dispatcher.reconcile(&context, call))
+            .await?;
+        if let Outcome::Unknown { operation } = reconciled {
             return Ok(Drive::Waiting {
                 reason: WaitingReason::Reconciliation,
                 detail: json!({ "operation": operation.to_string(), "step_key": step }),
@@ -390,6 +404,34 @@ impl<G: ModelGateway> Engine<G> {
         }
         ledger::requeue(&self.database, fence.run, event(), self.now())?;
         self.run_loop(lease).await
+    }
+
+    /// Awaits `call`, a step that calls a model or a tool, while keeping the run's lease
+    /// (architecture.md §8.6; M5 T5.15, external audit F1).
+    ///
+    /// Invariants:
+    /// - Every `renew_every` the lease's expiry moves forward, so a call longer than the lease
+    ///   does not lose it.
+    /// - The call is always awaited to its end, even after a renewal found the lease lost:
+    ///   dropping it could leave an effect half done. Its result is written only if the fence
+    ///   still holds, and the run loop's next renewal stops the run before any new dispatch.
+    /// - Another error from a renewal (a busy database) is tried again at the next tick.
+    async fn keeping_lease<T>(&self, lease: &mut Lease, call: impl Future<Output = T>) -> T {
+        let mut call = std::pin::pin!(call);
+        let mut held = true;
+        loop {
+            tokio::select! {
+                biased;
+                output = &mut call => return output,
+                () = tokio::time::sleep(self.renew_every), if held => {
+                    match ledger::renew(&self.database, lease, self.now(), self.lease_ms) {
+                        Ok(renewed) => *lease = renewed,
+                        Err(LedgerError::LeaseLost) => held = false,
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
     }
 
     fn config(record: &RunRecord) -> Result<RunConfig, EngineError> {
@@ -441,7 +483,8 @@ impl<G: ModelGateway> Engine<G> {
                     if state.tokens >= budgets.total_tokens {
                         return self.exhausted(fence, &state, "total_tokens");
                     }
-                    match self.model_step(fence, *n, &state, &config).await? {
+                    let step = self.model_step(fence, *n, &state, &config);
+                    match self.keeping_lease(lease, step).await? {
                         ModelStep::Continue => {}
                         ModelStep::Wait(reason, detail) => return self.wait(fence, reason, detail),
                         ModelStep::Fail(reason) => {
@@ -461,7 +504,8 @@ impl<G: ModelGateway> Engine<G> {
                         tool: &call.name,
                         arguments: &call.arguments,
                     };
-                    match self.dispatcher.dispatch(&context, proposed).await? {
+                    let dispatched = self.dispatcher.dispatch(&context, proposed);
+                    match self.keeping_lease(lease, dispatched).await? {
                         Outcome::Rejected(error) => {
                             rejected.insert(
                                 step.clone(),
