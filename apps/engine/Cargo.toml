@@ -75,6 +75,17 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "w2"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# Accounts (T4.2) and agents (M5 T5.3) through ctl. They add accounts and providers, which ctl
+# does only in development builds since M5 T5.16 (ADR-012 amendment): release builds complete
+# those changes in the desktop's native confirmation (tests/security, q08_ctl_*).
+[[test]]
+name = "accounts"
+required-features = ["dev-approvals"]
+
+[[test]]
+name = "agents"
+required-features = ["dev-approvals"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

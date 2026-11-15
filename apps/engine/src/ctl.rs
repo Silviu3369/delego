@@ -544,6 +544,8 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             auth: auth.clone(),
             credential_ref: credential.clone(),
             locality: locality.clone(),
+            // ctl has no native confirmation: Core takes this only in development builds.
+            confirmed: None,
         }),
         CtlCommand::Provider(ProviderCommand::List) => Message::ProviderList(ProviderList {}),
         CtlCommand::Account(AccountCommand::Add {
@@ -554,6 +556,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             name: name.clone(),
             connector: connector.clone(),
             destination: destination.clone(),
+            confirmed: None,
         }),
         CtlCommand::Account(AccountCommand::List) => Message::AccountList(AccountList {}),
         CtlCommand::Account(AccountCommand::Show { id }) => Message::AccountGet(AccountGet {
@@ -704,6 +707,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::DataPolicySet(DataPolicySet {
                 data_class: class.clone(),
                 localities: localities.clone(),
+                confirmed: None,
             })
         }
         CtlCommand::Skill(SkillCommand::Enable { digest }) => Message::SkillEnable(SkillEnable {

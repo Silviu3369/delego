@@ -203,6 +203,7 @@ fn round_trip_of_every_message_kind() {
             auth: "none".to_string(),
             credential_ref: None,
             locality: Some("LOCAL".to_string()),
+            confirmed: None,
         }),
         Message::ProviderAdded(ProviderAdded {
             provider_id: "local".to_string(),
@@ -346,6 +347,9 @@ fn round_trip_of_every_message_kind() {
         Message::DataPolicySet(DataPolicySet {
             data_class: "CONFIDENTIAL".to_string(),
             localities: vec!["LOCAL".to_string(), "LAN".to_string()],
+            confirmed: Some(
+                serde_json::json!({"change": "data_policy.set", "data_class": "CONFIDENTIAL", "localities": ["LOCAL", "LAN"]}),
+            ),
         }),
         Message::DataPolicyState(DataPolicyState {
             workspace_id: "w".to_string(),
@@ -452,6 +456,7 @@ fn round_trip_of_every_message_kind() {
             name: "w2-test".to_string(),
             connector: "connector-a".to_string(),
             destination: "owner/repository".to_string(),
+            confirmed: None,
         }),
         Message::AccountAdded(AccountAdded {
             account: account_view(),

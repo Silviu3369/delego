@@ -32,6 +32,11 @@
           "const": "conflict",
           "description": "Not possible in the current state, such as cancelling a finished run.",
           "type": "string"
+        },
+        {
+          "const": "confirmation_required",
+          "description": "A change from the desktop that widens where data may go, sent without the native\nconfirmation: the shell confirms it and sends it again (ADR-012 amendment, M5 T5.16).",
+          "type": "string"
         }
       ]
     }

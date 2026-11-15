@@ -144,3 +144,72 @@ fn q17_the_pipe_name_cannot_be_derived_from_the_user_sid_alone() {
     }
     assert_ne!(names[0], names[1]);
 }
+
+/// M5 T5.16 (ADR-012 amendment): outside development builds `ctl` adds no provider and no
+/// account and lets no data class go somewhere new; those changes are completed in the
+/// desktop's native confirmation. Narrowing needs none.
+#[cfg(not(feature = "dev-approvals"))]
+#[test]
+fn q08_ctl_widens_nothing_where_data_may_go_outside_development_builds() {
+    use delego_models::adapters::FAMILIES;
+    let dir = fresh_dir("engine-ipc", "ctl-widening");
+    let _core = Core::start(&dir);
+    let (_, listing, _) = ctl(&dir, &["account", "list"]);
+    let connector = listing[0]["body"]["connectors"][0]["connector"]
+        .as_str()
+        .expect("this build has a connector")
+        .to_string();
+    let widening: [&[&str]; 3] = [
+        &[
+            "provider",
+            "add",
+            "remote",
+            "--protocol",
+            FAMILIES[0],
+            "--base-url",
+            "https://models.example.test/v1",
+            "--auth",
+            "none",
+        ],
+        &[
+            "account",
+            "add",
+            "t516-release",
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+        &["data-policy", "set", "CONFIDENTIAL", "LOCAL", "REMOTE"],
+    ];
+    for args in widening {
+        let (code, lines, stderr) = ctl(&dir, args);
+        assert_eq!(
+            code,
+            Some(1),
+            "{args:?} must be refused: {stderr} {lines:?}"
+        );
+        assert_eq!(lines[0]["body"]["code"], "refused", "{args:?}");
+        let message = lines[0]["body"]["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("native confirmation"),
+            "{args:?}: {message}"
+        );
+    }
+    let (code, lines, stderr) = ctl(&dir, &["data-policy", "set", "INTERNAL", "LOCAL"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "narrowing needs no confirmation: {stderr} {lines:?}"
+    );
+    let (_, shown, _) = ctl(&dir, &["data-policy", "show"]);
+    assert_eq!(
+        shown[0]["body"]["policy"]["CONFIDENTIAL"],
+        serde_json::json!(["LOCAL"]),
+        "nothing widened"
+    );
+    let (_, providers, _) = ctl(&dir, &["provider", "list"]);
+    assert_eq!(providers[0]["body"]["providers"], serde_json::json!([]));
+    let (_, accounts, _) = ctl(&dir, &["account", "list"]);
+    assert_eq!(accounts[0]["body"]["accounts"], serde_json::json!([]));
+}

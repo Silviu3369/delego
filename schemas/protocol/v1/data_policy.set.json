@@ -3,6 +3,9 @@
   "additionalProperties": false,
   "description": "Body of `data_policy.set` (security.md §9): the localities one data class may be sent to for\ninference. The rest of the policy is unchanged; secret data is never sent anywhere.",
   "properties": {
+    "confirmed": {
+      "description": "Needed only when the change widens the class's localities.\nWhen it widens: what the desktop's native confirmation showed for this change (ADR-012 amendment, M5\nT5.16): its [`crate::change_subject`]. Added only by the shell after the person\nconfirmed; absent from `ctl` in development builds."
+    },
     "data_class": {
       "description": "`PUBLIC`, `INTERNAL` or `CONFIDENTIAL`.",
       "type": "string"

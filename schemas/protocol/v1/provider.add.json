@@ -10,6 +10,9 @@
     "base_url": {
       "type": "string"
     },
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed for this change (ADR-012 amendment, M5\nT5.16): its [`crate::change_subject`]. Added only by the shell after the person\nconfirmed; absent from `ctl` in development builds."
+    },
     "credential_ref": {
       "default": null,
       "description": "Required exactly when `auth` is not `none`.",

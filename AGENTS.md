@@ -77,6 +77,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
 # documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL] | list; inbox add <file> (T3.9); skill import <folder> | list | enable <digest>; tool list (T3.7)
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)
+#   (M5 T5.16: provider add, account add and a data-policy set that widens a class need --features dev-approvals;
+#    release builds complete them in the desktop's native confirmation)
 # accounts (T4.2): account add <name> --connector <id> --destination <d> | list | show <id> | remove <id> | resume <id> (M5 T5.1: after save-key.ps1, the runs waiting for it go on)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
@@ -89,7 +91,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 98%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1), an account added and removed (T4.2) and W2 from a report's page (T4.6) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1), an account added and removed (T4.2), W2 from a report's page (T4.6) and a provider and a wider data rule confirmed natively (T5.16) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-tools --test repository     # the repository connector's contract against its fake (T4.3)

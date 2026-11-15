@@ -952,6 +952,9 @@ pub enum ErrorCode {
     Refused,
     /// Not possible in the current state, such as cancelling a finished run.
     Conflict,
+    /// A change from the desktop that widens where data may go, sent without the native
+    /// confirmation: the shell confirms it and sends it again (ADR-012 amendment, M5 T5.16).
+    ConfirmationRequired,
 }
 
 /// The envelope as it appears on the wire. Decoding goes through this type after the version
@@ -978,6 +981,11 @@ pub struct AccountAdd {
     pub connector: String,
     /// The one destination the account may write to, as its connector checks it.
     pub destination: String,
+    /// What the desktop's native confirmation showed for this change (ADR-012 amendment, M5
+    /// T5.16): its [`crate::change_subject`]. Added only by the shell after the person
+    /// confirmed; absent from `ctl` in development builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
 }
 
 /// Body of `account.added`.
@@ -1237,6 +1245,11 @@ pub struct ProviderAdd {
     /// `LOCAL`, `LAN` or `REMOTE`: may only make the locality computed at connect time stricter.
     #[serde(default)]
     pub locality: Option<String>,
+    /// What the desktop's native confirmation showed for this change (ADR-012 amendment, M5
+    /// T5.16): its [`crate::change_subject`]. Added only by the shell after the person
+    /// confirmed; absent from `ctl` in development builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
 }
 
 /// Body of `provider.added`.
@@ -1540,6 +1553,12 @@ pub struct DataPolicySet {
     pub data_class: String,
     /// `LOCAL`, `LAN` and `REMOTE`, any of them; none: nowhere.
     pub localities: Vec<String>,
+    /// Needed only when the change widens the class's localities.
+    /// When it widens: what the desktop's native confirmation showed for this change (ADR-012 amendment, M5
+    /// T5.16): its [`crate::change_subject`]. Added only by the shell after the person
+    /// confirmed; absent from `ctl` in development builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
 }
 
 /// Body of `data_policy.state`.
@@ -1808,4 +1827,86 @@ pub struct RunSummary {
 #[serde(deny_unknown_fields)]
 pub struct RunListing {
     pub runs: Vec<RunSummary>,
+}
+
+/// The change a native confirmation shows and binds, for the three changes that widen where
+/// workspace data may go (ADR-012 amendment, M5 T5.16): adding a provider, setting a data class's
+/// localities, adding an account. Its own fields, without `confirmed`; `None` for any other
+/// message. The shell sends it as `confirmed` after the person confirmed; Core applies the
+/// change only when the two are equal.
+pub fn change_subject(message: &Message) -> Option<Value> {
+    match message {
+        Message::ProviderAdd(add) => Some(serde_json::json!({
+            "change": "provider.add",
+            "provider_id": add.provider_id,
+            "protocol": add.protocol,
+            "base_url": add.base_url,
+            "auth": add.auth,
+            "credential_ref": add.credential_ref,
+            "locality": add.locality,
+        })),
+        Message::DataPolicySet(set) => Some(serde_json::json!({
+            "change": "data_policy.set",
+            "data_class": set.data_class,
+            "localities": set.localities,
+        })),
+        Message::AccountAdd(add) => Some(serde_json::json!({
+            "change": "account.add",
+            "name": add.name,
+            "connector": add.connector,
+            "destination": add.destination,
+        })),
+        _ => None,
+    }
+}
+
+/// Whether setting a data class's localities to `requested` lets its data go somewhere
+/// `current` does not (M5 T5.16): only such a change needs the native confirmation.
+pub fn widens(current: &[String], requested: &[String]) -> bool {
+    requested.iter().any(|locality| !current.contains(locality))
+}
+
+#[cfg(test)]
+mod change_tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_new_locality_widens_a_data_class() {
+        let local = names(&["LOCAL"]);
+        let wide = names(&["LOCAL", "REMOTE"]);
+        assert!(widens(&local, &wide));
+        assert!(widens(&[], &local));
+        assert!(!widens(&wide, &local), "narrowing");
+        assert!(!widens(&local, &[]), "nowhere");
+        assert!(
+            !widens(&wide, &names(&["REMOTE", "LOCAL"])),
+            "the same, reordered"
+        );
+    }
+
+    #[test]
+    fn the_subject_is_the_change_without_its_confirmation() {
+        let mut add = ProviderAdd {
+            provider_id: "remote".to_string(),
+            protocol: "family".to_string(),
+            base_url: "https://models.example.test/v1".to_string(),
+            auth: "none".to_string(),
+            credential_ref: None,
+            locality: None,
+            confirmed: None,
+        };
+        let subject = change_subject(&Message::ProviderAdd(add.clone())).expect("a change");
+        assert_eq!(subject["base_url"], "https://models.example.test/v1");
+        add.confirmed = Some(subject.clone());
+        assert_eq!(
+            change_subject(&Message::ProviderAdd(add)),
+            Some(subject),
+            "confirmed is not part of what it confirms"
+        );
+        assert_eq!(change_subject(&Message::HealthGet(HealthGet {})), None);
+    }
 }

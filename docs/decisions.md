@@ -120,6 +120,20 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 **Confirmation outside the WebView.** The WebView is untrusted (ADR-008), and an "approve" command is a legitimate request, so Core-side validation alone cannot stop a compromised WebView from approving. In release builds an approval decision therefore takes effect only after a native confirmation shown by the Rust shell. Its text comes from Core over the pipe, never from the WebView: action, account, destination, payload or artifact summary, digest prefix and expiry. Windows Hello user-presence verification is an optional addition. The WebView can request a decision; it cannot complete one.
 **`ctl`.** `ctl approval decide` exists only in builds with the `dev-approvals` cargo feature, which release builds never enable (same rule as failpoints). Otherwise any process of the user could approve by running the real, signed `ctl`.
 **History.** 1 Nov 2026: native confirmation and `dev-approvals` added. 8 Nov 2026 (M3 T3.4): built. `approval.decide` carries the digest the confirmation showed (`confirmed_digest`); Core records an approval only from the desktop executable and only for that exact digest (security.md §5.3).
+**Amendment (Silviu, 15 Nov 2026; M5 T5.16, external audit F2).** The native confirmation also completes three changes, because each one widens where workspace data may go:
+- adding a provider: its endpoint, locality and authentication;
+- widening the data policy: a data class allowed to a locality it was not allowed to;
+- adding an account: its connector and its destination.
+
+Narrowing and disabling need no confirmation.
+
+Such a change is the person's own request, not an action Core holds, so Core has no record of it to show. Instead:
+- The shell shows, in the native dialog, the exact change it will send, and sends it with what the dialog showed (`confirmed`).
+- For a data policy, the dialog shows the class's current localities as read from Core.
+- Core applies the change only from the desktop executable, and only when `confirmed` equals the change it received.
+- A `confirmed` sent by the WebView is refused by the shell.
+
+The WebView can ask for these changes; it cannot complete one. `ctl` makes them only in development builds (`dev-approvals`), as it decides approvals only there.
 
 ## ADR-013 — Skills
 

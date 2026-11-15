@@ -228,7 +228,7 @@ What was built:
   - unit tests in `apps/engine/src/agents.rs`: a desktop task without an agent; each of the four fields refused, even empty; `ctl` unchanged; the class capped;
   - through `ctl`: the pinned class capped at the agent's tools;
   - window tests: t39 checks the tools and class Core pinned and prepares a follow-up from the conversation; t46 checks Courier's.
-- **Still open:** the WebView can add a provider whose endpoint it chooses. T5.16 closes that path.
+- **Closed by T5.16:** the WebView could also add a provider whose endpoint it chose; that path is now behind the native confirmation.
 
 ## T5.15 — The lease held during a long call (audit F1)
 
@@ -268,6 +268,24 @@ Done when: the tests pass; the recovery suite passes 20 consecutive runs.
   - a window test for each confirmation, in `ci/ui-suite.sh`.
 
 Done when: the amendment is accepted; the tests pass; Silviu tries the confirmations on the release build.
+
+**Status (15 Nov 2026).** Built; Silviu has yet to try it on the release build. He decided (15 Nov 2026, each as recommended):
+- the three changes of the audit need the native confirmation, and enabling a model does not;
+- `ctl` makes them only in development builds, as it decides approvals.
+
+He also approved T5.15's changes to `delego-ledger` and the dispatcher.
+
+What was built:
+- **ADR-012 amendment** (`decisions.md`), in `security.md` §5.3 item 6 and §14.
+- **The design.** Such a change is the person's own request, so Core holds no record of it to show. The shell sends the change as asked. When Core answers `confirmation_required`, the shell shows the exact change and sends it again with what the dialog showed (`confirmed`). Core checks that `confirmed` equals the change.
+  - The task text above first said Core would hold the change as pending. A pending record would add a table and an expiry and show nothing more.
+  - Core alone decides what widens anything, so narrowing a data class goes through without a dialog.
+- **Protocol:**
+  - `confirmed` on `provider.add`, `data_policy.set` and `account.add`;
+  - `change_subject`, which defines what is confirmed;
+  - `widens`;
+  - the error code `confirmation_required`.
+- **Tests:** listed in `security.md` §5.3. The account and agent tests through `ctl` now run with `dev-approvals` (`apps/engine/Cargo.toml`), in `ci/check-all.sh` and CI as before.
 
 ## T5.4 — W3: the table skill and its check
 

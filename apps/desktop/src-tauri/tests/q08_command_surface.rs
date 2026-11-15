@@ -22,9 +22,9 @@ use delego_client::shell::{EnteredKey, KeyFor, KeyPrompt, Pick};
 use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
-    AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending, ApprovalView,
-    DocumentAdded, Envelope, ErrorBody, ErrorCode, HealthStatus, InboxAdded, Message, ProviderView,
-    SkillImported, SkillView,
+    AccountAdded, AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending,
+    ApprovalView, DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode, HealthStatus,
+    InboxAdded, Message, ProviderAdded, ProviderView, SkillImported, SkillView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -58,6 +58,10 @@ enum Answer {
     /// application's namespace) and `c-other` (another account's name); `account.resumed` with
     /// one run for `account.resume` (M5 T5.1); `not_found` for anything else (T4.2).
     Accounts,
+    /// The three changes that widen where data may go (M5 T5.16): `confirmation_required`
+    /// without `confirmed`, their answer with it; `data_policy.state` for `data_policy.get`
+    /// (INTERNAL: LOCAL); `not_found` for anything else.
+    Changes,
 }
 
 /// An account record as the fake Core answers it.
@@ -242,6 +246,53 @@ impl FakeCore {
                                         message: "the fake Core knows nothing".to_string(),
                                     }),
                                 },
+                                Answer::Changes => {
+                                    let confirmation = || {
+                                        Message::Error(ErrorBody {
+                                            code: ErrorCode::ConfirmationRequired,
+                                            message: "this change needs the native confirmation"
+                                                .to_string(),
+                                        })
+                                    };
+                                    match &envelope.message {
+                                        Message::ProviderAdd(add) if add.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::ProviderAdd(add) => {
+                                            Message::ProviderAdded(ProviderAdded {
+                                                provider_id: add.provider_id.clone(),
+                                            })
+                                        }
+                                        Message::AccountAdd(add) if add.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::AccountAdd(_) => {
+                                            Message::AccountAdded(AccountAdded {
+                                                account: account_record(
+                                                    "c-good",
+                                                    "delego/account/w2-test",
+                                                ),
+                                            })
+                                        }
+                                        Message::DataPolicySet(set) if set.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::DataPolicySet(_) | Message::DataPolicyGet(_) => {
+                                            Message::DataPolicyState(DataPolicyState {
+                                                workspace_id: "w".to_string(),
+                                                policy: [(
+                                                    "INTERNAL".to_string(),
+                                                    vec!["LOCAL".to_string()],
+                                                )]
+                                                .into(),
+                                            })
+                                        }
+                                        _ => Message::Error(ErrorBody {
+                                            code: ErrorCode::NotFound,
+                                            message: "the fake Core knows nothing".to_string(),
+                                        }),
+                                    }
+                                }
                                 Answer::Approvals => match &envelope.message {
                                     Message::ApprovalList(_) => {
                                         Message::ApprovalPending(ApprovalPending {
@@ -832,6 +883,95 @@ fn q08_an_approval_the_webview_asks_for_is_completed_only_by_the_native_confirma
         before,
         "no confirmation for it"
     );
+}
+
+/// M5 T5.16 (ADR-012 amendment): adding a provider, widening the data policy and adding an
+/// account are completed only by the native confirmation, for the exact change it showed.
+#[test]
+fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_confirmation() {
+    let core = FakeCore::start("changes");
+    core.answer_with(Answer::Changes);
+    let shown: Arc<Mutex<Vec<ConfirmationText>>> = Arc::new(Mutex::new(Vec::new()));
+    let user_confirms = Arc::new(AtomicBool::new(false));
+    let (log, confirms) = (shown.clone(), user_confirms.clone());
+    let show: ShowConfirmation = Arc::new(move |text: &ConfirmationText, _owner| {
+        log.lock().expect("log").push(text.clone());
+        confirms.load(Ordering::SeqCst)
+    });
+    let (_app, main, _link) = app_confirming(&core, show);
+    let changes = [
+        (
+            "provider_add",
+            json!({"provider_id": "remote", "protocol": "family-a", "base_url": "https://models.example.test/v1", "auth": "none"}),
+            "provider.add",
+            "provider.added",
+            "Add remote",
+        ),
+        (
+            "data_policy_set",
+            json!({"data_class": "INTERNAL", "localities": ["LOCAL", "REMOTE"]}),
+            "data_policy.set",
+            "data_policy.state",
+            "Allow INTERNAL to REMOTE",
+        ),
+        (
+            "account_add",
+            json!({"name": "w2-test", "connector": "connector-a", "destination": "owner/repository"}),
+            "account.add",
+            "account.added",
+            "Add w2-test",
+        ),
+    ];
+    for (command, args, kind, answer_kind, label) in changes {
+        let call = json!({ "args": args });
+        // The person cancels: the change was asked once, unconfirmed, and nothing else.
+        user_confirms.store(false, Ordering::SeqCst);
+        let before = core.received().len();
+        let refused = invoke(&main, command, call.clone(), LOCAL).expect_err("cancelled");
+        assert_eq!(refused["code"], "not_confirmed", "{command}: {refused}");
+        let sent: Vec<Message> = core.received()[before..]
+            .iter()
+            .map(|envelope| envelope.message.clone())
+            .collect();
+        assert_eq!(sent[0].kind(), kind, "{command}");
+        assert!(
+            sent.iter().all(|message| message.kind() != kind
+                || message.body().expect("body").get("confirmed").is_none()),
+            "{command}: nothing confirmed was sent"
+        );
+        let text = shown.lock().expect("log").last().cloned().expect("shown");
+        assert_eq!(text.title, "Delego: confirm a change", "{command}");
+        assert_eq!(text.confirm_label, label, "{command}");
+
+        // The person confirms: the same change goes again, with what the window showed.
+        user_confirms.store(true, Ordering::SeqCst);
+        let done = invoke(&main, command, call.clone(), LOCAL).expect("confirmed");
+        assert_eq!(done["kind"], answer_kind, "{command}: {done}");
+        let last = core.received().last().expect("sent").message.clone();
+        assert_eq!(last.kind(), kind, "{command}");
+        let confirmed = last.body().expect("body")["confirmed"].clone();
+        assert_eq!(Some(confirmed), change_subject(&last), "{command}");
+
+        // The WebView cannot bring its own confirmation.
+        let mut forged = args.clone();
+        forged["confirmed"] = change_subject(&last).expect("subject");
+        let count = core.received().len();
+        let refused = invoke(&main, command, json!({ "args": forged }), LOCAL)
+            .expect_err("no confirmation from the WebView");
+        assert_eq!(refused["code"], "invalid_argument", "{command}: {refused}");
+        assert_eq!(
+            core.received().len(),
+            count,
+            "{command}: nothing reached Core"
+        );
+    }
+    // The data class's current localities, read from Core, are what the window showed.
+    let shown = shown.lock().expect("log");
+    let policy = shown
+        .iter()
+        .find(|text| text.confirm_label == "Allow INTERNAL to REMOTE")
+        .expect("the policy's confirmation");
+    assert!(policy.content.contains("Now: LOCAL"), "{}", policy.content);
 }
 
 #[test]

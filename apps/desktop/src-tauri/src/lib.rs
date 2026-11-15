@@ -277,8 +277,13 @@ async fn agent_get(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
-async fn account_add(link: Link<'_>, args: Value) -> Answer {
-    shell::call(link.inner(), "account_add", args).await
+async fn account_add<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "account_add", args).await
 }
 
 #[tauri::command]
@@ -299,6 +304,41 @@ struct Confirmations {
     open: Arc<AtomicBool>,
 }
 
+/// Shows `text` in the native confirmation on the main thread, modal to the main window, one
+/// at a time; the receiver answers whether the person confirmed.
+fn ask_to_confirm<R: Runtime>(
+    app: &AppHandle<R>,
+    confirmations: &Confirmations,
+    text: ConfirmationText,
+) -> Result<oneshot::Receiver<bool>, Rejection> {
+    if confirmations.open.swap(true, Ordering::SeqCst) {
+        return Err(Rejection {
+            code: "confirmation_open".to_string(),
+            message: "a confirmation is already open".to_string(),
+        });
+    }
+    let owner = app
+        .get_webview_window("main")
+        .and_then(|window| window.hwnd().ok())
+        .map_or(0, |handle| handle.0 as isize);
+    let (answer, answered) = oneshot::channel();
+    let show = confirmations.show.clone();
+    let open = confirmations.open.clone();
+    let shown = app.run_on_main_thread(move || {
+        let confirmed = show(&text, owner);
+        open.store(false, Ordering::SeqCst);
+        let _ = answer.send(confirmed);
+    });
+    if shown.is_err() {
+        confirmations.open.store(false, Ordering::SeqCst);
+        return Err(Rejection {
+            code: "internal".to_string(),
+            message: "the confirmation could not be shown".to_string(),
+        });
+    }
+    Ok(answered)
+}
+
 /// Decides an approval (T3.4): the WebView names it and says approve or deny. Approve shows the
 /// native confirmation on the main thread, from Core's own record (`delego_client::shell::decide`).
 #[tauri::command]
@@ -308,35 +348,22 @@ async fn approval_decide<R: Runtime>(
     confirmations: State<'_, Confirmations>,
     args: Value,
 ) -> Answer {
-    let ask = |text: ConfirmationText| -> Result<oneshot::Receiver<bool>, Rejection> {
-        if confirmations.open.swap(true, Ordering::SeqCst) {
-            return Err(Rejection {
-                code: "confirmation_open".to_string(),
-                message: "a confirmation is already open".to_string(),
-            });
-        }
-        let owner = app
-            .get_webview_window("main")
-            .and_then(|window| window.hwnd().ok())
-            .map_or(0, |handle| handle.0 as isize);
-        let (answer, answered) = oneshot::channel();
-        let show = confirmations.show.clone();
-        let open = confirmations.open.clone();
-        let shown = app.run_on_main_thread(move || {
-            let confirmed = show(&text, owner);
-            open.store(false, Ordering::SeqCst);
-            let _ = answer.send(confirmed);
-        });
-        if shown.is_err() {
-            confirmations.open.store(false, Ordering::SeqCst);
-            return Err(Rejection {
-                code: "internal".to_string(),
-                message: "the confirmation could not be shown".to_string(),
-            });
-        }
-        Ok(answered)
-    };
+    let ask = |text: ConfirmationText| ask_to_confirm(&app, &confirmations, text);
     shell::decide(link.inner(), args, &ask).await
+}
+
+/// A change that widens where data may go (ADR-012 amendment, M5 T5.16): sent as the WebView
+/// asks; when Core needs the native confirmation, the shell shows the exact change and sends it
+/// again only if the person confirms (`delego_client::shell::change`).
+async fn confirmed_change<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    command: &str,
+    args: Value,
+) -> Answer {
+    let ask = |text: ConfirmationText| ask_to_confirm(&app, &confirmations, text);
+    shell::change(link.inner(), command, args, &ask).await
 }
 
 /// Shows the file dialog on the main thread, modal to the main window, one at a time.
@@ -432,8 +459,13 @@ async fn provider_list(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
-async fn provider_add(link: Link<'_>, args: Value) -> Answer {
-    shell::call(link.inner(), "provider_add", args).await
+async fn provider_add<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "provider_add", args).await
 }
 
 #[tauri::command]
@@ -492,8 +524,13 @@ async fn data_policy_get(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
-async fn data_policy_set(link: Link<'_>, args: Value) -> Answer {
-    shell::call(link.inner(), "data_policy_set", args).await
+async fn data_policy_set<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "data_policy_set", args).await
 }
 
 #[tauri::command]

@@ -37,5 +37,5 @@ pub use message::{
     RunSummary, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList,
     SkillListing, SkillView, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
     ToolListing, ToolView, WatchedItem, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello,
-    WorkerWake,
+    WorkerWake, change_subject, widens,
 };

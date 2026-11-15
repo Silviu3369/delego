@@ -3,6 +3,9 @@
   "additionalProperties": false,
   "description": "Body of `account.add` (M4 T4.2). Never carries a token: an account's token is stored under\n`delego/account/<name>` through the shell's Windows prompt (or `save-key.ps1`), never through\nthe pipe.",
   "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed for this change (ADR-012 amendment, M5\nT5.16): its [`crate::change_subject`]. Added only by the shell after the person\nconfirmed; absent from `ctl` in development builds."
+    },
     "connector": {
       "description": "A connector id, one of `account.listing`'s `connectors`.",
       "type": "string"

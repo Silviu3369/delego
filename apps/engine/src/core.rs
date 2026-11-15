@@ -494,7 +494,9 @@ impl CoreState {
             Message::ApprovalList(_) => self.pending(),
             Message::ApprovalDecide(decide) => self.decide(decide, client),
             Message::EventsVerify(verify) => self.verify(&verify.stream),
-            Message::ProviderAdd(add) => self.add_provider(add),
+            Message::ProviderAdd(add) => self
+                .widening(&request.message, client)
+                .and_then(|()| self.add_provider(add)),
             Message::ProviderList(_) => self.list_providers(),
             Message::ProviderGet(get) => self.get_provider(get),
             Message::ProviderSetEnabled(set) => self.set_provider_enabled(set),
@@ -533,12 +535,12 @@ impl CoreState {
                 crate::catalogue::tools(&reader, &self.tools, &self.builtin_tools)
             }),
             Message::WatchlistSet(set) => self.set_watchlist(set),
-            Message::DataPolicySet(set) => {
+            Message::DataPolicySet(set) => self.widening(&request.message, client).and_then(|()| {
                 crate::library::set_data_policy(&self.database, self.workspace, set, self.now())
-            }
-            Message::AccountAdd(add) => {
+            }),
+            Message::AccountAdd(add) => self.widening(&request.message, client).and_then(|()| {
                 crate::accounts::add(&self.database, self.workspace, add, self.now())
-            }
+            }),
             Message::AccountList(_) => crate::accounts::list(&self.database),
             Message::AccountGet(get) => crate::accounts::get(&self.database, get),
             Message::AccountRemove(remove) => {
@@ -662,6 +664,43 @@ impl CoreState {
         Ok(Message::TaskSubmitted(TaskSubmitted {
             run_id: run.to_string(),
         }))
+    }
+
+    /// Whether a change that widens where workspace data may go may be applied (ADR-012
+    /// amendment, M5 T5.16; `approvals::may_change`): adding a provider or an account always
+    /// widens it; setting a data class's localities only when it adds one. Narrowing needs no
+    /// confirmation. A data class Core does not know is left to the change's own check.
+    fn widening(&self, message: &Message, client: Client) -> Result<(), Refusal> {
+        let Some(subject) = delego_protocol::change_subject(message) else {
+            return Ok(());
+        };
+        let confirmed = match message {
+            Message::ProviderAdd(add) => add.confirmed.as_ref(),
+            Message::AccountAdd(add) => add.confirmed.as_ref(),
+            Message::DataPolicySet(set) => {
+                let reader = self.database.reader().map_err(internal)?;
+                let policy = ledger::data_policy(&reader, self.workspace)
+                    .map_err(internal)?
+                    .to_names();
+                let Some(current) = policy.get(&set.data_class) else {
+                    return Ok(());
+                };
+                if !delego_protocol::widens(current, &set.localities) {
+                    return Ok(());
+                }
+                set.confirmed.as_ref()
+            }
+            _ => None,
+        };
+        // From the desktop without a confirmation, the shell is asked for one; anything else
+        // refused stays refused.
+        let code = if client == Client::Desktop && confirmed.is_none() {
+            ErrorCode::ConfirmationRequired
+        } else {
+            ErrorCode::Refused
+        };
+        crate::approvals::may_change(client, confirmed, &subject, cfg!(feature = "dev-approvals"))
+            .map_err(|reason| (code, reason))
     }
 
     /// The run a task would get, as `task.submit` creates it and `task.brief` shows it: the

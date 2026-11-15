@@ -452,16 +452,24 @@ exit 2
     /// command its Open button sends (`IDOK`), or its Cancel button's (`IDCANCEL`) when `path`
     /// is `None`. The dialog's controls offer no UI Automation patterns, so this uses the
     /// dialog's own Win32 messages; a posted command does not depend on which window is active.
-    /// False when the dialog is not there (yet).
+    /// False when the dialog is not there (yet), or did not close after the command.
+    ///
+    /// The dialog is looked for only among this desktop process's windows, and the command
+    /// counts only once that dialog has closed (15 Nov 2026). A search by title alone, across
+    /// every process, could find another test's dialog that was still closing, give it the
+    /// path, and leave this one open: t39 failed so once in check-all.
     fn choose_in_file_dialog(&self, title: &str, path: Option<&Path>) -> bool {
-        const SCRIPT: &str = r#"
+        const SCRIPT: &str = r##"
 Add-Type @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class Dlg {
   public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int max);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int max);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr w, string l);
@@ -481,22 +489,45 @@ public static class Dlg {
     }, IntPtr.Zero);
     return found;
   }
+  // The top-level dialog (class #32770) titled `title` of process `pid`, or zero.
+  public static IntPtr OwnDialog(uint pid, string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint owner;
+      GetWindowThreadProcessId(h, out owner);
+      if (owner != pid) { return true; }
+      var cls = new StringBuilder(64);
+      GetClassNameW(h, cls, 64);
+      var text = new StringBuilder(256);
+      GetWindowTextW(h, text, 256);
+      if (cls.ToString() == "#32770" && text.ToString() == title) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
 }
 '@
-$dialog = [Dlg]::FindWindowW('#32770', $env:DELEGO_UI_DIALOG)
+$dialog = [Dlg]::OwnDialog([uint32]$env:DELEGO_UI_PID, $env:DELEGO_UI_DIALOG)
 if ($dialog -eq [IntPtr]::Zero) { exit 2 }
 if (-not $env:DELEGO_UI_PATH) {
   [void][Dlg]::PostMessageW($dialog, 0x0111, [IntPtr]2, [IntPtr]::Zero)
-  exit 0
+} else {
+  $edit = [Dlg]::FileNameEdit($dialog)
+  if ($edit -eq [IntPtr]::Zero) { exit 2 }
+  [void][Dlg]::SendMessageW($edit, 0x000C, [IntPtr]::Zero, $env:DELEGO_UI_PATH)
+  [void][Dlg]::PostMessageW($dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero)
 }
-$edit = [Dlg]::FileNameEdit($dialog)
-if ($edit -eq [IntPtr]::Zero) { exit 2 }
-[void][Dlg]::SendMessageW($edit, 0x000C, [IntPtr]::Zero, $env:DELEGO_UI_PATH)
-[void][Dlg]::PostMessageW($dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero)
+# Done only once this dialog has closed; otherwise the caller tries again.
+$deadline = (Get-Date).AddSeconds(5)
+while ([Dlg]::IsWindow($dialog)) {
+  if ((Get-Date) -gt $deadline) { exit 4 }
+  Start-Sleep -Milliseconds 100
+}
 exit 0
-"#;
+"##;
         Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
             .env("DELEGO_UI_DIALOG", title)
             .env(
                 "DELEGO_UI_PATH",
@@ -515,6 +546,11 @@ exit 0
 
     /// The same, for a confirmation whose approve button is `label`.
     fn confirmation_of(&self, action: &str, keys: &[u16], label: &str) -> i32 {
+        self.confirmation_in(CONFIRMATION, action, keys, label)
+    }
+
+    /// The same, in the native confirmation titled `title`.
+    fn confirmation_in(&self, title: &str, action: &str, keys: &[u16], label: &str) -> i32 {
         let keys: Vec<String> = keys.iter().map(u16::to_string).collect();
         Command::new("powershell")
             .args([
@@ -524,7 +560,7 @@ exit 0
                 CONFIRMATION_SCRIPT,
             ])
             .env("DELEGO_UI_PID", self.0.id().to_string())
-            .env("DELEGO_UI_WINDOW", CONFIRMATION)
+            .env("DELEGO_UI_WINDOW", title)
             .env("DELEGO_UI_ACTION", action)
             .env("DELEGO_UI_KEYS", keys.join(","))
             .env("DELEGO_UI_BUTTON", label)
@@ -551,18 +587,57 @@ exit 0
 
     /// The same, for a confirmation whose approve button is `label`.
     fn approve_in_confirmation_of(&self, label: &str) {
+        self.confirm_in(CONFIRMATION, label);
+    }
+
+    /// Confirms a change that widens where data may go (M5 T5.16), as a person does.
+    fn confirm_change(&self, label: &str) {
+        self.confirm_in(CHANGE_CONFIRMATION, label);
+    }
+
+    /// Ticks the box of the native confirmation titled `title`, waits until its button `label`
+    /// is enabled and presses it.
+    fn confirm_in(&self, title: &str, label: &str) {
         self.when_shown("the native confirmation", || {
-            self.confirmation_of("tick", &[], label) == 0
+            self.confirmation_in(title, "tick", &[], label) == 0
         });
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.confirmation_of("enabled", &[], label) != 0 {
+        while self.confirmation_in(title, "enabled", &[], label) != 0 {
             assert!(
                 Instant::now() < deadline,
                 "the approve button {label:?} was never enabled after the box was ticked"
             );
             std::thread::sleep(Duration::from_millis(200));
         }
-        self.press_when_shown(CONFIRMATION, label);
+        self.press_when_shown(title, label);
+    }
+
+    /// Turns the main window's check box named `name` on or off (UI Automation's Toggle
+    /// pattern). False when it is not there (yet).
+    fn toggle(&self, name: &str) -> bool {
+        const SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]
+$process = Get-Process -Id $env:DELEGO_UI_PID -ErrorAction SilentlyContinue
+if (-not $process -or $process.MainWindowHandle -eq 0) { exit 2 }
+$root = $A::FromHandle($process.MainWindowHandle)
+$named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_BOX)
+foreach ($found in @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named))) {
+  $toggle = $null
+  if ($found.Current.IsEnabled -and $found.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+    $toggle.Toggle()
+    exit 0
+  }
+}
+exit 2
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .env("DELEGO_UI_BOX", name)
+            .status()
+            .expect("powershell runs")
+            .success()
     }
 
     /// Waits until `act` succeeds, for up to 60 s.
@@ -694,6 +769,8 @@ fn q12_a_desktop_killed_during_a_run_and_opened_again_shows_the_run_as_core_has_
 
 /// The title of the native confirmation (`delego_client::shell::render_confirmation`).
 const CONFIRMATION: &str = "Delego: approve an action";
+/// The title of the native confirmation of a change that widens where data may go (T5.16).
+const CHANGE_CONFIRMATION: &str = "Delego: confirm a change";
 /// The main window's title (`tauri.conf.json`).
 const MAIN_WINDOW: &str = "Delego";
 
@@ -1217,6 +1294,8 @@ fn t42_an_account_is_added_and_removed_in_the_window() {
         window.fill("Repository (owner/name)", "owner/repository")
     });
     window.press_when_shown(MAIN_WINDOW, "Add the account");
+    // M5 T5.16: an account widens where data may go, so the native confirmation completes it.
+    window.confirm_change(&format!("Add {name}"));
     let id = until_ctl(&dir, &["account", "list"], |body| {
         body["accounts"][0]["account_id"]
             .as_str()
@@ -1239,6 +1318,73 @@ fn t42_an_account_is_added_and_removed_in_the_window() {
     assert_eq!(answered(&dir, &["account", "list"])["accounts"], json!([]));
     let (code, _, _) = ctl(&dir, &["account", "show", &id]);
     assert_eq!(code, Some(1), "the removed account is no longer found");
+}
+
+/// M5 T5.16 (ADR-012 amendment) in the real window: a new provider and a data class allowed
+/// online are completed only in the native confirmation. "Not now" changes nothing, and
+/// narrowing needs no confirmation.
+#[test]
+fn t52_a_provider_and_a_wider_data_rule_are_completed_only_in_the_native_confirmation() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "widening");
+    let _core = Core::start(&dir);
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Connections");
+
+    // A provider: "Not now" adds nothing; confirming adds it.
+    window.press_when_shown(MAIN_WINDOW, "Add a provider");
+    for (field, value) in [
+        ("Name (an id you choose)", "t52-remote"),
+        ("Address (base URL)", "https://models.example.test/v1"),
+        (
+            "Key's name in Credential Manager",
+            "delego/provider/t52-remote",
+        ),
+    ] {
+        window.when_shown(field, || window.fill(field, value));
+    }
+    window.press_when_shown(MAIN_WINDOW, "Add the provider");
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not added: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    assert_eq!(
+        answered(&dir, &["provider", "list"])["providers"],
+        json!([]),
+        "nothing was added"
+    );
+    window.press_when_shown(MAIN_WINDOW, "Add the provider");
+    window.confirm_change("Add t52-remote");
+    until_ctl(&dir, &["provider", "list"], |body| {
+        (body["providers"][0]["provider_id"] == "t52-remote").then_some(())
+    });
+
+    // Confidential data allowed online: confirmed in the native window.
+    let online = "CONFIDENTIAL data may go online (REMOTE)";
+    let confidential =
+        |dir: &Path| answered(dir, &["data-policy", "show"])["policy"]["CONFIDENTIAL"].clone();
+    assert_eq!(confidential(&dir), json!(["LOCAL"]), "the default");
+    window.when_shown("the data rule", || window.toggle(online));
+    window.confirm_change("Allow CONFIDENTIAL to REMOTE");
+    until_ctl(&dir, &["data-policy", "show"], |body| {
+        (body["policy"]["CONFIDENTIAL"] == json!(["LOCAL", "REMOTE"])).then_some(())
+    });
+
+    // Narrowing it back needs no confirmation.
+    window.when_shown("the data rule", || window.toggle(online));
+    until_ctl(&dir, &["data-policy", "show"], |body| {
+        (body["policy"]["CONFIDENTIAL"] == json!(["LOCAL"])).then_some(())
+    });
+    assert_ne!(
+        window.confirmation_in(CHANGE_CONFIRMATION, "open", &[], NOT_NOW),
+        0,
+        "no confirmation is open"
+    );
 }
 
 /// The fake repository of the connector (T4.6), serving on its own thread's runtime for the rest

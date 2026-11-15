@@ -28,6 +28,7 @@
 
 use crate::wire::{WireError, read_envelope, request, write_envelope};
 use crate::{CoreLink, LinkError};
+use delego_protocol::ErrorCode;
 use delego_protocol::{
     AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, AgentGet, AgentList,
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
@@ -35,7 +36,7 @@ use delego_protocol::{
     HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
     ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
     RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
-    TaskSubmit, ToolList, WatchlistGet, WatchlistSet,
+    TaskSubmit, ToolList, WatchlistGet, WatchlistSet, change_subject,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -243,6 +244,7 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         ),
         "provider_add" => {
             let add: ProviderAdd = parse(args)?;
+            refuse_confirmed(add.confirmed.is_some())?;
             check_identifier("provider_id", &add.provider_id)?;
             check_identifier("protocol", &add.protocol)?;
             check_url("base_url", &add.base_url)?;
@@ -312,6 +314,7 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         ),
         "data_policy_set" => {
             let set: DataPolicySet = parse(args)?;
+            refuse_confirmed(set.confirmed.is_some())?;
             check_identifier("data_class", &set.data_class)?;
             if set.localities.len() > MAX_LOCALITIES {
                 return Err(Rejection::invalid(format!(
@@ -340,6 +343,7 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         ),
         "account_add" => {
             let add: AccountAdd = parse(args)?;
+            refuse_confirmed(add.confirmed.is_some())?;
             check_identifier("name", &add.name)?;
             check_identifier("connector", &add.connector)?;
             check_identifier("destination", &add.destination)?;
@@ -436,6 +440,210 @@ pub fn answer(prepared: &Prepared, answer: &Envelope) -> Result<Value, Rejection
         Rejection::new("unexpected_answer", format!("unreadable answer: {error}"))
     })?;
     Ok(serde_json::json!({"kind": answer.message.kind(), "body": for_webview(body)}))
+}
+
+/// A change that widens where data may go carries what the native confirmation showed; only
+/// [`change`] adds it, after the person confirmed (ADR-012 amendment, M5 T5.16).
+fn refuse_confirmed(sent: bool) -> Result<(), Rejection> {
+    if sent {
+        return Err(Rejection::invalid(
+            "`confirmed` is added by the shell after its native confirmation, never sent by the \
+             window",
+        ));
+    }
+    Ok(())
+}
+
+/// One change that may widen where workspace data may go, end to end (ADR-012 amendment, M5
+/// T5.16): `provider_add`, `data_policy_set` or `account_add`.
+///
+/// Invariant: the WebView can ask for such a change; it cannot complete one. The change is sent
+/// as asked. Core decides whether it widens anything. When Core answers that it needs the
+/// native confirmation, the shell shows the exact change (and, for a data class, its current
+/// localities read from Core). Only if the person confirms does it send the same change again,
+/// with what the confirmation showed as `confirmed`.
+pub async fn change(
+    link: &CoreLink,
+    command: &str,
+    args: Value,
+    confirm: &Confirm<'_>,
+) -> Result<Value, Rejection> {
+    if !matches!(command, "provider_add" | "data_policy_set" | "account_add") {
+        return Err(Rejection::new(
+            "internal",
+            format!("`{}` is not a change the shell confirms", shorten(command)),
+        ));
+    }
+    let prepared = prepare(command, args)?;
+    let envelope = link
+        .request(prepared.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    let needs_confirmation = matches!(
+        &envelope.message,
+        Message::Error(error) if error.code == ErrorCode::ConfirmationRequired
+    );
+    if !needs_confirmation {
+        return answer(&prepared, &envelope);
+    }
+    let current = match &prepared.message {
+        Message::DataPolicySet(set) => Some(current_localities(link, &set.data_class).await?),
+        _ => None,
+    };
+    let text = render_change(&prepared.message, current.as_deref())?;
+    let confirmed = confirm(text)?.await.unwrap_or(false);
+    if !confirmed {
+        return Err(Rejection::new(
+            "not_confirmed",
+            "the change was not confirmed in the native window; nothing was changed",
+        ));
+    }
+    let subject = change_subject(&prepared.message);
+    let mut message = prepared.message.clone();
+    match &mut message {
+        Message::ProviderAdd(add) => add.confirmed = subject,
+        Message::DataPolicySet(set) => set.confirmed = subject,
+        Message::AccountAdd(add) => add.confirmed = subject,
+        _ => {}
+    }
+    let confirmed_change = Prepared {
+        message,
+        answer_kind: prepared.answer_kind,
+    };
+    let envelope = link
+        .request(confirmed_change.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&confirmed_change, &envelope)
+}
+
+/// The localities a data class may go to now, from Core's record.
+async fn current_localities(link: &CoreLink, data_class: &str) -> Result<Vec<String>, Rejection> {
+    let envelope = link
+        .request(Message::DataPolicyGet(DataPolicyGet {}))
+        .await
+        .map_err(link_rejection)?;
+    match envelope.message {
+        Message::DataPolicyState(state) => {
+            Ok(state.policy.get(data_class).cloned().unwrap_or_default())
+        }
+        Message::Error(error) => Err(core_rejection(&error)),
+        other => Err(Rejection::new(
+            "unexpected_answer",
+            format!(
+                "Core answered `{}` where `data_policy.state` was expected",
+                other.kind()
+            ),
+        )),
+    }
+}
+
+fn listed(localities: &[String]) -> String {
+    if localities.is_empty() {
+        "nowhere".to_string()
+    } else {
+        localities
+            .iter()
+            .map(|locality| shown(locality))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The native confirmation of a change that widens where data may go (ADR-012 amendment, M5
+/// T5.16), from the exact change the shell sends; for a data class, `current` is what Core's
+/// record allows now. Every value is shown as untrusted text ([`shown`]).
+pub fn render_change(
+    message: &Message,
+    current: Option<&[String]>,
+) -> Result<ConfirmationText, Rejection> {
+    let (instruction, content, confirm_label, verification) = match message {
+        Message::ProviderAdd(add) => {
+            let id = shown(&add.provider_id);
+            let endpoint = shown(&add.base_url);
+            let locality = add
+                .locality
+                .as_deref()
+                .map_or("decided when Delego connects".to_string(), shown);
+            let auth = match &add.credential_ref {
+                Some(credential) => format!("{} (key {})", shown(&add.auth), shown(credential)),
+                None => shown(&add.auth),
+            };
+            (
+                format!("Add the provider {id} at {endpoint}?"),
+                format!(
+                    "Endpoint: {endpoint}\n\
+                     Protocol: {protocol}\n\
+                     Locality: {locality}\n\
+                     Authentication: {auth}\n\
+                     What it means: once a model of it is enabled, tasks may send it their context, \
+                     including the documents they read, as your data rules allow.",
+                    protocol = shown(&add.protocol),
+                ),
+                format!("Add {id}"),
+                "I have checked this endpoint".to_string(),
+            )
+        }
+        Message::DataPolicySet(set) => {
+            let class = shown(&set.data_class);
+            let now = current.unwrap_or(&[]);
+            let added: Vec<String> = set
+                .localities
+                .iter()
+                .filter(|locality| !now.contains(locality))
+                .cloned()
+                .collect();
+            (
+                format!("Allow {class} data to go to {}?", listed(&added)),
+                format!(
+                    "Data class: {class}\n\
+                     Now: {now}\n\
+                     After: {after}\n\
+                     What it means: model calls of tasks that read {class} data may then be sent \
+                     to providers that are {added}.",
+                    now = listed(now),
+                    after = listed(&set.localities),
+                    added = listed(&added),
+                ),
+                format!("Allow {class} to {}", listed(&added)),
+                "I have checked where this data may go".to_string(),
+            )
+        }
+        Message::AccountAdd(add) => {
+            let name = shown(&add.name);
+            let destination = shown(&add.destination);
+            (
+                format!("Add the account {name} for {destination}?"),
+                format!(
+                    "Account: {name}\n\
+                     Connector: {connector}\n\
+                     Destination: {destination}\n\
+                     Token: entered next, stored as delego/account/{name}, never shown\n\
+                     What it means: agents may act on {destination} with this account, each action \
+                     after your approval or under a grant you create.",
+                    connector = shown(&add.connector),
+                ),
+                format!("Add {name}"),
+                "I have checked this destination".to_string(),
+            )
+        }
+        other => {
+            return Err(Rejection::new(
+                "internal",
+                format!("`{}` is not a change the shell confirms", other.kind()),
+            ));
+        }
+    };
+    Ok(ConfirmationText {
+        title: "Delego: confirm a change".to_string(),
+        instruction,
+        content,
+        confirm_label,
+        cancel_label: "Not now".to_string(),
+        verification,
+        // A change is bound by its subject (`confirmed`), not by a digest.
+        digest: String::new(),
+    })
 }
 
 /// One call, end to end: checked here, sent through the link, its answer checked.
@@ -1701,6 +1909,74 @@ mod tests {
             shown["events"][2]["payload"]["receipt"]["origin"],
             "web:https://example.test/a"
         );
+    }
+
+    #[test]
+    fn the_webview_cannot_send_what_a_change_confirmation_showed() {
+        for (command, args) in [
+            (
+                "provider_add",
+                json!({"provider_id": "remote", "protocol": "family-a", "base_url": "https://models.example.test/v1", "auth": "none", "confirmed": {}}),
+            ),
+            (
+                "data_policy_set",
+                json!({"data_class": "INTERNAL", "localities": ["REMOTE"], "confirmed": {}}),
+            ),
+            (
+                "account_add",
+                json!({"name": "w2-test", "connector": "connector-a", "destination": "owner/repository", "confirmed": {}}),
+            ),
+        ] {
+            let refused = prepare(command, args).expect_err(command);
+            assert!(
+                refused.message.contains("confirmed"),
+                "{command}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_confirmation_shows_the_exact_change_and_what_it_widens() {
+        let provider = prepare(
+            "provider_add",
+            json!({"provider_id": "remote", "protocol": "family-a", "base_url": "https://models.example.test/v1", "auth": "bearer", "credential_ref": "delego/provider/remote"}),
+        )
+        .expect("valid");
+        let text = render_change(&provider.message, None).expect("text");
+        assert_eq!(text.title, "Delego: confirm a change");
+        assert!(
+            text.content
+                .contains("Endpoint: https://models.example.test/v1")
+        );
+        assert!(text.content.contains("key delego/provider/remote"));
+        assert_eq!(text.confirm_label, "Add remote");
+
+        let policy = prepare(
+            "data_policy_set",
+            json!({"data_class": "CONFIDENTIAL", "localities": ["LOCAL", "REMOTE"]}),
+        )
+        .expect("valid");
+        let now = ["LOCAL".to_string()];
+        let text = render_change(&policy.message, Some(&now)).expect("text");
+        assert_eq!(text.instruction, "Allow CONFIDENTIAL data to go to REMOTE?");
+        assert!(text.content.contains("Now: LOCAL"), "{}", text.content);
+        assert!(text.content.contains("After: LOCAL, REMOTE"));
+        assert_eq!(text.confirm_label, "Allow CONFIDENTIAL to REMOTE");
+
+        // The shell refuses such a destination before; the text is still made safe on its own.
+        let account = Message::AccountAdd(AccountAdd {
+            name: "w2-test".to_string(),
+            connector: "connector-a".to_string(),
+            destination: "owner/\u{202E}yrotisoper".to_string(),
+            confirmed: None,
+        });
+        let text = render_change(&account, None).expect("text");
+        assert!(
+            !text.content.contains('\u{202E}'),
+            "a destination cannot be made to read as another"
+        );
+        assert_eq!(text.confirm_label, "Add w2-test");
+        assert!(render_change(&Message::HealthGet(HealthGet {}), None).is_err());
     }
 
     #[test]
