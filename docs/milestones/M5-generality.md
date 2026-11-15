@@ -55,6 +55,33 @@ Rules for this milestone:
 
 ---
 
+## The external audit (15 Nov 2026)
+
+A second assistant audited the code, the architecture and the plan at `13a255d`, at Silviu's request (`docs/review/2026-11-15-external-audit.md`). Its findings were checked against the code before they were discussed. Silviu decided (15 Nov 2026, each as recommended):
+- **F2's first part finishes T5.3 now.** From the desktop a task names an agent, and Core takes its tools, system texts and highest class from that agent and its skill, never from the WebView.
+- **Five new tasks, in the order of work below:**
+  - T5.15, the lease (F1, with F9's dispatcher items);
+  - T5.16, a native confirmation for the changes that widen where data may go (F2's second part, an ADR-012 amendment);
+  - T5.17, standing grants that a person can see, create and revoke, with the revocation rule decided (F4);
+  - T5.18, tool descriptions (F7);
+  - T5.19, a worker that drives several runs (F3).
+- **MCP comes before memory and routines,** because it is what gives agents more than four tools and tests the policy hardest.
+
+Also from the audit:
+- F5 (the context budget from the model's profile) is part of T5.5.
+- F6 is a correction in `security.md` §3: a run is tainted from its first model answer.
+- F9's index slip (ADR-021) is fixed.
+- F8 (fast tests for the frontend) is not in M5; it is planned with M6's task list.
+
+**Order of work.** The tasks are done in the order of the sections below, which is not the order of their ids:
+1. T5.0 to T5.3, then T5.15 and T5.16;
+2. W3 (T5.4 to T5.6);
+3. T5.17 and T5.18, then MCP (T5.11, T5.12);
+4. T5.19, then memory (T5.7, T5.8) and routines (T5.9, T5.10);
+5. T5.13 and T5.14.
+
+---
+
 ## T5.0 — Re-verify and decide
 
 - From current official documentation, with dates, into `sources.md`:
@@ -192,6 +219,47 @@ What was built:
   - The architecture tests (Q7, Q20) also scanned another checkout inside the project folder: the worktree of an audit session (15 Nov 2026), whose copies of our files every rule reported. They now skip a directory with its own `.git`, and a new gate test (`q07_no_workspace_member_lies_in_another_checkout`) makes sure no crate the workspace builds can hide in one.
   - Once that noise was gone, they caught a real slip: a vendor's protocol name written in the new agents test, which now takes the family from `FAMILIES`.
 
+**Finished strictly (15 Nov 2026), after the external audit (F2, first part).** The audit found that a task from the desktop could still name no agent and carry its own tools, system texts and highest class. Since then, from the desktop, a task carries choices only:
+- **Core** (`agents::task_config`) refuses a desktop task that names no agent, or that sends `tools`, `system`, `max_class` or `skill`; it fills them from the agent and its skill.
+- **The highest class** of a run that follows an agent is the task's, at most the highest class of its tools (`agents::cap_class`), from the desktop and from `ctl`.
+- **`ctl`** still sends a whole configuration: it is code of the same user, outside this threat (`security.md` §1).
+- **The window** sends choices only, from Assign work, the hand-over to Courier and a follow-up. A follow-up goes to the agent the run pinned, or, for a run from before T5.3, to the agent of its skill.
+- **Tests:**
+  - unit tests in `apps/engine/src/agents.rs`: a desktop task without an agent; each of the four fields refused, even empty; `ctl` unchanged; the class capped;
+  - through `ctl`: the pinned class capped at the agent's tools;
+  - window tests: t39 checks the tools and class Core pinned and prepares a follow-up from the conversation; t46 checks Courier's.
+- **Still open:** the WebView can add a provider whose endpoint it chooses. T5.16 closes that path.
+
+## T5.15 — The lease held during a long call (audit F1)
+
+- While a model call or a tool call is awaited, the worker renews its run's lease on a timer, at about a third of the lease (`architecture.md` §8.6). If a renewal fails, the worker stops dispatching. The awaited call's result is written only if the fence still holds, as now.
+- Tests first, with the test clock:
+  - a model call longer than the lease ends with one lease claim and no `LeaseLost`;
+  - so does a tool call;
+  - a renewal refused because another worker holds a higher fence stops the run without a new dispatch.
+- F9's two dispatcher items, each with its test:
+  - `begin_attempt` re-checks the grant inside its transaction, as it re-checks the approval;
+  - the transient-retry loop stops when the grant it relied on expired or was revoked meanwhile.
+- F9's other items stay known and outside M5: a call rejected before any operation exists is kept only in memory; `rebuild` re-reads every receipt at every step; nothing streams to the window.
+
+Done when: the tests pass; the recovery suite passes 20 consecutive runs.
+
+## T5.16 — A native confirmation for changes that widen where data may go (audit F2, second part)
+
+- First, ADR-012 is amended (Silviu decides the text). The native confirmation then also covers three changes that widen where workspace data may go:
+  - adding a provider (its endpoint, locality and authentication);
+  - widening the data policy (a class allowed to a new locality);
+  - adding an account (its connector and destination).
+  Narrowing and disabling need no confirmation.
+- Built like the confirmation of approvals (`security.md` §5.3). Core holds the change as pending. The shell reads it from Core and asks in a native dialog, with text that comes from Core, never from the WebView. Core applies the change only when the desktop executable confirms that exact pending change.
+- Whether `ctl` keeps these commands in release builds is decided with the amendment.
+- `security.md` §5.3 and §14 are updated.
+- Tests:
+  - Q8: the WebView alone cannot complete any of the three changes;
+  - a window test for each confirmation, in `ci/ui-suite.sh`.
+
+Done when: the amendment is accepted; the tests pass; Silviu tries the confirmations on the release build.
+
 ## T5.4 — W3: the table skill and its check
 
 - A first-party skill `delego/extract-table` (Collator):
@@ -207,6 +275,7 @@ Done when: the evals pass, with each negative case failing for exactly its reaso
 
 - W3 through `ctl` on synthetic documents (a fictional company's supplier offers and invoices, added to the Library), then live on a qualified model.
 - Everything W3 finds that assumes a report in the engine, policy, dispatcher, ledger, context builder or protocol is moved into the skill layer or made general. Each one is a small change with its test.
+- The context budget of each model call comes from the pinned model's profile: a configured `context_window`, with a conservative default, in place of today's fixed 120,000 tokens (audit F5). Compaction is its own task with its ADR, later, since thinking blocks constrain what may be cut (`model-gateway.md` §2.1).
 - The gate's check: an architecture test that refuses workload terms (report, citation, table, finding and the like) in the core crates' code. The words are listed in the test and kept current. Workload logic stays in skills, their checks and the app's presets.
 
 Done when: W3 passes its check live (evidence in `docs/milestones/evidence/`, like W1's); the architecture test passes and fails on a deliberate violation.
@@ -218,6 +287,78 @@ Done when: W3 passes its check live (evidence in `docs/milestones/evidence/`, li
 - A window test (in `ci/ui-suite.sh`) runs W3 on a fake provider to its check.
 
 Done when: the window test passes; Silviu tries it on the release build.
+
+## T5.17 — Standing grants a person can see, create and revoke (audit F4)
+
+- First, the revocation rule, decided by Silviu. Today a revoked grant denies every action in its scope for ever, even one with a fresh approval (rule 6 of `delego-policy`). The choice:
+  - revoking withdraws the standing permission;
+  - or revoking becomes a standing prohibition.
+  The test for the chosen rule is written first.
+- Protocol and `ctl`:
+  - `grant.create`, completed by the native confirmation of T5.16, since a grant lets actions run without asking;
+  - `grant.list`;
+  - `grant.revoke`.
+  Each change is a workspace event.
+- Settings → Permissions (`ux.md` §4.8). Each grant shows:
+  - what it lets run alone: tool, operation, connection, destination, bounds, data class and expiry;
+  - its use;
+  - a way to revoke it.
+- Tests: the rule; Q8 for the three commands; a window test.
+
+Done when: the tests pass; Silviu tries the screen.
+
+## T5.18 — Tools described to the model (audit F7)
+
+- A `description` on each tool's descriptor, written by Delego for its own tools. It is sent to the model in place of the operation word ("search", "read") used today.
+- For an MCP tool (T5.11), the description is the one the person accepted at review, never the server's live text.
+- Tests:
+  - every built-in tool has a description;
+  - a model request carries it;
+  - the provider contract suite still passes.
+
+Done when: the tests pass.
+
+## T5.11 — MCP client for remote servers
+
+- `delego-mcp`, built as T5.0 decided, over Delego's egress client (HTTPS, platform certificates, bounded sizes and times, no proxy). MCP types never leave the crate (ADR-014).
+- A tool server is a connection (`security.md` §10). It holds:
+  - a Delego-assigned identity and its endpoint;
+  - its protocol version and its health;
+  - its tools with their schemas by digest, each with the person's review: reads only, writes inside Delego, or acts outside Delego, and whether it sends data off the machine.
+  The server's own name is a label only.
+- MCP tools go through the dispatcher like every tool. Their class comes from the review, never from annotations. A changed tool list or schema blocks the changed tools until reviewed again. Their output and metadata are untrusted and taint the run. The policy of T5.0 decides when a call that sends data off the machine runs alone.
+- Tests first, against a fake MCP server on loopback:
+  - an unreviewed tool is refused;
+  - a changed schema is blocked;
+  - annotations never grant;
+  - oversized and malformed answers are refused;
+  - a server that goes away gives a clear failure;
+  - the egress rules hold;
+  - the contract suite runs in `ci/network-suite.sh`.
+
+Done when: the tests pass and the network suite passes 20 consecutive runs.
+
+## T5.12 — Tool servers from the window, Microsoft Learn live
+
+- Connections → Tool servers (`ux.md` §5.6). Add a remote server (a person's action); see its tools; review each one; changes waiting for review; revoke. Local servers are shown as not available yet, with the reason (ADR-028).
+- A first-party skill, or the evidence-report skill extended, so an agent can use a reviewed MCP search tool. It is granted only through the skill (`ux.md` §5.3).
+- Live: Silviu adds the Microsoft Learn MCP Server and reviews its tools. A run answers a public question with a cited Learn article, under the T5.0 policy (the approval or grant shown on the task page).
+- A window test with the fake MCP server.
+
+Done when: the window test passes; the live run is recorded as evidence; Silviu tries the screens.
+
+## T5.19 — A worker that drives several runs (audit F3)
+
+- The worker drives runs as separate tasks, with a small cap (for example four), and the database keeps its one writer thread.
+- The reconciliation pass runs beside the runs, not behind them. A run in a long model call then no longer delays the others, a reconciliation, or the closing of a cancelled run.
+- `architecture.md` lists a "concurrent operations" budget (§8.7) and concurrency caps under "Runaway agent" (§22). Each is either built here or taken out of the documents.
+- Tests first:
+  - two runs never hold the same lease;
+  - a run in a long call does not delay another;
+  - a crash with two runs in flight recovers both.
+  The recovery suite then runs with two runs in flight.
+
+Done when: the tests pass; the recovery suite passes 20 consecutive runs with two runs in flight.
 
 ## T5.7 — Curated memory in Core
 
@@ -260,35 +401,6 @@ Done when: Q14 passes, looped 20 times with the recovery suite.
 - A window test with the test clock; a live firing a few minutes ahead on the release build.
 
 Done when: the window test passes; the live firing created exactly one task, which passed its check; Silviu enables the weekly routine.
-
-## T5.11 — MCP client for remote servers
-
-- `delego-mcp`, built as T5.0 decided, over Delego's egress client (HTTPS, platform certificates, bounded sizes and times, no proxy). MCP types never leave the crate (ADR-014).
-- A tool server is a connection (`security.md` §10). It holds:
-  - a Delego-assigned identity and its endpoint;
-  - its protocol version and its health;
-  - its tools with their schemas by digest, each with the person's review: reads only, writes inside Delego, or acts outside Delego, and whether it sends data off the machine.
-  The server's own name is a label only.
-- MCP tools go through the dispatcher like every tool. Their class comes from the review, never from annotations. A changed tool list or schema blocks the changed tools until reviewed again. Their output and metadata are untrusted and taint the run. The policy of T5.0 decides when a call that sends data off the machine runs alone.
-- Tests first, against a fake MCP server on loopback:
-  - an unreviewed tool is refused;
-  - a changed schema is blocked;
-  - annotations never grant;
-  - oversized and malformed answers are refused;
-  - a server that goes away gives a clear failure;
-  - the egress rules hold;
-  - the contract suite runs in `ci/network-suite.sh`.
-
-Done when: the tests pass and the network suite passes 20 consecutive runs.
-
-## T5.12 — Tool servers from the window, Microsoft Learn live
-
-- Connections → Tool servers (`ux.md` §5.6). Add a remote server (a person's action); see its tools; review each one; changes waiting for review; revoke. Local servers are shown as not available yet, with the reason (ADR-028).
-- A first-party skill, or the evidence-report skill extended, so an agent can use a reviewed MCP search tool. It is granted only through the skill (`ux.md` §5.3).
-- Live: Silviu adds the Microsoft Learn MCP Server and reviews its tools. A run answers a public question with a cited Learn article, under the T5.0 policy (the approval or grant shown on the task page).
-- A window test with the fake MCP server.
-
-Done when: the window test passes; the live run is recorded as evidence; Silviu tries the screens.
 
 ## T5.13 — Broader skill import, and skills written in Agent Studio
 

@@ -221,6 +221,10 @@ fn a_task_names_an_agent_and_its_run_pins_that_version() {
     assert_eq!(pinned["tools"], json!(["workspace.search", "source.read"]));
     assert_eq!(pinned["budgets"]["model_calls"], 6);
     assert_eq!(pinned["budgets"]["total_tokens"], 100000);
+    assert_eq!(
+        pinned["max_class"], "R1",
+        "the task's R2, capped at the highest class of the agent's tools"
+    );
 
     // A tool the agent narrowed away, or another skill, is refused.
     let (code, message) = refused_task(&dir, &task_of(&reader, &["inbox.read"], generous()));
@@ -238,6 +242,7 @@ fn a_task_names_an_agent_and_its_run_pins_that_version() {
     let second = submit(&dir, &task_of(&reader, &[], generous()));
     let pinned_second = answered(&dir, &["run", "show", &second])["pinned"].clone();
     assert_eq!(pinned_second["agent"]["version"], 2);
+    assert_eq!(pinned_second["max_class"], "R2", "artifact.write is R2");
     assert_eq!(
         pinned_second["tools"],
         json!([

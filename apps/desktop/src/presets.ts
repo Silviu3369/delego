@@ -110,7 +110,10 @@ export function cap(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** A task's configuration for this agent, as Core resolves it (the skill's tools, its caps). */
+/** A task's configuration for this agent: choices only. Core takes the agent's tools, system
+ * texts and highest class from its definition and skill, and refuses a task from this window
+ * that sends them (M5 T5.3, external audit F2). A planned agent has no definition in Core yet,
+ * so Core refuses its task. */
 export function presetConfig(
   agent: AgentPreset,
   choice: { provider: string; model: string } | null,
@@ -119,18 +122,12 @@ export function presetConfig(
   budgets: AgentPreset["budgets"],
 ): Record<string, unknown> {
   const config: Record<string, unknown> = {
-    system: [],
-    tools: [],
-    max_class: agent.maxClass,
     data_class: dataClass,
     budgets,
     ask_user: askUser,
   };
-  // The agent in Core: Core pins its version, skill, tools and limits (M5 T5.3).
   if (agent.coreId) {
     config.agent = { id: agent.coreId };
-  } else if (agent.skill) {
-    config.skill = { id: agent.skill };
   }
   if (choice) {
     config.model = choice;
@@ -151,19 +148,25 @@ export function coreAgentText(agent: CoreAgent): string {
   return `Defined in Core, version ${agent.version}${agent.first_party ? " (comes with Delego)" : ""}; it may use ${tools}${agent.narrowed ? ", a narrowing of its skill's tools" : ""}.`;
 }
 
-/** The configuration of a follow-up: the same inputs and limits as the run it follows. */
-export function followUpConfig(pinned: Pinned): Record<string, unknown> {
+/** The agent a follow-up of a run goes to: the one the run pinned, or, for a run from before
+ * agents were defined in Core, the agent of its skill; null when there is none. */
+export function followUpAgent(pinned: Pinned, agents: Map<string, CoreAgent>): string | null {
+  if (pinned.agent?.id) {
+    return pinned.agent.id;
+  }
+  const bySkill = [...agents.values()].find((agent) => agent.skill_id === pinned.skill?.id);
+  return bySkill?.agent_id ?? null;
+}
+
+/** The configuration of a follow-up: the same agent, inputs and limits as the run it follows;
+ * choices only, as for any task from this window. */
+export function followUpConfig(pinned: Pinned, agentId: string): Record<string, unknown> {
   const config: Record<string, unknown> = {
-    system: [],
-    tools: pinned.skill ? [] : (pinned.tools ?? []),
-    max_class: pinned.max_class ?? "R1",
     data_class: pinned.data_class ?? "INTERNAL",
     budgets: pinned.budgets ?? {},
     ask_user: pinned.ask_user,
+    agent: { id: agentId },
   };
-  if (pinned.skill) {
-    config.skill = { id: pinned.skill.id };
-  }
   if (pinned.model) {
     config.model = { provider: pinned.model.provider, model: pinned.model.model };
   }

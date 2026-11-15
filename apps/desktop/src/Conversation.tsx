@@ -1,6 +1,6 @@
 import { CircleHelp, CornerDownRight, Flag, MessageSquare } from "lucide-react";
 import { useEffect, useState } from "react";
-import { agentName, cap, followUpConfig } from "./presets";
+import { agentName, cap, followUpAgent, followUpConfig, useCoreAgents } from "./presets";
 import { useBriefFlow } from "./Assign";
 import { BriefCard } from "./Brief";
 import { call, type EventView, type RunState } from "./core";
@@ -172,6 +172,8 @@ export function QuestionCard({ runId, goal, agent, onOpenRun, onAnswered }: { ru
 function FollowUp({ state, agent, onOpenRun }: { state: RunState; agent: string; onOpenRun: (runId: string) => void }) {
   const [message, setMessage] = useState("");
   const flow = useBriefFlow(onOpenRun);
+  const core = useCoreAgents();
+  const agentId = followUpAgent(state.pinned, core.byId);
   if (flow.brief) {
     return (
       <>
@@ -209,7 +211,9 @@ function FollowUp({ state, agent, onOpenRun }: { state: RunState; agent: string;
       className="talk-form"
       onSubmit={(event) => {
         event.preventDefault();
-        flow.prepare({ goal: message.trim(), acceptance: {}, config: followUpConfig(state.pinned), follows: state.run_id });
+        if (agentId) {
+          flow.prepare({ goal: message.trim(), acceptance: {}, config: followUpConfig(state.pinned, agentId), follows: state.run_id });
+        }
       }}
     >
       <textarea
@@ -220,9 +224,14 @@ function FollowUp({ state, agent, onOpenRun }: { state: RunState; agent: string;
         placeholder="Ask why, what about something else, or what to do next"
         aria-label={`Message to ${agent}`}
       />
-      <button type="submit" className="btn btn-primary" disabled={flow.busy || message.trim() === ""}>
+      <button type="submit" className="btn btn-primary" disabled={flow.busy || message.trim() === "" || !agentId}>
         Prepare the brief
       </button>
+      {core.loaded && !agentId && (
+        <p role="alert" className="full">
+          This task followed no agent defined in Core, so a follow-up cannot be given from here.
+        </p>
+      )}
       <p className="small muted full">{`Your message becomes a new task for ${agent} with the same inputs and limits, linked to this conversation. Nothing runs before you start it.`}</p>
       {flow.problem && (
         <p role="alert" className="full">

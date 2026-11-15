@@ -30,7 +30,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 018 | Sandbox: no host code execution in the pilot | Accepted |
 | 019 | Routines create ordinary tasks | Accepted |
 | 020 | Relationship graph is a projection | Accepted |
-| 021 | Credential storage backend | Proposed |
+| 021 | Credential storage backend | Accepted |
 | 022 | OAuth redirect for native app | Proposed |
 | 023 | `unsafe` confinement and dependency policy | Accepted |
 | 024 | Threat boundary: same-user malware out of scope | Accepted |

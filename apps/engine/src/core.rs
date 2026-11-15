@@ -475,8 +475,8 @@ impl CoreState {
             Message::HealthGet(_) => Ok(Message::HealthStatus(HealthStatus {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             })),
-            Message::TaskSubmit(task) => self.submit(request.id, task),
-            Message::TaskBrief(task) => self.brief(task),
+            Message::TaskSubmit(task) => self.submit(request.id, task, client),
+            Message::TaskBrief(task) => self.brief(task, client),
             Message::RunGet(get) => self.run_state(&get.run_id),
             Message::RunList(_) => self.list_runs(),
             Message::ArtifactList(_) => {
@@ -626,6 +626,7 @@ impl CoreState {
         &self,
         request: Uuid,
         task: &delego_protocol::TaskSubmit,
+        client: Client,
     ) -> Result<Message, Refusal> {
         let run = RunId::try_from_uuid(request).map_err(|_| {
             (
@@ -633,7 +634,8 @@ impl CoreState {
                 "the id of task.submit must be a UUIDv7".to_string(),
             )
         })?;
-        let (config, acceptance) = self.resolve(&task.goal, &task.config, &task.acceptance)?;
+        let (config, acceptance) =
+            self.resolve(&task.goal, &task.config, &task.acceptance, client)?;
         let follows = self.followed(task.follows.as_deref())?;
         let reader = self.database.reader().map_err(internal)?;
         if ledger::run(&reader, run).map_err(ledger_refusal)?.is_none() {
@@ -664,22 +666,28 @@ impl CoreState {
     /// The run a task would get, as `task.submit` creates it and `task.brief` shows it: the
     /// goal checked, the skill pinned (its tools, capabilities and caps), the provider model
     /// pinned, the acceptance criteria parsed. One function for both, so a brief never differs
-    /// from what submitting the same task would create.
+    /// from what submitting the same task would create. A task from the desktop names an agent
+    /// and carries choices only; its tools, system texts and highest class come from the agent
+    /// and its skill (`agents::task_config`, M5 T5.3, external audit F2).
     fn resolve(
         &self,
         goal: &str,
         config: &Value,
         acceptance: &Value,
+        client: Client,
     ) -> Result<(RunConfig, Acceptance), Refusal> {
         if goal.trim().is_empty() {
             return Err((ErrorCode::InvalidBody, "the goal is empty".to_string()));
         }
-        let mut config: RunConfig = serde_json::from_value(config.clone())
+        let config = crate::agents::task_config(client, config)?;
+        let mut config: RunConfig = serde_json::from_value(config)
             .map_err(|error| (ErrorCode::InvalidBody, format!("config: {error}")))?;
         // First the agent (its skill, tools, limits, default model), then the skill: it adds
-        // the capabilities the model must have, before the model pin (M5 T5.3).
+        // the capabilities the model must have, before the model pin (M5 T5.3). Then the
+        // highest class, from the tools both left.
         crate::agents::pin_agent(&self.database, self.workspace, &mut config)?;
         crate::library::pin_skill(&self.database, &mut config)?;
+        crate::agents::cap_class(&self.tools, &mut config)?;
         if let Some(choice) = &config.model {
             if config.model_script.is_some() {
                 return Err(invalid(
@@ -723,8 +731,9 @@ impl CoreState {
 
     /// The brief of a task (T3.6b): what `task.submit` would create, with the verdicts of the
     /// rules it would meet. Nothing is created or recorded.
-    fn brief(&self, task: &delego_protocol::TaskBrief) -> Result<Message, Refusal> {
-        let (config, acceptance) = self.resolve(&task.goal, &task.config, &task.acceptance)?;
+    fn brief(&self, task: &delego_protocol::TaskBrief, client: Client) -> Result<Message, Refusal> {
+        let (config, acceptance) =
+            self.resolve(&task.goal, &task.config, &task.acceptance, client)?;
         let follows = self.followed(task.follows.as_deref())?;
         let reader = self.database.reader().map_err(internal)?;
         crate::brief::compose(

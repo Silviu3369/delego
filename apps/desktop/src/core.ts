@@ -101,6 +101,8 @@ export type Pinned = {
   connections?: Record<string, { account: string; credential: string; destination: string | null }> | null;
   /** M4 T4.4: the artifact version handed over to the run. */
   handover?: { artifact_id: string; path: string; version: number; sha256: string } | null;
+  /** M5 T5.3: the agent the run follows, the version it pinned. */
+  agent?: { id: string; version: number; name: string } | null;
 };
 
 export type RunState = {

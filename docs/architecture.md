@@ -379,7 +379,10 @@ At run start, pin: agent definition version, skill digests, tool versions and sc
 - **Skill:** the agent's skill; a task naming another is refused.
 - **Tools:** the agent's narrowing of the skill's; a task may narrow them further, never widen them.
 - **Limits:** each one is the task's, at most the agent's.
-- **Model:** the task's choice, else the agent's default. Record the policy version with every decision. Revocations stay live and are checked before every external effect.
+- **Model:** the task's choice, else the agent's default.
+- **Highest class:** the task's, at most the highest class of the run's tools.
+
+A task from the desktop names an agent and carries choices only. Core refuses one that names no agent or sends `tools`, `system`, `max_class` or `skill`, and fills them from the agent and its skill (M5 T5.3, external audit F2; `security.md` §7). `ctl` still sends a whole configuration. Record the policy version with every decision. Revocations stay live and are checked before every external effect.
 
 ### 8.3 Consequential action protocol
 

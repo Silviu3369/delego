@@ -301,9 +301,6 @@ function HandOver({ runId, artifactId, pinned, onOpenRun }: { runId: string; art
       acceptance: {},
       follows: runId,
       config: {
-        system: [],
-        tools: [],
-        max_class: courier.maxClass,
         data_class: pinned?.data_class ?? "INTERNAL",
         budgets: courier.budgets,
         ask_user: false,

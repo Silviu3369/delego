@@ -1153,6 +1153,33 @@ fn t39_w1_runs_from_the_window_and_passes_its_check() {
     assert_eq!(shown["pinned"]["agent"]["id"], "delego/investigator");
     assert_eq!(shown["pinned"]["agent"]["version"], 1);
     assert_eq!(shown["pinned"]["model"]["provider"], "fake");
+    // External audit F2: the window sent choices only; the tools and the highest class are the
+    // agent's, from Core.
+    assert_eq!(
+        shown["pinned"]["tools"],
+        json!([
+            "workspace.search",
+            "source.read",
+            "inbox.read",
+            "artifact.write"
+        ])
+    );
+    assert_eq!(shown["pinned"]["max_class"], "R2");
+
+    // A follow-up from the conversation names the same agent and nothing else that carries
+    // authority, so Core takes it from the desktop: its brief is shown, linked to this run.
+    // It is not started (the fake provider has no more answers).
+    window.when_shown("the follow-up message", || {
+        window.fill(
+            "Message to Investigator",
+            "And how did costs develop in Q3?",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Prepare the brief");
+    window.wait_for(&[
+        "Follows up".to_string(),
+        "And how did costs develop in Q3?".to_string(),
+    ]);
     let documents = answered(&dir, &["document", "list"]);
     assert!(
         documents["documents"]
@@ -1359,6 +1386,8 @@ fn t46_w2_runs_from_a_reports_page_to_its_receipt() {
         shown["pinned"]["agent"]["id"], "delego/courier",
         "M5 T5.3: the agent from Core"
     );
+    assert_eq!(shown["pinned"]["tools"], json!(["repository.publish"]));
+    assert_eq!(shown["pinned"]["max_class"], "R3", "the agent's, from Core");
     assert_eq!(
         shown["pinned"]["handover"]["artifact_id"],
         artifact.as_str()

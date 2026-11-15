@@ -1,5 +1,7 @@
 # External audit of Delego — 15 November 2026
 
+> Kept as written. What was decided from it, and when each finding is handled: `docs/milestones/M5-generality.md`, "The external audit (15 Nov 2026)".
+
 For: the AI coding assistant continuing the work, and Silviu.
 Audited commit: `13a255d` (T5.2 done; M5 is the current milestone).
 Written by: a second assistant asked by Silviu to audit the code, the architecture and the plan.
