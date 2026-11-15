@@ -71,7 +71,7 @@ Exact commands, recorded at T0.9 and kept current. Prerequisites and explanation
 rustup toolchain install                       # the toolchain pinned in rust-toolchain.toml
 cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
-cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit|brief <file>, run list, run show|watch|cancel|check <id>, run answer <id> <step> <text>, approval list, events verify <run>, artifact list|show <id>, passage show <source> <n>, watchlist show|set [<kind>:<id>...]
+cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit|brief <file>, run list, run show|watch|cancel|check <id>, run answer <id> <step> <text>, approval list, grant list|revoke <id> (M5 T5.17), events verify <run>, artifact list|show <id>, passage show <source> <n>, watchlist show|set [<kind>:<id>...]
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
 #   provider list | show <id> | models <id> | test <id> <model> | enable <id> | disable <id> | remove <id> (M5 T5.20: for good, its key deleted); model enable <provider> <model> [--context-window N] (M5 T5.5);
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
@@ -91,13 +91,14 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 98%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1), an account added and removed (T4.2), W2 from a report's page (T4.6) a provider and a wider data rule confirmed natively (T5.16), and W3 from the window with its CSV copy saved through the Windows save dialog (T5.6) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1), an account added and removed (T4.2), W2 from a report's page (T4.6) a provider and a wider data rule confirmed natively (T5.16), and W3 from the window with its CSV copy saved through the Windows save dialog (T5.6) and a standing permission made and revoked (T5.17) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-tools --test repository     # the repository connector's contract against its fake (T4.3)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test w2   # W2 through ctl on the fake repository (T4.4)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test w3   # W3 through ctl on the fake server of every protocol family (M5 T5.5)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test security   # Q9, Q17 and, in development builds, Q4, Q5, Q6 (T4.5)
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test grants   # a standing grant made with an approval, used, revoked (M5 T5.17)
 cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4)
 cargo deny check
 cargo audit

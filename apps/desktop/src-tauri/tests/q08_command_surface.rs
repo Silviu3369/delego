@@ -338,6 +338,7 @@ impl FakeCore {
                                         Message::ApprovalDecided(ApprovalDecided {
                                             approval_id: decide.approval_id.clone(),
                                             decision: decide.decision,
+                                            grant_id: decide.grant_days.map(|_| "g-1".to_string()),
                                         })
                                     }
                                     _ => Message::Error(ErrorBody {
@@ -565,6 +566,8 @@ fn valid(command: &str) -> (Value, &'static str) {
         "inbox_choose" => (json!({}), "inbox.add"),
         // M5 T5.6: the shell first reads the table from Core.
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
+        "grant_list" => (json!({}), "grant.list"),
+        "grant_revoke" => (json!({"grant_id": run}), "grant.revoke"),
         "watchlist_set" => (
             json!({"items": [{"kind": "run", "id": run}, {"kind": "agent", "id": "investigator"}]}),
             "watchlist.set",
@@ -1073,6 +1076,64 @@ fn q08_a_tables_csv_copy_is_saved_only_where_the_shells_dialog_says() {
     .expect_err("not a table");
     assert_eq!(refused["code"], "not_found", "{refused}");
     assert_eq!(shown.lock().expect("log").len(), before);
+}
+
+/// M5 T5.17: an approval that also makes a standing permission is completed only by the native
+/// confirmation, which says so: the permission's days are in its text, on its button and in the
+/// box the person ticks, and Core receives them with the digest the window showed.
+#[test]
+fn q08_a_standing_permission_comes_only_with_an_approval_the_native_window_shows() {
+    let core = FakeCore::start("grant");
+    core.answer_with(Answer::Approvals);
+    let shown: Arc<Mutex<Vec<ConfirmationText>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = shown.clone();
+    let show: ShowConfirmation = Arc::new(move |text: &ConfirmationText, _owner| {
+        log.lock().expect("log").push(text.clone());
+        true
+    });
+    let (_app, main, _link) = app_confirming(&core, show);
+
+    // Days the shell does not offer, and a permission with a denial, are refused before anything.
+    for args in [
+        json!({"approval_id": APPROVAL, "decision": "approve", "grant_days": 5}),
+        json!({"approval_id": APPROVAL, "decision": "deny", "grant_days": 30}),
+    ] {
+        let refused =
+            invoke(&main, "approval_decide", json!({ "args": args }), LOCAL).expect_err("refused");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+    assert!(core.received().is_empty(), "nothing reached Core");
+    assert!(shown.lock().expect("log").is_empty(), "no confirmation");
+
+    let decided = invoke(
+        &main,
+        "approval_decide",
+        json!({"args": {"approval_id": APPROVAL, "decision": "approve", "grant_days": 30}}),
+        LOCAL,
+    )
+    .expect("approved");
+    assert_eq!(decided["body"]["grant_id"], "g-1", "{decided}");
+    let text = shown.lock().expect("log").last().cloned().expect("shown");
+    assert!(
+        text.instruction.contains("without asking for 30 days"),
+        "{text:?}"
+    );
+    assert!(
+        text.content.contains("Standing permission: for 30 days"),
+        "{text:?}"
+    );
+    assert!(text.confirm_label.ends_with(", allow 30 days"), "{text:?}");
+    assert!(
+        text.verification.contains("standing permission"),
+        "{text:?}"
+    );
+    match &core.received().last().expect("sent").message {
+        Message::ApprovalDecide(decide) => {
+            assert_eq!(decide.grant_days, Some(30));
+            assert_eq!(decide.confirmed_digest.as_deref(), Some(DIGEST));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

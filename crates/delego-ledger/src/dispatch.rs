@@ -1008,6 +1008,44 @@ pub fn approvals_of(
 
 /// Every grant of the workspace, expired and revoked ones included (policy needs revoked ones:
 /// a revocation that covers the action denies it).
+/// A grant as the person sees it (M5 T5.17): the policy's grant, when it was created, and how
+/// many dispatches it allowed (the `operation.dispatching` events whose decision names it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrantRecord {
+    pub grant: Grant,
+    pub created_at: Timestamp,
+    pub uses: u32,
+}
+
+/// Every grant of the workspace, with its creation time and uses.
+pub fn grant_records(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<GrantRecord>, LedgerError> {
+    let mut records = Vec::new();
+    for grant in grants_of(connection, workspace)? {
+        let id = grant.id.to_string();
+        let created_at: i64 = connection.query_row(
+            "SELECT created_at FROM grants WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let uses: i64 = connection.query_row(
+            "SELECT count(*) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'operation.dispatching'
+               AND json_extract(CAST(p.body AS TEXT), '$.policy.basis.grant_id') = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        records.push(GrantRecord {
+            grant,
+            created_at: Timestamp::from_unix_millis(created_at),
+            uses: u32::try_from(uses).unwrap_or(u32::MAX),
+        });
+    }
+    Ok(records)
+}
+
 pub fn grants_of(
     connection: &Connection,
     workspace: WorkspaceId,

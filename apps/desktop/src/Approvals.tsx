@@ -1,8 +1,8 @@
 import { ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { call, type ApprovalView } from "./core";
-import { DelegoCard, Facts, PageHead, Planned } from "./ui";
-import { describe, reasonText } from "./words";
+import { call, type AccountView, type ApprovalView } from "./core";
+import { DelegoCard, Facts, PageHead } from "./ui";
+import { describe, localTime, reasonText } from "./words";
 
 // M3 T3.4, T3.6, T3.6a: the window asks; the shell decides. Approve opens the native
 // confirmation outside the WebView (ADR-012), which shows what Core recorded; only a
@@ -32,6 +32,9 @@ export function approvalText(approval: ApprovalView): string {
   return `Approval needed: ${tool}${destination}`;
 }
 
+/** The lifetimes a standing permission may be given (M5 T5.17; Core and the shell check them too). */
+const GRANT_CHOICES: (number | null)[] = [null, 7, 30, 90];
+
 function minutesLeft(approval: ApprovalView): number {
   return Math.max(0, Math.ceil((approval.expires_at_ms - Date.now()) / 60_000));
 }
@@ -49,11 +52,26 @@ export function ApprovalRow({
 }) {
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
+  // M5 T5.17: approving may also allow the same exact action without asking for a while; the
+  // native confirmation says so. Only an action that fixes an account and a destination can.
+  const [grantDays, setGrantDays] = useState<number | null>(null);
   const decide = (decision: "approve" | "deny") => {
     setBusy(true);
     setOutcome(null);
-    call("approval_decide", { approval_id: approval.approval_id, decision })
-      .then(() => setOutcome(decision === "approve" ? "Approved" : "Denied"))
+    const args: Record<string, unknown> = { approval_id: approval.approval_id, decision };
+    if (decision === "approve" && grantDays !== null) {
+      args.grant_days = grantDays;
+    }
+    call<{ grant_id?: string }>("approval_decide", args)
+      .then((answer) =>
+        setOutcome(
+          decision === "deny"
+            ? "Denied"
+            : answer.body.grant_id
+              ? `Approved, and the same action may run without asking for ${grantDays} days (Permissions, Standing permissions).`
+              : "Approved",
+        ),
+      )
       .catch((error: unknown) => setOutcome(`Not decided: ${describe(error)}`))
       .finally(() => {
         setBusy(false);
@@ -61,6 +79,7 @@ export function ApprovalRow({
       });
   };
   const subject = subjectOf(approval);
+  const grantable = typeof subject.connection === "string" && typeof subject.destination === "string" && subject.destination !== "";
   return (
     <DelegoCard
       label="Delego asks you"
@@ -102,6 +121,23 @@ export function ApprovalRow({
           ]}
         />
       )}
+      {grantable && (
+        <div className="small grant-pick" role="radiogroup" aria-label="Also allow the same action without asking">
+          <span>Also allow the same action without asking:</span>
+          {GRANT_CHOICES.map((days) => (
+            <label key={days ?? "no"}>
+              <input
+                type="radio"
+                name={`grant-${approval.approval_id}`}
+                checked={grantDays === days}
+                disabled={busy}
+                onChange={() => setGrantDays(days)}
+              />{" "}
+              {days === null ? "no, ask me each time" : `for ${days} days`}
+            </label>
+          ))}
+        </div>
+      )}
       <p className="small muted">Approving opens a Windows confirmation outside this window; only that confirmation approves.</p>
       {outcome && (
         <p role="status" className="outcome">
@@ -112,7 +148,7 @@ export function ApprovalRow({
   );
 }
 
-/** Permissions (ux.md §4.8): what waits for the person's answer; the rest arrives with T3.7. */
+/** Permissions (ux.md §4.8): what waits for the person's answer, and the standing permissions (M5 T5.17). */
 export function Permissions({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const [approvals, setApprovals] = useState<ApprovalView[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -157,16 +193,135 @@ export function Permissions({ onOpenRun }: { onOpenRun: (runId: string) => void 
           ))}
         </div>
       </section>
+      <StandingPermissions refresh={reads} />
       <section className="block" aria-labelledby="rules-title">
         <h3 id="rules-title" className="block-title">
           Where your documents may go, and what each agent may do
         </h3>
         <div className="later-box">
-          <p>
-            The data rules per class, each agent's limits and standing permissions get their screens in T3.7 and later. <Planned when="T3.7" />
-          </p>
+          <p>The data rules per class are in Connections; each agent's limits on its page in Agents.</p>
         </div>
       </section>
+    </section>
+  );
+}
+
+type GrantView = {
+  grant_id: string;
+  tool_id: string;
+  operation: string;
+  connection_id: string | null;
+  destination: string | null;
+  bounds: { name: string; equals?: string; at_most?: number }[];
+  data_class: string;
+  created_at_ms: number;
+  expires_at_ms: number;
+  revoked_at_ms: number | null;
+  uses: number;
+};
+
+function grantState(grant: GrantView): string {
+  if (grant.revoked_at_ms !== null) {
+    return `Revoked ${localTime(grant.revoked_at_ms)}`;
+  }
+  return grant.expires_at_ms <= Date.now() ? `Expired ${localTime(grant.expires_at_ms)}` : `Active until ${localTime(grant.expires_at_ms)}`;
+}
+
+function boundsText(grant: GrantView): string {
+  return grant.bounds.map((bound) => (bound.equals !== undefined ? `${bound.name} = ${bound.equals}` : `${bound.name} at most ${bound.at_most}`)).join("; ");
+}
+
+/** One standing permission (M5 T5.17): what it lets run without asking, its use, revoking it. */
+function GrantRow({ grant, accounts, onChanged }: { grant: GrantView; accounts: Map<string, string>; onChanged: () => void }) {
+  const [revoking, setRevoking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const active = grant.revoked_at_ms === null && grant.expires_at_ms > Date.now();
+  const revoke = () => {
+    setProblem(null);
+    call("grant_revoke", { grant_id: grant.grant_id })
+      .then(() => {
+        setRevoking(false);
+        onChanged();
+      })
+      .catch((error: unknown) => setProblem(`Not revoked: ${describe(error)}`));
+  };
+  return (
+    <section className="card" aria-label={`Standing permission ${grant.tool_id} to ${grant.destination ?? "any destination"}`}>
+      <div className="model-head">
+        <h4 className="grow">{`${grant.tool_id} (${grant.operation}) to ${grant.destination ?? "any destination"}`}</h4>
+        <span className="small">{grantState(grant)}</span>
+        {active && (
+          <button type="button" className="btn btn-quiet" onClick={() => setRevoking(true)} aria-expanded={revoking}>
+            Revoke…
+          </button>
+        )}
+      </div>
+      <Facts
+        rows={[
+          ["Runs without asking", "the same tool, on the same account and destination, with exactly these arguments"],
+          ["Account", grant.connection_id === null ? "any" : (accounts.get(grant.connection_id) ?? `${grant.connection_id} (no longer an account)`)],
+          ["Arguments", <span className="code">{boundsText(grant) || "any"}</span>],
+          ["Data", `up to ${grant.data_class}`],
+          ["Used", grant.uses === 0 ? "not yet" : grant.uses === 1 ? "once" : `${grant.uses} times`],
+          ["Made", localTime(grant.created_at_ms)],
+        ]}
+      />
+      {revoking && (
+        <div className="stack" role="group" aria-label="Revoke the permission">
+          <p className="small">The same action will ask you again each time. Delego keeps the permission in its record.</p>
+          <div className="row">
+            <button type="button" className="btn btn-quiet" onClick={() => setRevoking(false)}>
+              Keep it
+            </button>
+            <button type="button" className="btn" onClick={revoke}>
+              Revoke the permission
+            </button>
+          </div>
+        </div>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+/**
+ * Standing permissions (ux.md §4.8, M5 T5.17): made with an approval, revoked here. `refresh`
+ * changes when an approval was decided on this page, which may have made one.
+ */
+function StandingPermissions({ refresh }: { refresh: number }) {
+  const [grants, setGrants] = useState<GrantView[] | null>(null);
+  const [accounts, setAccounts] = useState<Map<string, string>>(new Map());
+  const [problem, setProblem] = useState<string | null>(null);
+  const [reads, setReads] = useState(0);
+  useEffect(() => {
+    let active = true;
+    // Each account by the name the person gave it.
+    Promise.all([call<{ grants: GrantView[] }>("grant_list"), call<{ accounts: AccountView[] }>("account_list")])
+      .then(([listing, known]) => {
+        if (active) {
+          setAccounts(new Map(known.body.accounts.map((account) => [account.account_id, account.name])));
+          setGrants(listing.body.grants);
+          setProblem(null);
+        }
+      })
+      .catch((error: unknown) => active && setProblem(describe(error)));
+    return () => {
+      active = false;
+    };
+  }, [reads, refresh]);
+  return (
+    <section className="block" aria-labelledby="grants-title">
+      <h3 id="grants-title" className="block-title">
+        Standing permissions
+      </h3>
+      <p className="small muted">An action that runs without asking you. You make one when you approve an action ("Also allow the same action without asking"); it covers only that exact action, until it expires or you revoke it.</p>
+      {problem && <p role="alert">{`The permissions could not be read: ${problem}`}</p>}
+      {grants !== null && grants.length === 0 && <p className="muted">No standing permission.</p>}
+      <div className="stack">
+        {grants?.map((grant) => (
+          <GrantRow key={grant.grant_id} grant={grant} accounts={accounts} onChanged={() => setReads((n) => n + 1)} />
+        ))}
+      </div>
     </section>
   );
 }

@@ -372,16 +372,44 @@ fn a_grant_without_a_fixed_destination_covers_an_untainted_run() {
 }
 
 #[test]
-fn a_revoked_grant_denies_even_with_a_matching_approval() {
+/// M5 T5.17 (Silviu, 15 Nov 2026): revoking a grant withdraws the standing permission. The
+/// actions it covered need again what they need without it, here an approval; it is never a
+/// standing prohibition, so the person's approval and a new grant still allow them.
+fn revoking_a_grant_withdraws_it_and_the_action_asks_again() {
     let w = world();
     let mut input = send_input(&w);
-    let mut grant = exact_grant(&w);
-    grant.revoked_at = Some(Timestamp::from_unix_millis(NOW - 1));
-    input.grants.push(grant);
+    let mut revoked = exact_grant(&w);
+    revoked.revoked_at = Some(Timestamp::from_unix_millis(NOW - 1));
+    input.grants.push(revoked);
+    assert!(
+        matches!(decide(&input), Decision::RequireApproval { .. }),
+        "the revoked grant no longer allows it"
+    );
     input
         .approvals
         .push(approval(Some(ApprovalDecision::Approved), DIGEST));
-    assert_eq!(deny_reason(&decide(&input)), Some(DenyReason::Revoked));
+    assert!(
+        matches!(
+            decide(&input),
+            Decision::Allow {
+                basis: Basis::Approval(_),
+                ..
+            }
+        ),
+        "the person's approval still allows it"
+    );
+    input.approvals.clear();
+    let fresh = exact_grant(&w);
+    let id = fresh.id;
+    input.grants.push(fresh);
+    assert_eq!(
+        decide(&input),
+        Decision::Allow {
+            basis: Basis::Grant(id),
+            policy_version: POLICY_VERSION
+        },
+        "a new grant allows it again"
+    );
 }
 
 // ---- taint (security.md §3) ----
@@ -539,4 +567,33 @@ fn the_decision_does_not_depend_on_the_order_of_grants_or_approvals() {
     input.grants = vec![good, loose];
     assert_eq!(decide(&input), forward);
     let _ = w.other_connection;
+}
+
+/// M5 T5.17: an action the person approved uses that approval even when a grant now covers it
+/// too: an operation waiting for approval is dispatched only with its own approval (the grant
+/// may have been made together with it), and the person's decision on this exact action comes
+/// first. The grant allows the next ones.
+#[test]
+fn the_persons_approval_of_this_exact_action_comes_before_a_grant() {
+    let w = world();
+    let mut input = send_input(&w);
+    input.grants.push(exact_grant(&w));
+    input
+        .approvals
+        .push(approval(Some(ApprovalDecision::Approved), DIGEST));
+    assert!(matches!(
+        decide(&input),
+        Decision::Allow {
+            basis: Basis::Approval(_),
+            ..
+        }
+    ));
+    input.approvals.clear();
+    assert!(matches!(
+        decide(&input),
+        Decision::Allow {
+            basis: Basis::Grant(_),
+            ..
+        }
+    ));
 }

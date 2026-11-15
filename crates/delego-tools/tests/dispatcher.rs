@@ -670,7 +670,9 @@ async fn an_approval_is_not_used_after_it_expires() {
 }
 
 #[tokio::test]
-async fn a_grant_allows_without_asking_and_its_revocation_stops_the_next_call() {
+/// Since M5 T5.17 revoking withdraws the grant: the next call asks the person again, as it
+/// would without the grant (until then it was denied for ever).
+async fn a_grant_allows_without_asking_and_its_revocation_makes_the_next_call_ask() {
     let w = world("grant", Limits::default());
     let grant = w.grant("fake.write_idempotent");
     succeeded(&w.dispatch("first", "fake.write_idempotent", WRITE).await);
@@ -678,9 +680,13 @@ async fn a_grant_allows_without_asking_and_its_revocation_stops_the_next_call() 
     revoke_grant(&w.database, grant, event(), w.now()).expect("revoke");
     assert!(matches!(
         w.dispatch("second", "fake.write_idempotent", WRITE).await,
-        Outcome::Denied { reason, .. } if reason == "revoked"
+        Outcome::AwaitingApproval { .. }
     ));
-    assert_eq!(w.effects(FakeWriteIdempotent::ID), 1);
+    assert_eq!(
+        w.effects(FakeWriteIdempotent::ID),
+        1,
+        "nothing ran without asking"
+    );
 }
 
 #[tokio::test]
@@ -800,9 +806,11 @@ async fn a_revocation_between_attempts_stops_the_retry() {
     let w = world("revoked-midway", limits);
     let grant = w.grant("test.revoked_midway");
     *w.revoked_midway.grant.lock().expect("grant") = Some(grant);
+    // Since M5 T5.17 the revoked grant no longer allows the retry, which would need an
+    // approval: it stops, as when a grant expires (T5.15).
     assert!(matches!(
         w.dispatch("write", "test.revoked_midway", "{}").await,
-        Outcome::Failed { error_class, .. } if error_class == "denied_before_retry_revoked"
+        Outcome::Failed { error_class, .. } if error_class == "approval_needed_before_retry"
     ));
     assert_eq!(
         w.revoked_midway.calls.load(Ordering::SeqCst),

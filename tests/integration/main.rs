@@ -11,6 +11,9 @@
 //!
 //! T4.6: W2 from a report's task page to the receipt, on the fake repository.
 //!
+//! M5 T5.17: a standing permission made with an approval in the native confirmation, listed in
+//! Permissions with its use, and revoked there.
+//!
 //! Gate Q8, the approval part with the real window (T3.4): pressing Approve in the WebView opens
 //! the native confirmation; cancelled there, nothing is decided; confirmed there, the run goes
 //! on.
@@ -420,8 +423,8 @@ exit 2
             .success()
     }
 
-    /// Selects the tab named `tab` in the main window (UI Automation's SelectionItem pattern).
-    /// False when it is not there (yet).
+    /// Selects the tab or the radio button named `tab` in the main window (UI Automation's
+    /// SelectionItem pattern, which both offer). False when it is not there (yet).
     fn select_tab(&self, tab: &str) -> bool {
         const SCRIPT: &str = r#"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -1650,6 +1653,123 @@ fn t52_a_provider_and_a_wider_data_rule_are_completed_only_in_the_native_confirm
     );
     let (code, _, _) = ctl(&dir, &["provider", "show", "t52-remote"]);
     assert_eq!(code, Some(1), "not found for use");
+}
+
+/// A task that sends the Q3 report to ops on `account` (M5 T5.17).
+fn sending_task(account: &str) -> Value {
+    json!({
+        "goal": "Send the Q3 report to ops",
+        "acceptance": {"required_receipts": ["fake.write_idempotent"]},
+        "config": {
+            "system": ["You are a careful assistant."],
+            "tools": ["fake.write_idempotent"],
+            "max_class": "R3",
+            "data_class": "INTERNAL",
+            "connections": {"fake.write_idempotent": {"connection_id": account}},
+            "budgets": {"model_calls": 4, "tool_calls": 4, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "model_script": [
+                {"tool_calls": [{"name": "fake.write_idempotent", "arguments": {"to": "ops@example.test", "body": "Q3 report"}}]},
+                {"text": "Sent."}
+            ]
+        }
+    })
+}
+
+/// The approval card's choice of a standing permission (`Approvals.tsx`, M5 T5.17).
+const GRANT_CHOICE: &str = "Also allow the same action without asking";
+
+/// M5 T5.17 in the real window: approving with "for 30 days" makes a standing permission, which
+/// the native confirmation names on its button; Permissions lists it with its use; revoked there,
+/// it is withdrawn and the same action asks again (Silviu, 15 Nov 2026).
+#[test]
+fn t54_a_standing_permission_is_made_with_an_approval_and_revoked_in_the_window() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "grants");
+    let _core = Core::start(&dir);
+    let connector = answered(&dir, &["account", "list"])["connectors"][0]["connector"]
+        .as_str()
+        .expect("connector")
+        .to_string();
+    let added = answered(
+        &dir,
+        &[
+            "account",
+            "add",
+            &format!("t54-ui-{}", std::process::id()),
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    let account = added["account"]["account_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let name = added["account"]["name"].as_str().expect("name").to_string();
+    let credential = added["account"]["credential_ref"]
+        .as_str()
+        .expect("name")
+        .to_string();
+    let _token = TestToken::store(&credential, "a-fake-token-for-a-test");
+    let first = submit(&dir, &sending_task(&account));
+    wait_for_run(&dir, &first, |body| body["status"] == "WAITING");
+
+    let window = Desktop::open(&desktop, &dir);
+    // The place in the rail names what waits there.
+    window.press_when_shown(MAIN_WINDOW, "Permissions 1 waiting for your answer");
+    window.wait_for(&[
+        "Approval needed: fake.write_idempotent to ops@example.test".to_string(),
+        "No standing permission.".to_string(),
+    ]);
+    // Chosen on the approval's card: a radio button of the card's group.
+    window.wait_for(&[GRANT_CHOICE.to_string()]);
+    window.when_shown("the standing permission's choice", || {
+        window.select_tab("for 30 days")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    // The native confirmation names the permission on the button that approves.
+    window.approve_in_confirmation_of("Write to ops@example.test, allow 30 days");
+    wait_for_run(&dir, &first, |body| body["status"] == "SUCCEEDED");
+    let grant = until_ctl(&dir, &["grant", "list"], |body| {
+        body["grants"][0]["grant_id"].as_str().map(str::to_string)
+    });
+    // The card is gone with its approval; the permission is listed, fixing what it approved.
+    window.wait_for(&[
+        "Nothing waits for your approval.".to_string(),
+        "fake.write_idempotent (write) to ops@example.test".to_string(),
+        name.clone(),
+        "body = Q3 report; to = ops@example.test".to_string(),
+        "up to INTERNAL".to_string(),
+        "not yet".to_string(),
+    ]);
+
+    // The same action runs without asking; the page shows the use when it is read again.
+    let second = submit(&dir, &sending_task(&account));
+    wait_for_run(&dir, &second, |body| body["status"] == "SUCCEEDED");
+    window.press_when_shown(MAIN_WINDOW, "Activity");
+    window.press_when_shown(MAIN_WINDOW, "Permissions");
+    window.wait_for(&["once".to_string()]);
+
+    // Revoked in the window, without a confirmation (it narrows): the next one asks again.
+    window.press_when_shown(MAIN_WINDOW, "Revoke…");
+    window.press_when_shown(MAIN_WINDOW, "Revoke the permission");
+    until_ctl(&dir, &["grant", "list"], |body| {
+        (body["grants"][0]["grant_id"] == grant.as_str()
+            && body["grants"][0]["revoked_at_ms"].is_i64())
+        .then_some(())
+    });
+    window.when_shown("the revoked permission", || {
+        window
+            .text()
+            .lines()
+            .any(|line| line.trim().starts_with("Revoked "))
+    });
+    let third = submit(&dir, &sending_task(&account));
+    wait_for_run(&dir, &third, |body| body["status"] == "WAITING");
+    assert_eq!(pending_approvals(&dir), 1, "it asks again");
 }
 
 /// The fake repository of the connector (T4.6), serving on its own thread's runtime for the rest

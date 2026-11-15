@@ -64,7 +64,7 @@ Principal; workspace; run id and taint; agent; tool id and version; operation; r
 
 ### 4.2 Effective authority
 
-Effective authority = platform limits ∩ workspace policy ∩ user grants ∩ agent envelope ∩ run envelope ∩ connection scopes ∩ the current action rule. Skills and MCP servers can only narrow it or *request* more. Deny and revocation win. An approval cannot override a platform prohibition.
+Effective authority = platform limits ∩ workspace policy ∩ user grants ∩ agent envelope ∩ run envelope ∩ connection scopes ∩ the current action rule. Skills and MCP servers can only narrow it or *request* more. Deny wins. An approval cannot override a platform prohibition. Revoking a standing grant withdraws it: the actions it covered need again what they need without it (Silviu, 15 Nov 2026, M5 T5.17). Until then a revoked grant denied every action in its scope, even an approved one.
 
 ### 4.3 Side-effect classes (explanatory; policy is authoritative)
 
@@ -88,6 +88,15 @@ Before tool discovery results are shown to the model; before retrieval; before m
 
 A grant fixes: tool; operation; connection/account; destination; parameter bounds; data class; expiry. It is shown in the UI with revoke. Enabling a routine that uses grants shows exactly what can run unattended.
 
+As built (M5 T5.17, external audit F4):
+- **Made only with an approval** (Silviu, 15 Nov 2026). On an approval's card the person may choose "Also allow the same action without asking" for 7, 30 or 90 days. The WebView sends only the number of days (`approval_decide` with `grant_days`). The native confirmation says it in words, on its approve button ("Write to …, allow 30 days") and in the box the person ticks (`shell::with_grant`), so a grant, like the approval it comes with, is completed only there (ADR-012, §5.3).
+- **From the approval's own record.** Core builds the grant from the pending approval's subject: the tool and operation, the account, the destination, and every argument (text equal to it, a whole number at most it), with the run's data class. It is recorded with the decision (`grant.created`). Nothing about it comes from the WebView but the number of days.
+- **Only a grant a run could use.** Every run is tainted from its first model answer, and a tainted run may use only a grant that fixes the account, the destination and the arguments (§3). An approval that fixes none of them, or holds an argument no bound can fix (a list, an object), makes no grant; the decision is refused and nothing is recorded. So is a grant asked with a denial, or for another lifetime.
+- **The approval first.** The operation that waited is dispatched with its own approval; the grant covers the next ones (`delego-policy` rule 8).
+- **Seen and revoked in Permissions.** Settings → Permissions → Standing permissions lists every grant, active, expired or revoked: what it lets run alone, the account by name, the fixed arguments, the data class, until when, and its uses (the `operation.dispatching` events whose policy basis is that grant). "Revoke…" then "Revoke the permission" withdraws it without a confirmation, since it narrows (`grant.revoke`, `grant.revoked`). The same through `ctl grant list` and `ctl grant revoke <id>`; `ctl approval decide <id> approve --grant-days 30` only in development builds.
+- The policy version stays `delego.policy.v1`: an approval still authorises exactly what it did.
+- Tests: the rule (`crates/delego-policy/tests/decide.rs`: `revoking_a_grant_withdraws_it_and_the_action_asks_again`, `the_persons_approval_of_this_exact_action_comes_before_a_grant`; the dispatcher: `a_grant_allows_without_asking_and_its_revocation_makes_the_next_call_ask`); the grant from a record (`apps/engine/src/grants.rs`); through `ctl` (`apps/engine/tests/grants.rs`); Q8 (`q08_a_standing_permission_comes_only_with_an_approval_the_native_window_shows`); the real window (`t54_a_standing_permission_is_made_with_an_approval_and_revoked_in_the_window`).
+
 ### 5.2 Approval record
 
 Action digest; operation id; tool and version; schema digest; account; destination; canonical arguments or protected payload reference; referenced artifact hashes; policy version; requester (run); approver; created, expires, decided and consumed timestamps; decision.
@@ -96,7 +105,7 @@ Rules: one approval authorises one digest once. Editing creates a new proposal w
 
 A grant is held to the same moment (M5 T5.15, external audit F9):
 - The attempt that relies on a grant starts only if the grant is still neither revoked nor expired, checked in the transaction that opens it.
-- A retry after a transient failure is decided again. A revocation stops it. So does a grant that expired meanwhile: the action would now need an approval, so the operation fails (`approval_needed_before_retry`) and the model may propose it again.
+- A retry after a transient failure is decided again. A grant revoked or expired meanwhile no longer covers it: the action would now need an approval, so the operation fails (`approval_needed_before_retry`) and the model may propose it again.
 - An approved operation keeps its retries.
 
 ### 5.3 Completing a decision (ADR-012)
@@ -115,6 +124,7 @@ As built (M3 T3.4):
 - Stray typing cannot approve (`ideas.md` I-9, M4 T4.1). The approve button names the action from Core's record ("Write to ops@example.test") and stays disabled until the person ticks "I have checked this action and its destination", and for one second after; unticking disables it again. The dialog's callback disables the button before the dialog is shown, enables it from the dialog's timer and refuses it while it is disabled, so a press that reaches it anyway (a message sent to the dialog) does not close the dialog. Tab then Enter reaches only "Not now", and keys typed in another program as the dialog opens cannot approve. A `&` in a label is doubled, so text from the record gives no control an access key.
 - Only then does the shell send `approval.decide` with `confirmed_digest`, the digest it showed. Core (`apps/engine/src/approvals.rs`, `may_decide`) records an approval only from the desktop executable and only when the confirmed digest equals the approval's own digest; a denial from the desktop needs none; the engine executable (`ctl`, the worker) decides nothing outside development builds. The approver recorded says which path was taken.
 - Tests: `may_decide` (`q08_an_approval_completes_only_with_the_native_confirmation_of_its_own_digest`, `q08_a_release_build_takes_no_decision_from_the_engine_executable`), the shell's rendering, the desktop's command through Tauri's IPC with a confirmation the test controls (`q08_an_approval_the_webview_asks_for_is_completed_only_by_the_native_confirmation`, `q08_only_one_native_confirmation_is_open_at_a_time`), and the real window with the real task dialog pressed through UI Automation (`q08_in_the_real_window_an_approval_completes_only_in_the_native_confirmation`). Stray typing (T4.1): the dialog's rule (`delego_win::dialog` unit tests: no approval before the box is ticked, nor within a second after it, nor once it is unticked; no access key from a label) and the real dialog (`t41_stray_typing_cannot_approve_the_native_confirmation`: Tab then Enter, and bursts that tick the box by chance, sent to it as it opens, decide nothing; an early press after the tick does not close it).
+- A standing grant (M5 T5.17, §5.1) is completed in the same confirmation: the shell adds the permission to the text it renders from Core's record, and the digest it confirms is still the approval's own. Core makes the grant only together with an approval it records.
 4. **Deny** needs no native confirmation; denying is always safe.
 5. `ctl approval decide` is compiled only with the `dev-approvals` feature, never in release builds.
 6. **Changes that widen where data may go** (ADR-012 amendment, M5 T5.16, external audit F2) are completed the same way. These are adding a provider, letting a data class go to a locality it was not allowed to, and adding an account. Narrowing and disabling need none.

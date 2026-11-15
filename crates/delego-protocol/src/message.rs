@@ -205,11 +205,15 @@ pub enum Message {
     /// Retires an agent: no new task follows it; its versions stay for the runs that pinned them.
     AgentRetire(AgentRetire),
     AgentRetired(AgentRetired),
+    GrantList(GrantList),
+    GrantListing(GrantListing),
+    GrantRevoke(GrantRevoke),
+    GrantRevoked(GrantRevoked),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 91] = [
+    pub const KINDS: [&'static str; 95] = [
         "error",
         "health.get",
         "health.status",
@@ -301,6 +305,10 @@ impl Message {
         "agent.updated",
         "agent.retire",
         "agent.retired",
+        "grant.list",
+        "grant.listing",
+        "grant.revoke",
+        "grant.revoked",
     ];
 
     /// The `kind` field for this message.
@@ -397,6 +405,10 @@ impl Message {
             Message::AgentUpdated(_) => "agent.updated",
             Message::AgentRetire(_) => "agent.retire",
             Message::AgentRetired(_) => "agent.retired",
+            Message::GrantList(_) => "grant.list",
+            Message::GrantListing(_) => "grant.listing",
+            Message::GrantRevoke(_) => "grant.revoke",
+            Message::GrantRevoked(_) => "grant.revoked",
         }
     }
 
@@ -494,6 +506,10 @@ impl Message {
             Message::AgentUpdated(body) => serde_json::to_value(body),
             Message::AgentRetire(body) => serde_json::to_value(body),
             Message::AgentRetired(body) => serde_json::to_value(body),
+            Message::GrantList(body) => serde_json::to_value(body),
+            Message::GrantListing(body) => serde_json::to_value(body),
+            Message::GrantRevoke(body) => serde_json::to_value(body),
+            Message::GrantRevoked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -609,6 +625,10 @@ impl Message {
             "agent.updated" => parse("agent.updated", body).map(Message::AgentUpdated),
             "agent.retire" => parse("agent.retire", body).map(Message::AgentRetire),
             "agent.retired" => parse("agent.retired", body).map(Message::AgentRetired),
+            "grant.list" => parse("grant.list", body).map(Message::GrantList),
+            "grant.listing" => parse("grant.listing", body).map(Message::GrantListing),
+            "grant.revoke" => parse("grant.revoke", body).map(Message::GrantRevoke),
+            "grant.revoked" => parse("grant.revoked", body).map(Message::GrantRevoked),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -895,6 +915,11 @@ pub struct ApprovalDecide {
     #[serde(default)]
     pub confirmed_digest: Option<String>,
     pub decision: ApprovalAnswer,
+    /// With approve: also allow the same action without asking for this many days (7, 30 or
+    /// 90), a standing grant made from the approval's record (M5 T5.17). The native
+    /// confirmation shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_days: Option<u32>,
 }
 
 /// Body of `approval.decided`.
@@ -903,6 +928,61 @@ pub struct ApprovalDecide {
 pub struct ApprovalDecided {
     pub approval_id: String,
     pub decision: ApprovalAnswer,
+    /// The standing grant made with the approval, if one was asked for (M5 T5.17).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+}
+
+/// Body of `grant.list` (M5 T5.17): no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantList {}
+
+/// A standing grant as the person sees it (M5 T5.17): what it lets run without asking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantView {
+    pub grant_id: String,
+    pub tool_id: String,
+    pub operation: String,
+    /// The account it is fixed to, if any.
+    #[serde(default)]
+    pub connection_id: Option<String>,
+    /// The destination it is fixed to, if any.
+    #[serde(default)]
+    pub destination: Option<String>,
+    /// Each fixed argument: `{"name", "equals"}` or `{"name", "at_most"}`.
+    pub bounds: Value,
+    /// The highest data class it covers.
+    pub data_class: String,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    #[serde(default)]
+    pub revoked_at_ms: Option<i64>,
+    /// How many dispatches it allowed.
+    pub uses: u32,
+}
+
+/// Body of `grant.listing`: every grant of the workspace, active, expired or revoked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantListing {
+    pub grants: Vec<GrantView>,
+}
+
+/// Body of `grant.revoke`: only the grant. Revoking withdraws the standing permission; it
+/// narrows what may run, so it needs no native confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRevoke {
+    pub grant_id: String,
+}
+
+/// Body of `grant.revoked`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRevoked {
+    pub grant_id: String,
 }
 
 /// Body of `events.verify`.

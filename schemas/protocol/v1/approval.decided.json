@@ -18,6 +18,13 @@
     },
     "decision": {
       "$ref": "#/$defs/ApprovalAnswer"
+    },
+    "grant_id": {
+      "description": "The standing grant made with the approval, if one was asked for (M5 T5.17).",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

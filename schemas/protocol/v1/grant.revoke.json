@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `grant.revoke`: only the grant. Revoking withdraws the standing permission; it\nnarrows what may run, so it needs no native confirmation.",
+  "properties": {
+    "grant_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "grant_id"
+  ],
+  "title": "GrantRevoke",
+  "type": "object"
+}

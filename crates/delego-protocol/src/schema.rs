@@ -10,14 +10,15 @@ use crate::message::{
     ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet,
     ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
     DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
-    HealthGet, HealthStatus, InboxAdd, InboxAdded, ModelEnable, ModelEnabled, ModelQualified,
-    ModelQualify, PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList,
-    ProviderListing, ProviderModelList, ProviderModels, ProviderRemove, ProviderRemoved,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
-    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
-    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
-    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
-    ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    GrantList, GrantListing, GrantRevoke, GrantRevoked, HealthGet, HealthStatus, InboxAdd,
+    InboxAdded, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText,
+    ProviderAdd, ProviderAdded, ProviderGet, ProviderList, ProviderListing, ProviderModelList,
+    ProviderModels, ProviderRemove, ProviderRemoved, ProviderSetEnabled, ProviderTest,
+    ProviderTested, ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel,
+    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
+    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
+    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet,
+    WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -232,6 +233,14 @@ enum Kind {
     AgentRetire,
     #[serde(rename = "agent.retired")]
     AgentRetired,
+    #[serde(rename = "grant.list")]
+    GrantList,
+    #[serde(rename = "grant.listing")]
+    GrantListing,
+    #[serde(rename = "grant.revoke")]
+    GrantRevoke,
+    #[serde(rename = "grant.revoked")]
+    GrantRevoked,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -344,5 +353,9 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("agent.updated.json", value(schema_for!(AgentUpdated))),
         ("agent.retire.json", value(schema_for!(AgentRetire))),
         ("agent.retired.json", value(schema_for!(AgentRetired))),
+        ("grant.list.json", value(schema_for!(GrantList))),
+        ("grant.listing.json", value(schema_for!(GrantListing))),
+        ("grant.revoke.json", value(schema_for!(GrantRevoke))),
+        ("grant.revoked.json", value(schema_for!(GrantRevoked))),
     ]
 }

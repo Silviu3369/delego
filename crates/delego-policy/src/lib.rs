@@ -4,19 +4,25 @@
 //! model. For one fully resolved action it answers Allow, RequireApproval or Deny, and says why.
 //!
 //! The rules are checked in this fixed order. A Deny always wins over anything a grant or an
-//! approval would allow ("deny and revocation win", security.md §4.2):
+//! approval would allow (security.md §4.2):
 //!
 //! 1. Platform prohibition: R4 (destructive, bulk, privilege-changing) is denied in the pilot.
 //! 2. Scope: the action must be in the run's workspace.
 //! 3. Envelope: the tool, and its side-effect class, must be inside the run's envelope.
 //! 4. Budget: with no tool calls left, everything is denied.
 //! 5. Secret data never leaves the machine.
-//! 6. A revoked grant that covers the action denies it.
-//! 7. A user's denial of this exact action digest denies it.
-//! 8. Actions that need no authority are allowed: R0, R2, local reads, and reads that leave the
+//! 6. A user's denial of this exact action digest denies it.
+//! 7. Actions that need no authority are allowed: R0, R2, local reads, and reads that leave the
 //!    machine from an untainted run.
-//! 9. Everything else (R3, or a tainted run whose request leaves the machine) is allowed by a
-//!    usable standing grant, else by an approval of this exact digest, else it needs approval.
+//! 8. Everything else (R3, or a tainted run whose request leaves the machine) is allowed by an
+//!    approval of this exact digest, else by a usable standing grant, else it needs approval.
+//!    The person's decision on this exact action comes first (M5 T5.17): an operation waiting
+//!    for approval is dispatched only with its own approval, also when a grant made with it
+//!    now covers it.
+//!
+//! A revoked grant is simply not usable: revoking withdraws the standing permission, and the
+//! actions it covered need again what they need without it (Silviu, 15 Nov 2026; M5 T5.17).
+//! Until then a revoked grant denied every action in its scope for ever.
 
 use delego_domain::{
     ApprovalId, ConnectionId, DataClass, GrantId, Locality, SideEffectClass, Taint, Timestamp,
@@ -171,6 +177,8 @@ pub enum DenyReason {
     OutsideEnvelope,
     BudgetExhausted,
     SecretData,
+    /// No longer decided since M5 T5.17 (revoking withdraws a grant); kept so that decisions
+    /// recorded before still read.
     Revoked,
     UserDenied,
 }
@@ -222,34 +230,27 @@ pub fn decide(input: &PolicyInput) -> Decision {
     {
         return deny(DenyReason::SecretData);
     }
-    // 6. Revocation wins over grants and approvals.
-    if input
-        .grants
-        .iter()
-        .any(|grant| grant.revoked_at.is_some() && grant_scope_matches(grant, input))
-    {
-        return deny(DenyReason::Revoked);
-    }
-    // 7. The user said no to this exact action.
+    // 6. The user said no to this exact action.
     if input.approvals.iter().any(|record| {
         record.digest == action.digest && record.decision == Some(ApprovalDecision::Denied)
     }) {
         return deny(DenyReason::UserDenied);
     }
 
-    // 8. Actions that need no authority.
+    // 7. Actions that need no authority.
     let tainted_egress = input.run_taint.is_tainted() && action.egress;
     let needs_authority = action.class == SideEffectClass::R3 || tainted_egress;
     if !needs_authority {
         return allow(Basis::ClassDefault);
     }
 
-    // 9. A usable grant, else an approval of this exact digest, else ask.
-    if let Some(grant) = usable_grants(input).min_by_key(|grant| grant.id) {
-        return allow(Basis::Grant(grant.id));
-    }
+    // 8. An approval of this exact digest, else a usable grant, else ask. A revoked or expired
+    // grant is not usable (`usable_grants`).
     if let Some(record) = usable_approvals(input).min_by_key(|record| record.id) {
         return allow(Basis::Approval(record.id));
+    }
+    if let Some(grant) = usable_grants(input).min_by_key(|grant| grant.id) {
+        return allow(Basis::Grant(grant.id));
     }
     if action.class == SideEffectClass::R3 {
         require_approval(ApprovalReason::SideEffect)

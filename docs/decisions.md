@@ -135,6 +135,8 @@ Such a change is the person's own request, not an action Core holds, so Core has
 
 The WebView can ask for these changes; it cannot complete one. `ctl` makes them only in development builds (`dev-approvals`), as it decides approvals only there.
 
+**Standing grants (Silviu, 15 Nov 2026; M5 T5.17, external audit F4).** A standing grant lets actions run without asking, so it is completed the same way. It is made only together with an approval and in that approval's native confirmation, which names it: the permission in words, its days on the approve button and in the box to tick. Core builds it from the approval's own record; the WebView chooses only its lifetime (7, 30 or 90 days). Revoking narrows and needs no confirmation (`security.md` §5.1).
+
 ## ADR-013 — Skills
 
 **Decision.** Agent Skills `SKILL.md` for portable content; `delego.yaml` for enforceable requirements. Risk is derived from requested tools. `allowed-tools` is never a grant. Packages pinned by digest. No script execution in the pilot.

@@ -41,6 +41,8 @@ export type Command =
   | "agent_list"
   | "agent_get"
   | "table_save_csv"
+  | "grant_list"
+  | "grant_revoke"
   | "account_add"
   | "account_remove"
   | "key_enter"

@@ -148,6 +148,8 @@ kbd { margin-left: auto; font: 11px var(--code); opacity: 0.7; }
 .dcard-ok .dcard-by { color: var(--ok); }
 .ask-q { font-size: 15px; font-weight: 600; }
 .outcome { font-weight: 600; }
+.grant-pick { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
+.grant-pick label { display: inline-flex; align-items: center; gap: 4px; }
 .model-text { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
 .written { align-self: flex-start; font-size: 11px; font-weight: 600; color: var(--faint); border: 1px dashed var(--line-2); border-radius: 5px; padding: 0 6px; }
 .untrusted { margin: 0; padding: 8px 12px; border-left: 3px dashed var(--auth-line); background: var(--auth-bg); border-radius: 0 8px 8px 0; display: flex; flex-direction: column; gap: 3px; }

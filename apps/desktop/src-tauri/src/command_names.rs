@@ -45,4 +45,6 @@ pub const COMMANDS: &[&str] = &[
     "agent_list",
     "agent_get",
     "table_save_csv",
+    "grant_list",
+    "grant_revoke",
 ];

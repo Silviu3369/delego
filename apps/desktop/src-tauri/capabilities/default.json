@@ -43,6 +43,8 @@
     "allow-agent-list",
     "allow-agent-get",
     "allow-table-save-csv",
+    "allow-grant-list",
+    "allow-grant-revoke",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

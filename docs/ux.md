@@ -147,7 +147,7 @@ Reports (versions, producing task and agent, evidence, safe text preview), Docum
 
 ### 4.8 Permissions
 
-Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (planned screen, Core already evaluates grants); your answers; proof (check the record; export a verifiable record, M6).
+Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (M5 T5.17: each with what it lets run alone, its account by name, its fixed arguments, data class, until when and its uses, and "Revoke…"; one is made only from an approval's card, "Also allow the same action without asking" for 7, 30 or 90 days, `security.md` §5.1); your answers; proof (check the record; export a verifiable record, M6).
 
 ### 4.9 Activity and Settings
 
@@ -155,7 +155,7 @@ Activity: every decision as recorded, filterable. Settings: appearance (like Win
 
 ### 4.10 Native confirmation
 
-Drawn by the shell from Core's record, outside the WebView (ADR-012): the exact action, destination, account, payload with its hash, why Delego asks, the fingerprint and its expiry. Buttons: the action ("Send to …") and "Not now" (default). The action's button stays disabled until the person ticks "I have checked this action and its destination", and for a second after; unticking disables it again (`ideas.md` I-9, M4 T4.1), so keys typed by chance, Tab then Enter included, cannot approve. Saying no is possible from the app; saying yes never is.
+Drawn by the shell from Core's record, outside the WebView (ADR-012): the exact action, destination, account, payload with its hash, why Delego asks, the fingerprint and its expiry. Buttons: the action ("Send to …") and "Not now" (default). The action's button stays disabled until the person ticks "I have checked this action and its destination", and for a second after; unticking disables it again (`ideas.md` I-9, M4 T4.1), so keys typed by chance, Tab then Enter included, cannot approve. Saying no is possible from the app; saying yes never is. An approval that also makes a standing permission (M5 T5.17) says so in the confirmation: the permission in words, its days on the action's button ("Write to …, allow 30 days") and in the box to tick.
 
 ## 5. Tools for agents
 

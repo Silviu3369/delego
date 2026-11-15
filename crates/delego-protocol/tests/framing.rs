@@ -181,10 +181,12 @@ fn round_trip_of_every_message_kind() {
             confirmed_digest: Some("4f1c".repeat(16)),
             approval_id: "a".to_string(),
             decision: ApprovalAnswer::Approve,
+            grant_days: Some(30),
         }),
         Message::ApprovalDecided(ApprovalDecided {
             approval_id: "a".to_string(),
             decision: ApprovalAnswer::Deny,
+            grant_id: None,
         }),
         Message::EventsVerify(EventsVerify {
             stream: "r".to_string(),
@@ -613,6 +615,28 @@ fn round_trip_of_every_message_kind() {
         Message::AgentRetired(AgentRetired {
             agent_id: "a".to_string(),
             name: "Reader".to_string(),
+        }),
+        Message::GrantList(GrantList {}),
+        Message::GrantListing(GrantListing {
+            grants: vec![GrantView {
+                grant_id: "g".to_string(),
+                tool_id: "fake.write_idempotent".to_string(),
+                operation: "send".to_string(),
+                connection_id: Some("c".to_string()),
+                destination: Some("ops@example.test".to_string()),
+                bounds: serde_json::json!([{"name": "to", "equals": "ops@example.test"}]),
+                data_class: "INTERNAL".to_string(),
+                created_at_ms: 1,
+                expires_at_ms: 2,
+                revoked_at_ms: None,
+                uses: 3,
+            }],
+        }),
+        Message::GrantRevoke(GrantRevoke {
+            grant_id: "g".to_string(),
+        }),
+        Message::GrantRevoked(GrantRevoked {
+            grant_id: "g".to_string(),
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();

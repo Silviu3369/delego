@@ -474,6 +474,7 @@ impl CoreState {
                 | Message::AgentAdd(_)
                 | Message::AgentUpdate(_)
                 | Message::AgentRetire(_)
+                | Message::GrantRevoke(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -499,6 +500,10 @@ impl CoreState {
             Message::RunAnswer(answer) => self.answer(answer),
             Message::ApprovalList(_) => self.pending(),
             Message::ApprovalDecide(decide) => self.decide(decide, client),
+            Message::GrantList(_) => crate::grants::list(&self.database, self.workspace),
+            Message::GrantRevoke(revoke) => {
+                crate::grants::revoke(&self.database, self.workspace, revoke, self.now())
+            }
             Message::EventsVerify(verify) => self.verify(&verify.stream),
             Message::ProviderAdd(add) => self
                 .widening(&request.message, client)
@@ -1542,6 +1547,39 @@ impl CoreState {
             ApprovalAnswer::Approve => Answer::Approve,
             ApprovalAnswer::Deny => Answer::Deny,
         };
+        // M5 T5.17: a standing grant made with the approval, from the approval's own record,
+        // checked before anything is decided. It comes only with an approval, which only the
+        // desktop's native confirmation completes (or ctl in development builds).
+        let grant = match decide.grant_days {
+            None => None,
+            Some(_) if answer == Answer::Deny => {
+                return Err(invalid(
+                    "a standing permission comes only with an approval, never with a denial",
+                ));
+            }
+            Some(days) => {
+                let reader = self.database.reader().map_err(internal)?;
+                let pending = ledger::pending_approvals(&reader, self.now())
+                    .map_err(ledger_refusal)?
+                    .into_iter()
+                    .find(|pending| pending.approval_id == decide.approval_id)
+                    .ok_or_else(not_found)?;
+                let run_record = ledger::run(&reader, run_id(&pending.run_id)?)
+                    .map_err(ledger_refusal)?
+                    .ok_or_else(not_found)?;
+                let data_class = run_record.pinned_config["data_class"]
+                    .as_str()
+                    .and_then(delego_domain::DataClass::parse)
+                    .ok_or_else(|| internal("the run's data class"))?;
+                Some(crate::grants::from_approval(
+                    &pending.subject,
+                    self.workspace,
+                    data_class,
+                    days,
+                    self.now(),
+                )?)
+            }
+        };
         may_decide(
             client,
             answer,
@@ -1575,9 +1613,28 @@ impl CoreState {
             other => internal(other),
         })?;
         self.wake.notify_one();
+        // The grant is recorded after the approval, never before: should recording it fail, the
+        // action is approved and no standing permission exists, never a permission without the
+        // approval it came with. The answer then says exactly that.
+        let grant_id = match grant {
+            None => None,
+            Some(grant) => {
+                let id = grant.id.to_string();
+                ledger::insert_grant(&self.database, grant, event(), self.now()).map_err(
+                    |error| {
+                        internal(format!(
+                            "the action is approved, but its standing permission was not \
+                             recorded ({error}); the same action will ask again"
+                        ))
+                    },
+                )?;
+                Some(id)
+            }
+        };
         Ok(Message::ApprovalDecided(ApprovalDecided {
             approval_id: decide.approval_id.clone(),
             decision: decide.decision,
+            grant_id,
         }))
     }
 

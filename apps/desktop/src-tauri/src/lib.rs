@@ -436,6 +436,16 @@ async fn inbox_choose<R: Runtime>(
     shell::add_to_inbox(link.inner(), args, &ask).await
 }
 
+#[tauri::command]
+async fn grant_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "grant_list", args).await
+}
+
+#[tauri::command]
+async fn grant_revoke(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "grant_revoke", args).await
+}
+
 /// Saves a table's CSV copy (M5 T5.6): the WebView names only the artifact; the person chooses
 /// where in the Windows save dialog, and the shell writes the file.
 #[tauri::command]
@@ -638,6 +648,8 @@ pub fn build<R: Runtime>(
             agent_list,
             agent_get,
             table_save_csv,
+            grant_list,
+            grant_revoke,
         ])
         .build(tauri::generate_context!())
 }

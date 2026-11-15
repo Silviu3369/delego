@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grant-revoke"
+description = "Enables the grant_revoke command without any pre-configured scope."
+commands.allow = ["grant_revoke"]
+
+[[permission]]
+identifier = "deny-grant-revoke"
+description = "Denies the grant_revoke command without any pre-configured scope."
+commands.deny = ["grant_revoke"]

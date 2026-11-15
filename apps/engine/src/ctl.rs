@@ -37,6 +37,8 @@ pub enum CtlCommand {
     #[command(subcommand)]
     Agent(AgentCommand),
     #[command(subcommand)]
+    Grant(GrantCommand),
+    #[command(subcommand)]
     Model(ModelCommand),
     #[command(subcommand)]
     Document(DocumentCommand),
@@ -385,9 +387,23 @@ pub enum RunCommand {
 pub enum ApprovalCommand {
     /// Approvals waiting for the user, with exactly what each authorises.
     List,
-    /// Decides an approval. Development builds only (ADR-012).
+    /// Decides an approval. Development builds only (ADR-012). With approve, --grant-days
+    /// 7|30|90 also allows the same action without asking for that long (M5 T5.17).
     #[cfg(feature = "dev-approvals")]
-    Decide { id: String, decision: Answer },
+    Decide {
+        id: String,
+        decision: Answer,
+        #[arg(long)]
+        grant_days: Option<u32>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GrantCommand {
+    /// The workspace's standing grants, active, expired or revoked, with their uses (M5 T5.17).
+    List,
+    /// Withdraws a grant: what it covered asks again.
+    Revoke { id: String },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -524,7 +540,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         #[cfg(feature = "dev-fakes")]
         CtlCommand::LinkProbe => return link_probe(&paths).await,
         #[cfg(feature = "dev-approvals")]
-        CtlCommand::Approval(ApprovalCommand::Decide { id, decision }) => {
+        CtlCommand::Approval(ApprovalCommand::Decide {
+            id,
+            decision,
+            grant_days,
+        }) => {
             use delego_protocol::{ApprovalAnswer, ApprovalDecide};
             Message::ApprovalDecide(ApprovalDecide {
                 approval_id: id.clone(),
@@ -534,6 +554,13 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                     Answer::Approve => ApprovalAnswer::Approve,
                     Answer::Deny => ApprovalAnswer::Deny,
                 },
+                grant_days: *grant_days,
+            })
+        }
+        CtlCommand::Grant(GrantCommand::List) => Message::GrantList(delego_protocol::GrantList {}),
+        CtlCommand::Grant(GrantCommand::Revoke { id }) => {
+            Message::GrantRevoke(delego_protocol::GrantRevoke {
+                grant_id: id.clone(),
             })
         }
         CtlCommand::Events(EventsCommand::Verify { stream }) => {

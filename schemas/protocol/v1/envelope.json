@@ -93,7 +93,11 @@
         "agent.update",
         "agent.updated",
         "agent.retire",
-        "agent.retired"
+        "agent.retired",
+        "grant.list",
+        "grant.listing",
+        "grant.revoke",
+        "grant.revoked"
       ],
       "type": "string"
     }

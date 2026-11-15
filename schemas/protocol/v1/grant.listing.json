@@ -1,0 +1,91 @@
+{
+  "$defs": {
+    "GrantView": {
+      "additionalProperties": false,
+      "description": "A standing grant as the person sees it (M5 T5.17): what it lets run without asking.",
+      "properties": {
+        "bounds": {
+          "description": "Each fixed argument: `{\"name\", \"equals\"}` or `{\"name\", \"at_most\"}`."
+        },
+        "connection_id": {
+          "default": null,
+          "description": "The account it is fixed to, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data_class": {
+          "description": "The highest data class it covers.",
+          "type": "string"
+        },
+        "destination": {
+          "default": null,
+          "description": "The destination it is fixed to, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "grant_id": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "revoked_at_ms": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tool_id": {
+          "type": "string"
+        },
+        "uses": {
+          "description": "How many dispatches it allowed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "grant_id",
+        "tool_id",
+        "operation",
+        "bounds",
+        "data_class",
+        "created_at_ms",
+        "expires_at_ms",
+        "uses"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `grant.listing`: every grant of the workspace, active, expired or revoked.",
+  "properties": {
+    "grants": {
+      "items": {
+        "$ref": "#/$defs/GrantView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "grants"
+  ],
+  "title": "GrantListing",
+  "type": "object"
+}

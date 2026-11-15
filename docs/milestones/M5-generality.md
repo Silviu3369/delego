@@ -418,6 +418,31 @@ Done when: the window test passes; Silviu tries it on the release build.
 
 Done when: the tests pass; Silviu tries the screen.
 
+**Status (15 Nov 2026).** Built, tests first; waits for Silviu to try the screen in the release build. Silviu decided (15 Nov 2026):
+- **"Revoking withdraws the permission"** (as recommended). A revoked grant is simply not usable, and the actions it covered need again what they need without it. Rule 6 of `delego-policy` (a revoked grant denies, even with an approval) is gone; the rules after it moved up one.
+- **"From an approval's card"** (as recommended), instead of `grant.create`. A grant is made only together with an approval, for 7, 30 or 90 days, and completed in the same native confirmation, which says so. So there is no separate `grant.create` that the WebView could send: the grant is built from the approval's own record, and the WebView chooses only the days.
+
+As built:
+- **Policy.** Rule 8 checks the person's approval of this exact digest before a grant. An operation waiting for approval is dispatched only by consuming its own approval, so the first approve-with-grant needed it (found when the run stalled: the policy chose the grant, which `begin_attempt` cannot use from `AWAITING_APPROVAL`). The policy version stays `delego.policy.v1`.
+- **Protocol.** `approval.decide` takes `grant_days`; `approval.decided` returns the `grant_id`. New: `grant.list` (`grant.listing`) and `grant.revoke` (`grant.revoked`), each change a workspace event (`grant.created`, `grant.revoked`).
+- **Core** (`apps/engine/src/grants.rs`):
+  - builds the grant from the pending approval's subject: tool, operation, account, destination, each argument (text equal, a whole number at most), and the run's data class;
+  - refuses one that a tainted run could not use (no account, destination or arguments, or an argument no bound fixes), one with a denial, and other lifetimes, before anything is decided;
+  - records the grant right after the approval, never before. Should that write fail, the answer says the action is approved and the permission was not recorded.
+- **Ledger.** `grant_records` gives each grant with when it was made and its uses (the `operation.dispatching` events whose policy basis is that grant).
+- **Shell.** `with_grant` adds the permission to the confirmation rendered from Core's record: a sentence, the days on the approve button ("Write to …, allow 30 days") and in the box to tick; the digest confirmed is still the approval's own. New commands `grant_list` and `grant_revoke`; revoking narrows, so it needs no confirmation.
+- **Window.**
+  - The approval's card offers "Also allow the same action without asking": no, 7, 30 or 90 days, as radio buttons, only for an action that fixes an account and a destination.
+  - Permissions → Standing permissions lists each grant: what it lets run alone, the account by name, the fixed arguments, the data class, until when, its uses, and "Revoke…".
+- **`ctl`:** `grant list`, `grant revoke <id>`, and `approval decide <id> approve --grant-days N` (development builds).
+- **Tests:**
+  - the rule (`revoking_a_grant_withdraws_it_and_the_action_asks_again`, `the_persons_approval_of_this_exact_action_comes_before_a_grant`), and the dispatcher (`a_grant_allows_without_asking_and_its_revocation_makes_the_next_call_ask`; a retry after a revocation fails with `approval_needed_before_retry`);
+  - the grant from a record (`grants::tests`);
+  - through `ctl`: `apps/engine/tests/grants.rs`. It covers refusals with a denial and for 5 days; approve with 30 days; the next run alone, counted as a use; and after revoking, the next run asks;
+  - Q8: `q08_a_standing_permission_comes_only_with_an_approval_the_native_window_shows`;
+  - the real window: `t54_a_standing_permission_is_made_with_an_approval_and_revoked_in_the_window`. It chooses 30 days on the card, approves in the native confirmation by its "…, allow 30 days" button, then checks the list, the use and revoking from the window.
+- **Found while writing the window test:** a closed HTML `select` shows no options to UI Automation, so a test could not choose as a person does. The choice became radio buttons, which also show the four answers at once.
+
 ## T5.18 — Tools described to the model (audit F7)
 
 - A `description` on each tool's descriptor, written by Delego for its own tools. It is sent to the model in place of the operation word ("search", "read") used today.

@@ -89,6 +89,8 @@ pub const COMMANDS: &[&str] = &[
     "agent_list",
     "agent_get",
     "table_save_csv",
+    "grant_list",
+    "grant_revoke",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -226,11 +228,13 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             // confirmed digest; only [`decide`] adds one, after the native confirmation.
             let asked: DecideArgs = parse(args)?;
             check_identifier("approval_id", &asked.approval_id)?;
+            check_grant_days(asked.decision, asked.grant_days)?;
             (
                 Message::ApprovalDecide(ApprovalDecide {
                     approval_id: asked.approval_id,
                     confirmed_digest: None,
                     decision: asked.decision,
+                    grant_days: asked.grant_days,
                 }),
                 "approval.decided",
             )
@@ -387,6 +391,16 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         "inbox_choose" => {
             parse::<InboxArgs>(args)?;
             return Err(dialog_command());
+        }
+        // M5 T5.17: standing grants; revoking narrows, so it is sent as asked.
+        "grant_list" => (
+            Message::GrantList(parse::<delego_protocol::GrantList>(args)?),
+            "grant.listing",
+        ),
+        "grant_revoke" => {
+            let revoke: delego_protocol::GrantRevoke = parse(args)?;
+            check_identifier("grant_id", &revoke.grant_id)?;
+            (Message::GrantRevoke(revoke), "grant.revoked")
         }
         // M5 T5.6: the place is chosen in the shell's save dialog, and the shell writes the
         // copy ([`save_table_csv`]); the WebView names only the table's artifact.
@@ -838,6 +852,47 @@ fn origin_name(origin: &str) -> String {
 struct DecideArgs {
     approval_id: String,
     decision: ApprovalAnswer,
+    /// With approve: also allow the same without asking for 7, 30 or 90 days (M5 T5.17).
+    #[serde(default)]
+    grant_days: Option<u32>,
+}
+
+/// The lifetimes a standing permission may be given, in days (M5 T5.17); Core checks them too.
+const GRANT_DAYS: [u32; 3] = [7, 30, 90];
+
+fn check_grant_days(decision: ApprovalAnswer, days: Option<u32>) -> Result<(), Rejection> {
+    match days {
+        None => Ok(()),
+        Some(_) if decision == ApprovalAnswer::Deny => Err(Rejection::invalid(
+            "a standing permission comes only with an approval",
+        )),
+        Some(days) if GRANT_DAYS.contains(&days) => Ok(()),
+        Some(days) => Err(Rejection::invalid(format!(
+            "a standing permission lasts 7, 30 or 90 days, not {days}"
+        ))),
+    }
+}
+
+/// The native confirmation of an approval that also makes a standing permission (M5 T5.17):
+/// the same text from Core's record, with the permission said in words and named on the
+/// button and in the box the person ticks.
+pub fn with_grant(text: ConfirmationText, days: u32) -> ConfirmationText {
+    ConfirmationText {
+        instruction: format!(
+            "{} And allow the same without asking for {days} days?",
+            text.instruction
+        ),
+        content: format!(
+            "{}\nStanding permission: for {days} days the same action (same tool, account, \
+             destination and payload) runs without asking you. Revoke it any time in Settings, \
+             Permissions.",
+            text.content
+        ),
+        confirm_label: format!("{}, allow {days} days", text.confirm_label),
+        verification: "I have checked this action, its destination and the standing permission"
+            .to_string(),
+        ..text
+    }
 }
 
 /// The text of the native confirmation, rendered from Core's record of the approval.
@@ -1608,7 +1663,10 @@ pub async fn decide(
                 format!("no pending approval `{}`", shorten(&asked.approval_id)),
             )
         })?;
-    let text = render_confirmation(&approval, now_ms())?;
+    let mut text = render_confirmation(&approval, now_ms())?;
+    if let Some(days) = asked.grant_days {
+        text = with_grant(text, days);
+    }
     let digest = text.digest.clone();
     let confirmed = confirm(text)?.await.unwrap_or(false);
     if !confirmed {
@@ -1622,6 +1680,7 @@ pub async fn decide(
             approval_id: approval.approval_id,
             confirmed_digest: Some(digest),
             decision: ApprovalAnswer::Approve,
+            grant_days: asked.grant_days,
         }),
         answer_kind: "approval.decided",
     };

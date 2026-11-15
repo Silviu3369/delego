@@ -26,6 +26,15 @@
     },
     "decision": {
       "$ref": "#/$defs/ApprovalAnswer"
+    },
+    "grant_days": {
+      "description": "With approve: also allow the same action without asking for this many days (7, 30 or\n90), a standing grant made from the approval's record (M5 T5.17). The native\nconfirmation shows it.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
   "required": [
