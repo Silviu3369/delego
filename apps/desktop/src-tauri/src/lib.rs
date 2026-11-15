@@ -474,6 +474,11 @@ async fn provider_set_enabled(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
+async fn provider_remove(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "provider_remove", args).await
+}
+
+#[tauri::command]
 async fn provider_models(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "provider_models", args).await
 }
@@ -583,6 +588,7 @@ pub fn build<R: Runtime>(
             provider_list,
             provider_add,
             provider_set_enabled,
+            provider_remove,
             provider_models,
             provider_test,
             model_enable,

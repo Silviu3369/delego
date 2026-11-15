@@ -18,6 +18,7 @@ pub const COMMANDS: &[&str] = &[
     "provider_list",
     "provider_add",
     "provider_set_enabled",
+    "provider_remove",
     "provider_models",
     "provider_test",
     "model_enable",

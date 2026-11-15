@@ -41,7 +41,8 @@ pub use providers::{
     ModelProfileRecord, NewProvider, ProviderAuth, ProviderRecord, QualificationProgress,
     add_provider, clear_qualification_progress, data_policy, enable_model, model_identity_changed,
     model_profile, model_profiles, provider, providers, qualification_progress,
-    record_qualification, save_qualification_progress, set_data_policy, set_provider_enabled,
+    record_qualification, remove_provider, save_qualification_progress, set_data_policy,
+    set_provider_enabled,
 };
 pub use runs::{
     ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, RunSummaryRecord, activate,

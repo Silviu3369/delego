@@ -11,9 +11,9 @@ use delego_protocol::{
     AgentLimits, AgentList, AgentModel, AgentRetire, AgentUpdate, ApprovalList, ArtifactGet,
     ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, EventsVerify, HealthGet,
     InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
-    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
-    RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit,
-    ToolList, WatchedItem, WatchlistGet, WatchlistSet,
+    ProviderList, ProviderModels, ProviderRemove, ProviderSetEnabled, ProviderTest, RunAnswer,
+    RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
+    TaskSubmit, ToolList, WatchedItem, WatchlistGet, WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -177,6 +177,10 @@ pub enum ProviderCommand {
     },
     /// Runs pinned to a disabled provider wait until it is enabled again.
     Disable {
+        id: String,
+    },
+    /// Gone for use and for good, its key deleted; its record and id are kept (M5 T5.20).
+    Remove {
         id: String,
     },
 }
@@ -643,6 +647,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::ProviderSetEnabled(ProviderSetEnabled {
                 provider_id: id.clone(),
                 enabled: false,
+            })
+        }
+        CtlCommand::Provider(ProviderCommand::Remove { id }) => {
+            Message::ProviderRemove(ProviderRemove {
+                provider_id: id.clone(),
             })
         }
         CtlCommand::Model(ModelCommand::Enable { provider, model }) => {

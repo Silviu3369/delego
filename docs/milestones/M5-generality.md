@@ -74,7 +74,7 @@ Also from the audit:
 - F8 (fast tests for the frontend) is not in M5; it is planned with M6's task list.
 
 **Order of work.** The tasks are done in the order of the sections below, which is not the order of their ids:
-1. T5.0 to T5.3, then T5.15 and T5.16;
+1. T5.0 to T5.3, then T5.15, T5.16 and T5.20 (removing a provider, added at Silviu's request on 15 Nov 2026);
 2. W3 (T5.4 to T5.6);
 3. T5.17 and T5.18, then MCP (T5.11, T5.12);
 4. T5.19, then memory (T5.7, T5.8) and routines (T5.9, T5.10);
@@ -269,7 +269,7 @@ Done when: the tests pass; the recovery suite passes 20 consecutive runs.
 
 Done when: the amendment is accepted; the tests pass; Silviu tries the confirmations on the release build.
 
-**Status (15 Nov 2026).** Built; Silviu has yet to try it on the release build. He decided (15 Nov 2026, each as recommended):
+**Status (15 Nov 2026).** Built. Silviu tried the release build: adding a provider and allowing confidential data online each showed the native confirmation, and he confirmed both. He decided (15 Nov 2026, each as recommended):
 - the three changes of the audit need the native confirmation, and enabling a model does not;
 - `ctl` makes them only in development builds, as it decides approvals.
 
@@ -286,6 +286,29 @@ What was built:
   - `widens`;
   - the error code `confirmation_required`.
 - **Tests:** listed in `security.md` §5.3. The account and agent tests through `ctl` now run with `dev-approvals` (`apps/engine/Cargo.toml`), in `ci/check-all.sh` and CI as before.
+
+## T5.20 — Removing a provider
+
+Silviu asked for it while trying T5.16 (15 Nov 2026): a provider could only be disabled, so test and unused providers stayed in the list. He decided, each as recommended, that it is a small task now, before W3, and what removing means:
+- **Gone for the person.** A removed provider leaves the list and every choice, its models are disabled, and its key is deleted from Credential Manager (confirmed by reading it back, T5.2). It can never be used or enabled again.
+- **Kept for the record.** Its row stays, marked removed, its id is never taken again, and the history keeps the endpoint its runs sent to. Removing it from the record would break the event chain and leave no answer to where a past run's data went.
+- **Refused while a run still uses it.** A provider that a run not yet finished pinned is not removed, and the refusal names those runs.
+- **No native confirmation.** Removing narrows where data may go.
+
+Through `ctl provider remove <id>` and the provider's card in Connections, with the event `provider.removed`.
+
+Done when: tests first (the ledger's rules; `ctl`; Q8 for the new command; the window test t52 removes the provider it added); Silviu removes `test-confirm` in the release build.
+
+**Status (15 Nov 2026).** Built; Silviu has yet to remove `test-confirm` in the release build.
+- **Ledger.** Migration 0014 adds `removed_at`. `remove_provider` refuses a provider that a run not yet finished pinned (`ProviderInUse`, naming the runs). Otherwise it marks the provider removed and disabled, disables its models and records `provider.removed` with its endpoint. A removed provider is no longer found for use (`provider`, `providers`), cannot be enabled, and its id is refused by `add_provider`.
+- **Core:** `provider.remove`, then the key deleted from Credential Manager, confirmed by reading back. `ctl provider remove <id>`. In the window, "Remove…" then "Remove the provider" on its card. No native confirmation, since removing narrows.
+- **Tests:**
+  - the ledger, seen failing first: gone for use, models disabled, never enabled again, id reserved, refused while a run uses it, the record and event kept;
+  - through `ctl`: the refusal names the waiting run, the key is deleted, and a task naming the provider is refused;
+  - Q8 for the new command;
+  - t52 removes the provider it added.
+  The ledger's column test now lists `removed_at`: a time, not a secret.
+- **Known:** an agent whose default model was on a removed provider needs another one (`model-gateway.md`).
 
 ## T5.4 — W3: the table skill and its check
 

@@ -256,6 +256,14 @@ fn round_trip_of_every_message_kind() {
             enabled: true,
             requeued_runs: vec!["r".to_string()],
         }),
+        Message::ProviderRemove(ProviderRemove {
+            provider_id: "local".to_string(),
+        }),
+        Message::ProviderRemoved(ProviderRemoved {
+            provider_id: "local".to_string(),
+            key_deleted: true,
+            key_problem: None,
+        }),
         Message::ProviderTest(ProviderTest {
             provider_id: "hosted".to_string(),
             model_id: "model-x".to_string(),

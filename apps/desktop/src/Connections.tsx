@@ -196,9 +196,25 @@ function ModelRow({ provider, model, onChanged }: { provider: string; model: Mod
   );
 }
 
-function ProviderCard({ provider, onChanged }: { provider: ProviderView; onChanged: () => void }) {
+function ProviderCard({ provider, onChanged, onRemoved }: { provider: ProviderView; onChanged: () => void; onRemoved: (outcome: string) => void }) {
   const [offered, setOffered] = useState<string[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // M5 T5.20: removing is for good; the record keeps the provider for the history.
+  const [removing, setRemoving] = useState(false);
+  const remove = () => {
+    setProblem(null);
+    call<{ provider_id: string; key_deleted: boolean; key_problem: string | null }>("provider_remove", { provider_id: provider.provider_id })
+      .then((answer) => {
+        const { provider_id, key_deleted, key_problem } = answer.body;
+        const key = key_deleted
+          ? " Its key was deleted from this computer."
+          : key_problem
+            ? ` Its key could not be deleted from this computer (${key_problem}); delete ${provider.credential_ref} in Windows Credential Manager.`
+            : "";
+        onRemoved(`Removed ${provider_id}: Delego can no longer use it, and its name cannot be used again.${key}`);
+      })
+      .catch((error: unknown) => setProblem(`Not removed: ${describe(error)}`));
+  };
   const list = () => {
     setProblem(null);
     call<{ models: string[]; error: string | null }>("provider_models", { provider_id: provider.provider_id })
@@ -234,7 +250,25 @@ function ProviderCard({ provider, onChanged }: { provider: ProviderView; onChang
         <button type="button" className="btn btn-quiet" onClick={() => setEnabled(!provider.enabled)}>
           {provider.enabled ? "Disable" : "Enable"}
         </button>
+        <button type="button" className="btn btn-quiet" onClick={() => setRemoving(true)} aria-expanded={removing}>
+          Remove…
+        </button>
       </div>
+      {removing && (
+        <div className="stack" role="group" aria-label={`Remove the provider ${provider.provider_id}`}>
+          <p className="small">
+            Delego stops using this provider for good, disables its models and deletes its key from this computer. Its name cannot be used again, and the record keeps it, so you can still see where past tasks sent their data.
+          </p>
+          <div className="row">
+            <button type="button" className="btn btn-quiet" onClick={() => setRemoving(false)}>
+              Keep it
+            </button>
+            <button type="button" className="btn" onClick={remove}>
+              Remove the provider
+            </button>
+          </div>
+        </div>
+      )}
       <Facts
         rows={[
           ["Address", <span className="code">{provider.base_url}</span>],
@@ -386,12 +420,22 @@ function AddProvider({ protocols, onAdded }: { protocols: string[]; onAdded: () 
 
 function Models() {
   const listing = usePolled<{ providers: ProviderView[]; protocols: string[] }>("provider_list");
+  const [removed, setRemoved] = useState<string | null>(null);
   return (
     <div className="stack">
       <DataRules />
       {listing.problem && <p role="alert">{`The providers could not be read: ${listing.problem}`}</p>}
+      {removed && <p role="status">{removed}</p>}
       {listing.value?.providers.map((provider) => (
-        <ProviderCard key={provider.provider_id} provider={provider} onChanged={listing.reload} />
+        <ProviderCard
+          key={provider.provider_id}
+          provider={provider}
+          onChanged={listing.reload}
+          onRemoved={(outcome) => {
+            setRemoved(outcome);
+            listing.reload();
+          }}
+        />
       ))}
       {listing.value && listing.value.providers.length === 0 && <p className="muted">No provider yet.</p>}
       {listing.value && <AddProvider protocols={listing.value.protocols} onAdded={listing.reload} />}

@@ -2,11 +2,11 @@
 //! an event on the workspace stream, endpoints fixed once added, model ids only as given;
 //! qualifications and identity changes raise the profile version.
 
-use delego_domain::{Clock, EventId, Locality, SystemIds, Timestamp, WorkspaceId};
+use delego_domain::{Clock, EventId, Locality, RunId, SystemIds, TaskId, Timestamp, WorkspaceId};
 use delego_ledger::{
-    LedgerError, NewProvider, ProviderAuth, StreamId, add_provider, create_workspace, enable_model,
-    model_identity_changed, model_profile, model_profiles, provider, providers,
-    record_qualification, set_provider_enabled, verify_chain,
+    LedgerError, NewProvider, NewRun, ProviderAuth, StreamId, add_provider, create_run,
+    create_workspace, enable_model, model_identity_changed, model_profile, model_profiles,
+    provider, providers, record_qualification, remove_provider, set_provider_enabled, verify_chain,
 };
 use delego_ledger::{data_policy, set_data_policy};
 use delego_policy::DataPolicy;
@@ -252,7 +252,9 @@ fn no_secret_or_credential_value_is_ever_stored() {
             "locality",
             "enabled",
             "created_at",
-            "updated_at"
+            "updated_at",
+            // M5 T5.20: when the provider was removed, a time.
+            "removed_at"
         ]
     );
 }
@@ -338,4 +340,108 @@ fn a_workspace_has_the_default_data_policy_until_it_sets_one() {
     assert_eq!(data_policy(&reader, workspace).expect("read"), lan);
     let kinds = event_kinds(&path, workspace);
     assert_eq!(kinds.iter().filter(|k| *k == "data_policy.set").count(), 2);
+}
+
+/// M5 T5.20: removing a provider takes it from use for good and keeps it in the record. Its id
+/// is never taken again, and a provider that a run not yet finished pinned is not removed.
+#[test]
+fn a_removed_provider_is_gone_for_use_but_kept_in_the_record() {
+    let (database, path, workspace) = workspace("removed");
+    add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
+    add_provider(&database, workspace, hosted("q"), event(), NOW).expect("add");
+    enable_model(&database, workspace, "p", "m", "1", event(), NOW).expect("model");
+
+    let run = RunId::new(&mut SystemIds);
+    create_run(
+        &database,
+        NewRun {
+            workspace,
+            task: TaskId::new(&mut SystemIds),
+            run,
+            owner: "silviu".to_string(),
+            goal: "g".to_string(),
+            acceptance: serde_json::json!({}),
+            pinned_config: serde_json::json!({"model": {"provider": "p", "model": "m"}}),
+            deadline_at: None,
+            follows: None,
+        },
+        event(),
+        NOW,
+    )
+    .expect("run");
+    let refused = remove_provider(&database, workspace, "p", event(), NOW);
+    assert!(
+        matches!(&refused, Err(LedgerError::ProviderInUse(runs)) if runs == &vec![run.to_string()]),
+        "a run not yet finished uses it: {refused:?}"
+    );
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "UPDATE runs SET status = 'SUCCEEDED' WHERE id = ?1",
+            [run.to_string()],
+        )
+        .expect("finished");
+
+    let removed = remove_provider(&database, workspace, "p", event(), NOW).expect("remove");
+    assert_eq!(removed.credential_ref.as_deref(), Some("delego/provider/p"));
+    let reader = database.reader().expect("reader");
+    let listed: Vec<String> = providers(&reader)
+        .expect("list")
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    assert_eq!(listed, ["q"], "gone from the list");
+    assert!(
+        provider(&reader, "p").expect("read").is_none(),
+        "gone for use"
+    );
+    assert!(
+        !model_profile(&reader, "p", "m")
+            .expect("read")
+            .expect("kept")
+            .enabled,
+        "its models are disabled"
+    );
+    drop(reader);
+
+    assert!(matches!(
+        set_provider_enabled(&database, workspace, "p", true, event(), NOW),
+        Err(LedgerError::UnknownProvider)
+    ));
+    assert!(matches!(
+        enable_model(&database, workspace, "p", "m", "1", event(), NOW),
+        Err(LedgerError::UnknownProvider)
+    ));
+    assert!(
+        matches!(
+            add_provider(&database, workspace, hosted("p"), event(), NOW),
+            Err(LedgerError::ProviderExists)
+        ),
+        "its id is never taken again"
+    );
+    assert!(matches!(
+        remove_provider(&database, workspace, "p", event(), NOW),
+        Err(LedgerError::UnknownProvider)
+    ));
+
+    // In the record: the endpoint, when it was removed, and the event.
+    let raw = Connection::open(&path).expect("raw");
+    let (base_url, removed_at): (String, Option<i64>) = raw
+        .query_row(
+            "SELECT base_url, removed_at FROM providers WHERE id = 'p'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("kept");
+    assert_eq!(base_url, "https://models.example.test/v1");
+    assert_eq!(removed_at, Some(NOW.unix_millis()));
+    assert_eq!(
+        event_kinds(&path, workspace)
+            .iter()
+            .filter(|kind| kind.as_str() == "provider.removed")
+            .count(),
+        1
+    );
+    let check = verify_chain(&raw, &StreamId::Workspace(workspace)).expect("verify");
+    assert!(check.broken.is_none());
 }

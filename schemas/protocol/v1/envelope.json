@@ -34,6 +34,8 @@
         "provider.state",
         "provider.set_enabled",
         "provider.updated",
+        "provider.remove",
+        "provider.removed",
         "provider.test",
         "provider.tested",
         "model.enable",

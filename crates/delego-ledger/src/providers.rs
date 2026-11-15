@@ -122,10 +122,25 @@ fn read_profile(row: &Row<'_>) -> Result<ModelProfileRecord, LedgerError> {
     })
 }
 
+/// A provider by id, removed or not: an id is taken once, for good (M5 T5.20).
 fn provider_in(tx: &Connection, id: &str) -> Result<Option<ProviderRecord>, LedgerError> {
     let row = tx
         .query_row(
             &format!("SELECT {PROVIDER_COLUMNS} FROM providers WHERE id = ?1"),
+            params![id],
+            |row| Ok(read_provider(row)),
+        )
+        .optional()?;
+    row.transpose()
+}
+
+/// A provider by id that has not been removed: the only kind anything may use (M5 T5.20).
+fn active_provider_in(tx: &Connection, id: &str) -> Result<Option<ProviderRecord>, LedgerError> {
+    let row = tx
+        .query_row(
+            &format!(
+                "SELECT {PROVIDER_COLUMNS} FROM providers WHERE id = ?1 AND removed_at IS NULL"
+            ),
             params![id],
             |row| Ok(read_provider(row)),
         )
@@ -209,7 +224,7 @@ pub fn set_provider_enabled(
 ) -> Result<(), LedgerError> {
     let id = id.to_string();
     database.writer().transact(move |tx| {
-        let current = provider_in(tx, &id)?.ok_or(LedgerError::UnknownProvider)?;
+        let current = active_provider_in(tx, &id)?.ok_or(LedgerError::UnknownProvider)?;
         if current.enabled == enabled {
             return Ok(());
         }
@@ -257,7 +272,7 @@ pub fn enable_model(
         adapter_version.to_string(),
     );
     database.writer().transact(move |tx| {
-        provider_in(tx, &provider_id)?.ok_or(LedgerError::UnknownProvider)?;
+        active_provider_in(tx, &provider_id)?.ok_or(LedgerError::UnknownProvider)?;
         match profile_in(tx, &provider_id, &model_id)? {
             Some(profile) if profile.enabled => return Ok(profile),
             Some(_) => {
@@ -296,17 +311,69 @@ pub fn enable_model(
     })
 }
 
-/// Every provider, by id.
+/// Every provider not removed, by id.
 pub fn providers(connection: &Connection) -> Result<Vec<ProviderRecord>, LedgerError> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {PROVIDER_COLUMNS} FROM providers ORDER BY id"
+        "SELECT {PROVIDER_COLUMNS} FROM providers WHERE removed_at IS NULL ORDER BY id"
     ))?;
     let rows = statement.query_map([], |row| Ok(read_provider(row)))?;
     rows.map(|row| row?).collect()
 }
 
+/// A provider not removed; `None` for a removed one, which nothing may use again (M5 T5.20).
 pub fn provider(connection: &Connection, id: &str) -> Result<Option<ProviderRecord>, LedgerError> {
-    provider_in(connection, id)
+    active_provider_in(connection, id)
+}
+
+/// Removes a provider (M5 T5.20), with the event `provider.removed`, and returns its record (its
+/// key's name, for Core to delete the key).
+///
+/// Invariants:
+/// - A removed provider is gone for use: it leaves the list, its models are disabled, and it can
+///   never be enabled or used again ([`provider`] no longer finds it).
+/// - Its row stays, with `removed_at`: the history keeps the endpoint its runs sent to, and its
+///   id is never taken again ([`add_provider`] refuses it).
+/// - A provider pinned by a run not yet finished is not removed; the error names those runs.
+pub fn remove_provider(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<ProviderRecord, LedgerError> {
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let current = active_provider_in(tx, &id)?.ok_or(LedgerError::UnknownProvider)?;
+        let mut statement = tx.prepare(
+            "SELECT id FROM runs
+             WHERE json_extract(pinned_config_json, '$.model.provider') = ?1
+               AND status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'EXPIRED')
+             ORDER BY id",
+        )?;
+        let using: Vec<String> = statement
+            .query_map(params![id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        if !using.is_empty() {
+            return Err(LedgerError::ProviderInUse(using));
+        }
+        tx.execute(
+            "UPDATE providers SET removed_at = ?2, enabled = 0, updated_at = ?2 WHERE id = ?1",
+            params![id, now.unix_millis()],
+        )?;
+        tx.execute(
+            "UPDATE model_profiles SET enabled = 0, updated_at = ?2 WHERE provider_id = ?1",
+            params![id, now.unix_millis()],
+        )?;
+        let payload = json!({
+            "provider_id": id,
+            "base_url": current.base_url,
+            "credential_ref": current.credential_ref,
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "provider.removed", &payload, now)?;
+        Ok(current)
+    })
 }
 
 /// The model profiles of a provider, by model id.

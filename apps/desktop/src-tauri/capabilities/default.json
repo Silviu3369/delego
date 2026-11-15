@@ -19,6 +19,7 @@
     "allow-provider-list",
     "allow-provider-add",
     "allow-provider-set-enabled",
+    "allow-provider-remove",
     "allow-provider-models",
     "allow-provider-test",
     "allow-model-enable",

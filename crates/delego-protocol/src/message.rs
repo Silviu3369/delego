@@ -86,6 +86,8 @@ pub enum Message {
     ProviderSetEnabled(ProviderSetEnabled),
     /// The provider's new state.
     ProviderUpdated(ProviderUpdated),
+    ProviderRemove(ProviderRemove),
+    ProviderRemoved(ProviderRemoved),
     /// Asks Core to make one short call to a provider's model.
     ProviderTest(ProviderTest),
     /// What the test call returned.
@@ -207,7 +209,7 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 89] = [
+    pub const KINDS: [&'static str; 91] = [
         "error",
         "health.get",
         "health.status",
@@ -239,6 +241,8 @@ impl Message {
         "provider.state",
         "provider.set_enabled",
         "provider.updated",
+        "provider.remove",
+        "provider.removed",
         "provider.test",
         "provider.tested",
         "model.enable",
@@ -333,6 +337,8 @@ impl Message {
             Message::ProviderState(_) => "provider.state",
             Message::ProviderSetEnabled(_) => "provider.set_enabled",
             Message::ProviderUpdated(_) => "provider.updated",
+            Message::ProviderRemove(_) => "provider.remove",
+            Message::ProviderRemoved(_) => "provider.removed",
             Message::ProviderTest(_) => "provider.test",
             Message::ProviderTested(_) => "provider.tested",
             Message::ModelEnable(_) => "model.enable",
@@ -428,6 +434,8 @@ impl Message {
             Message::ProviderState(body) => serde_json::to_value(body),
             Message::ProviderSetEnabled(body) => serde_json::to_value(body),
             Message::ProviderUpdated(body) => serde_json::to_value(body),
+            Message::ProviderRemove(body) => serde_json::to_value(body),
+            Message::ProviderRemoved(body) => serde_json::to_value(body),
             Message::ProviderTest(body) => serde_json::to_value(body),
             Message::ProviderTested(body) => serde_json::to_value(body),
             Message::ModelEnable(body) => serde_json::to_value(body),
@@ -539,6 +547,8 @@ impl Message {
                 parse("provider.set_enabled", body).map(Message::ProviderSetEnabled)
             }
             "provider.updated" => parse("provider.updated", body).map(Message::ProviderUpdated),
+            "provider.remove" => parse("provider.remove", body).map(Message::ProviderRemove),
+            "provider.removed" => parse("provider.removed", body).map(Message::ProviderRemoved),
             "provider.test" => parse("provider.test", body).map(Message::ProviderTest),
             "provider.tested" => parse("provider.tested", body).map(Message::ProviderTested),
             "model.enable" => parse("model.enable", body).map(Message::ModelEnable),
@@ -1341,6 +1351,27 @@ pub struct ProviderUpdated {
     pub enabled: bool,
     /// Runs that waited for an unavailable provider and were queued again.
     pub requeued_runs: Vec<String>,
+}
+
+/// Body of `provider.remove` (M5 T5.20): only the provider. Removing narrows where data may go,
+/// so it needs no native confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRemove {
+    pub provider_id: String,
+}
+
+/// Body of `provider.removed`. The provider is gone for use; its record stays, with the endpoint
+/// its runs sent to, and its id is never taken again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRemoved {
+    pub provider_id: String,
+    /// A key was deleted from this computer's credential store.
+    pub key_deleted: bool,
+    /// Why the key could not be deleted, when it could not (never the key).
+    #[serde(default)]
+    pub key_problem: Option<String>,
 }
 
 /// Body of `provider.test`.

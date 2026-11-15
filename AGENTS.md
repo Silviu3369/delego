@@ -73,7 +73,7 @@ cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
 cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit|brief <file>, run list, run show|watch|cancel|check <id>, run answer <id> <step> <text>, approval list, events verify <run>, artifact list|show <id>, passage show <source> <n>, watchlist show|set [<kind>:<id>...]
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
-#   provider list | show <id> | models <id> | test <id> <model> | enable <id> | disable <id>; model enable <provider> <model>;
+#   provider list | show <id> | models <id> | test <id> <model> | enable <id> | disable <id> | remove <id> (M5 T5.20: for good, its key deleted); model enable <provider> <model>;
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
 # documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL] | list; inbox add <file> (T3.9); skill import <folder> | list | enable <digest>; tool list (T3.7)
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)

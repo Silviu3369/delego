@@ -485,6 +485,7 @@ fn valid(command: &str) -> (Value, &'static str) {
             json!({"provider_id": "local", "enabled": false}),
             "provider.set_enabled",
         ),
+        "provider_remove" => (json!({"provider_id": "local"}), "provider.remove"),
         "provider_models" => (json!({"provider_id": "local"}), "provider.models"),
         "provider_test" => (
             json!({"provider_id": "local", "model_id": "model-a"}),

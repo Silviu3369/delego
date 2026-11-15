@@ -32,10 +32,10 @@ use delego_protocol::{
     ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
     HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
     ProviderAdd, ProviderAdded, ProviderGet, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView,
-    QualificationPause, RunAnswer, RunAnswered, RunCancelRequested, RunChecked, RunEvents,
-    RunListing, RunState, RunSummary, TaskSubmitted, WatchedItem, WatchlistSet, WatchlistState,
-    WorkerWake, decode_payload,
+    ProviderRemove, ProviderRemoved, ProviderSetEnabled, ProviderTest, ProviderTested,
+    ProviderUpdated, ProviderView, QualificationPause, RunAnswer, RunAnswered, RunCancelRequested,
+    RunChecked, RunEvents, RunListing, RunState, RunSummary, TaskSubmitted, WatchedItem,
+    WatchlistSet, WatchlistState, WorkerWake, decode_payload,
 };
 use delego_runtime::{Acceptance, ModelPin, RunConfig};
 use delego_secrets::{CredentialStore, WindowsCredentials};
@@ -93,6 +93,7 @@ fn ledger_refusal(error: LedgerError) -> Refusal {
         | LedgerError::GrantUnusable(_)
         | LedgerError::InvalidTransition(_)
         | LedgerError::ProviderExists
+        | LedgerError::ProviderInUse(_)
         | LedgerError::AccountExists => (ErrorCode::Conflict, error.to_string()),
         other => (ErrorCode::Internal, other.to_string()),
     }
@@ -455,6 +456,7 @@ impl CoreState {
                 | Message::ApprovalDecide(_)
                 | Message::ProviderAdd(_)
                 | Message::ProviderSetEnabled(_)
+                | Message::ProviderRemove(_)
                 | Message::ModelEnable(_)
                 | Message::DocumentAdd(_)
                 | Message::InboxAdd(_)
@@ -500,6 +502,7 @@ impl CoreState {
             Message::ProviderList(_) => self.list_providers(),
             Message::ProviderGet(get) => self.get_provider(get),
             Message::ProviderSetEnabled(set) => self.set_provider_enabled(set),
+            Message::ProviderRemove(remove) => self.remove_provider(remove),
             Message::ModelEnable(enable) => self.enable_model(enable),
             Message::DocumentAdd(add) => crate::library::add_document(
                 &self.database,
@@ -963,6 +966,38 @@ impl CoreState {
 
     /// Enabling a provider queues again every run that waited for an unavailable provider;
     /// each checks its own provider again and waits again if it is still unavailable.
+    /// Removes a provider (M5 T5.20): gone for use and for good, its record kept
+    /// (`ledger::remove_provider`), then its key deleted from Credential Manager, confirmed by
+    /// reading it back (T5.2). Removing narrows where data may go: no native confirmation.
+    fn remove_provider(&self, remove: &ProviderRemove) -> Result<Message, Refusal> {
+        let removed = ledger::remove_provider(
+            &self.database,
+            self.workspace,
+            &remove.provider_id,
+            event(),
+            self.now(),
+        )
+        .map_err(ledger_refusal)?;
+        let (key_deleted, key_problem) = match &removed.credential_ref {
+            None => (false, None),
+            Some(name) => match self
+                .credentials
+                .delete(&delego_secrets::CredentialRef::new(name.clone()))
+            {
+                Ok(deleted) => (deleted, None),
+                Err(error) => {
+                    tracing::warn!(%error, provider = %removed.id, "a provider's key was not deleted");
+                    (false, Some(error.to_string()))
+                }
+            },
+        };
+        Ok(Message::ProviderRemoved(ProviderRemoved {
+            provider_id: removed.id,
+            key_deleted,
+            key_problem,
+        }))
+    }
+
     fn set_provider_enabled(&self, set: &ProviderSetEnabled) -> Result<Message, Refusal> {
         ledger::set_provider_enabled(
             &self.database,

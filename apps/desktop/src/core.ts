@@ -18,6 +18,7 @@ export type Command =
   | "events_verify"
   | "provider_list"
   | "provider_add"
+  | "provider_remove"
   | "provider_set_enabled"
   | "provider_models"
   | "provider_test"

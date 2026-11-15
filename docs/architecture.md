@@ -506,7 +506,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `payloads` | id (the id of the event that carries it), sha256, media_type, body, created_at — policy decisions and receipts; the event keeps `payload_hash` after the payload expires (M1 T1.7) |
 | `sources` | id, workspace_id, version, sha256, origin, fetched_at, taint |
 | `memory_items` | id, workspace_id, statement, value_json, origin (user/model), source_refs, status, superseded_by, expires_at |
-| `providers` | id, protocol, base_url, locality (local/lan/remote), credential_ref, enabled |
+| `providers` | id, protocol, base_url, locality (local/lan/remote), credential_ref, enabled, removed_at (M5 T5.20: a removed provider is gone for use and its id is never taken again; the row stays for the history) |
 | `data_policies` | workspace_id, policy_json (data class → allowed localities; absent: the defaults of `security.md` §9) |
 | `model_profiles` | id, provider_id, model_id, adapter_version, capabilities_json, qualified_at, qualification_report_ref |
 | `agents` | id (`delego/<name>` for a first-party agent, else a UUIDv7), version, workspace_id, name, role, purpose, skill_id, tools_json (a narrowing of the skill's tools, or NULL for all), model_json (a default model, or NULL), budgets_json, first_party, created_at, retired_at — M5 T5.3; a row is one version and never changes, a change is a new version, retiring marks every version |

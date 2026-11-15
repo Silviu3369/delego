@@ -12,12 +12,12 @@ use crate::message::{
     DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
     HealthGet, HealthStatus, InboxAdd, InboxAdded, ModelEnable, ModelEnabled, ModelQualified,
     ModelQualify, PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList,
-    ProviderListing, ProviderModelList, ProviderModels, ProviderSetEnabled, ProviderTest,
-    ProviderTested, ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel,
-    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
-    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
-    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet,
-    WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    ProviderListing, ProviderModelList, ProviderModels, ProviderRemove, ProviderRemoved,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
+    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
+    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
+    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
+    ToolListing, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -112,6 +112,10 @@ enum Kind {
     ProviderSetEnabled,
     #[serde(rename = "provider.updated")]
     ProviderUpdated,
+    #[serde(rename = "provider.remove")]
+    ProviderRemove,
+    #[serde(rename = "provider.removed")]
+    ProviderRemoved,
     #[serde(rename = "provider.test")]
     ProviderTest,
     #[serde(rename = "provider.tested")]
@@ -274,6 +278,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             value(schema_for!(ProviderSetEnabled)),
         ),
         ("provider.updated.json", value(schema_for!(ProviderUpdated))),
+        ("provider.remove.json", value(schema_for!(ProviderRemove))),
+        ("provider.removed.json", value(schema_for!(ProviderRemoved))),
         ("provider.test.json", value(schema_for!(ProviderTest))),
         ("provider.tested.json", value(schema_for!(ProviderTested))),
         ("model.enable.json", value(schema_for!(ModelEnable))),

@@ -1322,7 +1322,7 @@ fn t42_an_account_is_added_and_removed_in_the_window() {
 
 /// M5 T5.16 (ADR-012 amendment) in the real window: a new provider and a data class allowed
 /// online are completed only in the native confirmation. "Not now" changes nothing, and
-/// narrowing needs no confirmation.
+/// narrowing needs no confirmation. Since T5.20 the provider is then removed from its card.
 #[test]
 fn t52_a_provider_and_a_wider_data_rule_are_completed_only_in_the_native_confirmation() {
     let _one_window = one_window_at_a_time();
@@ -1385,6 +1385,20 @@ fn t52_a_provider_and_a_wider_data_rule_are_completed_only_in_the_native_confirm
         0,
         "no confirmation is open"
     );
+
+    // M5 T5.20: removed from its card, for good, with no confirmation (it narrows).
+    window.press_when_shown(MAIN_WINDOW, "Remove…");
+    window.press_when_shown(MAIN_WINDOW, "Remove the provider");
+    window.wait_for(&[
+        "Removed t52-remote: Delego can no longer use it, and its name cannot be used again."
+            .to_string(),
+    ]);
+    assert_eq!(
+        answered(&dir, &["provider", "list"])["providers"],
+        json!([])
+    );
+    let (code, _, _) = ctl(&dir, &["provider", "show", "t52-remote"]);
+    assert_eq!(code, Some(1), "not found for use");
 }
 
 /// The fake repository of the connector (T4.6), serving on its own thread's runtime for the rest

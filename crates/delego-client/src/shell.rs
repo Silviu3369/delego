@@ -34,9 +34,9 @@ use delego_protocol::{
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
     DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
     HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
-    ProviderList, ProviderModels, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck,
-    RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
-    TaskSubmit, ToolList, WatchlistGet, WatchlistSet, change_subject,
+    ProviderList, ProviderModels, ProviderRemove, ProviderSetEnabled, ProviderTest, RunAnswer,
+    RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList,
+    TaskBrief, TaskSubmit, ToolList, WatchlistGet, WatchlistSet, change_subject,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,7 @@ pub const COMMANDS: &[&str] = &[
     "provider_list",
     "provider_add",
     "provider_set_enabled",
+    "provider_remove",
     "provider_models",
     "provider_test",
     "model_enable",
@@ -261,6 +262,12 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let set: ProviderSetEnabled = parse(args)?;
             check_identifier("provider_id", &set.provider_id)?;
             (Message::ProviderSetEnabled(set), "provider.updated")
+        }
+        // M5 T5.20: removing narrows where data may go, so no native confirmation.
+        "provider_remove" => {
+            let remove: ProviderRemove = parse(args)?;
+            check_identifier("provider_id", &remove.provider_id)?;
+            (Message::ProviderRemove(remove), "provider.removed")
         }
         "provider_models" => {
             let models: ProviderModels = parse(args)?;

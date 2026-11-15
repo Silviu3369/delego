@@ -826,3 +826,106 @@ fn one_providers_record_is_read_through_ctl() {
     assert_eq!(code, Some(1));
     assert_eq!(lines[0]["body"]["code"], "not_found");
 }
+
+/// M5 T5.20: a provider is removed through ctl. It is gone for use and for good, and its key is
+/// deleted from Credential Manager. A provider that a run not yet finished uses is not removed.
+#[test]
+fn a_removed_provider_is_gone_for_good_and_its_key_deleted() {
+    let dir = fresh_dir("engine-providers", "removed");
+    let pinned = fake_provider(replies(&[tool_call(
+        "fake.write_idempotent",
+        json!({"to": "ops@example.test", "body": "Q3 report"}),
+    )]));
+    let _core = Core::start(&dir);
+    add(&dir, "pinned", &pinned);
+
+    // A run waits for an approval: the provider it pinned cannot be removed.
+    let run = submit(
+        &dir,
+        &task(
+            "pinned",
+            &["fake.write_idempotent"],
+            json!({"required_receipts": ["fake.write_idempotent"]}),
+        ),
+    );
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let (code, lines, _) = ctl(&dir, &["provider", "remove", "pinned"]);
+    assert_eq!(code, Some(1), "{lines:?}");
+    assert_eq!(lines[0]["body"]["code"], "conflict");
+    let message = lines[0]["body"]["message"].as_str().unwrap_or("");
+    assert!(message.contains(&run), "names the run: {message}");
+    let (code, _, stderr) = ctl(&dir, &["run", "cancel", &run]);
+    assert_eq!(code, Some(0), "{stderr}");
+    wait_for_run(&dir, &run, |body| body["status"] == "CANCELLED");
+    let (code, lines, stderr) = ctl(&dir, &["provider", "remove", "pinned"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["body"]["key_deleted"], false, "it had no key");
+
+    // A provider with a key: the key is deleted from this computer.
+    let credential = format!("delego/provider/t520-{}", std::process::id());
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "keyed",
+            "--protocol",
+            family(),
+            "--base-url",
+            "https://models.example.test/v1",
+            "--auth",
+            "bearer",
+            "--credential",
+            &credential,
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let _key = common::TestToken::store(&credential, "fake-key-for-a-test");
+    {
+        // Core deletes the key: a credential change, so one at a time.
+        let _lock = common::credential_lock();
+        let (code, lines, stderr) = ctl(&dir, &["provider", "remove", "keyed"]);
+        assert_eq!(code, Some(0), "{stderr} {lines:?}");
+        assert_eq!(lines[0]["kind"], "provider.removed");
+        assert_eq!(lines[0]["body"]["key_deleted"], true, "{lines:?}");
+        assert!(
+            delego_win::credentials::read_credential(&credential)
+                .expect("read")
+                .is_none()
+        );
+    }
+
+    // Gone for use and for good; their ids are never taken again.
+    let (_, lines, _) = ctl(&dir, &["provider", "list"]);
+    assert_eq!(lines[0]["body"]["providers"], json!([]));
+    for args in [
+        ["provider", "show", "keyed"].as_slice(),
+        ["provider", "enable", "pinned"].as_slice(),
+        ["model", "enable", "pinned", FAKE_MODEL].as_slice(),
+        ["provider", "remove", "pinned"].as_slice(),
+    ] {
+        let (code, lines, _) = ctl(&dir, args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert_eq!(lines[0]["body"]["code"], "not_found", "{args:?}");
+    }
+    let (code, lines, _) = ctl(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "pinned",
+            "--protocol",
+            family(),
+            "--base-url",
+            "https://elsewhere.example.test/v1",
+            "--auth",
+            "none",
+        ],
+    );
+    assert_eq!(code, Some(1));
+    assert_eq!(lines[0]["body"]["code"], "conflict");
+    let file = dir.join("removed.json");
+    std::fs::write(&file, task("pinned", &[], json!({})).to_string()).expect("file");
+    let (code, lines, _) = ctl(&dir, &["task", "submit", file.to_str().expect("path")]);
+    assert_eq!(code, Some(1), "no task pins a removed provider: {lines:?}");
+}

@@ -98,8 +98,11 @@ pub enum LedgerError {
     /// No open attempt with this id for the operation.
     UnknownAttempt,
     UnknownProvider,
-    /// A provider with this id exists; its endpoint never changes (add another provider).
+    /// A provider with this id exists or existed; its endpoint never changes and its id is never
+    /// taken again (add another provider).
     ProviderExists,
+    /// The provider is pinned by these runs, not yet finished (M5 T5.20).
+    ProviderInUse(Vec<String>),
     /// No active account with this id.
     UnknownAccount,
     /// An active account has this name, and so this token name.
@@ -150,7 +153,12 @@ impl fmt::Display for LedgerError {
             LedgerError::UnknownProvider => write!(f, "unknown provider"),
             LedgerError::ProviderExists => write!(
                 f,
-                "a provider with this id exists; its endpoint never changes, add another provider"
+                "a provider with this id exists or existed; its endpoint never changes and its id                  is never taken again, add another provider"
+            ),
+            LedgerError::ProviderInUse(runs) => write!(
+                f,
+                "runs not yet finished use this provider: {}; let them finish or cancel them first",
+                runs.join(", ")
             ),
             LedgerError::UnknownAccount => write!(f, "no active account with this id"),
             LedgerError::AccountExists => write!(

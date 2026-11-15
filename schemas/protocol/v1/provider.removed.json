@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.removed`. The provider is gone for use; its record stays, with the endpoint\nits runs sent to, and its id is never taken again.",
+  "properties": {
+    "key_deleted": {
+      "description": "A key was deleted from this computer's credential store.",
+      "type": "boolean"
+    },
+    "key_problem": {
+      "default": null,
+      "description": "Why the key could not be deleted, when it could not (never the key).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id",
+    "key_deleted"
+  ],
+  "title": "ProviderRemoved",
+  "type": "object"
+}
