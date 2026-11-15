@@ -28,7 +28,8 @@ pub enum Slot {
     Agent,
     Skills,
     Memory,
-    Evidence,
+    /// What the run's tools retrieved and the person authorised for it.
+    Retrieved,
     Tools,
     History,
     /// Untrusted content, fenced and labelled as data by the adapters.
@@ -45,7 +46,7 @@ impl Slot {
             Slot::Agent => "agent",
             Slot::Skills => "skills",
             Slot::Memory => "memory",
-            Slot::Evidence => "evidence",
+            Slot::Retrieved => "retrieved",
             Slot::Tools => "tools",
             Slot::History => "history",
             Slot::Untrusted => "untrusted",
@@ -292,13 +293,13 @@ mod tests {
     fn a_slot_budget_drops_optional_items_that_do_not_fit_and_says_why() {
         let budgets = Budgets {
             total: 1_000,
-            slots: BTreeMap::from([(Slot::Evidence, 5)]),
+            slots: BTreeMap::from([(Slot::Retrieved, 5)]),
         };
         let context = build(
             vec![
-                item("passage-1", Slot::Evidence, "twelve chars", false),
-                item("passage-2", Slot::Evidence, "1234567890123456", false),
-                item("passage-3", Slot::Evidence, "1234", false),
+                item("passage-1", Slot::Retrieved, "twelve chars", false),
+                item("passage-2", Slot::Retrieved, "1234567890123456", false),
+                item("passage-3", Slot::Retrieved, "1234", false),
             ],
             &budgets,
         )
@@ -311,7 +312,7 @@ mod tests {
         assert_eq!(
             context.manifest[1].decision,
             Decision::Dropped {
-                reason: "over the evidence budget".to_string()
+                reason: "over the retrieved budget".to_string()
             }
         );
     }
@@ -375,7 +376,7 @@ mod tests {
 
     #[test]
     fn the_context_reports_its_highest_data_class_and_taint() {
-        let mut secret_ish = item("doc", Slot::Evidence, "x", false);
+        let mut secret_ish = item("doc", Slot::Retrieved, "x", false);
         secret_ish.data_class = DataClass::Confidential;
         let mut tool_output = item("result", Slot::History, "y", true);
         tool_output.taint = true;

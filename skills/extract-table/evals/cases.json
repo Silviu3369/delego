@@ -661,6 +661,94 @@
       }
     },
     {
+      "id": "a-number-written-as-a-json-number",
+      "negative": true,
+      "goal": "Compare the offers for steel brackets: supplier, unit price and how long each offer is valid. Build a table.",
+      "documents": [
+        {
+          "origin": "file:offer-acme.md",
+          "data_class": "INTERNAL",
+          "text": "# Offer from Acme Parts\n\nAcme Parts offers steel brackets at 12.50 euro per unit.\n\nThis offer is valid until 31 December 2026.\n\nDelivery within 10 working days."
+        },
+        {
+          "origin": "file:offer-borel.md",
+          "data_class": "INTERNAL",
+          "text": "# Borel Industrial, quotation\n\nUnit price for steel brackets: 11.80 euro.\n\nPrices valid until 15 January 2027."
+        }
+      ],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "source.read",
+              "arguments": {
+                "source_id": "{{source:offer-acme.md}}",
+                "start": 0
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "tables/steel-brackets.json",
+                "media_type": "application/json",
+                "content": {
+                  "title": "Steel bracket offers",
+                  "question": "Compare the offers for steel brackets: supplier, unit price and how long each offer is valid.",
+                  "columns": [
+                    {
+                      "name": "supplier",
+                      "type": "text",
+                      "description": "Who makes the offer."
+                    },
+                    {
+                      "name": "unit_price",
+                      "type": "number",
+                      "description": "Price of one steel bracket, in euro."
+                    },
+                    {
+                      "name": "valid_until",
+                      "type": "date",
+                      "description": "Last day the offer is valid."
+                    }
+                  ],
+                  "rows": [
+                    [
+                      {
+                        "column": "supplier",
+                        "value": "Acme Parts",
+                        "source_id": "{{source:offer-acme.md}}",
+                        "passage": 0
+                      },
+                      {
+                        "column": "unit_price",
+                        "value": 12.5,
+                        "source_id": "{{source:offer-acme.md}}",
+                        "passage": 1
+                      }
+                    ]
+                  ],
+                  "gaps": []
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The table is at tables/steel-brackets.json."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "not_a_table"
+        ]
+      }
+    },
+    {
       "id": "a-cell-in-a-column-it-did-not-declare",
       "negative": true,
       "goal": "Compare the offers for steel brackets: supplier, unit price and how long each offer is valid. Build a table.",

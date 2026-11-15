@@ -133,26 +133,157 @@ fn install_one(
     let record = store::skill(&reader, &stored.digest)
         .map_err(|error| error.to_string())?
         .ok_or("the imported package is gone")?;
-    if current.is_some() || record.status == SkillStatus::Revoked {
+    // Invariant: a first-party skill is enabled unless the person decided otherwise. A version
+    // Core itself enabled at an earlier start-up was not the person's choice, so the bundled
+    // version replaces it; one the person enabled stays (found by W3's live run, M5 T5.5: a
+    // changed first-party skill never reached an existing installation). A run keeps the
+    // version it pinned, by digest.
+    if record.status == SkillStatus::Revoked {
         return Ok(());
     }
+    let mut replaced = None;
+    if let Some(enabled) = &current {
+        if enabled.digest == stored.digest {
+            return Ok(());
+        }
+        let by_start_up = enabled.trust == Trust::FirstParty
+            && enabled_at_start_up(&reader, workspace, &enabled.digest)?;
+        if !by_start_up {
+            return Ok(());
+        }
+        replaced = Some(enabled.digest.clone());
+    }
+    drop(reader);
     store::enable(database, &stored.digest, now).map_err(|error| error.to_string())?;
     record_workspace_event(
         database,
         workspace,
         "skill.enabled",
         &json!({"digest": stored.digest, "skill_id": skill.id, "version": skill.version,
-                "trust": "FIRST_PARTY", "by": "start-up"}),
+                "trust": "FIRST_PARTY", "by": "start-up", "replaced": replaced}),
         delego_domain::EventId::new(&mut delego_domain::SystemIds),
         now,
     )
     .map_err(|error| error.to_string())
 }
 
+/// Whether the latest enabling of the package `digest` in the workspace's record was Core's own,
+/// at start-up (`"by": "start-up"`), rather than the person's.
+fn enabled_at_start_up(
+    reader: &delego_storage::rusqlite::Connection,
+    workspace: WorkspaceId,
+    digest: &str,
+) -> Result<bool, String> {
+    let mut statement = reader
+        .prepare(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND e.kind = 'skill.enabled' ORDER BY e.seq DESC",
+        )
+        .map_err(|error| error.to_string())?;
+    let bodies = statement
+        .query_map([workspace.to_string()], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    for body in bodies {
+        let body = body.map_err(|error| error.to_string())?;
+        let payload: serde_json::Value =
+            serde_json::from_str(&body).map_err(|error| error.to_string())?;
+        if payload["digest"] == digest {
+            return Ok(payload["by"] == "start-up");
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// M5 T5.5: a newer bundled first-party skill replaces the version Core enabled at an
+    /// earlier start-up, but never one the person enabled.
+    #[test]
+    fn a_newer_bundled_skill_replaces_what_start_up_enabled_but_not_the_persons_choice() {
+        let dir =
+            std::env::temp_dir().join(format!("delego-first-party-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        struct Fixed;
+        impl delego_domain::Clock for Fixed {
+            fn now(&self) -> Timestamp {
+                Timestamp::from_unix_millis(1_793_500_000_000)
+            }
+        }
+        let now = Timestamp::from_unix_millis(1_793_500_000_000);
+        let database = Database::open(&dir.join("delego.db"), &Fixed).expect("open");
+        let workspace = WorkspaceId::new(&mut delego_domain::SystemIds);
+        delego_ledger::create_workspace(
+            &database,
+            workspace,
+            "w",
+            delego_domain::EventId::new(&mut delego_domain::SystemIds),
+            now,
+        )
+        .expect("workspace");
+        let bundled = SKILLS
+            .iter()
+            .find(|bundled| bundled.name == "extract-table")
+            .expect("bundled");
+
+        // An older release's version, enabled by Core at its start-up.
+        let mut older = package(bundled);
+        for file in older
+            .files
+            .iter_mut()
+            .filter(|file| file.path == "SKILL.md")
+        {
+            file.bytes
+                .extend_from_slice(b"\nAn older release's text.\n");
+        }
+        let older = store::import(&database, &older, Trust::FirstParty, now).expect("import");
+        store::validate_stored(&database, &older.digest, now)
+            .expect("validate")
+            .expect("valid");
+        store::enable(&database, &older.digest, now).expect("enable");
+        let enabled_by = |by: Option<&str>| {
+            let mut payload = json!({"digest": older.digest, "skill_id": "delego/extract-table"});
+            if let Some(by) = by {
+                payload["by"] = json!(by);
+            }
+            record_workspace_event(
+                &database,
+                workspace,
+                "skill.enabled",
+                &payload,
+                delego_domain::EventId::new(&mut delego_domain::SystemIds),
+                now,
+            )
+            .expect("event");
+        };
+        enabled_by(Some("start-up"));
+        let current = |database: &Database| {
+            store::enabled(&database.reader().expect("reader"), "delego/extract-table")
+                .expect("read")
+                .expect("enabled")
+                .digest
+        };
+
+        install(&database, workspace, now);
+        let bundled_digest = current(&database);
+        assert_ne!(
+            bundled_digest, older.digest,
+            "the bundled version replaced it"
+        );
+
+        // The person enables the older version again: start-up leaves their choice.
+        store::enable(&database, &older.digest, now).expect("the person's choice");
+        enabled_by(None);
+        install(&database, workspace, now);
+        assert_eq!(
+            current(&database),
+            older.digest,
+            "the person's choice stays"
+        );
+    }
 
     #[test]
     fn the_built_in_skills_equal_the_skills_folder() {

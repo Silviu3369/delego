@@ -445,7 +445,7 @@ fn the_output_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
 
 #[test]
 fn the_table_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
-    schema_agrees_with_rubric("extract-table", Failure::NotATable, 9);
+    schema_agrees_with_rubric("extract-table", Failure::NotATable, 10);
 }
 
 /// The skill's output schema is inside the tool schema subset (so it could also be a structured

@@ -350,6 +350,27 @@ Done when: the evals pass, with each negative case failing for exactly its reaso
 
 Done when: W3 passes its check live (evidence in `docs/milestones/evidence/`, like W1's); the architecture test passes and fails on a deliberate violation.
 
+**Status (15 Nov 2026).** Done. Silviu chose 32,000 tokens as the context window of a model whose window is not configured (15 Nov 2026, as recommended).
+- **W3 through `ctl`** (`apps/engine/tests/w3.rs`) runs on the fake server of every protocol family, and its check passes. The task names Collator; the documents are a fictional company's two offers and an invoice. The core needed no change: the engine, policy, dispatcher, ledger and protocol assumed no report.
+- **Gate Q22** (`quality-gates.md`). The architecture test `q22_no_workload_words_in_the_core_crates` refuses the workloads' words in the core crates' code, in identifiers and strings. Comments and test modules are not scanned. The rule's own test shows it fails on a violation, on a stale exception, and passes comments, test modules, connectors and code outside the core. It found four things:
+  - the context slot `evidence`, now `retrieved` (`architecture.md` §5.7);
+  - the built-in `artifact.write` description, which named reports and tables;
+  - the ledger's word for a model's qualification, now `qualification`;
+  - three listed exceptions, each with its reason: the stored `report` key of the `model.qualified` event, the column `qualification_report_ref` of migration 0003, and the `report` field of the `model.qualified` answer.
+- **The context budget** (external audit F5):
+  - `ctl model enable <provider> <model> --context-window N` (1,000 to 10,000,000) configures a model's window; migration 0015 stores it on the profile, and a run pins it with the model;
+  - a call's context may hold the window less the run's output tokens; without a configured window the engine assumes 32,000 tokens;
+  - tests: two in the engine (a call over the window fails before anything is sent; the default refuses what the old fixed 120,000 let through, and a configured larger window lets it through), one in the ledger and one through `ctl`.
+- **Live** on `deepseek-flash` (`anthropic-messages`, the DeepSeek credit), in a fresh data folder: the model qualified in full again (tool calling 40 of 40, structured output unsupported), then Collator built the table. **W3 passed its check by code live**:
+  - 5 model calls and 9 tool operations (searches, three reads, one write);
+  - one row per offer, every cell citing the passage it comes from;
+  - the missing validity date left out and named in `gaps`, the invoice and the meeting notes left out;
+  - the event chain intact (58 events);
+  - [evidence](evidence/M5-W3-live-deepseek-flash-anthropic-messages.json).
+- **Found live, and fixed with their tests:**
+  - The first live run wrote every number as a JSON number (`12.5`), and the rubric refused the table (`not_a_table`): the model does not support structured output, so the schema did not constrain it. The skill's procedure now says every value is a string, with an example cell (`extract-table` 1.0.1), and an eval case keeps the mistake refused.
+  - The changed first-party skill was not enabled at the next start-up. Core kept any enabled version, even one it had enabled itself, so a changed first-party skill would never have reached an existing installation, Silviu's included. A newer bundled version now replaces what start-up enabled, never what the person enabled (`first_party.rs`, with its test).
+
 ## T5.6 — W3 from the window
 
 - Collator in Assign work and Agents.

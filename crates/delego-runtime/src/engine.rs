@@ -47,6 +47,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The context window assumed for a model whose window is not configured, in tokens: most
+/// current models take it, and a smaller one is refused by Delego before anything is sent
+/// rather than by its provider (Silviu, 15 Nov 2026; M5 T5.5, external audit F5).
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 32_000;
+
 /// The tool through which the model asks the user a question; handled by the engine.
 pub const ASK_USER: &str = "delego.ask_user";
 
@@ -431,6 +436,21 @@ impl<G: ModelGateway> Engine<G> {
                     }
                 }
             }
+        }
+    }
+
+    /// The context budget of one model call (M5 T5.5, external audit F5): the pinned model's
+    /// context window, or [`DEFAULT_CONTEXT_WINDOW`] when none is configured, less the tokens
+    /// kept for the answer. A call that does not fit fails before anything is sent.
+    fn context_budgets(config: &RunConfig) -> Budgets {
+        let window = config
+            .model
+            .as_ref()
+            .and_then(|pin| pin.context_window)
+            .map_or(DEFAULT_CONTEXT_WINDOW, u64::from);
+        Budgets {
+            total: window.saturating_sub(u64::from(config.budgets.max_output_tokens)),
+            slots: BTreeMap::new(),
         }
     }
 
@@ -838,7 +858,7 @@ impl<G: ModelGateway> Engine<G> {
             items.push(item(id.clone(), slot, provenance, taint, text));
             messages_by_id.insert(id, message.clone());
         }
-        let context = match delego_context::build(items, &Budgets::default()) {
+        let context = match delego_context::build(items, &Self::context_budgets(config)) {
             Ok(context) => context,
             Err(ContextError::TooLong {
                 slot,

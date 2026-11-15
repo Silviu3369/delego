@@ -323,7 +323,14 @@ pub enum AgentCommand {
 #[derive(Debug, Subcommand)]
 pub enum ModelCommand {
     /// Enables a model by the id you give (from the provider's documentation or listing).
-    Enable { provider: String, model: String },
+    Enable {
+        provider: String,
+        model: String,
+        /// Its context window in tokens, from the provider's documentation; without it the
+        /// engine keeps calls within its conservative default (M5 T5.5).
+        #[arg(long)]
+        context_window: Option<u32>,
+    },
     /// Runs the qualification scenarios live with the provider's key and stores the report.
     /// Without --runs: the full numbers (about 90 calls); fewer make a smoke run.
     Qualify {
@@ -654,12 +661,15 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 provider_id: id.clone(),
             })
         }
-        CtlCommand::Model(ModelCommand::Enable { provider, model }) => {
-            Message::ModelEnable(ModelEnable {
-                provider_id: provider.clone(),
-                model_id: model.clone(),
-            })
-        }
+        CtlCommand::Model(ModelCommand::Enable {
+            provider,
+            model,
+            context_window,
+        }) => Message::ModelEnable(ModelEnable {
+            provider_id: provider.clone(),
+            model_id: model.clone(),
+            context_window: *context_window,
+        }),
         CtlCommand::Model(ModelCommand::Qualify {
             provider,
             model,

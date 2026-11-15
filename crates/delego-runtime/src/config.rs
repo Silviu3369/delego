@@ -111,6 +111,11 @@ pub struct ModelPin {
     pub adapter_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_version: Option<u32>,
+    /// The model's context window in tokens, as configured for its profile when the run was
+    /// created; `None`: not configured, so the engine's conservative default applies (M5
+    /// T5.5, external audit F5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

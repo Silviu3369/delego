@@ -162,7 +162,7 @@ For each `(provider, model, protocol, adapter_version)`:
 | `forced_tool_choice` | NATIVE · UNSUPPORTED · UNTESTED |
 | `structured_output` | NATIVE (schema-constrained) · EMULATED (JSON mode or prompt + validation + bounded repair) · UNSUPPORTED · UNTESTED |
 | `image_input` | NATIVE · UNSUPPORTED · UNTESTED |
-| `context_window` | measured or documented number |
+| `context_window` | documented number, configured by the person when the model is enabled (`ctl model enable <provider> <model> --context-window N`, 1,000 to 10,000,000), pinned by each run; when none is configured the engine assumes 32,000 tokens (M5 T5.5, external audit F5, Silviu's choice of 15 Nov 2026). A call's context may hold the window less the run's `max_output_tokens`; one that does not fit fails as `context_too_long` before anything is sent |
 | `max_output_tokens` | number |
 | `schema_dialect` | notes on unsupported JSON Schema keywords |
 | `reasoning_state` | NONE · OPAQUE_REPLAY_REQUIRED · SERVER_STATE |

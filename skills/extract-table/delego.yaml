@@ -1,7 +1,7 @@
 # Delego manifest of the first-party extract-table skill (architecture.md §12, W3; M5 T5.4).
 manifest: "1"
 id: delego/extract-table
-version: 1.0.0
+version: 1.0.1
 tools:
   - workspace.search
   - source.read

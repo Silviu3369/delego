@@ -673,6 +673,171 @@ pub fn check_service_names_in_sources(files: &[SourceFile]) -> Vec<Violation> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Gate Q22 (M5 T5.5): no workload logic in the core crates.
+// ---------------------------------------------------------------------------------------------
+
+/// The core crates: what runs every workload alike (the engine, the policy, the dispatcher and
+/// its built-in tools, the ledger, the context builder, the protocol, the domain types).
+pub const CORE_DIRS: &[&str] = &[
+    "crates/delego-runtime/src/",
+    "crates/delego-policy/src/",
+    "crates/delego-tools/src/",
+    "crates/delego-ledger/src/",
+    "crates/delego-context/src/",
+    "crates/delego-protocol/src/",
+    "crates/delego-domain/src/",
+];
+
+/// Inside the core directories, code that is not core: a connector acts for one service, and
+/// the dev fakes are test code.
+pub const CORE_EXEMPT_DIRS: &[&str] = &[
+    "crates/delego-tools/src/connectors/",
+    "crates/delego-tools/src/dev_fakes/",
+];
+
+/// The words of the workloads (W1 an evidence report, W2 its publication, W3 a table), as they
+/// may appear in identifiers and strings. Kept current as workloads are added: what a report
+/// or a table is lives in skills, their checks by code (`delego-skills`) and the app.
+pub const WORKLOAD_TERMS: &[&str] = &[
+    "report",
+    "reports",
+    "citation",
+    "citations",
+    "cite",
+    "cites",
+    "cited",
+    "finding",
+    "findings",
+    "evidence",
+    "table",
+    "tables",
+    "publication",
+    "publications",
+];
+
+/// Lines of core code where a workload word means something else, each with why. A line listed
+/// here that no longer exists is itself a violation, so the list stays exact.
+pub const WORKLOAD_TERM_EXCEPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "crates/delego-ledger/src/providers.rs",
+        "\"report\": qualification,",
+        "the key of a model's qualification in the `model.qualified` event since M2 T2.9; stored events keep it",
+    ),
+    (
+        "crates/delego-ledger/src/providers.rs",
+        "qualified_at = ?4, qualification_report_ref = ?5, updated_at = ?4",
+        "a column of `model_profiles` since migration 0003: the event that holds a model's qualification",
+    ),
+    (
+        "crates/delego-protocol/src/message.rs",
+        "pub report: Value,",
+        "the qualification of a model in the `model.qualified` answer since M2 T2.9, read by `ctl` and the app",
+    ),
+];
+
+/// The words of a piece of code, lower case: split at every character that is not a letter or
+/// a digit, and at each lower-to-upper case step (`EvidenceSlot` is `evidence`, `slot`).
+fn words(code: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut previous_lower = false;
+    for c in code.chars() {
+        if !c.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(current.to_lowercase());
+                current.clear();
+            }
+            previous_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && previous_lower && !current.is_empty() {
+            words.push(current.to_lowercase());
+            current.clear();
+        }
+        previous_lower = c.is_lowercase();
+        current.push(c);
+    }
+    if !current.is_empty() {
+        words.push(current.to_lowercase());
+    }
+    words
+}
+
+/// The code of one line: up to a `//` that is not inside a string literal. Block comments and
+/// raw strings are not used in the core crates' code and are not handled.
+fn code_of(line: &str) -> &str {
+    let mut in_string = false;
+    let mut escaped = false;
+    let bytes = line.as_bytes();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+        } else if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            return &line[..index];
+        }
+    }
+    line
+}
+
+/// No workload word in the core crates' code (gate Q22): neither in identifiers nor in
+/// strings. Comments are prose, and a file's tests (from its `#[cfg(test)]` on) may use
+/// workload examples; neither is scanned.
+pub fn check_workload_terms(files: &[SourceFile]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    let mut used = vec![false; WORKLOAD_TERM_EXCEPTIONS.len()];
+    let core = |path: &str| {
+        path.ends_with(".rs")
+            && CORE_DIRS.iter().any(|dir| path.starts_with(dir))
+            && !CORE_EXEMPT_DIRS.iter().any(|dir| path.starts_with(dir))
+    };
+    for file in files.iter().filter(|file| core(&file.path)) {
+        for (index, line) in file.content.lines().enumerate() {
+            if line.trim_start().starts_with("#[cfg(test)]") {
+                break;
+            }
+            let code = code_of(line);
+            let Some(term) = words(code)
+                .into_iter()
+                .find(|word| WORKLOAD_TERMS.contains(&word.as_str()))
+            else {
+                continue;
+            };
+            let excepted = WORKLOAD_TERM_EXCEPTIONS
+                .iter()
+                .position(|(path, text, _)| *path == file.path && *text == line.trim());
+            match excepted {
+                Some(position) => used[position] = true,
+                None => violations.push(format!(
+                    "{}:{}: workload word `{term}` in core code (gate Q22); it belongs in a skill, its check by code or the app",
+                    file.path,
+                    index + 1
+                )),
+            }
+        }
+    }
+    // An exception is checked against its own file only, when that file was scanned.
+    let scanned = |path: &str| files.iter().any(|file| file.path == path);
+    for ((path, text, _), used) in WORKLOAD_TERM_EXCEPTIONS.iter().zip(used) {
+        if !used && scanned(path) {
+            violations.push(format!(
+                "{path}: the excepted line `{text}` no longer exists; remove it from WORKLOAD_TERM_EXCEPTIONS"
+            ));
+        }
+    }
+    violations
+}
+
+// ---------------------------------------------------------------------------------------------
 // Each rule must be able to fail: synthetic violations.
 // ---------------------------------------------------------------------------------------------
 
@@ -948,6 +1113,80 @@ disallowed-methods = [
             "#[allow(unsafe_code)]\nfn f() {}\n",
         )]);
         assert_eq!(v, Vec::<String>::new());
+    }
+
+    #[test]
+    fn q22_rule_workload_words_in_core_code_are_refused() {
+        let core = "crates/delego-runtime/src/engine.rs";
+        let refused = [
+            "fn write_report(run: &Run) {}",
+            "let findings = Vec::new();",
+            "pub enum Slot { Evidence }",
+            "    let kind = \"table.written\";",
+            "struct CitationCheck;",
+        ];
+        for line in refused {
+            let violations = check_workload_terms(&[file(core, line)]);
+            assert_eq!(violations.len(), 1, "{line}: {violations:?}");
+        }
+        let allowed = [
+            "// a report is a skill's output",
+            "/// the transition table",
+            "let url = \"https://example.test\"; // reports go elsewhere",
+            "let reporter = Reporter::new();",
+            "let suitable = stable;",
+        ];
+        for line in allowed {
+            assert!(
+                check_workload_terms(&[file(core, line)]).is_empty(),
+                "{line}"
+            );
+        }
+        // A file's tests, a connector, the dev fakes and code outside the core are not scanned.
+        assert!(
+            check_workload_terms(&[file(
+                core,
+                "fn a() {}\n#[cfg(test)]\nmod tests { fn report() {} }"
+            )])
+            .is_empty()
+        );
+        // An excepted line passes; once its file no longer has it, the exception is a violation.
+        let (path, _, _) = WORKLOAD_TERM_EXCEPTIONS[0];
+        let excepted: Vec<&str> = WORKLOAD_TERM_EXCEPTIONS
+            .iter()
+            .filter(|(at, _, _)| *at == path)
+            .map(|(_, text, _)| *text)
+            .collect();
+        assert!(
+            check_workload_terms(&[file(
+                path,
+                &excepted.join(
+                    "
+"
+                )
+            )])
+            .is_empty()
+        );
+        let stale = check_workload_terms(&[file(
+            path,
+            &excepted[1..].join(
+                "
+",
+            ),
+        )]);
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert!(stale[0].contains("no longer exists"), "{stale:?}");
+        for path in [
+            "crates/delego-tools/src/connectors/github/mod.rs",
+            "crates/delego-tools/src/dev_fakes/tools.rs",
+            "crates/delego-skills/src/acceptance.rs",
+            "apps/engine/src/core.rs",
+        ] {
+            assert!(
+                check_workload_terms(&[file(path, "fn report() {}")]).is_empty(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

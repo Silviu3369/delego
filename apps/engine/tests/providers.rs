@@ -929,3 +929,47 @@ fn a_removed_provider_is_gone_for_good_and_its_key_deleted() {
     let (code, lines, _) = ctl(&dir, &["task", "submit", file.to_str().expect("path")]);
     assert_eq!(code, Some(1), "no task pins a removed provider: {lines:?}");
 }
+
+/// M5 T5.5 (external audit F5): a model's context window is configured when it is enabled,
+/// shown with the provider, and pinned by a run; a window outside 1,000 to 10,000,000 tokens is
+/// refused.
+#[test]
+fn a_models_context_window_is_configured_shown_and_pinned() {
+    let dir = fresh_dir("engine-providers", "window");
+    let local = fake_provider(replies(&[Script::Text("Done.".to_string())]));
+    let _core = Core::start(&dir);
+    add(&dir, "local", &local);
+    for wrong in ["999", "10000001"] {
+        let (code, lines, _) = ctl(
+            &dir,
+            &[
+                "model",
+                "enable",
+                "local",
+                FAKE_MODEL,
+                "--context-window",
+                wrong,
+            ],
+        );
+        assert_eq!(code, Some(1), "{wrong}: {lines:?}");
+        assert_eq!(lines[0]["body"]["code"], "invalid_body");
+    }
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "model",
+            "enable",
+            "local",
+            FAKE_MODEL,
+            "--context-window",
+            "64000",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let (_, shown, _) = ctl(&dir, &["provider", "show", "local"]);
+    assert_eq!(shown[0]["body"]["models"][0]["context_window"], 64000);
+
+    let run = submit(&dir, &task("local", &[], json!({})));
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(pinned_config(&dir, &run)["model"]["context_window"], 64000);
+}

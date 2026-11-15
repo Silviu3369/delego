@@ -81,11 +81,13 @@ pub struct ModelProfileRecord {
     pub version: u32,
     pub capabilities: Value,
     pub enabled: bool,
+    /// Its context window in tokens, as the person configured it; `None`: the engine's
+    /// default (M5 T5.5).
+    pub context_window: Option<u32>,
 }
 
 const PROVIDER_COLUMNS: &str = "id, protocol, base_url, auth, credential_ref, locality, enabled";
-const PROFILE_COLUMNS: &str =
-    "id, provider_id, model_id, adapter_version, version, capabilities_json, enabled";
+const PROFILE_COLUMNS: &str = "id, provider_id, model_id, adapter_version, version, capabilities_json, enabled, context_window";
 
 fn corrupt(what: &str) -> LedgerError {
     LedgerError::InvalidOperation(format!("stored {what} is not valid"))
@@ -119,6 +121,10 @@ fn read_profile(row: &Row<'_>) -> Result<ModelProfileRecord, LedgerError> {
         version: u32::try_from(row.get::<_, i64>(4)?).map_err(|_| corrupt("profile version"))?,
         capabilities: serde_json::from_str(&capabilities).map_err(|_| corrupt("capabilities"))?,
         enabled: row.get::<_, i64>(6)? == 1,
+        context_window: match row.get::<_, Option<i64>>(7)? {
+            None => None,
+            Some(tokens) => Some(u32::try_from(tokens).map_err(|_| corrupt("context window"))?),
+        },
     })
 }
 
@@ -251,13 +257,17 @@ pub fn set_provider_enabled(
 }
 
 /// Enables a model of a provider: a new profile at version 1 with no qualified capabilities
-/// (`model.enabled`), or the existing one switched back on. An enabled model is returned as is.
+/// (`model.enabled`), or the existing one switched back on. `context_window`, when given, is
+/// set on the profile (M5 T5.5); for a model already enabled, a different window is recorded as
+/// `model.context_window_set`, and anything else returns the model as is.
+#[allow(clippy::too_many_arguments)]
 pub fn enable_model(
     database: &Database,
     workspace: WorkspaceId,
     provider_id: &str,
     model_id: &str,
     adapter_version: &str,
+    context_window: Option<u32>,
     event_id: EventId,
     now: Timestamp,
 ) -> Result<ModelProfileRecord, LedgerError> {
@@ -273,26 +283,55 @@ pub fn enable_model(
     );
     database.writer().transact(move |tx| {
         active_provider_in(tx, &provider_id)?.ok_or(LedgerError::UnknownProvider)?;
+        let window = context_window.map(i64::from);
         match profile_in(tx, &provider_id, &model_id)? {
-            Some(profile) if profile.enabled => return Ok(profile),
+            Some(profile) if profile.enabled => {
+                if context_window.is_none() || profile.context_window == context_window {
+                    return Ok(profile);
+                }
+                tx.execute(
+                    "UPDATE model_profiles SET context_window = ?3, updated_at = ?4
+                     WHERE provider_id = ?1 AND model_id = ?2",
+                    params![provider_id, model_id, window, now.unix_millis()],
+                )?;
+                let payload = json!({
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    "context_window": context_window,
+                });
+                let stream = StreamId::Workspace(workspace);
+                append_with_payload(
+                    tx,
+                    event_id,
+                    stream,
+                    "model.context_window_set",
+                    &payload,
+                    now,
+                )?;
+                return profile_in(tx, &provider_id, &model_id)?
+                    .ok_or_else(|| corrupt("model profile"));
+            }
             Some(_) => {
                 tx.execute(
-                    "UPDATE model_profiles SET enabled = 1, updated_at = ?3
+                    "UPDATE model_profiles SET enabled = 1, updated_at = ?3,
+                         context_window = COALESCE(?4, context_window)
                      WHERE provider_id = ?1 AND model_id = ?2",
-                    params![provider_id, model_id, now.unix_millis()],
+                    params![provider_id, model_id, now.unix_millis(), window],
                 )?;
             }
             None => {
                 tx.execute(
                     "INSERT INTO model_profiles (id, provider_id, model_id, adapter_version,
-                         version, capabilities_json, enabled, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 1, '{}', 1, ?5, ?5)",
+                         version, capabilities_json, enabled, created_at, updated_at,
+                         context_window)
+                     VALUES (?1, ?2, ?3, ?4, 1, '{}', 1, ?5, ?5, ?6)",
                     params![
                         event_id.to_string(),
                         provider_id,
                         model_id,
                         adapter_version,
-                        now.unix_millis()
+                        now.unix_millis(),
+                        window
                     ],
                 )?;
             }
@@ -304,6 +343,7 @@ pub fn enable_model(
             "model_id": model_id,
             "adapter_version": profile.adapter_version,
             "profile_version": profile.version,
+            "context_window": profile.context_window,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "model.enabled", &payload, now)?;
@@ -416,14 +456,14 @@ pub fn record_qualification(
     database: &Database,
     provider_id: &str,
     model_id: &str,
-    report: &Value,
+    qualification: &Value,
     event_id: EventId,
     now: Timestamp,
 ) -> Result<ModelProfileRecord, LedgerError> {
-    let (provider_id, model_id, report) = (
+    let (provider_id, model_id, qualification) = (
         provider_id.to_string(),
         model_id.to_string(),
-        report.clone(),
+        qualification.clone(),
     );
     database.writer().transact(move |tx| {
         profile_in(tx, &provider_id, &model_id)?
@@ -436,7 +476,7 @@ pub fn record_qualification(
             params![
                 provider_id,
                 model_id,
-                report.to_string(),
+                qualification.to_string(),
                 now.unix_millis(),
                 event_id.to_string()
             ],
@@ -447,7 +487,7 @@ pub fn record_qualification(
             "provider_id": provider_id,
             "model_id": model_id,
             "profile_version": profile.version,
-            "report": report,
+            "report": qualification,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "model.qualified", &payload, now)?;

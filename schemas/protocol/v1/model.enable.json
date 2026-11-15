@@ -3,6 +3,15 @@
   "additionalProperties": false,
   "description": "Body of `model.enable`.",
   "properties": {
+    "context_window": {
+      "description": "The model's context window in tokens, from the provider's documentation (M5 T5.5); a\nmodel enabled without one gets the engine's conservative default.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "model_id": {
       "description": "As the user gives it, or as a listing shows it; never guessed.",
       "type": "string"

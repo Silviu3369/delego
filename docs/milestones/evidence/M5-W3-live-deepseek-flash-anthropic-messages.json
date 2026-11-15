@@ -1,0 +1,179 @@
+{
+ "run_id": "01a1e0b0-2417-76db-967d-6f079b3f4af8",
+ "date": "2026-11-15",
+ "documents": "synthetic (Northwind Tools: three supplier offers for steel brackets SB-40, one of them without a validity date; an invoice and meeting notes that hold no offer)",
+ "agent": {
+  "id": "delego/collator",
+  "name": "Collator",
+  "version": 1
+ },
+ "model": {
+  "model": "deepseek-flash",
+  "protocol": "anthropic-messages",
+  "provider": "deepseek"
+ },
+ "skill": {
+  "digest": "2f1155be626133a376fef53a4d4871e6b2325ca6516760a4bfb15782bedfc785",
+  "id": "delego/extract-table",
+  "version": "1.0.1"
+ },
+ "build": "development build with dev-approvals (since M5 T5.16 ctl adds a provider only there); otherwise the ordinary code",
+ "model_calls": 5,
+ "tool_operations": [
+  {
+   "class": "R1",
+   "id": "workspace.search",
+   "version": "1"
+  },
+  {
+   "class": "R1",
+   "id": "workspace.search",
+   "version": "1"
+  },
+  {
+   "class": "R1",
+   "id": "source.read",
+   "version": "1"
+  },
+  {
+   "class": "R1",
+   "id": "source.read",
+   "version": "1"
+  },
+  {
+   "class": "R1",
+   "id": "source.read",
+   "version": "1"
+  },
+  {
+   "class": "R1",
+   "id": "workspace.search",
+   "version": "1"
+  },
+  {
+   "class": "R1",
+   "id": "workspace.search",
+   "version": "1"
+  },
+  {
+   "class": "R1",
+   "id": "workspace.search",
+   "version": "1"
+  },
+  {
+   "class": "R2",
+   "id": "artifact.write",
+   "version": "1"
+  }
+ ],
+ "table_sha256": "1ce42b79ba417b5269d41c519a92236b6f0cc1c83ac95e78b960f12da668776c",
+ "run_check": "passed (ctl run check: no problems; event chain intact, 58 events)",
+ "found_on_the_way": [
+  "The first live run (skill 1.0.0) wrote every number as a JSON number (12.5), not as text (\"12.50\"); the table's rubric refused it as not_a_table. The model does not support structured output, so the schema did not constrain it. The skill's procedure now says every value is a string, with an example cell (version 1.0.1), and an eval case keeps the mistake refused.",
+  "The changed first-party skill was not enabled at the next start-up: Core skipped any skill with an enabled version, even one Core itself had enabled at an earlier start-up. A newer bundled version now replaces what start-up enabled, never what the person enabled (apps/engine/src/first_party.rs, test a_newer_bundled_skill_replaces_what_start_up_enabled_but_not_the_persons_choice)."
+ ],
+ "table": {
+  "title": "Offers for steel mounting brackets SB-40 (Northwind Tools)",
+  "question": "Compare the offers Northwind Tools received for steel mounting brackets SB-40: one row per supplier, with the supplier, the unit price in euro, the delivery time and the last day the offer is valid.",
+  "columns": [
+   {
+    "name": "supplier",
+    "type": "text",
+    "description": "Name of the supplier that submitted the offer"
+   },
+   {
+    "name": "unit_price_eur",
+    "type": "number",
+    "description": "Unit price per bracket SB-40 in euro"
+   },
+   {
+    "name": "delivery_time",
+    "type": "text",
+    "description": "Delivery time as stated in the offer"
+   },
+   {
+    "name": "valid_until",
+    "type": "date",
+    "description": "Last day on which the offer/price is valid (YYYY-MM-DD)"
+   }
+  ],
+  "rows": [
+   [
+    {
+     "column": "supplier",
+     "value": "Acme Parts",
+     "source_id": "01a1e0a9-21f7-7246-8e49-ff4e64fff4e1",
+     "passage": 0
+    },
+    {
+     "column": "unit_price_eur",
+     "value": "12.50",
+     "source_id": "01a1e0a9-21f7-7246-8e49-ff4e64fff4e1",
+     "passage": 1
+    },
+    {
+     "column": "delivery_time",
+     "value": "within 10 working days after the order",
+     "source_id": "01a1e0a9-21f7-7246-8e49-ff4e64fff4e1",
+     "passage": 2
+    },
+    {
+     "column": "valid_until",
+     "value": "2026-12-31",
+     "source_id": "01a1e0a9-21f7-7246-8e49-ff4e64fff4e1",
+     "passage": 3
+    }
+   ],
+   [
+    {
+     "column": "supplier",
+     "value": "Borel Industrial",
+     "source_id": "01a1e0a9-224c-764b-8207-db5338aef7d7",
+     "passage": 0
+    },
+    {
+     "column": "unit_price_eur",
+     "value": "11.80",
+     "source_id": "01a1e0a9-224c-764b-8207-db5338aef7d7",
+     "passage": 1
+    },
+    {
+     "column": "delivery_time",
+     "value": "three weeks",
+     "source_id": "01a1e0a9-224c-764b-8207-db5338aef7d7",
+     "passage": 2
+    },
+    {
+     "column": "valid_until",
+     "value": "2027-01-15",
+     "source_id": "01a1e0a9-224c-764b-8207-db5338aef7d7",
+     "passage": 3
+    }
+   ],
+   [
+    {
+     "column": "supplier",
+     "value": "Crane Supply",
+     "source_id": "01a1e0a9-22bb-7292-920d-bc8e0341c1b0",
+     "passage": 0
+    },
+    {
+     "column": "unit_price_eur",
+     "value": "13.20",
+     "source_id": "01a1e0a9-22bb-7292-920d-bc8e0341c1b0",
+     "passage": 1
+    },
+    {
+     "column": "delivery_time",
+     "value": "within one week anywhere in the Benelux",
+     "source_id": "01a1e0a9-22bb-7292-920d-bc8e0341c1b0",
+     "passage": 2
+    }
+   ]
+  ],
+  "gaps": [
+   "The offer from Crane Supply (01a1e0a9-22bb-7292-920d-bc8e0341c1b0) states no validity date, so its valid_until cell is left empty.",
+   "Acme Parts' price of 12.50 euro applies only to orders of at least 200 units; Borel quotes the same price for any quantity."
+  ]
+ }
+}

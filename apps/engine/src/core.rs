@@ -81,6 +81,10 @@ const KEPT_PROGRESS_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The person's answer to an agent's question: text a person wrote, as long as a goal can be.
 const MAX_ANSWER_CHARS: usize = 8000;
 
+/// The context windows a model may be configured with, in tokens (M5 T5.5).
+const MIN_CONTEXT_WINDOW: u32 = 1_000;
+const MAX_CONTEXT_WINDOW: u32 = 10_000_000;
+
 fn ledger_refusal(error: LedgerError) -> Refusal {
     match error {
         LedgerError::UnknownRun
@@ -853,6 +857,8 @@ impl CoreState {
             protocol: Some(provider.protocol),
             adapter_version: Some(adapter.version().to_string()),
             profile_version: Some(profile.version),
+            // M5 T5.5 (external audit F5): the run keeps the window it was created with.
+            context_window: profile.context_window,
         })
     }
 
@@ -922,6 +928,7 @@ impl CoreState {
                     other => other,
                 },
                 paused,
+                context_window: profile.context_window,
             });
         }
         Ok(ProviderView {
@@ -1048,12 +1055,21 @@ impl CoreState {
         drop(reader);
         let adapter = adapter_for(&provider.protocol)
             .ok_or_else(|| internal(format!("unknown protocol `{}`", provider.protocol)))?;
+        if let Some(window) = enable.context_window
+            && !(MIN_CONTEXT_WINDOW..=MAX_CONTEXT_WINDOW).contains(&window)
+        {
+            return Err(invalid(format!(
+                "context window: {MIN_CONTEXT_WINDOW} to {MAX_CONTEXT_WINDOW} tokens, as the \
+                 provider documents it"
+            )));
+        }
         let profile = ledger::enable_model(
             &self.database,
             self.workspace,
             &provider.id,
             &enable.model_id,
             adapter.version(),
+            enable.context_window,
             event(),
             self.now(),
         )

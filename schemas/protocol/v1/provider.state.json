@@ -7,6 +7,16 @@
         "adapter_version": {
           "type": "string"
         },
+        "context_window": {
+          "default": null,
+          "description": "The configured context window in tokens; `null`: the engine's default (M5 T5.5).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "enabled": {
           "type": "boolean"
         },

@@ -85,6 +85,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0014_provider_removal.sql",
         sql: include_str!("../../../migrations/0014_provider_removal.sql"),
     },
+    Migration {
+        version: 15,
+        name: "0015_context_window.sql",
+        sql: include_str!("../../../migrations/0015_context_window.sql"),
+    },
 ];
 
 const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (

@@ -230,6 +230,7 @@ fn round_trip_of_every_message_kind() {
                         started_at_ms: 1_794_086_826_616,
                         continue_until_ms: 1_794_691_626_616,
                     }),
+                    context_window: Some(128_000),
                 }],
             }],
             protocols: vec!["family-a".to_string()],
@@ -282,6 +283,7 @@ fn round_trip_of_every_message_kind() {
         Message::ModelEnable(ModelEnable {
             provider_id: "hosted".to_string(),
             model_id: "model-x".to_string(),
+            context_window: Some(128_000),
         }),
         Message::ModelEnabled(ModelEnabled {
             provider_id: "hosted".to_string(),

@@ -49,7 +49,7 @@ impl Tool for ArtifactWrite {
             Some("path"),
             json!({
                 "type": "object",
-                "description": "Writes a new version of an artifact (a report, a table) kept by Delego.",
+                "description": "Writes a new version of an artifact kept by Delego: a document or data the run produces.",
                 "properties": {
                     "path": {"type": "string", "minLength": 1, "maxLength": 1024},
                     "media_type": {

@@ -542,6 +542,7 @@ pub fn pin_agent(
             protocol: None,
             adapter_version: None,
             profile_version: None,
+            context_window: None,
         });
     }
     config.agent = Some(AgentPin {

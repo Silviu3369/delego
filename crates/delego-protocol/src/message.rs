@@ -1291,6 +1291,9 @@ pub struct ModelView {
     /// `model.qualify` continues (T3.7).
     #[serde(default)]
     pub paused: Option<QualificationPause>,
+    /// The configured context window in tokens; `null`: the engine's default (M5 T5.5).
+    #[serde(default)]
+    pub context_window: Option<u32>,
 }
 
 /// How far a paused qualification got, and until when it can be continued.
@@ -1410,6 +1413,10 @@ pub struct ModelEnable {
     pub provider_id: String,
     /// As the user gives it, or as a listing shows it; never guessed.
     pub model_id: String,
+    /// The model's context window in tokens, from the provider's documentation (M5 T5.5); a
+    /// model enabled without one gets the engine's conservative default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 /// Body of `model.enabled`.

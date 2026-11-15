@@ -1844,3 +1844,84 @@ async fn a_lease_lost_during_a_call_stops_the_run_before_any_new_dispatch() {
     let holder = ledger::lease_holder(&w.raw(), w.run).expect("holder");
     assert_eq!(holder.map(|(owner, _)| owner).as_deref(), Some("worker-b"));
 }
+
+// --- External audit F5 (M5 T5.5): a call's context budget comes from the pinned model. ---
+
+/// A model pin with a configured context window, for a scripted model.
+fn pinned_with_window(window: Option<u32>) -> delego_runtime::ModelPin {
+    delego_runtime::ModelPin {
+        provider: "p".to_string(),
+        model: "m".to_string(),
+        protocol: None,
+        adapter_version: None,
+        profile_version: None,
+        context_window: window,
+    }
+}
+
+fn context_refusal(w: &World<ScriptedModel>) -> String {
+    let raw = w.raw();
+    raw.query_row(
+        "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+         WHERE e.stream_id = ?1 AND e.kind = 'context.too_long'",
+        [w.run.to_string()],
+        |r| r.get::<_, String>(0),
+    )
+    .expect("a context.too_long event")
+}
+
+#[tokio::test]
+async fn a_call_over_the_pinned_models_context_window_fails_before_anything_is_sent() {
+    // 1,500 tokens of window, 1,000 kept for the answer: 500 for the context.
+    let w = world(
+        "small-window",
+        Acceptance::default(),
+        |config, _| {
+            config.model = Some(pinned_with_window(Some(1_500)));
+            config.budgets.max_output_tokens = 1_000;
+            config.system = vec!["Read the documents carefully. ".repeat(100)];
+        },
+        |_, _| ScriptedModel::new([ok(scripts::text("never asked"))]),
+    );
+    assert!(
+        matches!(w.drive().await, Drive::Failed { ref reason, .. } if reason == "context_too_long")
+    );
+    assert!(w.engine.gateway().requests().is_empty(), "nothing was sent");
+    let refusal = context_refusal(&w);
+    assert!(refusal.contains("budget is 500"), "{refusal}");
+}
+
+#[tokio::test]
+async fn a_model_with_no_configured_window_gets_the_conservative_default() {
+    // About 33,000 tokens of system text: within today's fixed 120,000, over the default window
+    // of 32,000 (less the 1,000 kept for the answer).
+    let w = world(
+        "default-window",
+        Acceptance::default(),
+        |config, _| {
+            config.model = Some(pinned_with_window(None));
+            config.budgets.max_output_tokens = 1_000;
+            config.system = vec!["x".repeat(132_000)];
+        },
+        |_, _| ScriptedModel::new([ok(scripts::text("never asked"))]),
+    );
+    assert!(
+        matches!(w.drive().await, Drive::Failed { ref reason, .. } if reason == "context_too_long")
+    );
+    assert!(w.engine.gateway().requests().is_empty(), "nothing was sent");
+    let refusal = context_refusal(&w);
+    assert!(refusal.contains("budget is 31000"), "{refusal}");
+
+    // A window configured larger lets the same call through.
+    let w = world(
+        "large-window",
+        Acceptance::default(),
+        |config, _| {
+            config.model = Some(pinned_with_window(Some(128_000)));
+            config.budgets.max_output_tokens = 1_000;
+            config.system = vec!["x".repeat(132_000)];
+        },
+        |_, _| ScriptedModel::new([ok(scripts::text("Done."))]),
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+}

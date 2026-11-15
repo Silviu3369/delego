@@ -187,17 +187,45 @@ fn disabling_and_enabling_are_events_and_repeating_one_changes_nothing() {
 fn a_model_is_enabled_once_with_profile_version_one() {
     let (database, path, workspace) = workspace("model");
     add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
-    let first =
-        enable_model(&database, workspace, "p", "model-x:8b", "1", event(), NOW).expect("enable");
+    let first = enable_model(
+        &database,
+        workspace,
+        "p",
+        "model-x:8b",
+        "1",
+        None,
+        event(),
+        NOW,
+    )
+    .expect("enable");
     assert_eq!(
         (first.model_id.as_str(), first.version, first.enabled),
         ("model-x:8b", 1, true)
     );
     assert_eq!(first.adapter_version, "1");
-    let again =
-        enable_model(&database, workspace, "p", "model-x:8b", "1", event(), NOW).expect("again");
+    let again = enable_model(
+        &database,
+        workspace,
+        "p",
+        "model-x:8b",
+        "1",
+        None,
+        event(),
+        NOW,
+    )
+    .expect("again");
     assert_eq!(again, first, "enabling again changes nothing");
-    enable_model(&database, workspace, "p", "model-y", "1", event(), NOW).expect("second");
+    enable_model(
+        &database,
+        workspace,
+        "p",
+        "model-y",
+        "1",
+        None,
+        event(),
+        NOW,
+    )
+    .expect("second");
 
     let reader = database.reader().expect("reader");
     let models: Vec<String> = model_profiles(&reader, "p")
@@ -221,10 +249,10 @@ fn a_model_is_enabled_once_with_profile_version_one() {
         ]
     );
     assert!(matches!(
-        enable_model(&database, workspace, "absent", "m", "1", event(), NOW),
+        enable_model(&database, workspace, "absent", "m", "1", None, event(), NOW),
         Err(LedgerError::UnknownProvider)
     ));
-    assert!(enable_model(&database, workspace, "p", "", "1", event(), NOW).is_err());
+    assert!(enable_model(&database, workspace, "p", "", "1", None, event(), NOW).is_err());
 }
 
 #[test]
@@ -263,7 +291,7 @@ fn no_secret_or_credential_value_is_ever_stored() {
 fn a_qualification_raises_the_profile_version_and_keeps_its_report() {
     let (database, path, workspace) = workspace("qualified");
     add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
-    enable_model(&database, workspace, "p", "m", "1", event(), NOW).expect("enable");
+    enable_model(&database, workspace, "p", "m", "1", None, event(), NOW).expect("enable");
     let report = serde_json::json!({"model_identity": "m-2026",
         "capabilities": {"tool_calling": {"level": "NATIVE", "passed": 40, "runs": 40}}});
     let profile =
@@ -294,7 +322,7 @@ fn a_qualification_raises_the_profile_version_and_keeps_its_report() {
 fn a_changed_model_identity_drops_every_capability_to_untested() {
     let (database, path, workspace) = workspace("identity");
     add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
-    enable_model(&database, workspace, "p", "m", "1", event(), NOW).expect("enable");
+    enable_model(&database, workspace, "p", "m", "1", None, event(), NOW).expect("enable");
     let report = serde_json::json!({"model_identity": "m-2026",
         "capabilities": {"tool_calling": {"level": "NATIVE", "passed": 40, "runs": 40}}});
     record_qualification(&database, "p", "m", &report, event(), NOW).expect("recorded");
@@ -349,7 +377,7 @@ fn a_removed_provider_is_gone_for_use_but_kept_in_the_record() {
     let (database, path, workspace) = workspace("removed");
     add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
     add_provider(&database, workspace, hosted("q"), event(), NOW).expect("add");
-    enable_model(&database, workspace, "p", "m", "1", event(), NOW).expect("model");
+    enable_model(&database, workspace, "p", "m", "1", None, event(), NOW).expect("model");
 
     let run = RunId::new(&mut SystemIds);
     create_run(
@@ -409,7 +437,7 @@ fn a_removed_provider_is_gone_for_use_but_kept_in_the_record() {
         Err(LedgerError::UnknownProvider)
     ));
     assert!(matches!(
-        enable_model(&database, workspace, "p", "m", "1", event(), NOW),
+        enable_model(&database, workspace, "p", "m", "1", None, event(), NOW),
         Err(LedgerError::UnknownProvider)
     ));
     assert!(
@@ -444,4 +472,54 @@ fn a_removed_provider_is_gone_for_use_but_kept_in_the_record() {
     );
     let check = verify_chain(&raw, &StreamId::Workspace(workspace)).expect("verify");
     assert!(check.broken.is_none());
+}
+
+/// M5 T5.5 (external audit F5): a model's context window is set when it is enabled, changed by
+/// enabling it again with another one, and kept when enabled without one.
+#[test]
+fn a_models_context_window_is_set_when_it_is_enabled() {
+    let (database, path, workspace) = workspace("window");
+    add_provider(&database, workspace, hosted("p"), event(), NOW).expect("add");
+    let profile = enable_model(
+        &database,
+        workspace,
+        "p",
+        "m",
+        "1",
+        Some(64_000),
+        event(),
+        NOW,
+    )
+    .expect("enable");
+    assert_eq!(profile.context_window, Some(64_000));
+    let again =
+        enable_model(&database, workspace, "p", "m", "1", None, event(), NOW).expect("again");
+    assert_eq!(again.context_window, Some(64_000), "kept without a new one");
+    let changed = enable_model(
+        &database,
+        workspace,
+        "p",
+        "m",
+        "1",
+        Some(128_000),
+        event(),
+        NOW,
+    )
+    .expect("changed");
+    assert_eq!(changed.context_window, Some(128_000));
+    assert_eq!(
+        changed.version, profile.version,
+        "a run pins the window itself"
+    );
+    let kinds = event_kinds(&path, workspace);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == "model.context_window_set")
+            .count(),
+        1
+    );
+    let unset =
+        enable_model(&database, workspace, "p", "n", "1", None, event(), NOW).expect("another");
+    assert_eq!(unset.context_window, None, "the engine's default applies");
 }

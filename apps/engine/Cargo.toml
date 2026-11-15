@@ -86,6 +86,11 @@ required-features = ["dev-approvals"]
 name = "agents"
 required-features = ["dev-approvals"]
 
+# W3 end to end through ctl on the fake server of every protocol family (M5 T5.5).
+[[test]]
+name = "w3"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

@@ -266,3 +266,10 @@ fn q20_workspace_service_names_only_in_their_connector() {
         arch::check_service_names_in_sources(&files),
     );
 }
+
+/// Gate Q22 (M5 T5.5): no workload logic in the core crates. What a report, a table or a
+/// publication is lives in skills, their checks by code and the app.
+#[test]
+fn q22_no_workload_words_in_the_core_crates() {
+    assert_clean("workload words", arch::check_workload_terms(&rust_files()));
+}
