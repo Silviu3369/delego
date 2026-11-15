@@ -269,7 +269,7 @@ Done when: the tests pass; the recovery suite passes 20 consecutive runs.
 
 Done when: the amendment is accepted; the tests pass; Silviu tries the confirmations on the release build.
 
-**Status (15 Nov 2026).** Built. Silviu tried the release build: adding a provider and allowing confidential data online each showed the native confirmation, and he confirmed both. He decided (15 Nov 2026, each as recommended):
+**Status (15 Nov 2026).** Done. Silviu tried the release build: adding a provider and allowing confidential data online each showed the native confirmation, and he confirmed both (an account's confirmation is covered by the window test t42). He decided (15 Nov 2026, each as recommended):
 - the three changes of the audit need the native confirmation, and enabling a model does not;
 - `ctl` makes them only in development builds, as it decides approvals.
 
@@ -299,7 +299,7 @@ Through `ctl provider remove <id>` and the provider's card in Connections, with 
 
 Done when: tests first (the ledger's rules; `ctl`; Q8 for the new command; the window test t52 removes the provider it added); Silviu removes `test-confirm` in the release build.
 
-**Status (15 Nov 2026).** Built; Silviu has yet to remove `test-confirm` in the release build.
+**Status (15 Nov 2026).** Done. Silviu removed `test-confirm`, the provider he added while trying T5.16, in the release build.
 - **Ledger.** Migration 0014 adds `removed_at`. `remove_provider` refuses a provider that a run not yet finished pinned (`ProviderInUse`, naming the runs). Otherwise it marks the provider removed and disabled, disables its models and records `provider.removed` with its endpoint. A removed provider is no longer found for use (`provider`, `providers`), cannot be enabled, and its id is refused by `add_provider`.
 - **Core:** `provider.remove`, then the key deleted from Credential Manager, confirmed by reading back. `ctl provider remove <id>`. In the window, "Remove…" then "Remove the provider" on its card. No native confirmation, since removing narrows.
 - **Tests:**
