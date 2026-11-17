@@ -29,7 +29,7 @@ pub const DESCRIPTION_MAX_CHARS: usize = 1024;
 /// The model is told what a tool does by its description alone (M5 T5.18, external audit F7):
 /// a tool without one, one too long for every request, or one holding control characters
 /// (which could hide text from the person who reads it) is not registered.
-fn check_description(id: &str, description: &str) -> Result<(), String> {
+pub fn check_description(id: &str, description: &str) -> Result<(), String> {
     if description.trim().is_empty() {
         return Err(format!(
             "tool `{id}` has no description: the model would not be told what it does"

@@ -80,6 +80,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   (M5 T5.16: provider add, account add and a data-policy set that widens a class need --features dev-approvals;
 #    release builds complete them in the desktop's native confirmation)
 # accounts (T4.2): account add <name> --connector <id> --destination <d> | list | show <id> | remove <id> | resume <id> (M5 T5.1: after save-key.ps1, the runs waiting for it go on)
+# tool servers (M5 T5.11): toolserver add <name> <https-url> | list | refresh <id> | remove <id> | review <id> <tool> approve --class R1|R2|R3 --digest <hex> [--description <text>] | review <id> <tool> refuse
+#   (add and approve need --features dev-approvals; release builds complete them in the desktop's native confirmation)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
 #   [--model-calls N --tool-calls N --total-tokens N --max-output-tokens N --model-attempts N] | update <id> [same, --all-tools, --clear-model] | retire <id>
@@ -99,6 +101,8 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test w2   # W2 
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test w3   # W3 through ctl on the fake server of every protocol family (M5 T5.5)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test security   # Q9, Q17 and, in development builds, Q4, Q5, Q6 (T4.5)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test grants   # a standing grant made with an approval, used, revoked (M5 T5.17)
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
+cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4)
 cargo deny check
 cargo audit

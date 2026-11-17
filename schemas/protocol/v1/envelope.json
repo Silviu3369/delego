@@ -97,7 +97,17 @@
         "grant.list",
         "grant.listing",
         "grant.revoke",
-        "grant.revoked"
+        "grant.revoked",
+        "tool_server.add",
+        "tool_server.added",
+        "tool_server.list",
+        "tool_server.listing",
+        "tool_server.refresh",
+        "tool_server.refreshed",
+        "tool_server.remove",
+        "tool_server.removed",
+        "tool.review",
+        "tool.reviewed"
       ],
       "type": "string"
     }

@@ -90,6 +90,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0015_context_window.sql",
         sql: include_str!("../../../migrations/0015_context_window.sql"),
     },
+    Migration {
+        version: 16,
+        name: "0016_tool_servers.sql",
+        sql: include_str!("../../../migrations/0016_tool_servers.sql"),
+    },
 ];
 
 const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (

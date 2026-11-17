@@ -111,6 +111,14 @@ pub enum LedgerError {
     UnknownAgent,
     /// An agent with this id exists or existed; ids are never taken again.
     AgentExists,
+    /// No active tool server with this id (M5 T5.11).
+    UnknownToolServer,
+    /// An active tool server has this name, and so the tool ids it gives.
+    ToolServerExists,
+    /// The tool server does not list a tool of this name.
+    UnknownTool,
+    /// The tool is listed now with another digest than the one the review was given for.
+    ToolChanged,
 }
 
 impl From<StorageError> for LedgerError {
@@ -167,6 +175,16 @@ impl fmt::Display for LedgerError {
             ),
             LedgerError::UnknownAgent => write!(f, "no active agent with this id"),
             LedgerError::AgentExists => write!(f, "an agent with this id exists or existed"),
+            LedgerError::UnknownToolServer => write!(f, "no active tool server with this id"),
+            LedgerError::ToolServerExists => write!(
+                f,
+                "a tool server with this name exists; remove it first or choose another name"
+            ),
+            LedgerError::UnknownTool => write!(f, "the tool server lists no tool of this name"),
+            LedgerError::ToolChanged => write!(
+                f,
+                "the tool changed since it was listed for this review; refresh the server and review it again"
+            ),
         }
     }
 }

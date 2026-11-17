@@ -11,6 +11,8 @@ delego-artifacts = { path = "../../crates/delego-artifacts" }
 delego-client = { path = "../../crates/delego-client" }
 delego-domain = { path = "../../crates/delego-domain" }
 delego-ledger = { path = "../../crates/delego-ledger" }
+# Tool servers (M5 T5.11): Core discovers a server when it is added or refreshed.
+delego-mcp = { path = "../../crates/delego-mcp" }
 delego-models = { path = "../../crates/delego-models" }
 delego-observability = { path = "../../crates/delego-observability" }
 delego-policy = { path = "../../crates/delego-policy" }
@@ -37,7 +39,7 @@ serde_json.workspace = true
 # test). `dev-approvals`: `ctl approval decide` and Core accepting it (ADR-012). `dev-fakes`:
 # the worker can run fake tools and a scripted model (decided by Silviu on 1 Nov 2026).
 dev-approvals = []
-dev-fakes = ["delego-tools/dev-fakes", "delego-models/dev-fakes"]
+dev-fakes = ["delego-tools/dev-fakes", "delego-models/dev-fakes", "delego-mcp/dev-fakes"]
 failpoints = [
     "delego-observability/failpoints",
     "delego-tools/failpoints",
@@ -89,6 +91,11 @@ required-features = ["dev-approvals"]
 # Standing grants through ctl (M5 T5.17): made with an approval, used, revoked.
 [[test]]
 name = "grants"
+required-features = ["dev-approvals", "dev-fakes"]
+
+# Tool servers through ctl against the fake MCP server (M5 T5.11).
+[[test]]
+name = "toolservers"
 required-features = ["dev-approvals", "dev-fakes"]
 
 # W3 end to end through ctl on the fake server of every protocol family (M5 T5.5).

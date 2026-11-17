@@ -22,8 +22,8 @@ pub use dispatcher::{
     RunContext, failpoints,
 };
 pub use json::parse_strict;
-pub use registry::Registry;
-pub use schema::ArgumentSchema;
+pub use registry::{DESCRIPTION_MAX_CHARS, Registry, check_description};
+pub use schema::{ArgumentSchema, close_for_review};
 pub use tool::{
     BoxFuture, DispatchToken, QueryOutcome, Tool, ToolDescriptor, ToolFailure, ToolInvocation,
     ToolOutcome, ToolRun,

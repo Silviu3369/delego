@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool_server.add` (M5 T5.11; `security.md` §10): a person adds a remote MCP tool\nserver by its address; Core discovers it at once and lists its tools for review. It widens\nwhere workspace data may go, so the desktop's native confirmation completes it (ADR-012\namendment); `ctl` adds one only in development builds.",
+  "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
+    "name": {
+      "description": "Chosen by the person: lowercase letters, digits and `-`, at most 16; part of tool ids.",
+      "type": "string"
+    },
+    "url": {
+      "description": "The server's MCP endpoint: `https://`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "url"
+  ],
+  "title": "ToolServerAdd",
+  "type": "object"
+}

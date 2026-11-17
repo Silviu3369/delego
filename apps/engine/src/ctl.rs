@@ -39,6 +39,8 @@ pub enum CtlCommand {
     #[command(subcommand)]
     Grant(GrantCommand),
     #[command(subcommand)]
+    Toolserver(ToolServerCommand),
+    #[command(subcommand)]
     Model(ModelCommand),
     #[command(subcommand)]
     Document(DocumentCommand),
@@ -398,6 +400,44 @@ pub enum ApprovalCommand {
     },
 }
 
+/// A person's decision on one tool of a tool server.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum ToolChoice {
+    Approve,
+    Refuse,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ToolServerCommand {
+    /// Adds a remote MCP tool server by its `https://` address and lists its tools for review.
+    /// It widens what agents may do: release builds complete it in the desktop's native
+    /// confirmation, `ctl` only in development builds (M5 T5.11).
+    Add { name: String, url: String },
+    /// The active tool servers, each tool with its status and review.
+    List,
+    /// Lists a server's tools again: a changed tool is blocked until it is reviewed again.
+    Refresh { id: String },
+    /// Stops Delego from using the server; its record stays.
+    Remove { id: String },
+    /// Reviews one tool. Approving names the class and the digest the person saw, and in
+    /// release builds completes only in the desktop's native confirmation; refusing needs
+    /// neither.
+    Review {
+        id: String,
+        tool: String,
+        decision: ToolChoice,
+        /// With approve: R1 (reads only), R2 (writes inside Delego) or R3 (acts outside Delego).
+        #[arg(long)]
+        class: Option<String>,
+        /// With approve: the digest `toolserver list` shows for the tool.
+        #[arg(long)]
+        digest: Option<String>,
+        /// With approve: what the model is told, in place of the server's description.
+        #[arg(long)]
+        description: Option<String>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum GrantCommand {
     /// The workspace's standing grants, active, expired or revoked, with their uses (M5 T5.17).
@@ -563,6 +603,45 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 grant_id: id.clone(),
             })
         }
+        CtlCommand::Toolserver(ToolServerCommand::Add { name, url }) => {
+            Message::ToolServerAdd(delego_protocol::ToolServerAdd {
+                name: name.clone(),
+                url: url.clone(),
+                confirmed: None,
+            })
+        }
+        CtlCommand::Toolserver(ToolServerCommand::List) => {
+            Message::ToolServerList(delego_protocol::ToolServerList {})
+        }
+        CtlCommand::Toolserver(ToolServerCommand::Refresh { id }) => {
+            Message::ToolServerRefresh(delego_protocol::ToolServerRefresh {
+                server_id: id.clone(),
+            })
+        }
+        CtlCommand::Toolserver(ToolServerCommand::Remove { id }) => {
+            Message::ToolServerRemove(delego_protocol::ToolServerRemove {
+                server_id: id.clone(),
+            })
+        }
+        CtlCommand::Toolserver(ToolServerCommand::Review {
+            id,
+            tool,
+            decision,
+            class,
+            digest,
+            description,
+        }) => Message::ToolReview(delego_protocol::ToolReview {
+            server_id: id.clone(),
+            tool: tool.clone(),
+            decision: match decision {
+                ToolChoice::Approve => delego_protocol::ToolDecision::Approve,
+                ToolChoice::Refuse => delego_protocol::ToolDecision::Refuse,
+            },
+            digest: digest.clone(),
+            class: class.clone(),
+            description: description.clone(),
+            confirmed: None,
+        }),
         CtlCommand::Events(EventsCommand::Verify { stream }) => {
             Message::EventsVerify(EventsVerify {
                 stream: stream.clone(),

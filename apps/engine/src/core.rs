@@ -435,6 +435,10 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 let answer = reply(&envelope, state.qualify_model(ask).await);
                 write_envelope(&mut pipe, &answer).await
             }
+            Message::ToolServerAdd(_) | Message::ToolServerRefresh(_) => {
+                let answer = state.tool_server_discovery(&envelope, client).await;
+                write_envelope(&mut pipe, &answer).await
+            }
             _ => {
                 let answer = state.handle(&envelope, client);
                 write_envelope(&mut pipe, &answer).await
@@ -475,6 +479,8 @@ impl CoreState {
                 | Message::AgentUpdate(_)
                 | Message::AgentRetire(_)
                 | Message::GrantRevoke(_)
+                | Message::ToolServerRemove(_)
+                | Message::ToolReview(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -554,6 +560,13 @@ impl CoreState {
                 crate::accounts::add(&self.database, self.workspace, add, self.now())
             }),
             Message::AccountList(_) => crate::accounts::list(&self.database),
+            Message::ToolServerList(_) => crate::toolservers::list(&self.database),
+            Message::ToolServerRemove(remove) => {
+                crate::toolservers::remove(&self.database, self.workspace, remove, self.now())
+            }
+            Message::ToolReview(review) => self.widening(&request.message, client).and_then(|()| {
+                crate::toolservers::review(&self.database, self.workspace, review, self.now())
+            }),
             Message::AccountGet(get) => crate::accounts::get(&self.database, get),
             Message::AccountRemove(remove) => {
                 let answer = crate::accounts::remove(
@@ -599,6 +612,36 @@ impl CoreState {
         if idempotent {
             self.remember(request, &answer);
         }
+        answer
+    }
+
+    /// `tool_server.add` and `tool_server.refresh` (M5 T5.11): each discovers the server over
+    /// the network, so they are answered here rather than in [`Self::handle`], with the same
+    /// idempotency and, for adding, the same confirmation of a widening change.
+    async fn tool_server_discovery(&self, request: &Envelope, client: Client) -> Envelope {
+        if let Some(answer) = self.remembered(request.id) {
+            return answer;
+        }
+        let result = match &request.message {
+            Message::ToolServerAdd(add) => match self.widening(&request.message, client) {
+                Ok(()) => {
+                    crate::toolservers::add(&self.database, self.workspace, add, self.now()).await
+                }
+                Err(refusal) => Err(refusal),
+            },
+            Message::ToolServerRefresh(refresh) => {
+                crate::toolservers::refresh(&self.database, self.workspace, refresh, self.now())
+                    .await
+            }
+            other => Err((
+                ErrorCode::InvalidBody,
+                format!("`{}` is not a tool server request", other.kind()),
+            )),
+        };
+        let message =
+            result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
+        let answer = reply(request, message);
+        self.remember(request, &answer);
         answer
     }
 
@@ -689,6 +732,8 @@ impl CoreState {
         let confirmed = match message {
             Message::ProviderAdd(add) => add.confirmed.as_ref(),
             Message::AccountAdd(add) => add.confirmed.as_ref(),
+            Message::ToolServerAdd(add) => add.confirmed.as_ref(),
+            Message::ToolReview(review) => review.confirmed.as_ref(),
             Message::DataPolicySet(set) => {
                 let reader = self.database.reader().map_err(internal)?;
                 let policy = ledger::data_policy(&reader, self.workspace)

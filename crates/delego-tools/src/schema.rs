@@ -14,8 +14,8 @@
 //! | `minLength`, `maxLength` (Unicode scalar values), `enum` (strings) | `string` | text |
 //! | `minimum`, `maximum` | `integer`, `number` | inclusive bounds |
 //!
-//! Whether MCP tool schemas (M2+) widen this subset or Delego adopts a full validator is decided
-//! when the first MCP connector lands.
+//! MCP tool schemas (M5 T5.11, Silviu, 17 Nov 2026) do not widen this subset: a server's schema
+//! is closed at review ([`close_for_review`]) and must then pass the same check.
 
 use serde_json::{Map, Value};
 
@@ -243,6 +243,51 @@ impl ArgumentSchema {
     }
 }
 
+/// Keywords that only describe a schema and constrain nothing: dropped when an MCP tool's
+/// schema is closed for review.
+const DESCRIPTIVE_ONLY: &[&str] = &["$schema", "$comment", "default", "examples"];
+
+/// An MCP tool's input schema closed for review (M5 T5.11; Silviu, 17 Nov 2026): every object
+/// accepts only the members it declares (`additionalProperties: false`, whatever the server
+/// said), descriptive-only keywords are dropped, and the result must be inside the subset. A
+/// constraint the subset does not check is never dropped: the schema is refused, naming it, so
+/// nothing looks checked that is not.
+pub fn close_for_review(schema: &Value) -> Result<Value, String> {
+    if schema.get("type").and_then(Value::as_str) != Some("object") {
+        return Err("an MCP tool's input schema must be of type `object`".to_string());
+    }
+    let closed = close(schema);
+    ArgumentSchema::new(closed.clone())?;
+    Ok(closed)
+}
+
+fn close(schema: &Value) -> Value {
+    let Value::Object(map) = schema else {
+        return schema.clone();
+    };
+    let mut out = Map::new();
+    for (key, value) in map {
+        if DESCRIPTIVE_ONLY.contains(&key.as_str()) {
+            continue;
+        }
+        let value = match (key.as_str(), value) {
+            ("properties", Value::Object(members)) => Value::Object(
+                members
+                    .iter()
+                    .map(|(name, member)| (name.clone(), close(member)))
+                    .collect(),
+            ),
+            ("items", items) => close(items),
+            _ => value.clone(),
+        };
+        out.insert(key.clone(), value);
+    }
+    if out.get("type").and_then(Value::as_str) == Some("object") {
+        out.insert("additionalProperties".to_string(), Value::Bool(false));
+    }
+    Value::Object(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +445,87 @@ mod tests {
                 ArgumentSchema::new(schema.clone()).is_err(),
                 "{why}: {schema}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// M5 T5.11 (Silviu, 17 Nov 2026): an MCP tool's schema is closed at review to the
+    /// arguments it declares, keeping its descriptions; purely descriptive keywords go.
+    #[test]
+    fn an_mcp_schema_is_closed_to_its_declared_arguments() {
+        let server = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to look for", "default": "", "examples": ["x"]},
+                "filter": {
+                    "type": "object",
+                    "properties": {"language": {"type": "string"}},
+                    "additionalProperties": true
+                },
+                "tags": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}}}}
+            },
+            "required": ["query"]
+        });
+        let closed = close_for_review(&server).expect("closed");
+        assert_eq!(closed["additionalProperties"], false);
+        assert_eq!(
+            closed["properties"]["filter"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            closed["properties"]["tags"]["items"]["additionalProperties"],
+            false
+        );
+        assert_eq!(closed["required"], json!(["query"]));
+        assert_eq!(
+            closed["properties"]["query"]["description"],
+            "What to look for"
+        );
+        assert!(closed.get("$schema").is_none());
+        assert!(closed["properties"]["query"].get("default").is_none());
+        assert!(closed["properties"]["query"].get("examples").is_none());
+        // The closed schema is inside the subset, and refuses an argument it does not name.
+        let schema = ArgumentSchema::new(closed).expect("in the subset");
+        assert!(schema.validate(&json!({"query": "x"})).is_ok());
+        assert!(
+            schema
+                .validate(&json!({"query": "x", "to": "elsewhere"}))
+                .is_err()
+        );
+    }
+
+    /// A constraint Delego does not check makes the tool unreviewable, with the reason: it is
+    /// never dropped, so nothing looks checked that is not.
+    #[test]
+    fn an_mcp_schema_with_constraints_delego_does_not_check_is_refused() {
+        for (schema, keyword) in [
+            (
+                json!({"type": "object", "properties": {"q": {"type": "string", "pattern": "^a"}}}),
+                "pattern",
+            ),
+            (
+                json!({"type": "object", "properties": {"q": {"type": "string", "format": "uri"}}}),
+                "format",
+            ),
+            (
+                json!({"type": "object", "properties": {"q": {"oneOf": [{"type": "string"}]}}}),
+                "type",
+            ),
+            (
+                json!({"type": "object", "properties": {"q": {"$ref": "#/definitions/x"}}}),
+                "type",
+            ),
+            (json!({"type": "string"}), "object"),
+            (json!({"properties": {}}), "object"),
+        ] {
+            let reason = close_for_review(&schema).expect_err("refused");
+            assert!(reason.contains(keyword), "{reason} should name {keyword}");
         }
     }
 }

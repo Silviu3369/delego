@@ -17,6 +17,7 @@ mod providers;
 mod reports;
 mod sealer;
 mod tools;
+mod toolservers;
 mod verify;
 mod worker;
 

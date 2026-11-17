@@ -516,7 +516,9 @@ Column lists are indicative; the migration files are authoritative once written.
 | `data_policies` | workspace_id, policy_json (data class → allowed localities; absent: the defaults of `security.md` §9) |
 | `model_profiles` | id, provider_id, model_id, adapter_version, capabilities_json, qualified_at, qualification_report_ref |
 | `agents` | id (`delego/<name>` for a first-party agent, else a UUIDv7), version, workspace_id, name, role, purpose, skill_id, tools_json (a narrowing of the skill's tools, or NULL for all), model_json (a default model, or NULL), budgets_json, first_party, created_at, retired_at — M5 T5.3; a row is one version and never changes, a change is a new version, retiring marks every version |
-| `accounts` (connections) | id (a `ConnectionId`), workspace_id, name, connector, destination, credential_ref (always `delego/account/<name>`), created_at, removed_at — M4 T4.2; reviewed tool digests arrive with MCP servers (M5) |
+| `accounts` (connections) | id (a `ConnectionId`), workspace_id, name, connector, destination, credential_ref (always `delego/account/<name>`), created_at, removed_at — M4 T4.2 |
+| `tool_servers` (connections) | id (a `ConnectionId`), workspace_id, name (the person's, part of tool ids `mcp.<server>.<tool>`), url, locality, label (the server's own name, a label only), protocol_version, created_at, checked_at, removed_at — M5 T5.11 |
+| `server_tools` | server_id, name, description, input_schema_json, annotations_json (the server's text, kept as data), digest, listed, listed_at, decision (UNREVIEWED, APPROVED, REFUSED), approved_digest, class, egress, approved_schema_json, approved_description, reviewed_at — M5 T5.11; CHANGED and GONE are derived when read, never stored |
 | `skills` | id, version, digest, state (imported/validated/enabled/deprecated/revoked), provenance_json |
 | `routines`, `firings` | routine version, trigger, timezone, envelope; firings unique (routine_version, scheduled_instant) |
 | `context_manifests` | id, operation_id, items_json, truncation_json |

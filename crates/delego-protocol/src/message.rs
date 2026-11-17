@@ -209,11 +209,21 @@ pub enum Message {
     GrantListing(GrantListing),
     GrantRevoke(GrantRevoke),
     GrantRevoked(GrantRevoked),
+    ToolServerAdd(ToolServerAdd),
+    ToolServerAdded(ToolServerAdded),
+    ToolServerList(ToolServerList),
+    ToolServerListing(ToolServerListing),
+    ToolServerRefresh(ToolServerRefresh),
+    ToolServerRefreshed(ToolServerRefreshed),
+    ToolServerRemove(ToolServerRemove),
+    ToolServerRemoved(ToolServerRemoved),
+    ToolReview(ToolReview),
+    ToolReviewed(ToolReviewed),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 95] = [
+    pub const KINDS: [&'static str; 105] = [
         "error",
         "health.get",
         "health.status",
@@ -309,6 +319,16 @@ impl Message {
         "grant.listing",
         "grant.revoke",
         "grant.revoked",
+        "tool_server.add",
+        "tool_server.added",
+        "tool_server.list",
+        "tool_server.listing",
+        "tool_server.refresh",
+        "tool_server.refreshed",
+        "tool_server.remove",
+        "tool_server.removed",
+        "tool.review",
+        "tool.reviewed",
     ];
 
     /// The `kind` field for this message.
@@ -409,6 +429,16 @@ impl Message {
             Message::GrantListing(_) => "grant.listing",
             Message::GrantRevoke(_) => "grant.revoke",
             Message::GrantRevoked(_) => "grant.revoked",
+            Message::ToolServerAdd(_) => "tool_server.add",
+            Message::ToolServerAdded(_) => "tool_server.added",
+            Message::ToolServerList(_) => "tool_server.list",
+            Message::ToolServerListing(_) => "tool_server.listing",
+            Message::ToolServerRefresh(_) => "tool_server.refresh",
+            Message::ToolServerRefreshed(_) => "tool_server.refreshed",
+            Message::ToolServerRemove(_) => "tool_server.remove",
+            Message::ToolServerRemoved(_) => "tool_server.removed",
+            Message::ToolReview(_) => "tool.review",
+            Message::ToolReviewed(_) => "tool.reviewed",
         }
     }
 
@@ -510,6 +540,16 @@ impl Message {
             Message::GrantListing(body) => serde_json::to_value(body),
             Message::GrantRevoke(body) => serde_json::to_value(body),
             Message::GrantRevoked(body) => serde_json::to_value(body),
+            Message::ToolServerAdd(body) => serde_json::to_value(body),
+            Message::ToolServerAdded(body) => serde_json::to_value(body),
+            Message::ToolServerList(body) => serde_json::to_value(body),
+            Message::ToolServerListing(body) => serde_json::to_value(body),
+            Message::ToolServerRefresh(body) => serde_json::to_value(body),
+            Message::ToolServerRefreshed(body) => serde_json::to_value(body),
+            Message::ToolServerRemove(body) => serde_json::to_value(body),
+            Message::ToolServerRemoved(body) => serde_json::to_value(body),
+            Message::ToolReview(body) => serde_json::to_value(body),
+            Message::ToolReviewed(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -629,6 +669,26 @@ impl Message {
             "grant.listing" => parse("grant.listing", body).map(Message::GrantListing),
             "grant.revoke" => parse("grant.revoke", body).map(Message::GrantRevoke),
             "grant.revoked" => parse("grant.revoked", body).map(Message::GrantRevoked),
+            "tool_server.add" => parse("tool_server.add", body).map(Message::ToolServerAdd),
+            "tool_server.added" => parse("tool_server.added", body).map(Message::ToolServerAdded),
+            "tool_server.list" => parse("tool_server.list", body).map(Message::ToolServerList),
+            "tool_server.listing" => {
+                parse("tool_server.listing", body).map(Message::ToolServerListing)
+            }
+            "tool_server.refresh" => {
+                parse("tool_server.refresh", body).map(Message::ToolServerRefresh)
+            }
+            "tool_server.refreshed" => {
+                parse("tool_server.refreshed", body).map(Message::ToolServerRefreshed)
+            }
+            "tool_server.remove" => {
+                parse("tool_server.remove", body).map(Message::ToolServerRemove)
+            }
+            "tool_server.removed" => {
+                parse("tool_server.removed", body).map(Message::ToolServerRemoved)
+            }
+            "tool.review" => parse("tool.review", body).map(Message::ToolReview),
+            "tool.reviewed" => parse("tool.reviewed", body).map(Message::ToolReviewed),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -983,6 +1043,153 @@ pub struct GrantRevoke {
 #[serde(deny_unknown_fields)]
 pub struct GrantRevoked {
     pub grant_id: String,
+}
+
+/// Body of `tool_server.add` (M5 T5.11; `security.md` §10): a person adds a remote MCP tool
+/// server by its address; Core discovers it at once and lists its tools for review. It widens
+/// where workspace data may go, so the desktop's native confirmation completes it (ADR-012
+/// amendment); `ctl` adds one only in development builds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerAdd {
+    /// Chosen by the person: lowercase letters, digits and `-`, at most 16; part of tool ids.
+    pub name: String,
+    /// The server's MCP endpoint: `https://`.
+    pub url: String,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// One tool of a tool server, as listed and as reviewed. The description, schema and
+/// annotations are the server's own: untrusted data, never instructions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerToolView {
+    /// `mcp.<server name>.<tool name>`.
+    pub tool_id: String,
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub annotations: Value,
+    /// What a review fixes: the tool's name, description and input schema.
+    pub digest: String,
+    /// `UNREVIEWED`, `APPROVED` (usable), `REFUSED`, `CHANGED` (approved for another digest)
+    /// or `GONE` (no longer listed).
+    pub status: String,
+    /// From the person's approval: `R1`, `R2` or `R3`.
+    pub class: Option<String>,
+    pub egress: Option<bool>,
+    /// What the model is told the tool does.
+    pub reviewed_description: Option<String>,
+    /// The closed schema Delego validates arguments with.
+    pub reviewed_schema: Option<Value>,
+    pub reviewed_at_ms: Option<i64>,
+}
+
+/// A tool server: the connection the person added, and what the server says about itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerView {
+    pub server_id: String,
+    pub name: String,
+    pub url: String,
+    /// `LOCAL`, `LAN` or `REMOTE`, from the address connected to.
+    pub locality: String,
+    /// The server's self-reported name: a label, never its identity.
+    pub label: String,
+    pub protocol_version: String,
+    pub added_at_ms: i64,
+    pub checked_at_ms: Option<i64>,
+    pub tools: Vec<ServerToolView>,
+}
+
+/// Body of `tool_server.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerAdded {
+    pub server: ToolServerView,
+}
+
+/// Body of `tool_server.list`: no fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerList {}
+
+/// Body of `tool_server.listing`: the active tool servers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerListing {
+    pub servers: Vec<ToolServerView>,
+}
+
+/// Body of `tool_server.refresh`: lists the server's tools again; a changed tool is blocked
+/// until it is reviewed again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerRefresh {
+    pub server_id: String,
+}
+
+/// Body of `tool_server.refreshed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerRefreshed {
+    pub server: ToolServerView,
+}
+
+/// Body of `tool_server.remove`: it narrows, so it needs no confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerRemove {
+    pub server_id: String,
+}
+
+/// Body of `tool_server.removed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolServerRemoved {
+    pub server_id: String,
+    pub name: String,
+}
+
+/// A person's decision on one tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolDecision {
+    Approve,
+    Refuse,
+}
+
+/// Body of `tool.review` (M5 T5.11). Approving names the digest the person saw and the class
+/// they chose; it widens what agents may do, so the desktop's native confirmation completes it.
+/// Refusing narrows and needs neither.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolReview {
+    pub server_id: String,
+    pub tool: String,
+    pub decision: ToolDecision,
+    /// With approve: the digest of the tool as the person saw it listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// With approve: `R1` (reads only), `R2` (writes inside Delego) or `R3` (acts outside
+    /// Delego). Never taken from the server's annotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// With approve: what the model is told, in place of the server's description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `tool.reviewed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolReviewed {
+    pub server: ToolServerView,
 }
 
 /// Body of `events.verify`.
@@ -1976,6 +2183,22 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "connector": add.connector,
             "destination": add.destination,
         })),
+        // M5 T5.11: a new tool server, and a tool approved for use, widen what agents may do.
+        Message::ToolServerAdd(add) => Some(serde_json::json!({
+            "change": "tool_server.add",
+            "name": add.name,
+            "url": add.url,
+        })),
+        Message::ToolReview(review) if review.decision == ToolDecision::Approve => {
+            Some(serde_json::json!({
+                "change": "tool.review",
+                "server_id": review.server_id,
+                "tool": review.tool,
+                "digest": review.digest,
+                "class": review.class,
+                "description": review.description,
+            }))
+        }
         _ => None,
     }
 }
@@ -2028,5 +2251,32 @@ mod change_tests {
             "confirmed is not part of what it confirms"
         );
         assert_eq!(change_subject(&Message::HealthGet(HealthGet {})), None);
+    }
+
+    /// M5 T5.11: adding a tool server and approving a tool are confirmed natively; refusing a
+    /// tool narrows and is not.
+    #[test]
+    fn a_tool_server_and_an_approved_tool_are_changes_to_confirm() {
+        let add = ToolServerAdd {
+            name: "docs".to_string(),
+            url: "https://tools.example.test/mcp".to_string(),
+            confirmed: None,
+        };
+        let subject = change_subject(&Message::ToolServerAdd(add)).expect("a change");
+        assert_eq!(subject["url"], "https://tools.example.test/mcp");
+        let mut review = ToolReview {
+            server_id: "s".to_string(),
+            tool: "search".to_string(),
+            decision: ToolDecision::Approve,
+            digest: Some("d1".to_string()),
+            class: Some("R1".to_string()),
+            description: None,
+            confirmed: None,
+        };
+        let subject = change_subject(&Message::ToolReview(review.clone())).expect("a change");
+        assert_eq!(subject["digest"], "d1");
+        assert_eq!(subject["class"], "R1");
+        review.decision = ToolDecision::Refuse;
+        assert_eq!(change_subject(&Message::ToolReview(review)), None);
     }
 }

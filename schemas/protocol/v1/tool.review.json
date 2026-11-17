@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "ToolDecision": {
+      "description": "A person's decision on one tool.",
+      "enum": [
+        "approve",
+        "refuse"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool.review` (M5 T5.11). Approving names the digest the person saw and the class\nthey chose; it widens what agents may do, so the desktop's native confirmation completes it.\nRefusing narrows and needs neither.",
+  "properties": {
+    "class": {
+      "description": "With approve: `R1` (reads only), `R2` (writes inside Delego) or `R3` (acts outside\nDelego). Never taken from the server's annotations.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
+    "decision": {
+      "$ref": "#/$defs/ToolDecision"
+    },
+    "description": {
+      "description": "With approve: what the model is told, in place of the server's description.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "digest": {
+      "description": "With approve: the digest of the tool as the person saw it listed.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "server_id": {
+      "type": "string"
+    },
+    "tool": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "server_id",
+    "tool",
+    "decision"
+  ],
+  "title": "ToolReview",
+  "type": "object"
+}

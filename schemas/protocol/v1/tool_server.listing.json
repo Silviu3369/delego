@@ -1,0 +1,140 @@
+{
+  "$defs": {
+    "ServerToolView": {
+      "additionalProperties": false,
+      "description": "One tool of a tool server, as listed and as reviewed. The description, schema and\nannotations are the server's own: untrusted data, never instructions.",
+      "properties": {
+        "annotations": true,
+        "class": {
+          "description": "From the person's approval: `R1`, `R2` or `R3`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "digest": {
+          "description": "What a review fixes: the tool's name, description and input schema.",
+          "type": "string"
+        },
+        "egress": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "input_schema": true,
+        "name": {
+          "type": "string"
+        },
+        "reviewed_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reviewed_description": {
+          "description": "What the model is told the tool does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reviewed_schema": {
+          "description": "The closed schema Delego validates arguments with."
+        },
+        "status": {
+          "description": "`UNREVIEWED`, `APPROVED` (usable), `REFUSED`, `CHANGED` (approved for another digest)\nor `GONE` (no longer listed).",
+          "type": "string"
+        },
+        "tool_id": {
+          "description": "`mcp.<server name>.<tool name>`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id",
+        "name",
+        "description",
+        "input_schema",
+        "annotations",
+        "digest",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ToolServerView": {
+      "additionalProperties": false,
+      "description": "A tool server: the connection the person added, and what the server says about itself.",
+      "properties": {
+        "added_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "checked_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The server's self-reported name: a label, never its identity.",
+          "type": "string"
+        },
+        "locality": {
+          "description": "`LOCAL`, `LAN` or `REMOTE`, from the address connected to.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "protocol_version": {
+          "type": "string"
+        },
+        "server_id": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ServerToolView"
+          },
+          "type": "array"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_id",
+        "name",
+        "url",
+        "locality",
+        "label",
+        "protocol_version",
+        "added_at_ms",
+        "tools"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool_server.listing`: the active tool servers.",
+  "properties": {
+    "servers": {
+      "items": {
+        "$ref": "#/$defs/ToolServerView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "servers"
+  ],
+  "title": "ToolServerListing",
+  "type": "object"
+}

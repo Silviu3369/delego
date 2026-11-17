@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool_server.refresh`: lists the server's tools again; a changed tool is blocked\nuntil it is reviewed again.",
+  "properties": {
+    "server_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "server_id"
+  ],
+  "title": "ToolServerRefresh",
+  "type": "object"
+}

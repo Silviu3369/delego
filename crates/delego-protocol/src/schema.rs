@@ -17,7 +17,9 @@ use crate::message::{
     ProviderTested, ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel,
     RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
     RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
-    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, WatchlistGet,
+    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, ToolReview,
+    ToolReviewed, ToolServerAdd, ToolServerAdded, ToolServerList, ToolServerListing,
+    ToolServerRefresh, ToolServerRefreshed, ToolServerRemove, ToolServerRemoved, WatchlistGet,
     WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
@@ -241,6 +243,26 @@ enum Kind {
     GrantRevoke,
     #[serde(rename = "grant.revoked")]
     GrantRevoked,
+    #[serde(rename = "tool_server.add")]
+    ToolServerAdd,
+    #[serde(rename = "tool_server.added")]
+    ToolServerAdded,
+    #[serde(rename = "tool_server.list")]
+    ToolServerList,
+    #[serde(rename = "tool_server.listing")]
+    ToolServerListing,
+    #[serde(rename = "tool_server.refresh")]
+    ToolServerRefresh,
+    #[serde(rename = "tool_server.refreshed")]
+    ToolServerRefreshed,
+    #[serde(rename = "tool_server.remove")]
+    ToolServerRemove,
+    #[serde(rename = "tool_server.removed")]
+    ToolServerRemoved,
+    #[serde(rename = "tool.review")]
+    ToolReview,
+    #[serde(rename = "tool.reviewed")]
+    ToolReviewed,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -357,5 +379,33 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("grant.listing.json", value(schema_for!(GrantListing))),
         ("grant.revoke.json", value(schema_for!(GrantRevoke))),
         ("grant.revoked.json", value(schema_for!(GrantRevoked))),
+        ("tool_server.add.json", value(schema_for!(ToolServerAdd))),
+        (
+            "tool_server.added.json",
+            value(schema_for!(ToolServerAdded)),
+        ),
+        ("tool_server.list.json", value(schema_for!(ToolServerList))),
+        (
+            "tool_server.listing.json",
+            value(schema_for!(ToolServerListing)),
+        ),
+        (
+            "tool_server.refresh.json",
+            value(schema_for!(ToolServerRefresh)),
+        ),
+        (
+            "tool_server.refreshed.json",
+            value(schema_for!(ToolServerRefreshed)),
+        ),
+        (
+            "tool_server.remove.json",
+            value(schema_for!(ToolServerRemove)),
+        ),
+        (
+            "tool_server.removed.json",
+            value(schema_for!(ToolServerRemoved)),
+        ),
+        ("tool.review.json", value(schema_for!(ToolReview))),
+        ("tool.reviewed.json", value(schema_for!(ToolReviewed))),
     ]
 }

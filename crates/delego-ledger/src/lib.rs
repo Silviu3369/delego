@@ -10,6 +10,7 @@ pub mod operations;
 pub mod preferences;
 pub mod providers;
 pub mod runs;
+pub mod toolservers;
 
 pub use accounts::{
     ACCOUNT_CREDENTIAL_PREFIX, AccountRecord, NewAccount, account, account_credential_ref,
@@ -51,4 +52,9 @@ pub use runs::{
     follows, input_for, last_stream_event, operations_of, provide_input, recent_runs,
     record_run_event, request_cancel, requeue, run, runnable_runs, runs_waiting, stream_events,
     taint, wait,
+};
+pub use toolservers::{
+    ListedTool, NewToolServer, ReviewDecision, ServerToolRecord, ToolApproval, ToolServerRecord,
+    ToolStatus, add_tool_server, approved_tools, check_tool_name, check_tool_server_name,
+    mcp_tool_id, refresh_tool_server, remove_tool_server, review_tool, tool_server, tool_servers,
 };

@@ -127,6 +127,8 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 
 Narrowing and disabling need no confirmation.
 
+Since M5 T5.11 (Silviu, 17 Nov 2026) the same holds for adding a tool server (a new destination for data) and approving one of its tools for use; refusing a tool and removing a server need none.
+
 Such a change is the person's own request, not an action Core holds, so Core has no record of it to show. Instead:
 - The shell shows, in the native dialog, the exact change it will send, and sends it with what the dialog showed (`confirmed`).
 - For a data policy, the dialog shows the class's current localities as read from Core.

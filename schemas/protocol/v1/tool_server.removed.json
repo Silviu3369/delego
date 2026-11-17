@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool_server.removed`.",
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "server_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "server_id",
+    "name"
+  ],
+  "title": "ToolServerRemoved",
+  "type": "object"
+}

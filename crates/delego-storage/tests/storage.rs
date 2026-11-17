@@ -116,11 +116,14 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "request_log",
             "runs",
             "schema_migrations",
+            // Tool servers and their tools' reviews (M5 T5.11).
+            "server_tools",
             "skill_files",
             "skills",
             "sources",
             "task_links",
             "tasks",
+            "tool_servers",
             "watchlists",
             "workspaces"
         ]

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool_server.remove`: it narrows, so it needs no confirmation.",
+  "properties": {
+    "server_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "server_id"
+  ],
+  "title": "ToolServerRemove",
+  "type": "object"
+}
