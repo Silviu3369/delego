@@ -108,6 +108,7 @@ pub fn tools(
                 tool_id: descriptor.id.clone(),
                 version: descriptor.version.clone(),
                 operation: descriptor.operation.clone(),
+                description: descriptor.description.clone(),
                 class: format!("{:?}", descriptor.class),
                 egress: descriptor.egress,
                 idempotent: descriptor.idempotent,

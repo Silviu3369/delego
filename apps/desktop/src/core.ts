@@ -298,6 +298,8 @@ export type ToolView = {
   tool_id: string;
   version: string;
   operation: string;
+  /** What the model is told the tool does (M5 T5.18), exactly as sent. */
+  description: string;
   class: string;
   egress: boolean;
   idempotent: boolean;

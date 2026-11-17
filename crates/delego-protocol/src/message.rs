@@ -1757,6 +1757,8 @@ pub struct ToolView {
     pub version: String,
     /// What it does, as grants name it (`search`, `read`, `write`, `send`).
     pub operation: String,
+    /// What the model is told it does (M5 T5.18): the tool's description, exactly as sent.
+    pub description: String,
     /// `R0`…`R4`.
     pub class: String,
     /// The request itself leaves the machine.

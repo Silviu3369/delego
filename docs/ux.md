@@ -172,7 +172,7 @@ A tool is what lets an agent do something: search, read, write, send. Every exte
 
 ### 5.2 What the app shows for every tool
 
-What it does in plain words; its effect (reads only, writes inside Delego, acts outside Delego); whether it sends data off the machine; its origin (built-in, connector, MCP server) and version; its argument schema by digest; its review status and health; which skills request it and which agents can use it; its recent use from the ledger (calls, allowed, asked, refused).
+What it does in plain words, and what the model is told it does (its description, exactly as sent; M5 T5.18); its effect (reads only, writes inside Delego, acts outside Delego); whether it sends data off the machine; its origin (built-in, connector, MCP server) and version; its argument schema by digest; its review status and health; which skills request it and which agents can use it; its recent use from the ledger (calls, allowed, asked, refused).
 
 ### 5.3 How an agent gets tools
 

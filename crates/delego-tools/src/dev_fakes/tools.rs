@@ -105,11 +105,18 @@ impl Core {
 }
 
 /// A local, idempotent, not queryable tool; each fake overrides what differs.
-fn descriptor(id: &str, operation: &str, class: SideEffectClass, schema: Value) -> ToolDescriptor {
+fn descriptor(
+    id: &str,
+    operation: &str,
+    description: &str,
+    class: SideEffectClass,
+    schema: Value,
+) -> ToolDescriptor {
     ToolDescriptor {
         id: id.to_string(),
         version: "1".to_string(),
         operation: operation.to_string(),
+        description: description.to_string(),
         class,
         egress: false,
         destination_argument: None,
@@ -174,7 +181,14 @@ impl Tool for FakeRead {
         });
         ToolDescriptor {
             destination_argument: Some("path".to_string()),
-            ..descriptor(Self::ID, "read", SideEffectClass::R1, schema)
+            ..descriptor(
+                Self::ID,
+                "read",
+                "Reads a file of a development build's fake store by its path and answers its \
+                 contents. It exists only to test Delego.",
+                SideEffectClass::R1,
+                schema,
+            )
         }
     }
 
@@ -224,7 +238,15 @@ impl Tool for FakeWriteIdempotent {
         ToolDescriptor {
             egress: true,
             destination_argument: Some("to".to_string()),
-            ..descriptor(Self::ID, "write", SideEffectClass::R3, write_schema())
+            ..descriptor(
+                Self::ID,
+                "write",
+                "Sends a message with `body` to the address `to` through a development build's \
+                 fake service; a repeated call makes no second message. It exists only to test \
+                 Delego.",
+                SideEffectClass::R3,
+                write_schema(),
+            )
         }
     }
 
@@ -285,7 +307,15 @@ impl Tool for FakeWriteNonIdempotent {
             destination_argument: Some("to".to_string()),
             idempotent: false,
             queryable: true,
-            ..descriptor(Self::ID, "write", SideEffectClass::R3, write_schema())
+            ..descriptor(
+                Self::ID,
+                "write",
+                "Sends a message with `body` to the address `to` through a development build's \
+                 fake service, with no protection against a repeated call. It exists only to \
+                 test Delego.",
+                SideEffectClass::R3,
+                write_schema(),
+            )
         }
     }
 
@@ -347,7 +377,14 @@ impl Tool for FakeSlow {
             "required": ["ms"],
             "additionalProperties": false
         });
-        descriptor(Self::ID, "sleep", SideEffectClass::R1, schema)
+        descriptor(
+            Self::ID,
+            "sleep",
+            "Waits `ms` milliseconds, then answers how long it waited. It exists only to test \
+             Delego.",
+            SideEffectClass::R1,
+            schema,
+        )
     }
 
     fn invoke<'a>(

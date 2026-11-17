@@ -43,6 +43,10 @@ pub struct ToolDescriptor {
     pub version: String,
     /// What the tool does, as grants name it (security.md §5.1), for example `send`.
     pub operation: String,
+    /// What the tool does, told to the model as the tool's description (M5 T5.18): written by
+    /// Delego for its own tools; for an MCP tool, the text the person accepted at review, never
+    /// the server's live one (T5.11). The registry refuses a tool without one.
+    pub description: String,
     pub class: SideEffectClass,
     /// The request itself leaves the machine (security.md §4.3).
     pub egress: bool,

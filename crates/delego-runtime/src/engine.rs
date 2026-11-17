@@ -728,9 +728,10 @@ impl<G: ModelGateway> Engine<G> {
             .iter()
             .filter_map(|id| self.dispatcher.registry().descriptor(id))
             .map(|descriptor| {
+                // M5 T5.18: the tool's own description, never only its operation word.
                 let spec = ToolSpec {
                     name: descriptor.id.clone(),
-                    description: descriptor.operation.clone(),
+                    description: descriptor.description.clone(),
                     parameters: descriptor.schema.clone(),
                 };
                 (spec, descriptor.version.clone())
@@ -739,7 +740,9 @@ impl<G: ModelGateway> Engine<G> {
         if config.ask_user {
             let spec = ToolSpec {
                 name: ASK_USER.to_string(),
-                description: "Ask the user a question and wait for the answer".to_string(),
+                description: "Asks the person a question and waits for the answer, which \
+                              comes back as this call's result."
+                    .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {"question": {"type": "string"}},

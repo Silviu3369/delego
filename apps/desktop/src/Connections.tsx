@@ -473,6 +473,7 @@ export function ToolsCatalogue({ only }: { only?: string | null }) {
             <tr key={tool.tool_id}>
               <td>
                 {toolAbility(tool.tool_id)}
+                <span className="small block">{`The model is told: "${tool.description}"`}</span>
                 <span className="small muted block">{`version ${tool.version} · arguments: ${argumentsText(tool)}`}</span>
               </td>
               <td>{effectText(tool.class)}</td>

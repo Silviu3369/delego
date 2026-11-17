@@ -246,6 +246,7 @@ MCP is a connector mechanism, not an authority system.
 - Each connection records a Delego-assigned identity, endpoint or package digest, protocol version, authenticated account, reviewed tool schemas (by digest), granted resources, provenance and health. A server's self-reported name is not its identity.
 - Tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) are hints, never authority.
 - A changed tool list or schema is not authorised until reviewed.
+- The model is told what a tool does only by the tool's description (M5 T5.18). For an MCP tool it is the description the person accepted at review, never the server's live text. The registry refuses a tool whose description is blank, longer than 1,024 characters, or holds a control character, which could hide text from the person reading it (`delego_tools::registry`).
 - Installing a local MCP server is a user action in the UI; model output can never install one.
 - Local servers run as child processes over stdio, with a minimal environment, no inherited secrets, an explicit working directory and resource limits where possible. A process boundary is not a sandbox; real containment (AppContainer or equivalent) is decided in ADR-028 before the first local server is enabled.
 - Do not pass Delego tokens through to MCP servers; each server gets only the credential scoped to it.

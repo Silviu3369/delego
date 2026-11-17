@@ -65,6 +65,9 @@ impl Tool for CancelDuringCall {
             id: "test.cancel_during_call".to_string(),
             version: "1".to_string(),
             operation: "work".to_string(),
+            description:
+                "Works while the person asks to cancel the run, then completes; a test tool."
+                    .to_string(),
             class: SideEffectClass::R1,
             egress: false,
             destination_argument: None,
@@ -119,6 +122,8 @@ impl Tool for LongCall {
             id: "test.long_call".to_string(),
             version: "1".to_string(),
             operation: "work".to_string(),
+            description: "Works for longer than the worker's lease on the run; a test tool."
+                .to_string(),
             class: SideEffectClass::R1,
             egress: false,
             destination_argument: None,
@@ -554,6 +559,52 @@ async fn a_scripted_run_reads_then_writes_with_approval_and_succeeds() {
 }
 
 // --- Completion checks (Q10). ---
+
+/// M5 T5.18 (external audit F7): the model is told what each tool does, in the tool's own
+/// description, never only its operation word.
+#[tokio::test]
+async fn a_model_request_carries_each_tools_description() {
+    let w = scripted(
+        "descriptions",
+        receipts(&[]),
+        vec![ok(scripts::text("Nothing to send."))],
+    );
+    w.drive().await;
+    let expected: BTreeMap<String, ToolDescriptor> = [
+        FakeRead::new(w.log.clone()).descriptor(),
+        FakeWriteIdempotent::new(w.log.clone()).descriptor(),
+        FakeWriteNonIdempotent::new(w.log.clone()).descriptor(),
+        FakeSlow::new(w.log.clone()).descriptor(),
+        CancelDuringCall {
+            database: w.database.clone(),
+            run: Mutex::new(None),
+        }
+        .descriptor(),
+        LongCall {
+            clock: w.clock.clone(),
+        }
+        .descriptor(),
+    ]
+    .into_iter()
+    .map(|descriptor| (descriptor.id.clone(), descriptor))
+    .collect();
+    let requests = w.engine.gateway().requests();
+    let offered = &requests[0].tools;
+    assert_eq!(
+        offered.len(),
+        expected.len() + 1,
+        "the run's tools and ask_user"
+    );
+    for spec in offered {
+        if spec.name == ASK_USER {
+            assert!(spec.description.ends_with('.'), "{}", spec.description);
+            continue;
+        }
+        let descriptor = &expected[&spec.name];
+        assert_eq!(spec.description, descriptor.description);
+        assert_ne!(spec.description, descriptor.operation);
+    }
+}
 
 #[tokio::test]
 async fn q10_done_without_the_required_receipt_does_not_succeed() {

@@ -381,6 +381,7 @@ fn round_trip_of_every_message_kind() {
                 tool_id: "workspace.search".to_string(),
                 version: "1".to_string(),
                 operation: "search".to_string(),
+                description: "Searches the workspace for passages.".to_string(),
                 class: "R1".to_string(),
                 egress: false,
                 idempotent: true,

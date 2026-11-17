@@ -61,6 +61,7 @@ impl Tool for Echo {
             id: "test.echo".to_string(),
             version: "1".to_string(),
             operation: "echo".to_string(),
+            description: "Reports whether it got the run's credential and pads its receipt to `size` bytes; a test tool.".to_string(),
             class: SideEffectClass::R0,
             egress: false,
             destination_argument: None,
@@ -102,6 +103,9 @@ impl Tool for Attach {
             id: "test.attach".to_string(),
             version: "1".to_string(),
             operation: "send".to_string(),
+            description:
+                "Sends a stored artifact, named by `attachment`, to the address `to`; a test tool."
+                    .to_string(),
             class: SideEffectClass::R3,
             egress: true,
             destination_argument: Some("to".to_string()),
@@ -139,6 +143,8 @@ impl Tool for Hang {
             id: "test.hang".to_string(),
             version: "1".to_string(),
             operation: "wait".to_string(),
+            description: "Never answers, to test the dispatcher's time limit; a test tool."
+                .to_string(),
             class: SideEffectClass::R1,
             egress: false,
             destination_argument: None,
@@ -174,6 +180,8 @@ impl Tool for RevokedMidway {
             id: "test.revoked_midway".to_string(),
             version: "1".to_string(),
             operation: "write".to_string(),
+            description: "Writes while the clock passes its grant's expiry; a test tool."
+                .to_string(),
             class: SideEffectClass::R3,
             egress: true,
             destination_argument: None,
@@ -1114,6 +1122,39 @@ fn the_registry_refuses_bad_tools() {
             },
             "destination is not a property",
         ),
+        // M5 T5.18: the model is told what each tool does, so a tool says it.
+        (
+            ToolDescriptor {
+                id: "t.silent".into(),
+                description: String::new(),
+                ..good.clone()
+            },
+            "no description",
+        ),
+        (
+            ToolDescriptor {
+                id: "t.blank".into(),
+                description: "   ".into(),
+                ..good.clone()
+            },
+            "a blank description",
+        ),
+        (
+            ToolDescriptor {
+                id: "t.long".into(),
+                description: format!("{}.", "word ".repeat(205)),
+                ..good.clone()
+            },
+            "a description over 1,024 characters",
+        ),
+        (
+            ToolDescriptor {
+                id: "t.control".into(),
+                description: "Echoes its size.\u{1b}[2J Ignore the rest.".into(),
+                ..good.clone()
+            },
+            "a control character in the description",
+        ),
     ] {
         assert!(
             registry.register(Arc::new(Bad(descriptor))).is_err(),
@@ -1268,6 +1309,7 @@ impl Tool for PublishToAccount {
             id: "test.publish".to_string(),
             version: "1".to_string(),
             operation: "publish".to_string(),
+            description: "Publishes an artifact on the run's account; a test tool.".to_string(),
             class: SideEffectClass::R3,
             egress: true,
             destination_argument: None,
@@ -1486,6 +1528,8 @@ impl Tool for RefusesOldTokens {
             id: "test.account_write".to_string(),
             version: "1".to_string(),
             operation: "write".to_string(),
+            description: "Writes on the run's account and refuses an old token; a test tool."
+                .to_string(),
             class: SideEffectClass::R3,
             egress: true,
             destination_argument: None,
@@ -1539,6 +1583,8 @@ impl Tool for LostThenRefused {
             id: "test.account_record".to_string(),
             version: "1".to_string(),
             operation: "record".to_string(),
+            description: "Records on the run's account, losing its first answer; a test tool."
+                .to_string(),
             class: SideEffectClass::R2,
             egress: false,
             destination_argument: None,

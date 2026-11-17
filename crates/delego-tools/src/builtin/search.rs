@@ -30,6 +30,10 @@ impl Tool for WorkspaceSearch {
         descriptor(
             Self::ID,
             "search",
+            "Searches the workspace's documents and added files for passages containing the \
+             given words. Answers at most `limit` passages (8 when it is not given, 20 at most), \
+             each with its source id, passage number, data class and text; a source's id is how \
+             more of it is read.",
             SideEffectClass::R1,
             None,
             json!({

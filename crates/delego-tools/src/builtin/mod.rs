@@ -66,6 +66,7 @@ impl Builtins {
 fn descriptor(
     id: &str,
     operation: &str,
+    description: &str,
     class: SideEffectClass,
     destination_argument: Option<&str>,
     schema: Value,
@@ -74,6 +75,7 @@ fn descriptor(
         id: id.to_string(),
         version: "1".to_string(),
         operation: operation.to_string(),
+        description: description.to_string(),
         class,
         egress: false,
         destination_argument: destination_argument.map(str::to_string),

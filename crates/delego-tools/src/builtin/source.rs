@@ -39,6 +39,10 @@ impl Tool for SourceRead {
         descriptor(
             Self::ID,
             "read",
+            "Reads one source by the source id a search or a read answered, a bounded part at \
+             a time, from passage `start` (0 when it is not given). Answers the text with its \
+             data class, and `next`: the passage to read on from, or null once the source has \
+             ended.",
             SideEffectClass::R1,
             None,
             json!({

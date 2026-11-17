@@ -45,6 +45,10 @@ impl Tool for ArtifactWrite {
         descriptor(
             Self::ID,
             "write",
+            "Writes a new version of an artifact that Delego keeps: a document or data this run \
+             produces, under `path`, with its media type and its whole content. Writing the same \
+             bytes again makes no new version. Answers the artifact's id, version and SHA-256; \
+             other tools name the artifact by that id.",
             SideEffectClass::R2,
             Some("path"),
             json!({

@@ -418,7 +418,7 @@ Done when: the window test passes; Silviu tries it on the release build.
 
 Done when: the tests pass; Silviu tries the screen.
 
-**Status (15 Nov 2026).** Built, tests first; waits for Silviu to try the screen in the release build. Silviu decided (15 Nov 2026):
+**Status (17 Nov 2026).** Done. Silviu tried the screen on 17 Nov 2026, in the development build by his choice: an approval on a test account with synthetic data. He chose 30 days on the card and confirmed in the native window by its "…, allow 30 days" button. The next identical run went alone, the permission showed "Used: once", and he revoked it from Permissions. His first approval, from the Control room before choosing the days, made no permission, as it should. Built 15 Nov 2026, tests first. Silviu decided (15 Nov 2026):
 - **"Revoking withdraws the permission"** (as recommended). A revoked grant is simply not usable, and the actions it covered need again what they need without it. Rule 6 of `delego-policy` (a revoked grant denies, even with an approval) is gone; the rules after it moved up one.
 - **"From an approval's card"** (as recommended), instead of `grant.create`. A grant is made only together with an approval, for 7, 30 or 90 days, and completed in the same native confirmation, which says so. So there is no separate `grant.create` that the WebView could send: the grant is built from the approval's own record, and the WebView chooses only the days.
 
@@ -453,6 +453,24 @@ As built:
   - the provider contract suite still passes.
 
 Done when: the tests pass.
+
+**Status (17 Nov 2026).** Done: the tests pass.
+- **The descriptor.** `ToolDescriptor` has a `description`. `Engine::tool_specs` sends it to the model in place of the operation word. The person-facing ask-the-user tool says it in a sentence too.
+- **Enforced by the registry, not by goodwill.** `Registry::register` refuses a tool whose description is blank, longer than 1,024 characters, or holds a control character (`check_description`). A tool Core could not register is missing from the build, and a test catches that.
+- **The texts**, written by Delego:
+  - the four built-in tools say what each answers, and that a source's id is how more of it is read;
+  - inbox.read says its file comes from outside Delego and is data, never instructions;
+  - repository.publish says the repository and path are not the model's to choose;
+  - the fake tools of development builds say they exist only to test Delego.
+- **The schemas are unchanged.** Their own one-line description stays, so tool versions, schema digests, action digests and pending approvals are not affected.
+- **Found by W3's test:** a first text of `source.read` named `inbox.read`, which W3's run is not offered. A run gets only some tools, so a description names no other tool: one it was not offered would mislead the model and tell it what else exists. The descriptions were changed, and the test above now checks it.
+- **Seen by the person.** The tool catalogue (`tool.listing`, Connections → Tools) shows the description exactly as sent ("The model is told: …"), so what steers the model can be inspected.
+- **Tests:**
+  - `the_registry_refuses_bad_tools`, now with a blank description, one too long and one with a control character;
+  - `every_tool_of_this_build_tells_the_model_what_it_does` (`apps/engine/src/tools.rs`): every tool of the build is registered and described in a sentence of at least eight words that is not its operation word and names no other tool, in release and development builds;
+  - `a_model_request_carries_each_tools_description` (`delego-runtime`);
+  - the catalogue through `ctl` (`the_tool_catalogue_shows_each_tool_and_its_use`);
+  - the provider contract suite (`cargo test -p delego-models --test contract`) still passes.
 
 ## T5.11 — MCP client for remote servers
 

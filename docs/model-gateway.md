@@ -87,7 +87,7 @@ pub struct ModelRequest {
     pub segment_id: SegmentId,          // continuation segment, see §7
     pub system: Vec<ContentPart>,       // platform + workspace + agent + skill rules
     pub messages: Vec<Message>,         // user, assistant, tool_result
-    pub tools: Vec<ToolSpec>,           // name, description, JSON Schema, side-effect class (not sent)
+    pub tools: Vec<ToolSpec>,           // name, description (the tool descriptor's own, M5 T5.18), JSON Schema, side-effect class (not sent)
     pub tool_choice: ToolChoice,        // Auto | None | Required | Specific(name)
     pub output: OutputSpec,             // Text | JsonSchema { schema, strict }
     pub limits: CallLimits,             // max_output_tokens, timeout

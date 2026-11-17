@@ -456,6 +456,11 @@ impl Tool for RepositoryPublish {
             id: TOOL_ID.to_string(),
             version: "1".to_string(),
             operation: "publish".to_string(),
+            description: "Publishes one artifact version, named by its artifact id, as a new file \
+                          of the repository of the account this run uses. The repository and \
+                          the file's path are not yours to choose, and an existing file is \
+                          never overwritten. Answers the file's address and commit."
+                .to_string(),
             class: SideEffectClass::R3,
             egress: true,
             // The destination is the account's repository, never an argument.

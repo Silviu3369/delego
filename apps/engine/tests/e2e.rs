@@ -486,6 +486,14 @@ fn the_tool_catalogue_shows_each_tool_and_its_use() {
     assert_eq!(search["origin"], "built-in");
     assert_eq!(search["class"], "R1");
     assert_eq!(search["egress"], false);
+    // M5 T5.18: the catalogue shows what the model is told the tool does.
+    assert!(
+        search["description"]
+            .as_str()
+            .expect("description")
+            .starts_with("Searches the workspace's documents"),
+        "{search}"
+    );
     assert!(search["schema"].is_object());
     assert!(
         search["requested_by"]

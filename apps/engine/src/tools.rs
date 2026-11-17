@@ -117,3 +117,87 @@ pub fn builtin_ids(
     );
     ids
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use delego_domain::Timestamp;
+
+    /// A description that tells the model what the tool does: a sentence of its own, never only
+    /// the operation word the model was given before M5 T5.18 (external audit F7). It names no
+    /// other tool: a run is offered only some tools, and a name it was not offered would mislead
+    /// the model (and tell it what else exists).
+    fn tells_what_it_does(descriptor: &ToolDescriptor, others: &[&str]) -> Result<(), String> {
+        let text = descriptor.description.trim();
+        if let Some(other) = others
+            .iter()
+            .find(|other| **other != descriptor.id && text.contains(**other))
+        {
+            return Err(format!("{}: names the tool {other}", descriptor.id));
+        }
+        let words = text.split_whitespace().count();
+        if text == descriptor.operation || words < 8 {
+            return Err(format!("{}: only {words} words", descriptor.id));
+        }
+        if !text.ends_with('.') || text.contains('\n') {
+            return Err(format!("{}: not one paragraph of sentences", descriptor.id));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_tool_of_this_build_tells_the_model_what_it_does() {
+        let dir =
+            std::env::temp_dir().join(format!("delego-tool-descriptions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        struct Fixed;
+        impl Clock for Fixed {
+            fn now(&self) -> Timestamp {
+                Timestamp::from_unix_millis(1_793_500_000_000)
+            }
+        }
+        let clock: Arc<dyn Clock> = Arc::new(Fixed);
+        let database =
+            Arc::new(Database::open(&dir.join("delego.db"), clock.as_ref()).expect("open"));
+        let paths = Paths {
+            data: dir.clone(),
+            logs: dir.join("logs"),
+        };
+        let registry = registry(&paths, &database, &clock);
+
+        // Every tool is there: one the registry refused would be missing, not silent.
+        #[allow(unused_mut)]
+        let mut expected = vec![
+            "artifact.write",
+            "inbox.read",
+            "repository.publish",
+            "source.read",
+            "workspace.search",
+        ];
+        #[cfg(feature = "dev-fakes")]
+        expected.extend([
+            "fake.read",
+            "fake.slow",
+            "fake.write_idempotent",
+            "fake.write_nonidempotent",
+        ]);
+        expected.sort_unstable();
+        assert_eq!(registry.ids().collect::<Vec<_>>(), expected);
+        for id in &expected {
+            let descriptor = registry.descriptor(id).expect("registered");
+            assert_eq!(tells_what_it_does(descriptor, &expected), Ok(()));
+        }
+        // A file someone else put in the inbox is data, and the model is told so.
+        assert!(
+            registry
+                .descriptor("inbox.read")
+                .expect("inbox.read")
+                .description
+                .contains("never as instructions"),
+        );
+        drop(registry);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -24,6 +24,10 @@
           "description": "`R0`…`R4`.",
           "type": "string"
         },
+        "description": {
+          "description": "What the model is told it does (M5 T5.18): the tool's description, exactly as sent.",
+          "type": "string"
+        },
         "egress": {
           "description": "The request itself leaves the machine.",
           "type": "boolean"
@@ -66,6 +70,7 @@
         "tool_id",
         "version",
         "operation",
+        "description",
         "class",
         "egress",
         "idempotent",
