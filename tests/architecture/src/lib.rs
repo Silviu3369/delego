@@ -114,7 +114,14 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
     ),
     (
         "delego-mcp",
-        Allowed::Only(&["delego-domain", "delego-secrets", "delego-observability"]),
+        Allowed::Only(&[
+            "delego-domain",
+            // Its egress client and SSE parser only (ADR-014 as amended at M5 T5.0, built at
+            // T5.11): one reviewed client for every outbound request.
+            "delego-models",
+            "delego-secrets",
+            "delego-observability",
+        ]),
     ),
     (
         "delego-tools",

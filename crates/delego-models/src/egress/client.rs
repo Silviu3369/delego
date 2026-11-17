@@ -240,6 +240,8 @@ pub enum Method {
     Post,
     /// Creating a file at a path a connector chose (M4 T4.3).
     Put,
+    /// Closing a tool server's legacy session (M5 T5.11).
+    Delete,
 }
 
 /// One request. Header values may hold a credential: they are never logged.
@@ -379,6 +381,7 @@ impl HttpClient {
             Method::Get => self.client.get(url),
             Method::Post => self.client.post(url),
             Method::Put => self.client.put(url),
+            Method::Delete => self.client.delete(url),
         };
         for (name, value) in &request.headers {
             builder = builder.header(name, value);

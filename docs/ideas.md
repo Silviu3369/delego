@@ -19,6 +19,8 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-9 | A native confirmation that stray typing cannot approve | Implemented 13 Nov 2026 (M4 T4.1): a box to tick, and the approve button enabled only a second after it |
 | I-10 | A run that waits for its account and goes on after a new token | Decided 14 Nov 2026: ADR-033 (an `AWAITING_ACCOUNT` operation status), built in M5 T5.1 |
 | I-11 | Confirm every credential write and delete by reading it back | Built 14 Nov 2026 in M5 T5.2 (ADR-021 amended) |
+| I-12 | Agent plans: agents coordinated by a plan Core runs, with an optional reviewer | Proposed 17 Nov 2026 by Silviu; decide at M6 planning, after T5.19 (several runs at once) and T5.9 (workflow definitions in Core) |
+| I-13 | The shared state of one piece of work, known to each of its agents | Proposed 17 Nov 2026 by Silviu; decide with I-12, after T5.7 (curated memory) |
 
 ---
 
@@ -109,3 +111,45 @@ ADR-021 knew only a short stale read (10 to 100 ms) during a replacement. The ex
 - **Requirement.** A token a person enters is stored only if it reads back as entered. Removing an account says its token is deleted only if it then reads as absent. Either failure is shown with what to do, never as success. Tested against a credential store that loses or undoes a change.
 - **Cheapest way.** In `delego-win`'s credential functions (or `delego-secrets`): after a write, read back until it holds (writing again if not), for a bounded time; after a delete, read until absent. A careful spike of what Windows does under concurrent changes comes first, to size those bounds. ADR-021 amended.
 - **Where.** Silviu decided (14 Nov 2026, T4.8): decided in M5, after that spike. Until then the tests change credentials one at a time and confirm each change (`apps/engine/tests/common/mod.rs`, `credential_lock`). A token missing at a call fails the operation before any request (`credential_unavailable`), so nothing is sent without it.
+
+## I-12 — Agent plans: agents coordinated by a plan Core runs, with an optional reviewer
+
+Silviu's question (17 Nov 2026): can Delego have an orchestrator that guides the agents and makes sure they do what they should, as an option?
+
+- **Seen in** (`sources.md`, "Agents that work together"). A central model splits a goal at run time, briefs worker agents, combines their work, and in some systems keeps a plan and a progress record and re-plans when stuck (orchestrator-workers; a task ledger and a progress ledger). A second model critiques the first in a loop (evaluator-optimizer). What the person gains: one goal in, several agents' work out, checked before it reaches them. What the same sources measured: about 15× the tokens of a chat; most gain on broad, parallel work and little on work where every step depends on the others; failures that come from the design (unclear roles, agents that disagree, weak verification) more than from the models; agents in parallel that make conflicting assumptions; an injected instruction that spreads from one agent to the next; model judges with position and self-preference biases.
+- **Requirements** (each one a test):
+  1. A plan is a stored, versioned definition: steps, each naming an agent and its brief, the exact outputs it takes from earlier steps, the checks it must pass, and the plan's own limits (model calls, tokens, rework rounds, deadline). Core refuses a plan whose step could not take its inputs: an input above the step's data class, or a tool its agent does not have.
+  2. Running a plan creates ordinary tasks (as routines do, ADR-019), linked to the plan's run. A step starts only when its inputs exist as exact artifact versions that passed their checks; each step's task is created once, also across a crash and a restart.
+  3. No model chooses the next step while a plan runs: the order is the plan's. A step that fails stops the plan and asks the person.
+  4. A review step is an agent with tools up to R2 that writes a review: findings, each with its passage. It authorises nothing and is never the only check. It can send its findings back to the step it reviews for at most the plan's number of rework rounds; after that it is shown to the person.
+  5. A plan proposed by a planning agent is a draft. It runs only after the person approves it, and it is pinned by digest; a changed plan is a new version that needs approval again.
+  6. The plan's limits hold across its steps: when one is spent, no further step starts.
+  7. Nothing about authority changes: every action outside Delego in every step still goes through the policy, its approvals and grants; every step's run is tainted from its first model answer, as today.
+- **Translation** (product contract §1.1, non-goals §1.3, `security.md` §3, ADR-012, ADR-019, ADR-027, `ux.md` §4.5):
+  - *Rejected:* a model that directs the other agents while they work. It would read their untrusted outputs and then decide what runs next, the pattern the prompt-injection literature says to avoid, and `ux.md` §4.5 already says the Workflows canvas "never implies a model directs other agents". Also rejected: a model judge as a gate (its verdict can be wrong in measured ways, and "models propose, policy authorises", `architecture.md` §4), agents that message each other freely (ASI07, Prompt Infection), and A2A for now (Delego's agents run inside one Core).
+  - *Reshaped:* the orchestrator becomes a **plan** that Core runs, deterministically. The plan may be written by the person or proposed by a planning agent from the person's goal before any untrusted data is read (plan-then-execute), and the person approves it. The critic becomes a **review step**: advisory, bounded, shown to the person; the checks by code (Q10) stay the gate. A reviewer on another model than the producer avoids self-preference.
+  - *Taken as is:* the brief each step needs (objective, output format, tools and sources, boundaries), outputs passed as references (Delego's hand-over passes an exact artifact version), and resuming from the recorded state after a crash.
+- **Already in Delego.** Agent definitions with their envelopes (T5.3), the hand-over of an exact artifact version (M4), follow-up links between tasks, checks by code (Q10, W3's table check), budgets per run, durable runs and recovery (M1), the Workflows place in the app (`ux.md` §4.5), routines that create ordinary tasks (ADR-019, T5.9).
+- **Cheapest way.** A runtime primitive in Core, so an ADR: plan definitions and plan runs (two tables and events), a plan executor beside the routine scheduler of T5.9 (both create ordinary tasks), the Workflows canvas showing real steps (T5.10's screen grown). A planning agent and a reviewer agent are then ordinary agents with skills (a plan schema, a review schema), not new mechanisms. Steps in parallel need T5.19.
+- **Tested by.** Recovery tests in `tests/recovery/` (a crash between steps creates each step's task once; a plan resumes); policy tests showing nothing changes about authority; a review step that cannot approve or widen anything; skill evals with negative cases (a document telling an agent to add a step, skip the check or send elsewhere gains nothing); a window test of a two-step plan with a review; the limits across steps.
+- **Open for Silviu.** Whether approving a plan needs the native confirmation (it authorises no action outside Delego, but it starts several runs that spend the model budget); the first workload that pays for it (for example W1 → review → W2).
+
+## I-13 — The shared state of one piece of work, known to each of its agents
+
+Silviu's question (17 Nov 2026): when two or more agents work on different things that belong together, can each know what the others did?
+
+- **Seen in** (`sources.md`, "Agents that work together"). Agents that do not see each other's work make conflicting assumptions ("share context"); a lead agent keeps its plan in memory and subagents pass references to their work; a shared blackboard instead of a memory per agent. Measured against it: memory and context poisoning that lasts long after the injection (ASI06), one injection carried into later sessions through memory, inter-agent messages that misdirect other agents (ASI07).
+- **Three different things, three answers:**
+  - *Lasting facts* ("this client reports quarterly"): curated memory, T5.7–T5.8, kept only on the person's yes, with its source, for the whole workspace. Nothing new.
+  - *The state of one piece of work*: what each agent did, is doing or waits for, and what it produced. This idea.
+  - *Messages between agents*: rejected (ASI07, Prompt Infection).
+- **Requirements** (each one a test):
+  1. The work's state is written by Core from the record, never by a model: each step or task with its agent, status, waiting reason, outputs (path, version, SHA-256, data class), check results and the person's decisions.
+  2. Each run of the work gets it in its context, in a slot of its own, listed in the context manifest, within a size limit.
+  3. An output above the run's data class appears only as "an output you may not read", never its name's details or content beyond what the class allows.
+  4. Content written by a model (an output, a summary) is never in that slot as instructions: an agent reads outputs through a tool, as untrusted data, in the untrusted slot, and the run is tainted as today.
+  5. An injection in an earlier output cannot change the slot's structure or what it lists (a test with a hostile output).
+- **Translation:** *Taken:* shared context, as references to exact outputs, which is what the sources found works. *Reshaped:* a blackboard where agents write becomes a record Core writes from the ledger; agents write only artifacts, which are versioned and checked. *Rejected:* agents writing to a shared memory or to each other, and memory written without the person (non-goal "automatic permanent memory", `architecture.md` §1.3).
+- **Already in Delego.** The ledger and events; follow-up and hand-over links; artifacts with versions and hashes; context slots with a manifest (T2.11) and their `untrusted` slot; data classes per run; curated memory (T5.7).
+- **Cheapest way.** A projection in Core over existing records (no new truth), a context slot (`delego-context`) and its manifest entry. Agents need a way to read an earlier output by reference: an `artifact.read` tool (R1, inside the run's workspace and data class), which Delego does not have yet. A "piece of work" is a plan run (I-12) or, before that, the tasks linked by follow-ups and hand-overs.
+- **Tested by.** Unit tests of the projection (only recorded facts, the data-class filter, the size limit), the manifest listing the slot, a hostile output that changes nothing in the slot, and an e2e through `ctl` where a second agent's request shows the first agent's output by reference.

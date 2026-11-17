@@ -492,6 +492,25 @@ Done when: the tests pass.
 
 Done when: the tests pass and the network suite passes 20 consecutive runs.
 
+**Status (17 Nov 2026).** In progress, in three steps, each with its own tests and commit (Silviu, 17 Nov 2026). Silviu decided, each as recommended:
+- **Three steps:** (1) the client over Delego's egress client and a fake MCP server; (2) tool servers and each tool's review in Core, with `ctl`; (3) MCP tools through the dispatcher and the policy exception of T5.0, in `delego-policy`, which Silviu reviews.
+- **The native confirmation completes both** adding a tool server and approving a tool for use, as for providers and accounts (T5.16); removing or refusing needs none, and `ctl` does them only in development builds.
+- **Delego closes the schema at review:** only the declared arguments are kept and any other field is refused; a tool whose schema uses features Delego does not check is refused, with the reason.
+- **Dependencies:** `rmcp` =3.9.0, not 3.8.0 (the newest release two weeks old), because 3.9.0 fixes RUSTSEC-2026-0462 and security advisories apply at once; `chrono`, which every `rmcp` version brings, is unmaintained (RUSTSEC-2026-0543), ignored in `deny.toml` with its reason and checked again at every milestone. `futures`, `sse-stream` and `tokio-stream` come with `rmcp` (`dependencies.md`).
+
+**Step 1, built (17 Nov 2026):**
+- **`delego-mcp`:**
+  - `rmcp`'s `StreamableHttpClient` over `delego_models::egress::HttpClient`, never `rmcp`'s own HTTP backends;
+  - every body bounded before it is parsed (a JSON answer and each event at most the message limit, an error answer at most 64 KiB); events parsed by Delego's fuzzed SSE parser; an event whose data is not JSON ends the exchange as malformed;
+  - the era found by `rmcp` (`ClientLifecycleMode::Auto`): `server/discover`, else `initialize`. A legacy server's non-JSON refusal of `server/discover` is given to `rmcp` as a JSON-RPC error, as the specification's backward compatibility says;
+  - one exchange per discovery or call, with no hidden retries and no session kept;
+  - a call goes ahead only while the server lists the tool with the digest it was reviewed with (SHA-256 of the RFC 8785 form of its name, description and input schema; annotations are not part of it);
+  - MCP types stay in the crate: callers get `Discovery`, `ServerTool`, `ToolAnswer` and `McpError`, whose variants say what happened (refused, unreachable, timeout, too large, malformed, a server error, changed, missing, unsupported).
+- **A fake MCP server** (`dev-fakes`): legacy as Microsoft Learn's server answered on 14 Nov 2026 (it refuses `server/discover` inside a 200 event stream, negotiates `2025-06-18`, opens a session, answers 405 to GET and DELETE) or modern (`2026-07-28`, no session, JSON). It can fail its next tool list in five ways.
+- **The egress client** gained `DELETE`, to close a legacy session.
+- **The dependency matrix** (`architecture.md` §6, the architecture test) lets `delego-mcp` use `delego-models`' egress client and SSE parser, as ADR-014's amendment says. The test caught that the matrix had not followed the amendment.
+- **Tests** (`crates/delego-mcp/tests/client.rs`, also in `ci/network-suite.sh`): both eras discovered; a reviewed tool called in both eras, its answer as data; a changed schema or description blocked before anything is sent, a missing tool refused, annotations changing nothing; oversized JSON and events, malformed answers, a server gone before or during its answer, one that stops answering, too many tools; a client allowed only remote HTTPS never reaching the server on loopback. 20 consecutive runs passed.
+
 ## T5.12 — Tool servers from the window, Microsoft Learn live
 
 - Connections → Tool servers (`ux.md` §5.6). Add a remote server (a person's action); see its tools; review each one; changes waiting for review; revoke. Local servers are shown as not available yet, with the reason (ADR-028).

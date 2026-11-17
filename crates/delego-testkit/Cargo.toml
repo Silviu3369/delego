@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 delego-domain = { path = "../delego-domain" }
+delego-mcp = { path = "../delego-mcp", features = ["dev-fakes"] }
 delego-models = { path = "../delego-models", features = ["dev-fakes"] }
 delego-observability = { path = "../delego-observability", features = ["failpoints"] }
 delego-secrets = { path = "../delego-secrets" }

@@ -9,6 +9,7 @@
 #   - apps/engine/tests/w1.rs: W1 through ctl on the fake server of every family (T2.16)
 #   - crates/delego-runtime/tests/engine.rs: the recorded round trip over HTTP
 #   - crates/delego-tools/tests/repository.rs: the repository connector against its fake (T4.3)
+#   - crates/delego-mcp/tests/client.rs: the MCP client against its fake server, both eras (T5.11)
 # Usage: bash ci/network-suite.sh [runs]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,6 +18,7 @@ runs="${1:-20}"
 cargo build -q -p delego-models --tests
 cargo build -q -p delego-runtime --tests
 cargo build -q -p delego-tools --tests
+cargo build -q -p delego-mcp --tests
 cargo build -q -p delego-engine --features dev-approvals,dev-fakes --tests
 for i in $(seq 1 "$runs"); do
   rm -rf target/tmp # test data of the previous run (see ci/check-all.sh)
@@ -27,5 +29,6 @@ for i in $(seq 1 "$runs"); do
   cargo test -q -p delego-artifacts --test store
   cargo test -q -p delego-engine --features dev-approvals,dev-fakes --test w1
   cargo test -q -p delego-tools --test repository
+  cargo test -q -p delego-mcp --test client
 done
 echo "network suite: $runs consecutive runs passed"

@@ -5,5 +5,35 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+delego-domain = { path = "../delego-domain" }
+# The one reviewed egress client and its SSE parser (security.md §11; ADR-014 as amended at
+# M5 T5.0): only `delego_models::egress` and `delego_models::sse` are used here.
+delego-models = { path = "../delego-models" }
+# The MCP client (ADR-014): client side only, over Delego's own HTTP client, never rmcp's
+# reqwest backend. Exact pin. 3.8.0 was the newest release two weeks old when T5.11 started;
+# 3.9.0 is taken instead, 12 days old, because it fixes RUSTSEC-2026-0462 (Silviu, 17 Nov 2026:
+# security advisories apply at once, docs/dependencies.md). Updated once per milestone.
+rmcp = { version = "=3.9.0", default-features = false, features = ["client", "transport-streamable-http-client"] }
+# Types of rmcp's `StreamableHttpClient` trait: header names and values, the SSE event, the
+# boxed stream. Already in the build through rmcp (and reqwest for `http`).
+futures = "0.3"
+http = "1"
+sse-stream = "0.2"
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+delego-domain = { path = "../delego-domain" }
+# Turns on this crate's fake server for its tests (as for every crate with fakes).
+delego-testkit = { path = "../delego-testkit" }
+tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }
+
+[features]
+# The fake MCP server for tests and development builds; release builds never enable it (gate
+# Q7 architecture test).
+dev-fakes = ["tokio/net", "tokio/io-util"]
+
 [lints]
 workspace = true

@@ -8,7 +8,15 @@ all-features = false
 no-default-features = false
 
 [advisories]
-ignore = []
+# Each ignored advisory is a decision of Silviu's, with its reason and when it is checked again
+# (docs/dependencies.md). Never a vulnerability that reaches code Delego uses.
+ignore = [
+    # chrono is unmaintained (not a known vulnerability). Only rmcp brings it into the product
+    # graph, for timestamps in its protocol types, and every rmcp version depends on it.
+    # Silviu, 17 Nov 2026 (M5 T5.11). Checked again at every milestone; removed once rmcp no
+    # longer needs chrono.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, not vulnerable; only through rmcp (M5 T5.11)" },
+]
 
 [licenses]
 # Allow-list from docs/dependencies.md. Anything else needs a decision (ADR-029): add it below as

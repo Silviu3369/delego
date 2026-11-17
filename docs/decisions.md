@@ -150,6 +150,7 @@ The WebView can ask for these changes; it cannot complete one. `ctl` makes them 
 - **Client side only, over Delego's own HTTP client.** `default-features = false` with `client` and `transport-streamable-http-client`, never the `reqwest` backend. `delego-mcp` implements `rmcp`'s `StreamableHttpClient` over Delego's egress client (`security.md` §11), with Delego's own size and time limits.
 - **Both eras.** The client speaks the modern revision `2026-07-28` (stateless, per-request `_meta`) and the legacy ones (`initialize`, `Mcp-Session-Id`). Microsoft Learn's server negotiates `2025-06-18`. The era is detected as the specification says (`sources.md`).
 - **If that fails.** If `rmcp`'s client cannot run both eras over Delego's client, T5.11 stops and Silviu decides. The alternative is a small client of Delego's own.
+- **As taken at T5.11** (Silviu, 17 Nov 2026): `rmcp` =3.9.0, not 3.8.0 (the newest release two weeks old), because 3.9.0 fixes RUSTSEC-2026-0462 and security advisories apply at once (`dependencies.md`). `rmcp` brings the unmaintained `chrono` (RUSTSEC-2026-0543, not a vulnerability), ignored in `deny.toml` with its reason and checked again at every milestone. Its client handles both eras by itself (`ClientLifecycleMode::Auto`).
 
 ## ADR-015 — Model gateway
 
