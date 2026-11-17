@@ -793,6 +793,7 @@ dependencies = [
  "delego-client",
  "delego-domain",
  "delego-ledger",
+ "delego-mcp",
  "delego-models",
  "delego-observability",
  "delego-policy",
