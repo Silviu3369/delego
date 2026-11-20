@@ -190,6 +190,8 @@ async fn a_changed_tool_is_blocked_until_reviewed_again_and_annotations_change_n
         )
         .await
         .expect_err("blocked");
+        assert!(!error.sent, "refused before anything was sent");
+        let error = error.error;
         assert!(
             matches!(error, McpError::Changed { ref tool } if tool == "docs_search"),
             "{error:?}"
@@ -206,6 +208,8 @@ async fn a_changed_tool_is_blocked_until_reviewed_again_and_annotations_change_n
     )
     .await
     .expect_err("missing");
+    assert!(!error.sent);
+    let error = error.error;
     assert!(matches!(error, McpError::Missing { .. }), "{error:?}");
     assert!(
         !server.methods().contains(&"tools/call".to_string()),
@@ -333,4 +337,28 @@ async fn a_server_that_lists_too_many_tools_is_refused() {
         .await
         .expect_err("refused");
     assert!(matches!(error, McpError::TooLarge(_)), "{error:?}");
+}
+
+/// A call cut off once its request reached the server may have acted: it is reported as sent,
+/// so the dispatcher treats its outcome as unknown rather than retrying it.
+#[tokio::test]
+async fn a_call_cut_off_after_it_was_sent_is_reported_as_sent() {
+    for era in [Era::Modern, Era::Legacy] {
+        let server = FakeMcpServer::start(era, vec![search()])
+            .await
+            .expect("fake");
+        let tool = reviewed(&discovered(&server).await, "docs_search");
+        server.fail_next_call(Fault::CloseMidway);
+        let failure = call_reviewed(
+            loopback(),
+            &server.url(),
+            &tool,
+            arguments("credentials"),
+            &limits(),
+        )
+        .await
+        .expect_err("cut off");
+        assert!(failure.sent, "{era:?}: {failure:?}");
+        assert!(server.methods().contains(&"tools/call".to_string()));
+    }
 }

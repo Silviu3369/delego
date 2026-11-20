@@ -17,8 +17,10 @@ use rmcp::transport::common::client_side_sse::NeverRetry;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
 use serde_json::{Map, Value};
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Connection = RunningService<RoleClient, ClientConfig>;
 
@@ -191,6 +193,22 @@ pub async fn discover(
     bounded(limits, &failure, work).await
 }
 
+/// Why a call failed, and whether its `tools/call` request had been sent when it did: once sent,
+/// the tool's effect may have happened, whatever the error says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallFailure {
+    pub error: McpError,
+    pub sent: bool,
+}
+
+impl fmt::Display for CallFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for CallFailure {}
+
 /// Calls `tool` with `arguments`, only if the server still lists it exactly as reviewed.
 pub async fn call_reviewed(
     http: Arc<HttpClient>,
@@ -198,8 +216,9 @@ pub async fn call_reviewed(
     tool: &Reviewed,
     arguments: Map<String, Value>,
     limits: &McpLimits,
-) -> Result<ToolAnswer, McpError> {
+) -> Result<ToolAnswer, CallFailure> {
     let failure = Failure::default();
+    let sent = AtomicBool::new(false);
     let work = async {
         let (connection, transport_failure) = connect(http, url, limits).await?;
         let result = async {
@@ -215,6 +234,8 @@ pub async fn call_reviewed(
                     tool: tool.name.clone(),
                 });
             }
+            // From here on the tool may act: a failure no longer proves nothing happened.
+            sent.store(true, Ordering::SeqCst);
             let response = connection
                 .peer()
                 .call_tool_once(
@@ -246,5 +267,10 @@ pub async fn call_reviewed(
         let _ = connection.cancel().await;
         result.map_err(|error| transport_failure.take().unwrap_or(error))
     };
-    bounded(limits, &failure, work).await
+    bounded(limits, &failure, work)
+        .await
+        .map_err(|error| CallFailure {
+            error,
+            sent: sent.load(Ordering::SeqCst),
+        })
 }

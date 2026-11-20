@@ -478,7 +478,7 @@ export function ToolsCatalogue({ only }: { only?: string | null }) {
               </td>
               <td>{effectText(tool.class)}</td>
               <td>{tool.egress ? "Yes: the request leaves" : "No"}</td>
-              <td>{tool.origin === "built-in" ? "Built in" : "Development build only"}</td>
+              <td>{tool.origin === "built-in" ? "Built in" : tool.origin === "tool server" ? "Tool server (reviewed)" : "Development build only"}</td>
               <td>{tool.requested_by.length ? tool.requested_by.join(", ") : "no skill"}</td>
               <td>{`${tool.calls} · ${tool.allowed} · ${tool.asked} · ${tool.refused}`}</td>
             </tr>

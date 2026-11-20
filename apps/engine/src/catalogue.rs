@@ -114,6 +114,8 @@ pub fn tools(
                 idempotent: descriptor.idempotent,
                 origin: if builtin.contains(&descriptor.id) {
                     "built-in".to_string()
+                } else if descriptor.id.starts_with(delego_tools::mcp::ID_PREFIX) {
+                    "tool server".to_string()
                 } else {
                     "development".to_string()
                 },

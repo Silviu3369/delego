@@ -10,6 +10,7 @@ pub mod connectors;
 pub mod dev_fakes;
 mod dispatcher;
 mod json;
+pub mod mcp;
 mod registry;
 mod schema;
 mod tool;

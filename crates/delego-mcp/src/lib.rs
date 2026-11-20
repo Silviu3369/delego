@@ -25,7 +25,7 @@ mod transport;
 #[cfg(feature = "dev-fakes")]
 pub mod fake_server;
 
-pub use client::{call_reviewed, discover};
+pub use client::{CallFailure, call_reviewed, discover};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

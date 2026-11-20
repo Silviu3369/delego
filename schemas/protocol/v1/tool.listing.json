@@ -41,7 +41,7 @@
           "type": "string"
         },
         "origin": {
-          "description": "`built-in`, or `development` for the fake tools of a development build.",
+          "description": "`built-in`, `tool server` for an MCP tool the person approved (M5 T5.11), or\n`development` for the fake tools of a development build.",
           "type": "string"
         },
         "refused": {

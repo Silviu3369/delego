@@ -103,6 +103,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test security  
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test grants   # a standing grant made with an approval, used, revoked (M5 T5.17)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
+cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)
 cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4)
 cargo deny check
 cargo audit

@@ -23,6 +23,11 @@
 //! A revoked grant is simply not usable: revoking withdraws the standing permission, and the
 //! actions it covered need again what they need without it (Silviu, 15 Nov 2026; M5 T5.17).
 //! Until then a revoked grant denied every action in its scope for ever.
+//!
+//! A tainted run uses only a grant that fixes the destination, the account and the arguments,
+//! with one exception (Silviu, 14 Nov 2026, M5 T5.0; built at T5.11): a read (R1) whose request
+//! leaves the machine, under a grant that fixes its server and destination, while the run's
+//! data and the grant are both `PUBLIC` (`covers_public_read`).
 
 use delego_domain::{
     ApprovalId, ConnectionId, DataClass, GrantId, Locality, SideEffectClass, Taint, Timestamp,
@@ -283,11 +288,27 @@ fn bound_holds(bound: &ParamBound, params: &BTreeMap<String, ParamValue>) -> boo
     }
 }
 
+/// Whether `grant` may cover a public read that leaves the machine without bounding its query
+/// (security.md §3, refinement 3, its one exception; Silviu, 14 Nov 2026, M5 T5.0): the action
+/// only reads (R1) and sends its request off the machine, the grant fixes the tool's server (the
+/// connection) and its destination, and both the run's data and the grant are `PUBLIC`, so the
+/// query can hold nothing private and still goes only where the grant says. An R2 or R3 action
+/// never qualifies.
+fn covers_public_read(grant: &Grant, action: &Action) -> bool {
+    action.class == SideEffectClass::R1
+        && action.egress
+        && grant.connection.is_some()
+        && grant.destination.is_some()
+        && action.data_class == DataClass::Public
+        && grant.data_class == DataClass::Public
+}
+
 /// Grants that allow this action now.
 ///
 /// Invariant (security.md §3, refinement 3): for a tainted run, only a grant that fixes the
 /// destination, the account and the parameter bounds is usable, so text injected into the run
-/// cannot choose where data goes.
+/// cannot choose where data goes. The one exception is a public read ([`covers_public_read`]):
+/// its destination is still fixed, and the run holds nothing private to send.
 fn usable_grants(input: &PolicyInput) -> impl Iterator<Item = &Grant> {
     let action = &input.action;
     let tainted = input.run_taint.is_tainted();
@@ -303,7 +324,7 @@ fn usable_grants(input: &PolicyInput) -> impl Iterator<Item = &Grant> {
                 .iter()
                 .all(|bound| bound_holds(bound, &action.params))
             && action.data_class <= grant.data_class
-            && (!tainted || fixes_everything)
+            && (!tainted || fixes_everything || covers_public_read(grant, action))
     })
 }
 

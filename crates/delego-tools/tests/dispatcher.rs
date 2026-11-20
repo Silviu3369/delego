@@ -316,7 +316,7 @@ fn world(name: &str, limits: Limits) -> World {
     );
     let binding = ConnectionBinding {
         id: ConnectionId::new(&mut SystemIds),
-        credential: CredentialRef::new(CREDENTIAL),
+        credential: Some(CredentialRef::new(CREDENTIAL)),
         destination: None,
     };
     let connections: BTreeMap<String, ConnectionBinding> = [
@@ -738,7 +738,7 @@ async fn the_credential_reaches_the_tool_and_is_never_stored() {
 async fn a_missing_credential_fails_the_call_without_reaching_the_tool() {
     let mut w = world("no-credential", Limits::default());
     for binding in w.run.connections.values_mut() {
-        binding.credential = CredentialRef::new("delego/connection/missing");
+        binding.credential = Some(CredentialRef::new("delego/connection/missing"));
     }
     w.grant("fake.write_idempotent");
     assert!(matches!(
@@ -1371,7 +1371,7 @@ async fn a_tool_acting_on_an_account_gets_its_destination_and_the_bound_artifact
     w.run.envelope.tools = vec!["test.publish".to_string()];
     let account = ConnectionBinding {
         id: ConnectionId::new(&mut SystemIds),
-        credential: CredentialRef::new(CREDENTIAL),
+        credential: Some(CredentialRef::new(CREDENTIAL)),
         destination: Some("owner/repository".to_string()),
     };
     w.run
@@ -1472,7 +1472,7 @@ async fn an_account_binding_is_used_only_while_its_account_is_active_and_unchang
     let call = json!({"artifact": report.id}).to_string();
     let bind = |destination: &str| ConnectionBinding {
         id: added.id.parse().expect("id"),
-        credential: CredentialRef::new("delego/account/w2-test"),
+        credential: Some(CredentialRef::new("delego/account/w2-test")),
         destination: Some(destination.to_string()),
     };
     // Approved, then dispatched again: the outcome of the call itself.
@@ -1659,7 +1659,7 @@ fn account_world(name: &str, token: Option<&str>) -> AccountWorld {
     .expect("account");
     let binding = ConnectionBinding {
         id: added.id.parse().expect("id"),
-        credential: CredentialRef::new(ACCOUNT_TOKEN),
+        credential: Some(CredentialRef::new(ACCOUNT_TOKEN)),
         destination: Some("owner/repository".to_string()),
     };
     for tool in ["test.account_write", "test.account_record"] {

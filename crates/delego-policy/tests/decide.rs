@@ -464,6 +464,102 @@ fn a_tainted_read_that_leaves_the_machine_needs_approval() {
     );
 }
 
+/// A documentation search on a reviewed tool server: R1, its query leaves the machine, in a
+/// tainted run that may read only public data.
+fn public_search(w: &World) -> PolicyInput {
+    let mut input = with_class(send_input(w), SideEffectClass::R1, true);
+    input.action.tool_id = "mcp.docs.search".to_string();
+    input.action.operation = "call".to_string();
+    input.action.destination = Some("https://docs.example.test/mcp".to_string());
+    input.action.data_class = DataClass::Public;
+    input.action.params = params(&[("query", ParamValue::Text("any question".into()))]);
+    input.envelope.tools.push("mcp.docs.search".to_string());
+    input.run_taint = Taint::UNTRUSTED;
+    input
+}
+
+/// A grant that fixes the search's tool, its server (the connection) and its destination, and
+/// bounds no argument: no bound can fix a free-text query.
+fn server_grant(w: &World) -> Grant {
+    Grant {
+        tool_id: "mcp.docs.search".to_string(),
+        operation: "call".to_string(),
+        destination: Some("https://docs.example.test/mcp".to_string()),
+        param_bounds: Vec::new(),
+        data_class: DataClass::Public,
+        ..exact_grant(w)
+    }
+}
+
+/// M5 T5.0 (`security.md` §3, refinement 3, Silviu, 14 Nov 2026): a read tool that sends a
+/// query off the machine may run in a tainted run under a grant that fixes its tool, its server
+/// and its destination, while the run may read nothing above `PUBLIC`.
+#[test]
+fn a_public_read_that_leaves_the_machine_runs_under_a_grant_that_fixes_its_server() {
+    let w = world();
+    let mut input = public_search(&w);
+    assert!(is_approval_required(&decide(&input)), "no grant: asks");
+    let grant = server_grant(&w);
+    input.grants = vec![grant.clone()];
+    assert_eq!(
+        decide(&input),
+        Decision::Allow {
+            basis: Basis::Grant(grant.id),
+            policy_version: POLICY_VERSION,
+        }
+    );
+}
+
+/// The exception holds for nothing else: every other egress from a tainted run keeps the rule,
+/// and an R3 action never uses it.
+#[test]
+fn the_public_read_exception_holds_for_nothing_else() {
+    let w = world();
+    let cases: Vec<GrantCase> = vec![
+        (
+            "the run may read internal data",
+            Box::new(|_, input| input.action.data_class = DataClass::Internal),
+        ),
+        (
+            "the grant lets internal data through",
+            Box::new(|grant, _| grant.data_class = DataClass::Internal),
+        ),
+        (
+            "another destination",
+            Box::new(|_, input| {
+                input.action.destination = Some("https://elsewhere.example.test/mcp".to_string())
+            }),
+        ),
+        (
+            "another server",
+            Box::new(|_, input| input.action.connection = Some(ConnectionId::new(&mut SystemIds))),
+        ),
+        (
+            "a grant that fixes no server",
+            Box::new(|grant, _| grant.connection = None),
+        ),
+        (
+            "a grant that fixes no destination",
+            Box::new(|grant, _| grant.destination = None),
+        ),
+        (
+            "an R3 action",
+            Box::new(|_, input| input.action.class = SideEffectClass::R3),
+        ),
+        (
+            "an R2 action that egresses",
+            Box::new(|_, input| input.action.class = SideEffectClass::R2),
+        ),
+    ];
+    for (why, change) in cases {
+        let mut input = public_search(&w);
+        let mut grant = server_grant(&w);
+        change(&mut grant, &mut input);
+        input.grants = vec![grant];
+        assert!(is_approval_required(&decide(&input)), "{why}: must ask");
+    }
+}
+
 #[test]
 fn a_tainted_local_read_is_allowed() {
     let w = world();

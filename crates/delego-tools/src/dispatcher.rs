@@ -60,10 +60,11 @@ const TOKEN_NOT_STORED: &str =
 /// Whether `binding` is one of Delego's accounts (its token in the account namespace), the only
 /// kind of connection a person can fix by entering a new token (ADR-033).
 fn is_account(binding: &ConnectionBinding) -> bool {
-    binding
-        .credential
-        .name()
-        .starts_with(ledger::ACCOUNT_CREDENTIAL_PREFIX)
+    binding.credential.as_ref().is_some_and(|credential| {
+        credential
+            .name()
+            .starts_with(ledger::ACCOUNT_CREDENTIAL_PREFIX)
+    })
 }
 
 /// At most [`MAX_FAILURE_REASON_CHARS`] characters of a tool's words.
@@ -94,7 +95,9 @@ pub mod failpoints {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionBinding {
     pub id: ConnectionId,
-    pub credential: CredentialRef,
+    /// The connection's credential; `None` for a connection that uses none (an MCP tool server,
+    /// M5 T5.11): its calls carry no credential at all.
+    pub credential: Option<CredentialRef>,
     /// The one destination the account may write to (M4 T4.2), fixed when the account was
     /// added. A tool without a destination argument acts there ([`destination`]).
     pub destination: Option<String>,
@@ -803,15 +806,14 @@ impl Dispatcher {
         let Some(binding) = &checked.connection else {
             return Ok(None);
         };
-        if binding
-            .credential
-            .name()
-            .starts_with(ledger::ACCOUNT_CREDENTIAL_PREFIX)
-        {
+        let Some(credential) = &binding.credential else {
+            return Ok(None);
+        };
+        if is_account(binding) {
             self.account_in_force(binding)?;
         }
         self.credentials
-            .resolve(&binding.credential)
+            .resolve(credential)
             .map(Some)
             .map_err(|_| "credential_unavailable")
     }
@@ -825,7 +827,10 @@ impl Dispatcher {
             .map_err(|_| "account_unavailable")?
             .ok_or("account_unavailable")?;
         let unchanged = account.removed_at.is_none()
-            && account.credential_ref == binding.credential.name()
+            && binding
+                .credential
+                .as_ref()
+                .is_some_and(|credential| credential.name() == account.credential_ref)
             && binding.destination.as_deref() == Some(account.destination.as_str());
         if unchanged {
             Ok(())

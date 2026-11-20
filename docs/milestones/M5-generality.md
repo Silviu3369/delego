@@ -523,6 +523,18 @@ Done when: the tests pass and the network suite passes 20 consecutive runs.
   - the subject of a confirmation (`delego-protocol`);
   - through `ctl` against the fake MCP server (`apps/engine/tests/toolservers.rs`): a server added and discovered; a review refused for another digest; a tool approved with its schema closed; a tool with `pattern` and a class R4 refused with the reason; a tool refused by the person; after the server changes, the changed tool blocked and the vanished one gone; the server removed. Also bad addresses, an unreachable server and a bad name are refused, with nothing recorded.
 
+**Step 3, built (20 Nov 2026):**
+- **Policy** (`delego-policy`, for Silviu's review): `covers_public_read`, the exception of T5.0. A tainted run may use a grant that fixes an R1 egress tool's server and destination without bounding its query, only while the run's data and the grant are both `PUBLIC`. Tests first: the grant lets a public search run alone; an internal run, a grant letting internal data through, another destination, another server, a grant fixing no server or no destination, and R2 or R3 actions all ask.
+- **MCP tools** (`delego_tools::mcp::McpTool`): built from the review (class, egress, closed schema, description; version = the approved digest, so an approval binds the reviewed tool). The worker registers the approved tools of active servers for every run. Core reads them for every request (catalogue, agents, briefs), so a review counts at once; the catalogue names their origin `tool server`.
+- **The server as the run's connection:** Core pins it for every MCP tool a run names (`toolservers::server_bindings`), with the server's address as destination and no credential (`ConnectionBinding::credential` is now optional). A task naming one, or naming a tool not approved, is refused. So approvals and grants fix the server and its address.
+- **A call:** the server must still list the tool as reviewed; nothing is sent otherwise. A failure before the call was sent is retried (unreachable, timeout) or fails; once sent, a read (R1) is repeated or fails, and anything else is UNKNOWN, never retried blindly (`delego_mcp::CallFailure::sent`). A tool's error answer fails the call. The answer reaches the model as data, at most 16 KiB.
+- **Tests:**
+  - the policy rule;
+  - the client reporting a call cut off after it was sent;
+  - through the dispatcher with the fake server (`crates/delego-tools/tests/mcp.rs`): the class from the review, never annotations; a tainted internal run asks even with a public grant; a public run with the grant searches alone; a tool changed after its review is not called; a call cut off after it was sent is UNKNOWN for R3 and repeated for R1;
+  - through `ctl` (`an_approved_tool_server_tool_runs_through_the_dispatcher`): the approved tool in the catalogue at once; an unapproved tool or a named server refused; the tainted run's search asks for approval (connection and destination on the approval) and, approved, reaches the server with exactly the model's arguments.
+- **Found:** the exception's grant bounds no argument, and a person cannot make one yet: a grant comes only with an approval and fixes its arguments (T5.17). How a person makes one (for example on the approval card of a public search) is for T5.12, with Silviu. Until then such a search asks for each call.
+
 ## T5.12 — Tool servers from the window, Microsoft Learn live
 
 - Connections → Tool servers (`ux.md` §5.6). Add a remote server (a person's action); see its tools; review each one; changes waiting for review; revoke. Local servers are shown as not available yet, with the reason (ADR-028).

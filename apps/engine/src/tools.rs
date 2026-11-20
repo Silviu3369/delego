@@ -33,6 +33,13 @@ pub fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>)
         }
         Err(error) => tracing::error!(%error, "repository connector not built"),
     }
+    // MCP tools (M5 T5.11): every tool the person approved on an active tool server, read now,
+    // so a review, a refresh or a removal holds from the next run on.
+    for tool in mcp_tools(database) {
+        if let Err(error) = registry.register(tool) {
+            tracing::error!(%error, "MCP tool not registered");
+        }
+    }
     #[cfg(feature = "dev-fakes")]
     {
         use delego_tools::dev_fakes::{
@@ -52,6 +59,51 @@ pub fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>)
         }
     }
     registry
+}
+
+/// The approved tools of the active tool servers, as tools of this run.
+fn mcp_tools(database: &Arc<Database>) -> Vec<Arc<dyn delego_tools::Tool>> {
+    let approved = database
+        .reader()
+        .map_err(|error| error.to_string())
+        .and_then(|reader| {
+            delego_ledger::approved_tools(&reader).map_err(|error| error.to_string())
+        });
+    let approved = match approved {
+        Ok(approved) => approved,
+        Err(error) => {
+            tracing::error!(%error, "approved MCP tools not read");
+            return Vec::new();
+        }
+    };
+    approved
+        .iter()
+        .filter_map(
+            |(server, tool)| match delego_tools::mcp::McpTool::new(server, tool) {
+                Ok(tool) => Some(Arc::new(tool) as Arc<dyn delego_tools::Tool>),
+                Err(error) => {
+                    tracing::error!(%error, "MCP tool not built");
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
+/// The descriptors of the approved MCP tools as they are now (Core reads them for every
+/// request: a review takes effect at once).
+pub fn mcp_descriptors(database: &Database) -> BTreeMap<String, ToolDescriptor> {
+    let Ok(reader) = database.reader() else {
+        return BTreeMap::new();
+    };
+    let Ok(approved) = delego_ledger::approved_tools(&reader) else {
+        return BTreeMap::new();
+    };
+    approved
+        .iter()
+        .filter_map(|(server, tool)| delego_tools::mcp::descriptor(server, tool).ok())
+        .map(|descriptor| (descriptor.id.clone(), descriptor))
+        .collect()
 }
 
 /// The environment variable a development build reads for a fake repository API on loopback

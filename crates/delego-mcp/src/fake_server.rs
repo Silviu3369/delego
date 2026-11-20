@@ -82,6 +82,7 @@ struct State {
     tools: Vec<FakeTool>,
     answer: String,
     fault: Option<Fault>,
+    call_fault: Option<Fault>,
     session: String,
     received: Vec<ReceivedRequest>,
 }
@@ -102,6 +103,7 @@ impl FakeMcpServer {
             tools,
             answer: "No result.".to_string(),
             fault: None,
+            call_fault: None,
             session: format!("fake-session-{}", address.port()),
             received: Vec::new(),
         }));
@@ -143,6 +145,13 @@ impl FakeMcpServer {
     pub fn fail_tools_list(&self, fault: Fault) {
         if let Ok(mut state) = self.state.lock() {
             state.fault = Some(fault);
+        }
+    }
+
+    /// The next tool call fails with `fault`, after the request reached the server.
+    pub fn fail_next_call(&self, fault: Fault) {
+        if let Ok(mut state) = self.state.lock() {
+            state.call_fault = Some(fault);
         }
     }
 
@@ -370,6 +379,9 @@ fn reply(state: &Arc<Mutex<State>>, request: &ReceivedRequest) -> Reply {
             }
         }
         (_, "tools/call") => {
+            if let Some(fault) = state.call_fault.take() {
+                return fault_reply(fault, &id);
+            }
             let content = json!([{"type": "text", "text": state.answer}]);
             match era {
                 Era::Legacy => Reply::Events(

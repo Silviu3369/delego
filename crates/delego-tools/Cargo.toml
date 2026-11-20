@@ -9,6 +9,8 @@ publish.workspace = true
 delego-artifacts = { path = "../delego-artifacts" }
 delego-domain = { path = "../delego-domain" }
 delego-ledger = { path = "../delego-ledger" }
+# MCP tools (M5 T5.11): each approved tool of a tool server, called through the client.
+delego-mcp = { path = "../delego-mcp" }
 # The model gateway's one reviewed egress client, for connectors (decided 13 Nov 2026, M4 T4.0):
 # only `delego_models::egress` is used here.
 delego-models = { path = "../delego-models" }

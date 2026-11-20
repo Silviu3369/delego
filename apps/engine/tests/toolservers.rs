@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{Core, ctl, fresh_dir};
+use common::{Core, ctl, fresh_dir, submit, wait_for_run};
 use delego_mcp::fake_server::{Era, FakeMcpServer, FakeTool};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -271,4 +271,143 @@ fn a_tool_server_needs_an_https_address_or_a_reachable_server() {
         ],
     );
     assert!(reason.contains("name"), "{reason}");
+}
+
+/// A task that asks the reviewed search `tool` one question, then answers.
+fn search_task(tool: &str, data_class: &str, connections: Value) -> Value {
+    json!({
+        "goal": "Find what keeps credentials on Windows",
+        "config": {
+            "system": ["You are a careful assistant."],
+            "tools": [tool],
+            "max_class": "R1",
+            "data_class": data_class,
+            "connections": connections,
+            "budgets": {"model_calls": 4, "tool_calls": 4, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "model_script": [
+                {"tool_calls": [{"name": tool, "arguments": {"query": "credential manager"}}]},
+                {"text": "Found it."}
+            ]
+        }
+    })
+}
+
+/// M5 T5.11, step 3, end to end: an approved MCP tool is a tool of the next run, bound by Core
+/// to its own server; the tainted run's search asks first (it leaves the machine); approved,
+/// it reaches the server with exactly the model's arguments. The catalogue shows the tool and
+/// the description the model is told. A tool not approved, or a task naming a server, is
+/// refused before any run exists.
+#[test]
+fn an_approved_tool_server_tool_runs_through_the_dispatcher() {
+    let server = fake_server(Era::Legacy, vec![search(), send()]);
+    server.answer_calls_with("Windows Credential Manager keeps them.");
+    let dir = fresh_dir("engine-toolservers", "run");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &digest,
+        ],
+    );
+
+    // At once in the catalogue, as reviewed.
+    let tools = ok(&dir, &["tool", "list"])["tools"].clone();
+    let listed = tools
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["tool_id"] == "mcp.docs.docs_search")
+        .unwrap_or_else(|| panic!("the MCP tool in {tools}"))
+        .clone();
+    assert_eq!(listed["origin"], "tool server");
+    assert_eq!(listed["class"], "R1");
+    assert_eq!(listed["egress"], true);
+    assert_eq!(
+        listed["description"],
+        "Searches public documentation for a query."
+    );
+
+    // Refused before any run: a tool not approved, and a task that names the server.
+    let reason = refused_task(
+        &dir,
+        &search_task("mcp.docs.send_mail", "INTERNAL", json!({})),
+    );
+    assert!(reason.contains("not an approved tool"), "{reason}");
+    let reason = refused_task(
+        &dir,
+        &search_task(
+            "mcp.docs.docs_search",
+            "INTERNAL",
+            json!({"mcp.docs.docs_search": {"connection_id": server_id}}),
+        ),
+    );
+    assert!(reason.contains("never names the server"), "{reason}");
+
+    // The run: the search leaves the machine from a tainted run, so it asks; approved, it runs.
+    let run = submit(
+        &dir,
+        &search_task("mcp.docs.docs_search", "INTERNAL", json!({})),
+    );
+    let waiting = wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    assert_eq!(waiting["waiting_reason"], "APPROVAL", "{waiting}");
+    let approvals = ok(&dir, &["approval", "list"])["approvals"].clone();
+    let approval = approvals
+        .as_array()
+        .expect("approvals")
+        .iter()
+        .find(|approval| approval["run_id"] == run.as_str())
+        .expect("its approval")
+        .clone();
+    assert_eq!(approval["reason"], "TAINTED_EGRESS");
+    assert_eq!(approval["subject"]["connection"], server_id.as_str());
+    assert_eq!(approval["subject"]["destination"], server.url());
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|m| *m == "tools/call")
+            .count(),
+        0
+    );
+    ok(
+        &dir,
+        &[
+            "approval",
+            "decide",
+            approval["approval_id"].as_str().expect("id"),
+            "approve",
+        ],
+    );
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    let call = server
+        .received()
+        .into_iter()
+        .find(|request| request.method == "tools/call")
+        .expect("the call reached the server");
+    assert_eq!(call.json()["params"]["name"], "docs_search");
+    assert_eq!(
+        call.json()["params"]["arguments"],
+        json!({"query": "credential manager"})
+    );
+}
+
+/// The refusal's text, from a task submission that must fail.
+fn refused_task(dir: &Path, task: &Value) -> String {
+    let file = dir.join(format!("refused-{}.json", std::process::id()));
+    std::fs::write(&file, task.to_string()).expect("task file");
+    refused(dir, &["task", "submit", file.to_str().expect("path")])
 }

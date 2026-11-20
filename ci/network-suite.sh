@@ -10,6 +10,8 @@
 #   - crates/delego-runtime/tests/engine.rs: the recorded round trip over HTTP
 #   - crates/delego-tools/tests/repository.rs: the repository connector against its fake (T4.3)
 #   - crates/delego-mcp/tests/client.rs: the MCP client against its fake server, both eras (T5.11)
+#   - crates/delego-tools/tests/mcp.rs: MCP tools through the dispatcher, against the fake (T5.11)
+#   - apps/engine/tests/toolservers.rs: tool servers and an MCP tool's run through ctl (T5.11)
 # Usage: bash ci/network-suite.sh [runs]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,5 +32,7 @@ for i in $(seq 1 "$runs"); do
   cargo test -q -p delego-engine --features dev-approvals,dev-fakes --test w1
   cargo test -q -p delego-tools --test repository
   cargo test -q -p delego-mcp --test client
+  cargo test -q -p delego-tools --test mcp
+  cargo test -q -p delego-engine --features dev-approvals,dev-fakes --test toolservers
 done
 echo "network suite: $runs consecutive runs passed"

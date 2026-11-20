@@ -957,6 +957,7 @@ dependencies = [
  "delego-artifacts",
  "delego-domain",
  "delego-ledger",
+ "delego-mcp",
  "delego-models",
  "delego-observability",
  "delego-policy",

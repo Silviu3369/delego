@@ -1972,7 +1972,8 @@ pub struct ToolView {
     pub egress: bool,
     /// Repeating a call with the same key has no second effect.
     pub idempotent: bool,
-    /// `built-in`, or `development` for the fake tools of a development build.
+    /// `built-in`, `tool server` for an MCP tool the person approved (M5 T5.11), or
+    /// `development` for the fake tools of a development build.
     pub origin: String,
     /// The JSON Schema of its arguments.
     pub schema: Value,

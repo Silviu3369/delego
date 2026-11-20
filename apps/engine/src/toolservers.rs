@@ -25,7 +25,7 @@ use delego_ledger::{
     ToolServerRecord,
 };
 use delego_mcp::{Discovery, McpLimits};
-use delego_models::egress::{EgressLimits, EgressRules, HttpClient, SystemLookup};
+use delego_models::egress::{EgressLimits, HttpClient, SystemLookup};
 use delego_protocol::{
     ErrorCode, Message, ServerToolView, ToolDecision, ToolReview, ToolReviewed, ToolServerAdd,
     ToolServerAdded, ToolServerListing, ToolServerRefresh, ToolServerRefreshed, ToolServerRemove,
@@ -61,25 +61,11 @@ fn event() -> EventId {
     EventId::new(&mut SystemIds)
 }
 
-/// Where a tool server at `url` may be reached from this build.
-fn rules_for(url: &str) -> Result<EgressRules, Refusal> {
-    if url.starts_with("https://") {
-        return Ok(EgressRules::https(&[Locality::Lan, Locality::Remote]));
-    }
-    #[cfg(feature = "dev-fakes")]
-    if url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:") {
-        return Ok(EgressRules::loopback());
-    }
-    Err(invalid(format!(
-        "a tool server's address must be an `https://` URL, not `{url}`"
-    )))
-}
-
 /// Finds out what the server at `url` is, and where it is.
 async fn discover(url: &str) -> Result<(Discovery, Locality), Refusal> {
     let http = Arc::new(
         HttpClient::new(
-            rules_for(url)?,
+            delego_tools::mcp::egress_rules(url).map_err(invalid)?,
             EgressLimits::default(),
             Arc::new(SystemLookup),
         )
@@ -259,6 +245,51 @@ fn review_class(name: Option<&str>) -> Result<SideEffectClass, Refusal> {
         ))),
         None => Err(invalid("approving a tool names its class: R1, R2 or R3")),
     }
+}
+
+/// The connection each MCP tool of `config` acts on (M5 T5.11): its server, with the server's
+/// address as its destination and no credential. Refused for a tool that is not an approved
+/// tool of an active server, and for a task that names a connection for one: Core pins it.
+pub fn server_bindings(
+    database: &Database,
+    config: &delego_runtime::RunConfig,
+) -> Result<std::collections::BTreeMap<String, delego_runtime::ConnectionConfig>, Refusal> {
+    let mut bindings = std::collections::BTreeMap::new();
+    let mcp: Vec<&String> = config
+        .tools
+        .iter()
+        .filter(|id| id.starts_with(delego_tools::mcp::ID_PREFIX))
+        .collect();
+    if mcp.is_empty() {
+        return Ok(bindings);
+    }
+    let reader = database.reader().map_err(internal)?;
+    let approved = ledger::approved_tools(&reader).map_err(refusal)?;
+    for id in mcp {
+        if config.connections.contains_key(id) {
+            return Err(invalid(format!(
+                "a task never names the server of `{id}`: Core pins it"
+            )));
+        }
+        let (server, _) = approved
+            .iter()
+            .find(|(server, tool)| ledger::mcp_tool_id(&server.name, &tool.name) == *id)
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    format!("`{id}` is not an approved tool of an active tool server"),
+                )
+            })?;
+        bindings.insert(
+            id.clone(),
+            delego_runtime::ConnectionConfig {
+                connection_id: server.id.clone(),
+                credential: String::new(),
+                destination: Some(server.url.clone()),
+            },
+        );
+    }
+    Ok(bindings)
 }
 
 /// Records the person's review of one tool.

@@ -694,7 +694,9 @@ impl<G: ModelGateway> Engine<G> {
                 tool.clone(),
                 ConnectionBinding {
                     id,
-                    credential: CredentialRef::new(connection.credential.clone()),
+                    // A connection without a credential (an MCP tool server) names none.
+                    credential: (!connection.credential.is_empty())
+                        .then(|| CredentialRef::new(connection.credential.clone())),
                     destination: connection.destination.clone(),
                 },
             );

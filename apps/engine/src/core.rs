@@ -550,7 +550,7 @@ impl CoreState {
                 crate::library::list_documents(&self.database, self.workspace)
             }
             Message::ToolList(_) => self.database.reader().map_err(internal).and_then(|reader| {
-                crate::catalogue::tools(&reader, &self.tools, &self.builtin_tools)
+                crate::catalogue::tools(&reader, &self.tools_now(), &self.builtin_tools)
             }),
             Message::WatchlistSet(set) => self.set_watchlist(set),
             Message::DataPolicySet(set) => self.widening(&request.message, client).and_then(|()| {
@@ -580,15 +580,19 @@ impl CoreState {
                 self.wake.notify_one();
                 answer
             }
-            Message::AgentAdd(add) => {
-                crate::agents::add(&self.database, self.workspace, &self.tools, add, self.now())
-            }
-            Message::AgentList(_) => crate::agents::list(&self.database, &self.tools),
-            Message::AgentGet(get) => crate::agents::get(&self.database, &self.tools, get),
+            Message::AgentAdd(add) => crate::agents::add(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                add,
+                self.now(),
+            ),
+            Message::AgentList(_) => crate::agents::list(&self.database, &self.tools_now()),
+            Message::AgentGet(get) => crate::agents::get(&self.database, &self.tools_now(), get),
             Message::AgentUpdate(update) => crate::agents::update(
                 &self.database,
                 self.workspace,
-                &self.tools,
+                &self.tools_now(),
                 update,
                 self.now(),
             ),
@@ -643,6 +647,19 @@ impl CoreState {
         let answer = reply(request, message);
         self.remember(request, &answer);
         answer
+    }
+
+    /// This build's tools as they are now: the ones fixed at start-up, and the MCP tools the
+    /// person has approved on active tool servers, read from the record (M5 T5.11).
+    fn tools_now(&self) -> std::collections::BTreeMap<String, delego_tools::ToolDescriptor> {
+        let mut tools: std::collections::BTreeMap<_, _> = self
+            .tools
+            .iter()
+            .filter(|(id, _)| !id.starts_with(delego_tools::mcp::ID_PREFIX))
+            .map(|(id, descriptor)| (id.clone(), descriptor.clone()))
+            .collect();
+        tools.extend(crate::tools::mcp_descriptors(&self.database));
+        tools
     }
 
     fn remembered(&self, request: Uuid) -> Option<Envelope> {
@@ -784,7 +801,7 @@ impl CoreState {
         // highest class, from the tools both left.
         crate::agents::pin_agent(&self.database, self.workspace, &mut config)?;
         crate::library::pin_skill(&self.database, &mut config)?;
-        crate::agents::cap_class(&self.tools, &mut config)?;
+        crate::agents::cap_class(&self.tools_now(), &mut config)?;
         if let Some(choice) = &config.model {
             if config.model_script.is_some() {
                 return Err(invalid(
@@ -798,7 +815,10 @@ impl CoreState {
             ));
         }
         // The accounts and the handed-over artifact come from Core's records (M4 T4.4).
+        // A run's MCP tools act on their own server, pinned here, never named by the task.
+        let servers = crate::toolservers::server_bindings(&self.database, &config)?;
         crate::accounts::pin_connections(&self.database, self.workspace, &mut config)?;
+        config.connections.extend(servers);
         crate::accounts::pin_handover(&self.database, self.workspace, &mut config)?;
         let acceptance: Acceptance = if acceptance.is_null() {
             Acceptance::default()
@@ -837,7 +857,7 @@ impl CoreState {
             &reader,
             self.workspace,
             self.now(),
-            &self.tools,
+            &self.tools_now(),
             crate::brief::Task {
                 goal: &task.goal,
                 config: &config,

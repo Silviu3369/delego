@@ -176,7 +176,7 @@ async fn bench_with(name: &str, limits: EgressLimits, api: Option<&str>) -> Benc
     assert_eq!(added.credential_ref, CREDENTIAL);
     let account = ConnectionBinding {
         id: added.id.parse().expect("id"),
-        credential: CredentialRef::new(CREDENTIAL),
+        credential: Some(CredentialRef::new(CREDENTIAL)),
         destination: Some(REPOSITORY.to_string()),
     };
     // A standing grant fixed to the account and its repository: the tests decide nothing.
