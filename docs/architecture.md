@@ -677,7 +677,7 @@ Each event's `hash` is SHA-256 over the RFC 8785 object `{ "d": "delego.event.v1
 
 The chain is tamper-evident, not tamper-proof: same-user code can rewrite the whole chain (ADR-024). Deleting the newest events of a stream leaves a valid, shorter chain, which the chain alone cannot see (shown by a T1.2 test); only a chain head kept elsewhere, as in a run bundle, reveals it. It still detects corruption and accidental edits. Combined with an export it lets someone outside Delego verify a run.
 
-A **run bundle** (export, M6) is a directory or archive holding the run's events, context manifests, receipts, the artifacts it produced and their hashes, plus a small manifest with the chain head. A documented verification procedure (and a small verifier) checks it without Delego's database (Q21).
+A **run bundle** (export, M7) is a directory or archive holding the run's events, context manifests, receipts, the artifacts it produced and their hashes, plus a small manifest with the chain head. A documented verification procedure (and a small verifier) checks it without Delego's database (Q21).
 
 ---
 
@@ -774,8 +774,9 @@ Each milestone ends with a gate. A milestone does not start until the previous g
 | **M3 Command Center** | Desktop UI for tasks, live runs, approvals, models, artifacts; event streaming and reconnect | Q8 and Q12 pass; W1 runs end to end from the UI |
 | **M4 First side effect (W2)** | First connector, approval UX for real writes, receipts, reconciliation, OAuth if the connector needs it | One real write to a disposable destination: approved, executed once or reconciled, receipted, auditable; Q4, Q5, Q6 pass |
 | **M5 Generality** | W3, curated memory, first routine, MCP client, broader skill import | Q14 passes; no report-specific logic in core |
-| **M6 Daily-use hardening** | Installer, signing, backup and restore, migrations, updates (ADR-030), retention, diagnostics, run bundle export, bounded relationship view | Q15, Q16 and Q21 (bundle) pass on a clean Windows machine |
-| **M7+ Expansion by evidence** | Sandbox, code execution, more connectors, remote workers, richer graph, cross-platform | One capability at a time, each with a use case, threat review, contract tests and a gate |
+| **M6 Agent teams** | Agents working together on one piece of work (`ideas.md` I-12, I-13, I-14; Silviu, 21 Nov 2026): plans Core runs and the person approves, a coordinator agent with a closed list of moves, steps that own their outputs, a work board and typed notes, fan-out and merge for read-heavy steps, a planning agent, notes proposed as memory | W4 runs end to end: several agents on separate documents, checked by the coordinator, merged into one report, published through W2; the ownership, hostile-note, coordinator-move and plan-recovery tests pass |
+| **M7 Daily-use hardening** | Installer, signing, backup and restore, migrations, updates (ADR-030), retention, diagnostics, run bundle export, bounded relationship view | Q15, Q16 and Q21 (bundle) pass on a clean Windows machine |
+| **M8+ Expansion by evidence** | Sandbox, code execution, more connectors, remote workers, richer graph, cross-platform | One capability at a time, each with a use case, threat review, contract tests and a gate |
 
 Detailed task lists exist only for the current and next milestone. Later milestones are planned when the earlier gate passes, using what was learned.
 

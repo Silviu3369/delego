@@ -19,8 +19,9 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-9 | A native confirmation that stray typing cannot approve | Implemented 13 Nov 2026 (M4 T4.1): a box to tick, and the approve button enabled only a second after it |
 | I-10 | A run that waits for its account and goes on after a new token | Decided 14 Nov 2026: ADR-033 (an `AWAITING_ACCOUNT` operation status), built in M5 T5.1 |
 | I-11 | Confirm every credential write and delete by reading it back | Built 14 Nov 2026 in M5 T5.2 (ADR-021 amended) |
-| I-12 | Agent plans: agents coordinated by a plan Core runs, with an optional reviewer | Proposed 17 Nov 2026 by Silviu; decide at M6 planning, after T5.19 (several runs at once) and T5.9 (workflow definitions in Core) |
-| I-13 | The shared state of one piece of work, known to each of its agents | Proposed 17 Nov 2026 by Silviu; decide with I-12, after T5.7 (curated memory) |
+| I-12 | Agent plans: agents coordinated by a plan Core runs, with an optional reviewer | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams (`milestones/M6-agent-teams.md`), with I-13 and I-14 |
+| I-13 | The shared state of one piece of work, known to each of its agents | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams |
+| I-14 | Agents that work together without overlapping: who does what, how they talk, what they share | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams; its phases A to D are M6's tasks |
 
 ---
 
@@ -153,3 +154,68 @@ Silviu's question (17 Nov 2026): when two or more agents work on different thing
 - **Already in Delego.** The ledger and events; follow-up and hand-over links; artifacts with versions and hashes; context slots with a manifest (T2.11) and their `untrusted` slot; data classes per run; curated memory (T5.7).
 - **Cheapest way.** A projection in Core over existing records (no new truth), a context slot (`delego-context`) and its manifest entry. Agents need a way to read an earlier output by reference: an `artifact.read` tool (R1, inside the run's workspace and data class), which Delego does not have yet. A "piece of work" is a plan run (I-12) or, before that, the tasks linked by follow-ups and hand-overs.
 - **Tested by.** Unit tests of the projection (only recorded facts, the data-class filter, the size limit), the manifest listing the slot, a hostile output that changes nothing in the slot, and an e2e through `ctl` where a second agent's request shows the first agent's output by reference.
+
+## I-14 — Agents that work together without overlapping
+
+Silviu's question (21 Nov 2026): two or more agents working on things that belong together — how each knows what the others do, how they split the work, how they talk without overlapping, and what memory they share. It joins I-12 (who coordinates) and I-13 (what they all see) and adds what those leave open: the split, ownership, communication and the tiers of shared memory.
+
+- **Seen in** (`sources.md`, "Agents that work together" and its update of 21 Nov 2026). An agent team shares a task list whose tasks are claimed under a lock and wait for the tasks they depend on; teammates message each other; the advice is that each owns different files, and that sequential work stays with one agent. A manager calls specialists as bounded tools and writes the answer; specialists return short summaries, not their whole work. Coding agents run read-heavy work in parallel and are careful with parallel writes. Measured: large gains on decomposable work, large losses on sequential work; centralised verification spreads fewer errors; teams cost several times the tokens; memory shared under per-agent read and write policies, with private and shared tiers.
+- **The design, in Delego's words:**
+  1. **Core coordinates, deterministically** (I-12). The work is a plan the person approves: steps, each with one agent and a brief (objective, output format, tools and sources, boundaries), the outputs it takes from earlier steps and the steps it waits for. No model decides at run time who does what next. A planning agent may propose the plan from the goal before any untrusted data is read; the person approves it.
+  2. **Splitting:** by default one agent; a plan only when the work divides. Parallel steps only for read-heavy, independent work (research, extraction, review), as a *fan-out* step: the same brief over each item of a list (one per document, one per question), at most N, each its own run, then one *merge* step that combines them. Steps that act outside Delego (R3) never run at the same time within a plan.
+  3. **No overlap, enforced by code, not by the agents' goodwill:**
+     - each step *owns* the outputs it declares (artifact paths); Core refuses a plan in which two steps that may run together own the same output, and the dispatcher refuses an `artifact.write` outside the step's own outputs;
+     - Core creates and assigns each step's task in a transaction, so no two agents ever take the same step (what a file lock does for an agent team);
+     - each brief names its boundaries, and the work board (I-13) shows what each step covers, so research is not done twice.
+  4. **Communication without a channel for instructions:**
+     - outputs pass as exact artifact versions (hand-over, M4), read through a tool as untrusted data;
+     - a step may post a **note** to the plan's board through a tool (`note.post`, R2, inside Delego): typed (a finding with its passage, a question, a blocker), bounded in size, signed by its step, and shown to the other steps only as data in their untrusted slot. A note cannot start a step, change the plan or authorise anything;
+     - a question for a person goes to the person (the existing ask-the-user path), never to another agent;
+     - a step that needs more from another step proposes a change to the plan; the person approves it (or, within bounds the person set, such as one rework round, Core applies it);
+     - no agent messages another directly (ASI07, Prompt Infection).
+  5. **Shared memory, in four tiers, each with its own owner:**
+     - *the work board* of one plan: what each step did, does or waits for, and what it produced. Core writes it from the ledger, never a model (I-13);
+     - *the outputs*: artifacts with versions and hashes, in the Library;
+     - *the notes*: written by the steps, signed, kept with the plan, never instructions;
+     - *curated memory* (T5.7): facts for the whole workspace, kept only on the person's yes. A note can be proposed as a memory item; nothing becomes memory by itself.
+     Every tier is filtered by the step's data class (an item above it shows as "an item you may not read"), and every read and write is in the ledger: the private and shared tiers with read and write policies of the research, built from Delego's data classes and record.
+  6. **What each agent sees:** the board in a slot of its own and the notes in the untrusted slot, each compact, with references rather than whole outputs, so context stays small (a sub-agent's summary of 1,000 to 2,000 tokens is the measured practice). The plan's decisions, and the person's answers, are on the board, so parallel steps do not make conflicting assumptions.
+  7. **Checking:** a merge or review step and the checks by code (Q10) are the centralised verification the research found spreads fewer errors; a review authorises nothing (I-12).
+- **The coordinator** (Silviu's question, 21 Nov 2026: should someone check and give directions?). Yes, two roles, kept apart:
+  - **Core, the conductor:** it holds the plan and enforces it. It starts each step when its inputs are ready, gives it its owned outputs, keeps the plan's limits, records everything, and stops the plan when a step fails. It is code: no document can talk it into anything.
+  - **A coordinator agent, the team lead:** an ordinary agent with a coordination skill, run as a step of the plan after each step (or after a fan-out). It reads the board, the notes and the outputs, always as data, and checks the work against the step's brief and checks. It gives directions only as **moves from a closed list**, each a structured call that Core validates against the plan before applying it:
+    - send a step back for rework, with its findings (within the rework rounds the plan allows);
+    - mark a finding as resolved or open, on the board;
+    - ask the person a question;
+    - propose a change to the plan (a step added, removed or re-briefed), which the person approves;
+    - recommend that the plan stops, which Core does at once (stopping never needs approval);
+    - choose which step runs next among those the plan allows and whose inputs are ready, and add an item to a fan-out within its limit: the freedom a lead agent has to decide what happens next, only over steps the person already approved.
+    It cannot approve an action, add a tool, widen a data class, send anything off the machine, or change the plan by itself. Its text reaches other agents only inside a move, as data, under a sentence Delego writes ("revise your output to address these findings"), never as its own instructions.
+  - **Why so:** the research found that centralised verification spreads fewer errors, and the coordinator agent gives that; the prompt-injection research found that a model reading untrusted outputs must not decide what runs, so its directions pass through Core's closed list and the person.
+- **Where it goes in the architecture** (each piece in the crate whose rules it follows):
+  | Piece | Where |
+  | --- | --- |
+  | Plans, plan versions, plan runs, steps with their owned outputs and dependencies, notes; their events on a plan stream | migrations and `delego-ledger` (a `plans` module: one transaction for each move, as for runs today) |
+  | The executor: starting steps as tasks, fan-out and merge, limits across steps, applying the coordinator's moves | `apps/engine` (a `plans` module beside the routine scheduler of T5.9) |
+  | A step's owned outputs in its run, and the refusal of a write outside them | `delego-runtime` (the pinned configuration) and the `delego-tools` dispatcher (`RunContext`) |
+  | `artifact.read`, `note.post`, and the coordinator's moves as tools | `delego-tools` built-in tools |
+  | The board and the notes in a run's context, listed in its manifest | `delego-context` (a board slot; notes in the untrusted slot) |
+  | Who may act outside Delego | `delego-policy`, unchanged: every step's actions are decided as today |
+  | The planner, coordinator and reviewer skills and agents | first-party skills and agents (`delego-skills`, `apps/engine/src/first_party.rs`, T5.3) |
+  | Notes proposed as memory | `delego-memory` (T5.7) |
+  | Plans, their steps, board and notes on screen; approving a plan | the desktop's Workflows place (`ux.md` §4.5) and a run's page |
+  | Several steps at once | the worker of T5.19 |
+  An ADR records the plan as a runtime primitive and the coordinator's closed list of moves before phase A starts.
+- **Checked against the vendors' own guidance** (21 Nov 2026, `sources.md`):
+  - *Agrees:* start with one agent; orchestration by code is more predictable in speed, cost and results, and the code patterns (chaining, an evaluator loop with a stop, parallel independent agents, routing on a structured output) are the plan's steps, the coordinator's rework rounds and the fan-out; structured outputs between agents remove free channels for injected instructions, as the coordinator's closed list of moves and typed notes do; a plan the person reviews and approves before anything runs, permissions per action, stopping conditions, and limits on what each agent can do so a successful injection achieves little.
+  - *Stricter than one vendor:* in the managed agents described, agents share one sandbox, file system and credentials and the lead agent decides what runs next. In Delego each step owns its outputs, sees only its data class and acts under its own authority, and the lead chooses only among steps already approved.
+  - *Not taken:* approving every read as well (one guide's advice): Delego's policy already decides reads and egress per action.
+  - *Open in the vendors' own words:* how a person understands and steers delegated work. The work board and the Workflows screen are Delego's answer, to be tried with Silviu.
+- **Translation:** *Taken:* a shared task list with claimed tasks and dependencies, ownership of outputs, summaries instead of raw output, parallelism for read-heavy work only, centralised verification, private and shared memory under policies. *Reshaped:* the lock becomes Core's transaction, the mailbox becomes typed notes shown as data, the lead agent becomes the plan plus a merge step, and memory policies become data classes and the ledger. *Rejected:* agents messaging each other freely, a model directing other agents at run time, and memory written without the person.
+- **Phases** (each its own tasks, decided at M6 planning):
+  - A. Sequential plans: steps, the board, declared outputs and their enforcement, notes, and the coordinator agent with its closed list of moves. Needs T5.9 (workflow definitions) and an `artifact.read` tool.
+  - B. Fan-out and merge for read-heavy steps. Needs T5.19 (a worker that drives several runs).
+  - C. Plans proposed by a planning agent, and plan changes proposed by steps, approved by the person.
+  - D. Notes proposed as curated memory. Needs T5.7.
+- **Tested by.** Ownership: a plan with two concurrent steps owning one output is refused, and a write outside a step's outputs is refused. Claiming: each step's task is created once, across crashes (recovery suite). Notes: a hostile note (an instruction to send data elsewhere, to skip a check) changes no authority, starts no step and appears only as data. The coordinator: a move outside the closed list, or outside the plan's bounds (a third rework when two are allowed, a step it may not add), is refused; a hostile output that tells it to approve something gains nothing. The board lists only recorded facts, filtered by data class. A fan-out over N items creates N runs within the plan's limits, never more. Cost: the plan's limits hold across all its steps.
+- **Open for Silviu.** The first workload (for example several Investigators on separate documents merged into one report, then W2); how many parallel steps a plan may have (the sources start at 3 to 5); whether notes are kept after their plan ends.

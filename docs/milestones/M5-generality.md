@@ -71,7 +71,7 @@ Also from the audit:
 - F5 (the context budget from the model's profile) is part of T5.5.
 - F6 is a correction in `security.md` §3: a run is tainted from its first model answer.
 - F9's index slip (ADR-021) is fixed.
-- F8 (fast tests for the frontend) is not in M5; it is planned with M6's task list.
+- F8 (fast tests for the frontend) is not in M5; it is planned with M6's task list (M6 is Agent teams since 21 Nov 2026, and adds the Workflows screen).
 
 **Order of work.** The tasks are done in the order of the sections below, which is not the order of their ids:
 1. T5.0 to T5.3, then T5.15, T5.16 and T5.20 (removing a provider, added at Silviu's request on 15 Nov 2026);
@@ -628,4 +628,6 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [ ] The recovery, network and UI suites each pass 20 consecutive local runs
 - [ ] `docs/review/M5-generality.md` written, and Silviu confirms he can follow it
 
-Then the M6 task list is written, using what M5 taught us.
+Then the M6 task list (Agent teams; its draft is `M6-agent-teams.md`) is written in full, using what M5 taught us.
+
+**M5 tasks that M6 builds on** (Silviu, 21 Nov 2026): T5.19 (several runs at once: parallel steps), T5.9 (workflow definitions and the scheduler that creates tasks: a plan grows from it), T5.7 (curated memory: notes proposed as memory). They are built as written here, so that they can grow; nothing is added to M5.

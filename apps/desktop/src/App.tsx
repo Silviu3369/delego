@@ -69,7 +69,7 @@ function SettingsPlace({ version }: { version: string }) {
       <section className="card">
         <h3 className="block-title">Notifications</h3>
         <p>
-          Windows notifications for "an agent needs you" and "an agent finished" get their settings when they are built. <Planned when="M3 or M6" />
+          Windows notifications for "an agent needs you" and "an agent finished" get their settings when they are built. <Planned when="M7" />
         </p>
       </section>
     </section>

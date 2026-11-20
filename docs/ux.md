@@ -147,11 +147,11 @@ Reports (versions, producing task and agent, evidence, safe text preview), Docum
 
 ### 4.8 Permissions
 
-Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (M5 T5.17: each with what it lets run alone, its account by name, its fixed arguments, data class, until when and its uses, and "Revoke…"; one is made only from an approval's card, "Also allow the same action without asking" for 7, 30 or 90 days, `security.md` §5.1); your answers; proof (check the record; export a verifiable record, M6).
+Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (M5 T5.17: each with what it lets run alone, its account by name, its fixed arguments, data class, until when and its uses, and "Revoke…"; one is made only from an approval's card, "Also allow the same action without asking" for 7, 30 or 90 days, `security.md` §5.1); your answers; proof (check the record; export a verifiable record, M7).
 
 ### 4.9 Activity and Settings
 
-Activity: every decision as recorded, filterable. Settings: appearance (like Windows, light, dark), notifications (pop up, quietly, off), engine (Core, worker, recovery, backups in M6).
+Activity: every decision as recorded, filterable. Settings: appearance (like Windows, light, dark), notifications (pop up, quietly, off), engine (Core, worker, recovery, backups in M7).
 
 ### 4.10 Native confirmation
 
@@ -258,7 +258,7 @@ Each is its own task or ADR, proposed for Silviu's decision:
 | Notes to a working agent, included in its next model call and its context manifest | runtime, ledger, design note or ADR | Later (decide) |
 | Watchlist storage | shell or Core preference | M3 |
 | Native confirmation buttons name the action; stray typing cannot approve (`ideas.md` I-9: a box to tick, and the action's button enabled only a second after it, so Tab then Enter reaches only "Not now") | `delego-client` shell, `delego-win` dialog, T3.4 tests and T4.1's window test | M4 (T4.1, done 13 Nov 2026) |
-| Windows notifications and a tray icon | shell, `delego-win` | M3 or M6 (decide) |
+| Windows notifications and a tray icon | shell, `delego-win` | M7 (daily-use hardening) or earlier (decide) |
 | Tool catalogue query: descriptors, which skills request each tool, usage counts from the ledger; disabling a tool | protocol, Core, policy | M3 (catalogue, read-only) / M5 (disable, MCP) |
 | Agent definitions in Core, with their narrowed tool list; Agent Studio stores them | domain, schema, protocol | M5 |
 | Workflow definitions and schedule triggers | domain, ADR | M5 |

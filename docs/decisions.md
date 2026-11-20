@@ -293,7 +293,7 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 
 ## ADR-030 — Update mechanism
 
-**Status.** Open. Decided in M6.
+**Status.** Open. Decided in M7 (daily-use hardening; numbered M6 until 21 Nov 2026).
 **Constraint.** The desktop shell has no network access, so the Tauri updater plugin running in the shell would break the network rule.
 **Options.** Updates fetched by the engine through a reviewed adapter; a separate signed updater executable; manual updates only.
 **Fixed regardless.** Signed packages verified before install; no update that breaks the Q16 guarantees for active runs and approvals.
