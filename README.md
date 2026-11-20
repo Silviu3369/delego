@@ -60,6 +60,8 @@ cargo install --locked cargo-audit --version 0.22.2
 
 ### Build and test
 
+The build folder (`target/`) grows with every build and test run; it holds only what a build makes again. Debug builds keep file and line information only (`debug = "line-tables-only"` in `Cargo.toml`, 20 Nov 2026), which keeps test binaries small. When the disk fills, delete `target/debug` and `target/release` (or run `cargo clean`); the next build makes them again.
+
 From the repository root:
 
 ```bash

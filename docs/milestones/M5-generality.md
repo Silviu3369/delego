@@ -492,7 +492,7 @@ Done when: the tests pass.
 
 Done when: the tests pass and the network suite passes 20 consecutive runs.
 
-**Status (17 Nov 2026).** In progress, in three steps, each with its own tests and commit (Silviu, 17 Nov 2026). Silviu decided, each as recommended:
+**Status (20 Nov 2026).** Done: the tests pass, and the network suite passed 20 consecutive runs (20 Nov 2026). The change to `delego-policy` (step 3) waits for Silviu's review. Built in three steps, each with its own tests and commit (Silviu, 17 Nov 2026). Silviu decided, each as recommended:
 - **Three steps:** (1) the client over Delego's egress client and a fake MCP server; (2) tool servers and each tool's review in Core, with `ctl`; (3) MCP tools through the dispatcher and the policy exception of T5.0, in `delego-policy`, which Silviu reviews.
 - **The native confirmation completes both** adding a tool server and approving a tool for use, as for providers and accounts (T5.16); removing or refusing needs none, and `ctl` does them only in development builds.
 - **Delego closes the schema at review:** only the declared arguments are kept and any other field is refused; a tool whose schema uses features Delego does not check is refused, with the reason.

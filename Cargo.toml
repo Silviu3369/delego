@@ -54,6 +54,12 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
 uuid = { version = "1.29.0", features = ["v7", "serde"] }
 
+# Debug and test builds keep file and line information (panics and backtraces still name
+# them), not the full information a debugger needs (Silviu, 20 Nov 2026): test binaries and their
+# PDB files were most of a 62 GB build folder.
+[profile.dev]
+debug = "line-tables-only"
+
 # Every crate opts in with `[lints] workspace = true`, except `crates/delego-win`, which cannot:
 # Cargo rejects overriding inherited lints, and an inherited `forbid` cannot be relaxed by an
 # inner `#[allow]`. When a lint is added here, add it to `crates/delego-win/Cargo.toml` too.
