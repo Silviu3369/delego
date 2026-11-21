@@ -4,6 +4,11 @@
 //! a new one. A development build (`dev-approvals`, `dev-fakes`, `failpoints`); see the
 //! `[[test]]` entries of apps/engine/Cargo.toml.
 //!
+//! Since M5 T5.19 the worker drives several runs at once, and every Q1 case kills it with two
+//! runs in flight: a second run is in a long model call when the case's run reaches the
+//! failpoint, and both must recover. The failpoint is armed only once that second run is in its
+//! call, so it is the case's run that reaches it.
+//!
 //! Loop it: `bash ci/recovery-suite.sh 20`.
 #![cfg(windows)]
 
@@ -17,6 +22,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const IDEMPOTENT: &str = "fake.write_idempotent";
+/// How long the second run's model call takes: longer than the case's run needs to reach its
+/// failpoint.
+const BESIDE_MS: u64 = 4_000;
 const QUERYABLE: &str = "fake.write_nonidempotent";
 
 fn task(tool: &str, script: Value, ttl_ms: Option<u64>) -> Value {
@@ -36,6 +44,44 @@ fn task(tool: &str, script: Value, ttl_ms: Option<u64>) -> Value {
         "acceptance": {"required_receipts": [tool]},
         "config": config
     })
+}
+
+/// A run beside the case's run: one model call of [`BESIDE_MS`], no tool.
+fn beside() -> Value {
+    json!({
+        "goal": "Think it over",
+        "config": {
+            "system": [],
+            "tools": [],
+            "max_class": "R1",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 3, "tool_calls": 1, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 3},
+            "model_script": [{"text": "Thought it over.", "delay_ms": BESIDE_MS}]
+        }
+    })
+}
+
+/// Whether `run` has begun a model call: its context manifest is recorded just before.
+fn in_model_call(dir: &Path, run: &str) -> bool {
+    database(dir)
+        .query_row(
+            "SELECT count(*) FROM events WHERE stream_id = ?1 AND kind = 'context.manifest'",
+            [run],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("count")
+        > 0
+}
+
+/// How many times `run` was claimed: by each worker that drove it.
+fn claims(dir: &Path, run: &str) -> i64 {
+    database(dir)
+        .query_row(
+            "SELECT count(*) FROM events WHERE stream_id = ?1 AND kind = 'run.lease_claimed'",
+            [run],
+            |row| row.get(0),
+        )
+        .expect("count")
 }
 
 fn write(tool: &str, to: &str) -> Value {
@@ -114,14 +160,19 @@ fn approve_until_finished(dir: &Path, run: &str) -> Value {
     }
 }
 
-/// One Q1 case: kill the worker once at `failpoint` while it writes with `tool`, let Core start
-/// a new worker, and check the outcome.
+/// One Q1 case: kill the worker once at `failpoint` while it writes with `tool`, with a second
+/// run in a long model call beside it (M5 T5.19), let Core start a new worker, and check the
+/// outcome of both.
 fn q01_case(name: &str, failpoint: &str, tool: &str, expect_success: bool) {
     let dir = fresh_dir("recovery-q01", name);
     let state = dir.join("failpoints");
     std::fs::create_dir_all(&state).expect("state dir");
     let spec = format!("{failpoint}=abort-once");
     let state_text = state.to_string_lossy().into_owned();
+    // `abort-once` passes a failpoint already marked as hit: it stays disarmed until the
+    // second run is in its call.
+    let marker = state.join(format!("{failpoint}.hit"));
+    std::fs::write(&marker, b"").expect("disarmed");
     let _core = Core::start_with_env(
         &dir,
         &[
@@ -129,11 +180,25 @@ fn q01_case(name: &str, failpoint: &str, tool: &str, expect_success: bool) {
             ("DELEGO_FAILPOINTS_STATE", &state_text),
         ],
     );
+    let second = submit(&dir, &beside());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !in_model_call(&dir, &second) {
+        assert!(
+            Instant::now() < deadline,
+            "{name}: the second run never began its call"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Past the model call's failpoint, into its call.
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::remove_file(&marker).expect("armed");
     let run = submit(
         &dir,
         &task(tool, json!([write(tool, "ops@example.test"), done()]), None),
     );
     let end = approve_until_finished(&dir, &run);
+    // Both ended before anything is counted: the second run may still be in its call.
+    let beside_end = approve_until_finished(&dir, &second);
 
     assert!(
         state.join(format!("{failpoint}.hit")).exists(),
@@ -159,6 +224,17 @@ fn q01_case(name: &str, failpoint: &str, tool: &str, expect_success: bool) {
         assert!(all.is_empty(), "{name}: {all:?}");
     }
     let (code, lines, _) = ctl(&dir, &["events", "verify", &run]);
+    assert_eq!(code, Some(0));
+    assert_eq!(lines[0]["body"]["broken"], Value::Null, "{name}");
+
+    // The second run was in flight when the worker died (claimed by it and by its successor),
+    // and recovered too.
+    assert_eq!(beside_end["status"], "SUCCEEDED", "{name}: {beside_end}");
+    assert!(
+        claims(&dir, &second) >= 2,
+        "{name}: the second run was not in flight when the worker died"
+    );
+    let (code, lines, _) = ctl(&dir, &["events", "verify", &second]);
     assert_eq!(code, Some(0));
     assert_eq!(lines[0]["body"]["broken"], Value::Null, "{name}");
 }

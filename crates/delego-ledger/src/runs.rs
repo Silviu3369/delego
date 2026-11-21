@@ -716,6 +716,19 @@ pub fn recent_runs(
     Ok(runs)
 }
 
+/// Runs whose cancellation was asked for and that have not ended (M5 T5.19). Closing one calls
+/// no model and no tool, so the worker drives it in its checks lane, never behind the runs
+/// doing their work.
+pub fn runs_to_close(connection: &Connection) -> Result<Vec<String>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT id FROM runs
+         WHERE cancel_requested = 1 AND status IN ('QUEUED', 'ACTIVE', 'WAITING')
+         ORDER BY created_at, id",
+    )?;
+    let rows = statement.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Runs waiting for `reason`.
 pub fn runs_waiting(
     connection: &Connection,

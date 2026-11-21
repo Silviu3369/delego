@@ -8,7 +8,7 @@ use delego_ledger::{
     Fence, LedgerError, NewApproval, NewOperation, NewRun, OperationKind, StreamId, activate,
     claim, close, create_run, create_workspace, finish, follow_ups, follows, input_for,
     last_stream_event, operations_of, propose, provide_input, recent_runs, record_decision,
-    request_cancel, requeue, run, taint, verify_chain, wait,
+    request_cancel, requeue, run, runs_to_close, taint, verify_chain, wait,
 };
 use delego_policy::{ApprovalReason, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -236,8 +236,18 @@ fn cancellation_is_a_flag_first_and_closing_cancels_only_undispatched_operations
     )
     .expect("await");
 
+    let reader = || database.reader().expect("reader");
+    assert!(
+        runs_to_close(&reader()).expect("list").is_empty(),
+        "nothing asked yet"
+    );
     request_cancel(&database, fence.run, event(), NOW).expect("request");
     request_cancel(&database, fence.run, event(), NOW).expect("asking twice is fine");
+    // M5 T5.19: a run to close is listed until it has ended.
+    assert_eq!(
+        runs_to_close(&reader()).expect("list"),
+        [fence.run.to_string()]
+    );
     let record = run(&database.reader().expect("reader"), fence.run)
         .expect("read")
         .expect("run");
@@ -265,6 +275,7 @@ fn cancellation_is_a_flag_first_and_closing_cancels_only_undispatched_operations
         [OperationStatus::Cancelled, OperationStatus::Cancelled]
     );
     assert_eq!(status(&database, fence.run).0, RunStatus::Cancelled);
+    assert!(runs_to_close(&reader()).expect("list").is_empty(), "closed");
     assert!(
         request_cancel(&database, fence.run, event(), NOW).is_err(),
         "already terminal"

@@ -570,6 +570,12 @@ Done when: the window test passes; the live run is recorded as evidence; Silviu 
 
 Done when: the tests pass; the recovery suite passes 20 consecutive runs with two runs in flight.
 
+**Status (21 Nov 2026).** Built. Silviu's choices (21 Nov 2026, each as recommended): at most four runs at once, fixed in code (a setting in M7 if needed); reconciliations and the closing of cancelled runs in a lane of their own; the worker's limit is the concurrency cap of `security.md` §14, and the per-run "concurrent operations" budget leaves `architecture.md` §8.7, since a run does its operations one after another.
+- **The worker** (`architecture.md` §5.3): each run is its own task on the worker's one thread, in the runs lane (four) or the checks lane (four: reconciliation, and closing a run whose cancellation was asked for, `ledger::runs_to_close`). A run is driven by one task at a time (`lanes.rs`, with its tests); its room is freed however its task ends. F1 (the lease held during a long call) was done in T5.15.
+- **The scripted model** of development builds may take its time (`delay_ms` per turn, at most ten minutes): the long calls the tests need.
+- **Tests first** (both failed on the old worker: the quick run waited for the long one, and six slow runs took 18.7 s): `apps/engine/tests/concurrency.rs`. A run in a 12-second model call delays neither another run nor the closing of a cancelled one. Six 3-second runs finish in under 15 s with at most four at once. Every lease is claimed and released by one driver at a time, from the event record in its global order.
+- **The recovery suite with two runs in flight:** every `q01_*` case first starts a run in a 4-second model call, arms its failpoint only once that run is in its call, then runs the case. The worker dies with both in flight; the second run must have been claimed by both workers, succeed and keep its chain intact.
+
 ## T5.7 — Curated memory in Core
 
 - `memory_items` (ADR-017, `architecture.md` §13): each item holds

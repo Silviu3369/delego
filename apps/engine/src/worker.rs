@@ -1,10 +1,16 @@
 //! The worker (architecture.md §5.3): drives runs through the run engine.
 //!
 //! It connects to Core like any client (and checks Core like `ctl` does), announces itself, and
-//! then drives every runnable run whenever Core wakes it and at least once a second. Runs that
-//! wait for reconciliation are retried every few seconds. Core runs the worker in a kill-on-close
-//! job, so the worker never outlives Core; fencing guards against a worker still finishing a
-//! request when its successor starts.
+//! then looks for runs to drive whenever Core wakes it, whenever a run it drives stops, and at
+//! least once a second. Runs that wait for reconciliation are retried every few seconds. Core
+//! runs the worker in a kill-on-close job, so the worker never outlives Core; fencing guards
+//! against a worker still finishing a request when its successor starts.
+//!
+//! Several runs at once (M5 T5.19, external audit F3): each run is driven as its own task on
+//! the worker's one thread (a `LocalSet`), in one of two lanes ([`crate::lanes`]): up to four
+//! runs doing their work, and, beside them, reconciliations and the closing of cancelled runs.
+//! A run in a long model or tool call no longer holds up the others. The database keeps its one
+//! writer; a run is driven by one task at a time, and its lease keeps any other worker out.
 //!
 //! Models (M2 T2.8): a run uses the provider model it was pinned to when Core created it, through
 //! the model gateway, with the key from Credential Manager. If that provider or model is
@@ -13,6 +19,7 @@
 //! (`dev-fakes`) also accept a model script.
 
 use crate::clock::SystemClock;
+use crate::lanes::{Lane, Lanes};
 use crate::paths::Paths;
 use delego_client::wire::{read_envelope, request, write_envelope};
 use delego_domain::{Clock, RunId, WaitingReason, WorkspaceId};
@@ -28,7 +35,9 @@ use delego_runtime::{Drive, Engine, ModelPin, RunConfig};
 use delego_secrets::WindowsCredentials;
 use delego_storage::Database;
 use delego_tools::{Dispatcher, Limits};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -309,25 +318,105 @@ pub async fn run(paths: Paths) -> Result<(), String> {
     });
     let worker = format!("worker-{}", std::process::id());
     tracing::info!(%worker, "worker ready");
-    let mut last_reconcile: Option<Instant> = None;
-    loop {
-        let reader = database.reader().map_err(|e| e.to_string())?;
-        for run in ledger::runnable_runs(&reader).map_err(|e| e.to_string())? {
-            drive(&database, &clock, &paths, &worker, &run, false).await;
-        }
-        if last_reconcile.is_none_or(|at| at.elapsed() >= RECONCILE_EVERY) {
-            for run in ledger::runs_waiting(&reader, WaitingReason::Reconciliation)
+    let driver = Driver {
+        database,
+        clock,
+        paths,
+        worker,
+        lanes: Rc::new(RefCell::new(Lanes::default())),
+        wake,
+    };
+    tokio::task::LocalSet::new()
+        .run_until(driver.drive_runs())
+        .await
+}
+
+/// What every run's task needs, shared by the worker's tasks on its one thread.
+#[derive(Clone)]
+struct Driver {
+    database: Arc<Database>,
+    clock: Arc<dyn Clock>,
+    paths: Paths,
+    worker: String,
+    lanes: Rc<RefCell<Lanes>>,
+    wake: Arc<Notify>,
+}
+
+impl Driver {
+    /// Starts every run that may be driven and has room in its lane, then waits to look again.
+    async fn drive_runs(self) -> Result<(), String> {
+        let mut last_reconcile: Option<Instant> = None;
+        loop {
+            let reader = self.database.reader().map_err(|e| e.to_string())?;
+            // Closing a cancelled run calls nothing: it goes in the checks lane.
+            let closing: BTreeSet<String> = ledger::runs_to_close(&reader)
                 .map_err(|e| e.to_string())?
-            {
-                drive(&database, &clock, &paths, &worker, &run, true).await;
+                .into_iter()
+                .collect();
+            for run in ledger::runnable_runs(&reader).map_err(|e| e.to_string())? {
+                let lane = if closing.contains(&run) {
+                    Lane::Checks
+                } else {
+                    Lane::Runs
+                };
+                self.start(run, lane, false);
             }
-            last_reconcile = Some(Instant::now());
+            if last_reconcile.is_none_or(|at| at.elapsed() >= RECONCILE_EVERY) {
+                for run in ledger::runs_waiting(&reader, WaitingReason::Reconciliation)
+                    .map_err(|e| e.to_string())?
+                {
+                    self.start(run, Lane::Checks, true);
+                }
+                last_reconcile = Some(Instant::now());
+            }
+            drop(reader);
+            tokio::select! {
+                _ = self.wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
         }
-        drop(reader);
-        tokio::select! {
-            _ = wake.notified() => {}
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+    }
+
+    /// Drives `run` as its own task, if no task drives it now and `lane` has room; when it
+    /// stops, its room is freed and the worker looks for runs again at once.
+    fn start(&self, run: String, lane: Lane, reconcile: bool) {
+        if !self.lanes.borrow_mut().start(&run, lane) {
+            return;
         }
+        let driver = self.clone();
+        tokio::task::spawn_local(async move {
+            // Frees the room however the task ends, a panic included, so the run is driven
+            // again by the next look.
+            let _driving = Driving {
+                lanes: driver.lanes.clone(),
+                run: run.clone(),
+                wake: driver.wake.clone(),
+            };
+            drive(
+                &driver.database,
+                &driver.clock,
+                &driver.paths,
+                &driver.worker,
+                &run,
+                reconcile,
+            )
+            .await;
+        });
+    }
+}
+
+/// A run being driven: dropped when its task ends, it frees the run's room and wakes the
+/// worker to look for runs again.
+struct Driving {
+    lanes: Rc<RefCell<Lanes>>,
+    run: String,
+    wake: Arc<Notify>,
+}
+
+impl Drop for Driving {
+    fn drop(&mut self) {
+        self.lanes.borrow_mut().finish(&self.run);
+        self.wake.notify_one();
     }
 }
 

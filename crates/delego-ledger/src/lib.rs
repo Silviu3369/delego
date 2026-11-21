@@ -50,8 +50,8 @@ pub use runs::{
     ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, RunSummaryRecord, activate,
     approval_state, close, create_run, create_workspace, finish, first_workspace, follow_ups,
     follows, input_for, last_stream_event, operations_of, provide_input, recent_runs,
-    record_run_event, request_cancel, requeue, run, runnable_runs, runs_waiting, stream_events,
-    taint, wait,
+    record_run_event, request_cancel, requeue, run, runnable_runs, runs_to_close, runs_waiting,
+    stream_events, taint, wait,
 };
 pub use toolservers::{
     ListedTool, NewToolServer, ReviewDecision, ServerToolRecord, ToolApproval, ToolServerRecord,

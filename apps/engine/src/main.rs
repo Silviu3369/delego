@@ -11,6 +11,7 @@ mod core;
 mod ctl;
 mod first_party;
 mod grants;
+mod lanes;
 mod library;
 mod paths;
 mod providers;

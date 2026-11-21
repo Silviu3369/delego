@@ -204,6 +204,8 @@ Long-lived. Core takes its pipe before it opens the database or the content stor
 
 Claims runs through leases, executes them, builds context, calls the model gateway and tool dispatcher, enforces budgets, maintains taint, writes operation intent and receipts, reconciles unknown outcomes and checks completion. It never grants itself authority.
 
+As built (M5 T5.19, external audit F3; Silviu, 21 Nov 2026): the worker drives several runs at once, each as its own task on its one thread (a `LocalSet`), in two lanes (`apps/engine/src/lanes.rs`): **runs**, at most four doing their work (model and tool calls) at once, the others waiting their turn; and, beside them, **checks**, at most four reconciliations or closings of cancelled runs, which call no model and so never wait behind the runs. A run is driven by one task at a time; between workers its lease does the same (§8.6). The database keeps its one writer. It looks for runs when Core wakes it, when a run it drives stops, and at least once a second. So a run in a long model or tool call no longer delays another run, a reconciliation, or the closing of a cancelled run. Tests: `apps/engine/tests/concurrency.rs` (a run in a 12-second call delays neither another run nor a cancellation; six slow runs, at most four at once; every lease claimed and released by one driver at a time, from the event record), and the recovery suite, whose every Q1 case kills the worker with a second run in a long model call (§19).
+
 ### 5.4 Policy (`crates/delego-policy`)
 
 A pure crate: no I/O, no clock reads (time is an input), no randomness. Input is a fully resolved `ActionRequest` plus the current grants, revocations, approvals, budgets and taint. Output is `Allow`, `RequireApproval { reason }` or `Deny { reason }`, with the policy version. Models are never consulted. Details in `security.md` §4.
@@ -484,7 +486,7 @@ Tests: `crates/delego-runtime/tests/engine.rs` (`a_model_call_longer_than_the_le
 
 ### 8.7 Budgets
 
-Per run: model calls, tool calls, wall-clock time, output tokens per call, total tokens, monetary estimate, retries per operation, concurrent operations. Enforced at dispatch, not only checked afterwards. Cost has three states: `ESTIMATED`, `PROVIDER_REPORTED`, `SETTLED`. Local models have zero monetary cost but still have time and token budgets.
+Per run: model calls, tool calls, wall-clock time, output tokens per call, total tokens, monetary estimate, retries per operation. Enforced at dispatch, not only checked afterwards. A run has no budget of concurrent operations: it does its operations one after another, each step waiting for its result. How many runs work at once is the worker's limit, four (§5.3, M5 T5.19; Silviu, 21 Nov 2026); M6's parallel steps are separate runs under it. Cost has three states: `ESTIMATED`, `PROVIDER_REPORTED`, `SETTLED`. Local models have zero monetary cost but still have time and token budgets.
 
 ### 8.8 Cancellation
 

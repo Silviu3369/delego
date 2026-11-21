@@ -314,7 +314,7 @@ Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings 
 | Vendor lock-in through a hidden dependency | Vendor SDK bans, name confinement, capability-only manifests | Q20 |
 | Ledger edited after the fact | Hash-chained events (tamper-evident, not tamper-proof) | Q21 |
 | Unqualified model drives a tool workflow | Qualification gate | Q18 |
-| Runaway agent | Budgets, cancellation, concurrency caps | Q11 |
+| Runaway agent | Budgets, cancellation, at most four runs worked on at once (M5 T5.19; reconciliations and closings of cancelled runs in a lane of their own, never behind them) | Q11; `apps/engine/tests/concurrency.rs` |
 | Path traversal or reparse point | File ids, canonical checks; tool file names (`inbox.read`, `artifact.write`) through the path rules | Q4 |
 | A model reads another workspace or a higher data class through a tool | The dispatcher gives tools the run's workspace and data class; retrieval puts the scope inside the query | T2.13, T2.14 tests |
 | Malicious dependency | Lockfiles, cargo-deny, cargo-audit, review | CI |

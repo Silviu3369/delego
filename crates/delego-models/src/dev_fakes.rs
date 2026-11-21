@@ -7,16 +7,24 @@
 //!
 //! Script: a list of turns, each `{"text": "…"}` or `{"tool_calls": [{"name": "…",
 //! "arguments": {…}}, …]}`, optionally with `"text"` too. Arguments may also be given as raw text.
+//! A turn may also say `"delay_ms": n`: the model answers it only after `n` milliseconds, as a slow
+//! model would (M5 T5.19: a run in a long model call beside others, at most ten minutes).
 
 use crate::message::{FinishReason, Message, ModelError, ModelGateway, ModelRequest, StreamEvent};
 use serde_json::Value;
 use std::future::Future;
+use std::time::Duration;
+
+/// The longest a scripted turn may take.
+const MAX_DELAY_MS: u64 = 600_000;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Turn {
     text: String,
     /// (name, raw argument text)
     calls: Vec<(String, String)>,
+    /// How long the model takes to answer this turn.
+    delay: Duration,
 }
 
 /// A model that answers turn `n` with the `n`-th entry of its script.
@@ -35,9 +43,23 @@ impl TurnScript {
             let fields = entry
                 .as_object()
                 .ok_or_else(|| format!("turn {index} must be an object"))?;
-            if let Some(unknown) = fields.keys().find(|k| *k != "text" && *k != "tool_calls") {
+            if let Some(unknown) = fields
+                .keys()
+                .find(|k| !["text", "tool_calls", "delay_ms"].contains(&k.as_str()))
+            {
                 return Err(format!("turn {index}: unknown field `{unknown}`"));
             }
+            let delay = match fields.get("delay_ms") {
+                None => Duration::ZERO,
+                Some(value) => match value.as_u64() {
+                    Some(ms) if ms <= MAX_DELAY_MS => Duration::from_millis(ms),
+                    _ => {
+                        return Err(format!(
+                            "turn {index}: `delay_ms` must be a whole number of milliseconds, at most {MAX_DELAY_MS}"
+                        ));
+                    }
+                },
+            };
             let text = match fields.get("text") {
                 None => String::new(),
                 Some(Value::String(text)) => text.clone(),
@@ -63,17 +85,22 @@ impl TurnScript {
             if text.is_empty() && calls.is_empty() {
                 return Err(format!("turn {index} has neither text nor tool calls"));
             }
-            turns.push(Turn { text, calls });
+            turns.push(Turn { text, calls, delay });
         }
         Ok(TurnScript { turns })
     }
 
-    fn reply(&self, request: &ModelRequest) -> Result<Vec<StreamEvent>, ModelError> {
-        let turn_number = request
+    /// The turn a request asks for: the number of assistant messages already in it.
+    fn turn_number(request: &ModelRequest) -> usize {
+        request
             .messages
             .iter()
             .filter(|message| matches!(message, Message::Assistant { .. }))
-            .count();
+            .count()
+    }
+
+    fn reply(&self, request: &ModelRequest) -> Result<Vec<StreamEvent>, ModelError> {
+        let turn_number = Self::turn_number(request);
         let turn = self.turns.get(turn_number).ok_or_else(|| {
             ModelError::Unsupported(format!("the script has no turn {}", turn_number + 1))
         })?;
@@ -108,7 +135,17 @@ impl ModelGateway for TurnScript {
         &self,
         request: ModelRequest,
     ) -> impl Future<Output = Result<Vec<StreamEvent>, ModelError>> + Send {
-        std::future::ready(self.reply(&request))
+        let delay = self
+            .turns
+            .get(Self::turn_number(&request))
+            .map_or(Duration::ZERO, |turn| turn.delay);
+        let reply = self.reply(&request);
+        async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            reply
+        }
     }
 }
 
@@ -168,8 +205,27 @@ mod tests {
             json!([{"text": 3}]),
             json!([{"tool_calls": [{"arguments": {}}]}]),
             json!([{"text": "x", "tools": []}]),
+            json!([{"text": "x", "delay_ms": -1}]),
+            json!([{"text": "x", "delay_ms": 1.5}]),
+            json!([{"text": "x", "delay_ms": "1"}]),
+            json!([{"text": "x", "delay_ms": 600_001}]),
         ] {
             assert!(TurnScript::from_json(&script).is_err(), "{script}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_turn_may_take_its_time_as_a_slow_model_would() {
+        let script = TurnScript::from_json(&json!([
+            {"text": "Slow.", "delay_ms": 300},
+            {"text": "Quick."}
+        ]))
+        .expect("script");
+        let started = std::time::Instant::now();
+        let slow = assemble(&script.call(request(0)).await.expect("turn 1")).expect("complete");
+        assert_eq!(slow.text, "Slow.");
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        let quick = assemble(&script.call(request(1)).await.expect("turn 2")).expect("complete");
+        assert_eq!(quick.text, "Quick.");
     }
 }
