@@ -8,7 +8,8 @@
 //! retried, each naming its call), each carrying the skill; one
 //! JSON report artifact, content-addressed; and the skill's rubric on that report
 //! ([`crate::evals::judge`]): every citation an existing passage that a tool returned in this
-//! run. The event chain is checked by the ledger, next to this (`ctl run check`).
+//! run, or (M5 T5.12) an address a tool's answer in this run held, as written there. The event
+//! chain is checked by the ledger, next to this (`ctl run check`).
 
 use crate::evals::{Reads, TABLE_SKILL, judge_output};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
@@ -37,6 +38,28 @@ fn payloads(connection: &Connection, run: &str, kind: &str) -> Result<Vec<Value>
         values.push(serde_json::from_str(&text).map_err(|error| error.to_string())?);
     }
     Ok(values)
+}
+
+/// The receipts of the run's tool operations: what its tools answered. A model call's receipt
+/// holds what the model wrote, its tool calls' arguments included, so it is never evidence of
+/// what the run read (M5 T5.12: an address the model wrote is not an address a tool returned).
+fn tool_receipts(connection: &Connection, run: &str) -> Result<Vec<Value>, String> {
+    let mut statement = connection
+        .prepare("SELECT id FROM operations WHERE run_id = ?1 AND kind = 'TOOL'")
+        .map_err(|error| error.to_string())?;
+    let tools: std::collections::BTreeSet<String> = statement
+        .query_map(params![run], |row| row.get(0))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())?;
+    Ok(payloads(connection, run, "operation.succeeded")?
+        .into_iter()
+        .filter(|payload| {
+            payload["operation_id"]
+                .as_str()
+                .is_some_and(|operation| tools.contains(operation))
+        })
+        .collect())
 }
 
 /// Every way the run falls short of its skill's acceptance; empty when it passes. `data_dir`
@@ -184,7 +207,7 @@ fn output_problems(
         }
         None => None,
     };
-    let receipts = payloads(connection, run, "operation.succeeded")?;
+    let receipts = tool_receipts(connection, run)?;
     let reads = Reads::from_receipts(receipts.iter().map(|r| r.get("receipt").unwrap_or(r)));
     let exists = |source: &str, passage: u32| -> bool {
         connection

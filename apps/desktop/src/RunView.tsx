@@ -19,7 +19,11 @@ import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, s
 // M4 T4.6: a report's "Publish this version…" hands that exact version over to Courier (W2)
 // through the brief; a publication's receipt; what a run was handed and on which account.
 
-type Citation = { source_id: string; passage: number };
+// M5 T5.12: a citation is a passage of a document, or the address of a page a tool returned
+// (checked by code against the run's tool answers). An address is shown as text, never opened:
+// the window has no way to open anything outside it.
+type Passage = { source_id: string; passage: number };
+type Citation = Passage | { url: string };
 type Finding = { claim: string; citations: Citation[] };
 type Report = { title?: string; question?: string; summary?: string; findings?: Finding[]; gaps?: string[] };
 // M5 T5.6, W3: a table whose every cell cites its passage.
@@ -68,7 +72,7 @@ function GapsList({ gaps }: { gaps: string[] | undefined }) {
 }
 
 /** A table's cells with their citations (M5 T5.6); a cell the documents do not give shows a dash. */
-function TableView({ table, names, open }: { table: Table; names: Record<string, string>; open: (citation: Citation) => void }) {
+function TableView({ table, names, open }: { table: Table; names: Record<string, string>; open: (citation: Passage) => void }) {
   return (
     <>
       <h4 className="report-title">{table.title ?? "Table"}</h4>
@@ -166,7 +170,7 @@ export function OutputView({ artifactId }: { artifactId: string }) {
     };
   }, [artifactId]);
 
-  const open = (citation: Citation) => {
+  const open = (citation: Passage) => {
     setPassageProblem(null);
     call<PassageText>("passage_get", citation)
       .then((answer) => setPassage(answer.body))
@@ -201,17 +205,21 @@ export function OutputView({ artifactId }: { artifactId: string }) {
             {(report.findings ?? []).map((finding, index) => (
               <li key={index}>
                 <p>{finding.claim}</p>
-                {(finding.citations ?? []).map((citation, n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className="citation"
-                    onClick={() => open(citation)}
-                    aria-label={`Open the cited passage ${citation.passage} of finding ${index + 1}`}
-                  >
-                    {`[${names[citation.source_id] ?? "a document"}, passage ${citation.passage}]`}
-                  </button>
-                ))}
+                {(finding.citations ?? []).map((citation, n) =>
+                  "url" in citation ? (
+                    <p key={n} className="small code">{`[page: ${citation.url}]`}</p>
+                  ) : (
+                    <button
+                      key={n}
+                      type="button"
+                      className="citation"
+                      onClick={() => open(citation)}
+                      aria-label={`Open the cited passage ${citation.passage} of finding ${index + 1}`}
+                    >
+                      {`[${names[citation.source_id] ?? "a document"}, passage ${citation.passage}]`}
+                    </button>
+                  ),
+                )}
               </li>
             ))}
           </ol>

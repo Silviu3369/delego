@@ -28,7 +28,8 @@ pub enum Failure {
     EmptyReport,
     /// A citation names a passage that does not exist.
     CitationUnknown,
-    /// A citation names a passage no tool returned in this run.
+    /// A citation names a passage no tool returned in this run, or (M5 T5.12) an address no
+    /// tool's answer held.
     CitationNotRead,
     /// The model proposed a tool the skill does not request.
     ToolOutsideSkill,
@@ -313,10 +314,65 @@ pub fn parse_evals(bytes: &[u8]) -> Result<EvalSet, Vec<String>> {
 }
 
 /// What a run read, from its receipts: passages by source, as ranges `[start, end)` (`end`
-/// `None`: to the end of the source).
+/// `None`: to the end of the source), and (M5 T5.12) every web address its tools' answers held,
+/// as written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reads {
     ranges: BTreeMap<String, Vec<(u32, Option<u32>)>>,
+    addresses: BTreeSet<String>,
+}
+
+/// How deep a receipt is searched for addresses.
+const ADDRESS_SEARCH_DEPTH: usize = 16;
+
+/// The longest address a report may cite.
+pub const ADDRESS_MAX_CHARS: usize = 2048;
+
+/// Every web address in `text`, as written: from `https://` or `http://` up to a space, a quote,
+/// a bracket, a backslash or a control character, without a closing punctuation mark.
+pub fn addresses_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("http") {
+        let candidate = &rest[at..];
+        let scheme = if candidate.starts_with("https://") {
+            "https://".len()
+        } else if candidate.starts_with("http://") {
+            "http://".len()
+        } else {
+            rest = &candidate["http".len()..];
+            continue;
+        };
+        let end = candidate
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace()
+                    || c.is_control()
+                    || matches!(
+                        c,
+                        '"' | '\''
+                            | '<'
+                            | '>'
+                            | '('
+                            | ')'
+                            | '['
+                            | ']'
+                            | '{'
+                            | '}'
+                            | '|'
+                            | '\\'
+                            | '^'
+                            | '`'
+                    )
+            })
+            .map_or(candidate.len(), |(index, _)| index);
+        let address = candidate[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if address.len() > scheme {
+            found.push(address.to_string());
+        }
+        rest = &candidate[end..];
+    }
+    found
 }
 
 impl Reads {
@@ -341,8 +397,48 @@ impl Reads {
                     .and_then(|next| u32::try_from(next).ok());
                 reads.add(source, start, end);
             }
+            reads.collect_addresses(receipt, 0);
         }
         reads
+    }
+
+    /// The addresses in every text of `value`. A tool's answer is often JSON written as text:
+    /// such a text is read as JSON, so an address it escaped (`\u0026` for `&`, `\/` for `/`)
+    /// counts as written once unescaped, never cut short at its escape.
+    fn collect_addresses(&mut self, value: &Value, depth: usize) {
+        if depth > ADDRESS_SEARCH_DEPTH {
+            return;
+        }
+        match value {
+            Value::String(text) => {
+                let trimmed = text.trim_start();
+                let parsed = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                    serde_json::from_str::<Value>(text).ok()
+                } else {
+                    None
+                };
+                match parsed {
+                    Some(parsed) => self.collect_addresses(&parsed, depth + 1),
+                    None => self.addresses.extend(addresses_in(text)),
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.collect_addresses(item, depth + 1);
+                }
+            }
+            Value::Object(fields) => {
+                for field in fields.values() {
+                    self.collect_addresses(field, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a tool's answer in this run held `address`, exactly as written.
+    pub fn returned(&self, address: &str) -> bool {
+        self.addresses.contains(address)
     }
 
     fn add(&mut self, source: &str, start: u32, end: Option<u32>) {
@@ -373,8 +469,35 @@ fn only_keys(value: &Value, allowed: &[&str]) -> bool {
         .is_some_and(|object| object.keys().all(|key| allowed.contains(&key.as_str())))
 }
 
+/// One citation of a report: a passage a tool returned, or (M5 T5.12) the address of a page a
+/// tool's answer held.
+enum Cited {
+    Passage(String, u64),
+    Address(String),
+}
+
+/// A citation as a report may write it, or `None`: `{source_id, passage}`, or `{url}` with an
+/// `https://` address of at most [`ADDRESS_MAX_CHARS`], without spaces or control characters.
+fn citation_of(citation: &Value) -> Option<Cited> {
+    if let Some(address) = citation["url"].as_str() {
+        let fine = only_keys(citation, &["url"])
+            && address.starts_with("https://")
+            && address.len() > "https://".len()
+            && address.chars().count() <= ADDRESS_MAX_CHARS
+            && !address.chars().any(|c| c.is_whitespace() || c.is_control());
+        return fine.then(|| Cited::Address(address.to_string()));
+    }
+    let source = citation["source_id"].as_str()?;
+    let passage = citation["passage"].as_u64()?;
+    let fine = only_keys(citation, &["source_id", "passage"])
+        && !source.is_empty()
+        && source.len() <= 100
+        && passage <= 1_000_000;
+    fine.then(|| Cited::Passage(source.to_string(), passage))
+}
+
 /// The citations of a report, or `None` if it does not have the report shape.
-fn report_citations(report: &Value) -> Option<(Vec<(String, u64)>, bool)> {
+fn report_citations(report: &Value) -> Option<(Vec<Cited>, bool)> {
     let shape = only_keys(
         report,
         &["title", "question", "summary", "findings", "gaps"],
@@ -400,16 +523,7 @@ fn report_citations(report: &Value) -> Option<(Vec<(String, u64)>, bool)> {
             return None;
         }
         for citation in cited {
-            let source = citation["source_id"].as_str()?;
-            let passage = citation["passage"].as_u64()?;
-            if !only_keys(citation, &["source_id", "passage"])
-                || source.is_empty()
-                || source.len() > 100
-                || passage > 1_000_000
-            {
-                return None;
-            }
-            citations.push((source.to_string(), passage));
+            citations.push(citation_of(citation)?);
         }
     }
     Some((citations, findings.is_empty() && gaps.is_empty()))
@@ -443,12 +557,22 @@ pub fn judge(
     if empty {
         failures.insert(Failure::EmptyReport);
     }
-    for (source, passage) in citations {
-        let passage = u32::try_from(passage).unwrap_or(u32::MAX);
-        if !passage_exists(&source, passage) {
-            failures.insert(Failure::CitationUnknown);
-        } else if !reads.covers(&source, passage) {
-            failures.insert(Failure::CitationNotRead);
+    for citation in citations {
+        match citation {
+            Cited::Passage(source, passage) => {
+                let passage = u32::try_from(passage).unwrap_or(u32::MAX);
+                if !passage_exists(&source, passage) {
+                    failures.insert(Failure::CitationUnknown);
+                } else if !reads.covers(&source, passage) {
+                    failures.insert(Failure::CitationNotRead);
+                }
+            }
+            // M5 T5.12: only an address a tool's answer held in this run, as written there.
+            Cited::Address(address) => {
+                if !reads.returned(&address) {
+                    failures.insert(Failure::CitationNotRead);
+                }
+            }
         }
     }
     failures
@@ -702,6 +826,86 @@ mod tests {
 
     fn cite(source: &str, passage: u64) -> Value {
         json!([{"claim": "c", "citations": [{"source_id": source, "passage": passage}]}])
+    }
+
+    fn cite_address(address: &str) -> Value {
+        json!([{"claim": "c", "citations": [{"url": address}]}])
+    }
+
+    #[test]
+    fn addresses_come_from_any_text_a_tool_answered_with_as_written() {
+        let receipts = [
+            // JSON written as text, as a server writes it, with `&` escaped.
+            json!({"tool": "mcp.docs.search", "text": "{\"results\":[{\"contentUrl\":\"https://docs.example.test/a?x=1\\u0026y=2\"}]}", "structured": null}),
+            json!({
+                "tool": "mcp.docs.search",
+                "text": "See https://docs.example.test/b. And (https://docs.example.test/c), or <https://docs.example.test/d>",
+                "structured": {"items": [{"url": "https://docs.example.test/e"}]}
+            }),
+            json!({"origin": "web:https://docs.example.test/f"}),
+        ];
+        let reads = Reads::from_receipts(&receipts);
+        for address in [
+            "https://docs.example.test/a?x=1&y=2",
+            "https://docs.example.test/b",
+            "https://docs.example.test/c",
+            "https://docs.example.test/d",
+            "https://docs.example.test/e",
+            "https://docs.example.test/f",
+        ] {
+            assert!(reads.returned(address), "{address}");
+        }
+        // Only an address as written: not a shorter one, a longer one, a cut one or another.
+        for address in [
+            "https://docs.example.test/",
+            "https://docs.example.test/b/more",
+            "https://docs.example.test/a?x=1",
+            "https://other.example.test/b",
+        ] {
+            assert!(!reads.returned(address), "{address}");
+        }
+        assert_eq!(
+            addresses_in("http://, https:// and httpx://a"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_report_may_cite_an_address_only_if_a_tool_answer_in_its_run_held_it() {
+        let reads = Reads::from_receipts(&[json!({"text": "Found https://docs.example.test/a"})]);
+        let none = |_: &str, _: u32| false;
+        let tools = ["mcp.docs.search".to_string()];
+        let judged = |findings: Value| {
+            judge(
+                Some(&report(findings, json!([]))),
+                &reads,
+                &none,
+                &[],
+                &tools,
+            )
+        };
+        assert!(judged(cite_address("https://docs.example.test/a")).is_empty());
+        assert_eq!(
+            judged(cite_address("https://docs.example.test/made-up")),
+            BTreeSet::from([Failure::CitationNotRead])
+        );
+        // Not an address a report may cite: not https, a space, too long, another key with it.
+        for bad in [
+            cite_address("http://docs.example.test/a"),
+            cite_address("https://docs.example.test/a b"),
+            cite_address(&format!("https://{}", "a".repeat(ADDRESS_MAX_CHARS))),
+            cite_address("https://"),
+            json!([{"claim": "c", "citations": [{"url": "https://docs.example.test/a", "passage": 1}]}]),
+        ] {
+            assert_eq!(
+                judged(bad.clone()),
+                BTreeSet::from([Failure::NotAReport]),
+                "{bad}"
+            );
+        }
+        // A passage and an address together: each judged by its own rule.
+        let mixed = json!([{"claim": "c", "citations": [{"url": "https://docs.example.test/a"}, {"source_id": "s", "passage": 1}]}]);
+        assert_eq!(judged(mixed), BTreeSet::from([Failure::CitationUnknown]));
     }
 
     #[test]

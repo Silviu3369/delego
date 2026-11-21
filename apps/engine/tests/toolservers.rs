@@ -541,3 +541,127 @@ fn refused_task(dir: &Path, task: &Value) -> String {
     std::fs::write(&file, task.to_string()).expect("task file");
     refused(dir, &["task", "submit", file.to_str().expect("path")])
 }
+
+/// A documentation server's tool, as the fake MCP server lists it, with one text argument.
+fn docs_tool(name: &str, argument: &str) -> FakeTool {
+    FakeTool {
+        name: name.to_string(),
+        description: format!("A documentation tool: {name}."),
+        input_schema: json!({"type": "object", "properties": {argument: {"type": "string"}}, "required": [argument]}),
+        annotations: json!({"readOnlyHint": true}),
+    }
+}
+
+/// M5 T5.12: the example skill (`examples/skills/docs-answer`), imported and enabled, answers
+/// from the fake documentation server added as `learn`: a search, then a report whose citations
+/// are addresses. `run check` passes a report whose every cited address came back in the run's
+/// tool answers, as written there (here escaped in the server's JSON text), and fails one that
+/// cites an address no answer held.
+#[test]
+fn the_example_skill_answers_from_a_tool_server_and_its_cited_addresses_are_checked() {
+    let server = fake_server(
+        Era::Legacy,
+        vec![
+            docs_tool("microsoft_docs_search", "query"),
+            docs_tool("microsoft_docs_fetch", "url"),
+        ],
+    );
+    server.answer_calls_with(
+        r#"{"results":[{"title":"Credential Manager","content":"Windows keeps saved credentials in Credential Manager.","contentUrl":"https://docs.example.test/windows/credential-manager?tabs=a&view=b"}]}"#,
+    );
+    let dir = fresh_dir("engine-toolservers", "example-skill");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "learn", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    for name in ["microsoft_docs_search", "microsoft_docs_fetch"] {
+        let digest = tool(&added, name)["digest"]
+            .as_str()
+            .expect("digest")
+            .to_string();
+        ok(
+            &dir,
+            &[
+                "toolserver",
+                "review",
+                &server_id,
+                name,
+                "approve",
+                "--class",
+                "R1",
+                "--digest",
+                &digest,
+            ],
+        );
+    }
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/skills/docs-answer");
+    let imported = ok(&dir, &["skill", "import", folder.to_str().expect("path")])["skill"].clone();
+    assert_eq!(imported["status"], "VALIDATED", "{imported}");
+    ok(
+        &dir,
+        &[
+            "skill",
+            "enable",
+            imported["digest"].as_str().expect("digest"),
+        ],
+    );
+
+    let answer_citing = |address: &str| -> String {
+        let report = json!({
+            "title": "Saved credentials on Windows",
+            "question": "What keeps saved credentials on Windows?",
+            "summary": "Credential Manager keeps them.",
+            "findings": [{"claim": "Windows keeps saved credentials in Credential Manager.", "citations": [{"url": address}]}],
+            "gaps": []
+        });
+        submit(
+            &dir,
+            &json!({
+                "goal": "What keeps saved credentials on Windows?",
+                "config": {
+                    "system": [],
+                    "tools": [],
+                    "max_class": "R2",
+                    "data_class": "PUBLIC",
+                    "budgets": {"model_calls": 6, "tool_calls": 6, "total_tokens": 60000, "max_output_tokens": 3000, "model_attempts": 1},
+                    "skill": {"id": "example/docs-answer"},
+                    "model_script": [
+                        {"tool_calls": [{"name": "mcp.learn.microsoft_docs_search", "arguments": {"query": "saved credentials Windows"}}]},
+                        {"tool_calls": [{"name": "artifact.write", "arguments": {"path": "reports/credentials.json", "media_type": "application/json", "content": report.to_string()}}]},
+                        {"text": "The report is at reports/credentials.json."}
+                    ]
+                }
+            }),
+        )
+    };
+
+    // Cited as the server returned it: the search asks first (it leaves the machine), and is
+    // allowed for any question to this server, so the next run does not ask.
+    let good = answer_citing("https://docs.example.test/windows/credential-manager?tabs=a&view=b");
+    wait_for_run(&dir, &good, |body| body["status"] == "WAITING");
+    let approval = approval_of(&dir, &good);
+    assert_eq!(approval["any_question"], true, "{approval}");
+    ok(
+        &dir,
+        &[
+            "approval",
+            "decide",
+            approval["approval_id"].as_str().expect("id"),
+            "approve",
+            "--grant-days",
+            "7",
+            "--any-question",
+        ],
+    );
+    wait_for_run(&dir, &good, |body| body["status"] == "SUCCEEDED");
+    let (code, lines, stderr) = ctl(&dir, &["run", "check", &good]);
+    assert_eq!(code, Some(0), "{lines:?} {stderr}");
+    assert_eq!(lines[0]["body"]["passed"], true, "{lines:?}");
+
+    // An address no answer held: the run ends, its check fails.
+    let made_up = answer_citing("https://docs.example.test/windows/made-up");
+    wait_for_run(&dir, &made_up, |body| body["status"] == "SUCCEEDED");
+    let (code, lines, _) = ctl(&dir, &["run", "check", &made_up]);
+    assert_eq!(code, Some(1), "{lines:?}");
+    let problems = lines[0]["body"]["problems"].to_string();
+    assert!(problems.contains("rubric: citation_not_read"), "{problems}");
+}
