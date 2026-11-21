@@ -110,7 +110,7 @@ function FactCard({
           ],
           ["Data class", item.data_class],
           ...(item.decided_at_ms !== null && item.status !== "PROPOSED"
-            ? ([[item.status === "REJECTED" ? "Rejected" : "Kept", `${localTime(item.decided_at_ms)}, ${until}`]] as [string, string][])
+            ? ([item.status === "REJECTED" ? ["Rejected", localTime(item.decided_at_ms)] : ["Kept", `${localTime(item.decided_at_ms)}, ${until}`]] as [string, string][])
             : []),
         ]}
       />

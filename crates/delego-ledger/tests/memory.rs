@@ -546,3 +546,42 @@ fn a_newer_version_of_a_cited_document_sends_the_item_back_for_review() {
     .expect("again");
     assert_eq!(status(&q3.id), MemoryStatus::Kept);
 }
+
+/// Found trying the window (M5 T5.8): a proposal may be corrected without being kept first.
+/// The person's statement is kept, and the proposal is superseded with the person's decision
+/// on record.
+#[test]
+fn a_proposal_may_be_corrected_without_being_kept_first() {
+    let f = fixture("correct-proposed");
+    let proposed = propose_memory(
+        &f.database,
+        proposal(&f, "Costs rose 4% in Q3.", cites("s-q3-v1", 1)),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    let corrected = correct_memory(
+        &f.database,
+        f.workspace,
+        &proposed.id,
+        MemoryItemId::new(&mut SystemIds),
+        "Costs rose 4% in Q3, mainly from energy prices.",
+        "desktop (native confirmation)",
+        None,
+        event(),
+        at(1),
+    )
+    .expect("corrected");
+    assert_eq!(corrected.status, MemoryStatus::Kept);
+    assert_eq!(corrected.version, 2);
+    let reader = f.database.reader().expect("reader");
+    let old = memory_item(&reader, &proposed.id, at(2))
+        .expect("read")
+        .expect("on record");
+    assert_eq!(old.status, MemoryStatus::Superseded);
+    assert_eq!(
+        old.decided_by.as_deref(),
+        Some("desktop (native confirmation)")
+    );
+    assert_eq!(old.decided_at, Some(at(1)));
+}

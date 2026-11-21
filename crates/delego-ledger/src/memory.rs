@@ -364,14 +364,14 @@ pub fn correct_memory(
         decidable(tx, workspace, &id)?;
         let old = read(tx, &id, now)?.ok_or_else(|| invalid("the item is gone"))?;
         let new = new_id.to_string();
+        // One statement: a version still proposed gets the person's decision on it as it is
+        // superseded (a decided version always has its decision on record; found in the window,
+        // M5 T5.8).
         tx.execute(
-            "UPDATE memory_items SET status = 'SUPERSEDED' WHERE id = ?1",
-            params![id],
-        )?;
-        // A version still proposed is superseded undecided: record the person's decision on it.
-        tx.execute(
-            "UPDATE memory_items SET decided_by = ?2, decided_at = ?3
-             WHERE id = ?1 AND decided_at IS NULL",
+            "UPDATE memory_items SET status = 'SUPERSEDED',
+                    decided_by = COALESCE(decided_by, ?2),
+                    decided_at = COALESCE(decided_at, ?3)
+             WHERE id = ?1",
             params![id, decided_by, now.unix_millis()],
         )?;
         tx.execute(
