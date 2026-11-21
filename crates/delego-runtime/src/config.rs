@@ -46,6 +46,30 @@ pub struct RunConfig {
     /// The agent the run follows (M5 T5.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentPin>,
+    /// The person's kept memory the run is told (M5 T5.7, ADR-017), pinned by Core when it
+    /// creates the run, newest kept first; a task never names it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<MemoryPin>,
+}
+
+/// One kept memory item, as a run is told it (M5 T5.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryPin {
+    /// The kept version's id.
+    pub id: String,
+    /// The item, across its versions.
+    pub memory_id: String,
+    pub version: u32,
+    /// Exactly what the person kept.
+    pub statement: String,
+    pub data_class: String,
+    pub kept_at_ms: i64,
+    /// The run that proposed it, if a model did, and whether that run was tainted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_by_run: Option<String>,
+    #[serde(default)]
+    pub origin_tainted: bool,
 }
 
 /// The agent a run follows (M5 T5.3). A task names `id`; when Core creates the run it pins the

@@ -13,6 +13,7 @@ mod first_party;
 mod grants;
 mod lanes;
 mod library;
+mod memory;
 mod paths;
 mod providers;
 mod reports;

@@ -13,6 +13,7 @@ delego-domain = { path = "../../crates/delego-domain" }
 delego-ledger = { path = "../../crates/delego-ledger" }
 # Tool servers (M5 T5.11): Core discovers a server when it is added or refreshed.
 delego-mcp = { path = "../../crates/delego-mcp" }
+delego-memory = { path = "../../crates/delego-memory" }
 delego-models = { path = "../../crates/delego-models" }
 delego-observability = { path = "../../crates/delego-observability" }
 delego-policy = { path = "../../crates/delego-policy" }
@@ -54,6 +55,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 # Several runs driven at once (M5 T5.19): scripted models that take their time.
 [[test]]
 name = "concurrency"
+required-features = ["dev-approvals", "dev-fakes"]
+
+# Curated memory through ctl (M5 T5.7): keeping needs a development build until T5.8.
+[[test]]
+name = "memory"
 required-features = ["dev-approvals", "dev-fakes"]
 
 # Providers through ctl (T2.8): a fake provider on loopback in the test process.

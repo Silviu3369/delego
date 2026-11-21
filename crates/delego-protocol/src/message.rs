@@ -219,11 +219,20 @@ pub enum Message {
     ToolServerRemoved(ToolServerRemoved),
     ToolReview(ToolReview),
     ToolReviewed(ToolReviewed),
+    /// Curated memory (M5 T5.7, ADR-017): what models proposed and the person decided.
+    MemoryList(MemoryList),
+    MemoryListing(MemoryListing),
+    MemoryKeep(MemoryKeep),
+    MemoryKept(MemoryKept),
+    MemoryReject(MemoryReject),
+    MemoryRejected(MemoryRejected),
+    MemoryCorrect(MemoryCorrect),
+    MemoryCorrected(MemoryCorrected),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 105] = [
+    pub const KINDS: [&'static str; 113] = [
         "error",
         "health.get",
         "health.status",
@@ -329,6 +338,14 @@ impl Message {
         "tool_server.removed",
         "tool.review",
         "tool.reviewed",
+        "memory.list",
+        "memory.listing",
+        "memory.keep",
+        "memory.kept",
+        "memory.reject",
+        "memory.rejected",
+        "memory.correct",
+        "memory.corrected",
     ];
 
     /// The `kind` field for this message.
@@ -439,6 +456,14 @@ impl Message {
             Message::ToolServerRemoved(_) => "tool_server.removed",
             Message::ToolReview(_) => "tool.review",
             Message::ToolReviewed(_) => "tool.reviewed",
+            Message::MemoryList(_) => "memory.list",
+            Message::MemoryListing(_) => "memory.listing",
+            Message::MemoryKeep(_) => "memory.keep",
+            Message::MemoryKept(_) => "memory.kept",
+            Message::MemoryReject(_) => "memory.reject",
+            Message::MemoryRejected(_) => "memory.rejected",
+            Message::MemoryCorrect(_) => "memory.correct",
+            Message::MemoryCorrected(_) => "memory.corrected",
         }
     }
 
@@ -550,6 +575,14 @@ impl Message {
             Message::ToolServerRemoved(body) => serde_json::to_value(body),
             Message::ToolReview(body) => serde_json::to_value(body),
             Message::ToolReviewed(body) => serde_json::to_value(body),
+            Message::MemoryList(body) => serde_json::to_value(body),
+            Message::MemoryListing(body) => serde_json::to_value(body),
+            Message::MemoryKeep(body) => serde_json::to_value(body),
+            Message::MemoryKept(body) => serde_json::to_value(body),
+            Message::MemoryReject(body) => serde_json::to_value(body),
+            Message::MemoryRejected(body) => serde_json::to_value(body),
+            Message::MemoryCorrect(body) => serde_json::to_value(body),
+            Message::MemoryCorrected(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -689,6 +722,14 @@ impl Message {
             }
             "tool.review" => parse("tool.review", body).map(Message::ToolReview),
             "tool.reviewed" => parse("tool.reviewed", body).map(Message::ToolReviewed),
+            "memory.list" => parse("memory.list", body).map(Message::MemoryList),
+            "memory.listing" => parse("memory.listing", body).map(Message::MemoryListing),
+            "memory.keep" => parse("memory.keep", body).map(Message::MemoryKeep),
+            "memory.kept" => parse("memory.kept", body).map(Message::MemoryKept),
+            "memory.reject" => parse("memory.reject", body).map(Message::MemoryReject),
+            "memory.rejected" => parse("memory.rejected", body).map(Message::MemoryRejected),
+            "memory.correct" => parse("memory.correct", body).map(Message::MemoryCorrect),
+            "memory.corrected" => parse("memory.corrected", body).map(Message::MemoryCorrected),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1213,6 +1254,97 @@ pub struct ToolReview {
 #[serde(deny_unknown_fields)]
 pub struct ToolReviewed {
     pub server: ToolServerView,
+}
+
+/// One version of a curated memory item (M5 T5.7, ADR-017; architecture.md §13.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryItemView {
+    /// This version's id.
+    pub memory_item_id: String,
+    /// The item, across its versions.
+    pub memory_id: String,
+    pub version: u32,
+    /// Exactly what was proposed, or what the person corrected it to.
+    pub statement: String,
+    /// The passages it rests on: `{"source_id", "passage"}`.
+    pub sources: Value,
+    pub data_class: String,
+    /// The run whose model proposed it.
+    pub proposed_by_run: Option<String>,
+    /// Whether that run was tainted when it proposed it.
+    pub tainted: bool,
+    /// `PROPOSED`, `KEPT`, `REJECTED`, `SUPERSEDED`, `EXPIRED` (a kept item past its expiry) or
+    /// `REVIEW` (a kept item resting on a document that has a newer version).
+    pub status: String,
+    pub decided_by: Option<String>,
+    pub decided_at_ms: Option<i64>,
+    pub expires_at_ms: Option<i64>,
+    /// The version this one corrected.
+    pub supersedes: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// Body of `memory.list`: no fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryList {}
+
+/// Body of `memory.listing`: every version of every item of the workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryListing {
+    pub items: Vec<MemoryItemView>,
+}
+
+/// Body of `memory.keep`: the person keeps an item (proposed, or kept again after a review),
+/// optionally until a time. It reaches later model calls, so until M5 T5.8 decides the window's
+/// confirmation only `ctl` in development builds may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryKeep {
+    pub memory_item_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
+}
+
+/// Body of `memory.kept`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryKept {
+    pub item: MemoryItemView,
+}
+
+/// Body of `memory.reject`: it narrows what later runs are told, so any client may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryReject {
+    pub memory_item_id: String,
+}
+
+/// Body of `memory.rejected`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRejected {
+    pub item: MemoryItemView,
+}
+
+/// Body of `memory.correct`: a new version with the person's statement, kept; the old version
+/// is superseded. The same rule as [`MemoryKeep`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryCorrect {
+    pub memory_item_id: String,
+    pub statement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
+}
+
+/// Body of `memory.corrected`: the new version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryCorrected {
+    pub item: MemoryItemView,
 }
 
 /// Body of `events.verify`.

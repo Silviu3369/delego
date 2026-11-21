@@ -6,6 +6,7 @@
 //! | `source.read` | R1, local | reads one source of the run's scope, a bounded part at a time |
 //! | `inbox.read` | R1, local | ingests a file the user added to the inbox folder (untrusted) and reads it |
 //! | `artifact.write` | R2, local | creates a version of a Delego-managed artifact |
+//! | `memory.propose` | R2, local | proposes a fact for the person to keep (M5 T5.7); never memory by itself |
 //!
 //! Invariants protected here:
 //! - A tool works only inside the run the dispatcher names ([`ToolRun`]): its workspace, its
@@ -20,11 +21,13 @@
 
 mod artifact;
 mod inbox;
+mod memory;
 mod search;
 mod source;
 
 pub use artifact::ArtifactWrite;
 pub use inbox::{INBOX_MAX_BYTES, InboxRead};
+pub use memory::MemoryPropose;
 pub use search::WorkspaceSearch;
 pub use source::SourceRead;
 
@@ -51,13 +54,14 @@ pub struct Builtins {
 }
 
 impl Builtins {
-    /// The four tools, ready to register.
+    /// The five tools, ready to register.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         vec![
             Arc::new(WorkspaceSearch::new(self.clone())),
             Arc::new(SourceRead::new(self.clone())),
             Arc::new(InboxRead::new(self.clone())),
             Arc::new(ArtifactWrite::new(self.clone())),
+            Arc::new(MemoryPropose::new(self.clone())),
         ]
     }
 }

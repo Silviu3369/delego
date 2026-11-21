@@ -52,6 +52,10 @@ use std::time::Duration;
 /// rather than by its provider (Silviu, 15 Nov 2026; M5 T5.5, external audit F5).
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 32_000;
 
+/// The tokens a call gives the person's kept memory (M5 T5.7); beyond them the oldest items are
+/// left out, and the manifest says so.
+pub const MEMORY_TOKENS: u64 = 2_000;
+
 /// The tool through which the model asks the user a question; handled by the engine.
 pub const ASK_USER: &str = "delego.ask_user";
 
@@ -450,7 +454,8 @@ impl<G: ModelGateway> Engine<G> {
             .map_or(DEFAULT_CONTEXT_WINDOW, u64::from);
         Budgets {
             total: window.saturating_sub(u64::from(config.budgets.max_output_tokens)),
-            slots: BTreeMap::new(),
+            // M5 T5.7: kept memory has a budget of its own; beyond it the oldest are left out.
+            slots: BTreeMap::from([(Slot::Memory, MEMORY_TOKENS)]),
         }
     }
 
@@ -800,6 +805,32 @@ impl<G: ModelGateway> Engine<G> {
             );
             // The package digest names exactly what the run follows.
             entry.version = format!("sha256:{}", skill.digest.get(..16).unwrap_or(&skill.digest));
+            items.push(entry);
+        }
+        // M5 T5.7 (ADR-017): what the person kept, as the person's statement. It taints nothing
+        // (Silviu, 21 Nov 2026); the manifest says which run proposed it and whether that run
+        // was tainted. Not required: beyond the slot's budget the oldest are left out.
+        for pin in &config.memory {
+            let provenance = match &pin.proposed_by_run {
+                Some(run) if pin.origin_tainted => {
+                    format!("memory kept by the person; proposed by run {run} (tainted)")
+                }
+                Some(run) => format!("memory kept by the person; proposed by run {run}"),
+                None => "memory kept by the person".to_string(),
+            };
+            let mut entry = item(
+                format!("memory.{}", pin.memory_id),
+                Slot::Memory,
+                &provenance,
+                false,
+                format!(
+                    "The person confirmed this and asked Delego to remember it: {}",
+                    pin.statement
+                ),
+            );
+            entry.version = format!("v{} {}", pin.version, pin.id);
+            entry.data_class = data_class(&pin.data_class).unwrap_or(class);
+            entry.required = false;
             items.push(entry);
         }
         for (spec, version) in self.tool_specs(config) {

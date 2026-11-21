@@ -481,6 +481,9 @@ impl CoreState {
                 | Message::GrantRevoke(_)
                 | Message::ToolServerRemove(_)
                 | Message::ToolReview(_)
+                | Message::MemoryKeep(_)
+                | Message::MemoryReject(_)
+                | Message::MemoryCorrect(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -560,6 +563,19 @@ impl CoreState {
                 crate::accounts::add(&self.database, self.workspace, add, self.now())
             }),
             Message::AccountList(_) => crate::accounts::list(&self.database),
+            // M5 T5.7: curated memory.
+            Message::MemoryList(_) => {
+                crate::memory::list(&self.database, self.workspace, self.now())
+            }
+            Message::MemoryKeep(keep) => {
+                crate::memory::keep(&self.database, self.workspace, keep, client, self.now())
+            }
+            Message::MemoryReject(reject) => {
+                crate::memory::reject(&self.database, self.workspace, reject, client, self.now())
+            }
+            Message::MemoryCorrect(correct) => {
+                crate::memory::correct(&self.database, self.workspace, correct, client, self.now())
+            }
             Message::ToolServerList(_) => crate::toolservers::list(&self.database),
             Message::ToolServerRemove(remove) => {
                 crate::toolservers::remove(&self.database, self.workspace, remove, self.now())
@@ -832,6 +848,8 @@ impl CoreState {
         crate::accounts::pin_connections(&self.database, self.workspace, &mut config)?;
         config.connections.extend(servers);
         crate::accounts::pin_handover(&self.database, self.workspace, &mut config)?;
+        // M5 T5.7: the person's kept memory that holds now and that the run could read.
+        crate::memory::pin_memory(&self.database, self.workspace, self.now(), &mut config)?;
         let acceptance: Acceptance = if acceptance.is_null() {
             Acceptance::default()
         } else {

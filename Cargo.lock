@@ -794,6 +794,7 @@ dependencies = [
  "delego-domain",
  "delego-ledger",
  "delego-mcp",
+ "delego-memory",
  "delego-models",
  "delego-observability",
  "delego-policy",
@@ -844,6 +845,9 @@ dependencies = [
 [[package]]
 name = "delego-memory"
 version = "0.0.0"
+dependencies = [
+ "delego-domain",
+]
 
 [[package]]
 name = "delego-models"

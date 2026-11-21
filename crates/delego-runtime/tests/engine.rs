@@ -16,8 +16,8 @@ use delego_models::{
 };
 use delego_policy::ApprovalDecision;
 use delego_runtime::{
-    ASK_USER, Acceptance, Budgets, ConnectionConfig, Drive, Engine, EngineError, RunConfig,
-    RunSpec, SkillPin, answer_approval, start_run,
+    ASK_USER, Acceptance, Budgets, ConnectionConfig, Drive, Engine, EngineError, MemoryPin,
+    RunConfig, RunSpec, SkillPin, answer_approval, start_run,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -317,7 +317,114 @@ fn config() -> RunConfig {
         skill: None,
         handover: None,
         agent: None,
+        memory: Vec::new(),
     }
+}
+
+/// A kept memory item, as Core pins it (M5 T5.7).
+fn kept(n: usize, statement: &str, tainted_origin: bool) -> MemoryPin {
+    MemoryPin {
+        id: format!("item-{n}-v2"),
+        memory_id: format!("item-{n}"),
+        version: 2,
+        statement: statement.to_string(),
+        data_class: "INTERNAL".to_string(),
+        kept_at_ms: 1_793_500_000_000,
+        proposed_by_run: Some(format!("run-{n}")),
+        origin_tainted: tainted_origin,
+    }
+}
+
+fn manifests(w: &World<impl ModelGateway>) -> Vec<Value> {
+    let raw = w.raw();
+    let mut statement = raw
+        .prepare("SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref WHERE e.kind = 'context.manifest' ORDER BY e.gseq")
+        .expect("query");
+    statement
+        .query_map([], |r| r.get::<_, String>(0))
+        .expect("rows")
+        .map(|text| serde_json::from_str(&text.expect("text")).expect("json"))
+        .collect()
+}
+
+/// M5 T5.7 (ADR-017): the person's kept memory reaches the model in its own slot, as the
+/// person's statement, listed in the manifest with its version and origin; it taints nothing.
+/// Beyond the slot's budget the oldest are left out, and the manifest says so.
+#[tokio::test]
+async fn kept_memory_is_told_in_its_own_slot_and_listed_in_the_manifest() {
+    let w = world(
+        "memory",
+        Acceptance::default(),
+        |config, _| {
+            config.memory = vec![
+                kept(1, "Revenue grew 12% in Q3 2026.", true),
+                kept(2, "Reports go to ops@example.test.", false),
+            ];
+        },
+        |_, _| ScriptedModel::new([ok(scripts::text("Done."))]),
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let request = &w.engine.gateway().requests()[0];
+    assert!(
+        request
+            .system
+            .iter()
+            .any(|text| text.contains("Revenue grew 12% in Q3 2026.")),
+        "{:?}",
+        request.system
+    );
+    let manifest = &manifests(&w)[0];
+    let items = manifest["items"].as_array().expect("items");
+    let memory: Vec<&Value> = items
+        .iter()
+        .filter(|item| item["slot"] == "memory")
+        .collect();
+    assert_eq!(memory.len(), 2);
+    assert_eq!(memory[0]["id"], "memory.item-1");
+    assert_eq!(memory[0]["version"], "v2 item-1-v2");
+    assert_eq!(memory[0]["decision"], "included");
+    assert_eq!(memory[0]["taint"], false, "the person's statement");
+    assert!(
+        memory[0]["provenance"]
+            .as_str()
+            .is_some_and(|p| p.contains("kept by the person") && p.contains("run-1 (tainted)")),
+        "{}",
+        memory[0]["provenance"]
+    );
+    assert_eq!(manifest["tainted"], false, "memory taints nothing");
+}
+
+#[tokio::test]
+async fn memory_beyond_its_budget_is_left_out_and_said_so() {
+    let long = "A fact the person kept. ".repeat(200);
+    let w = world(
+        "memory-budget",
+        Acceptance::default(),
+        |config, _| {
+            config.memory = (0..4).map(|n| kept(n, &long, false)).collect();
+        },
+        |_, _| ScriptedModel::new([ok(scripts::text("Done."))]),
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let manifest = &manifests(&w)[0];
+    let memory: Vec<&Value> = manifest["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item["slot"] == "memory")
+        .collect();
+    assert_eq!(memory.len(), 4, "every pinned item is listed");
+    let included = memory
+        .iter()
+        .filter(|item| item["decision"] == "included")
+        .count();
+    assert!((1..4).contains(&included), "{memory:?}");
+    assert_eq!(memory[0]["decision"], "included", "the newest first");
+    assert!(
+        memory[3]["decision"]["dropped"].is_string(),
+        "{}",
+        memory[3]
+    );
 }
 
 fn world<G: ModelGateway>(

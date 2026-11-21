@@ -83,6 +83,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 # tool servers (M5 T5.11): toolserver add <name> <https-url> | list | refresh <id> | remove <id> | review <id> <tool> approve --class R1|R2|R3 --digest <hex> [--description <text>] | review <id> <tool> refuse
 #   (add and approve need --features dev-approvals; release builds complete them in the desktop's native confirmation)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
+# memory (M5 T5.7): memory list | reject <id>; memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals until T5.8
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
 #   [--model-calls N --tool-calls N --total-tokens N --max-output-tokens N --model-attempts N] | update <id> [same, --all-tools, --clear-model] | retire <id>
 cargo fmt --all -- --check
@@ -102,6 +103,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test w3   # W3 
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test security   # Q9, Q17 and, in development builds, Q4, Q5, Q6 (T4.5)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test grants   # a standing grant made with an approval, used, revoked (M5 T5.17)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test concurrency   # several runs at once: a long call delays no other run, at most four at once (M5 T5.19)
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test memory   # curated memory: proposed, kept, told to a W1 run and listed in its manifest (M5 T5.7)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)

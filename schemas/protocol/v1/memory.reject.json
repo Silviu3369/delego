@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `memory.reject`: it narrows what later runs are told, so any client may send it.",
+  "properties": {
+    "memory_item_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "memory_item_id"
+  ],
+  "title": "MemoryReject",
+  "type": "object"
+}

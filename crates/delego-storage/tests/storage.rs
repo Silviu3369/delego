@@ -101,6 +101,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "data_policies",
             "events",
             "grants",
+            // Curated memory (M5 T5.7).
+            "memory_items",
             "model_profiles",
             "operations",
             "passages",

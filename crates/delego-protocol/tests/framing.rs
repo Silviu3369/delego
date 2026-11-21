@@ -778,6 +778,31 @@ fn round_trip_of_every_message_kind() {
                 }],
             },
         }),
+        Message::MemoryList(MemoryList {}),
+        Message::MemoryListing(MemoryListing {
+            items: vec![memory_item()],
+        }),
+        Message::MemoryKeep(MemoryKeep {
+            memory_item_id: "m".to_string(),
+            expires_at_ms: Some(9),
+        }),
+        Message::MemoryKept(MemoryKept {
+            item: memory_item(),
+        }),
+        Message::MemoryReject(MemoryReject {
+            memory_item_id: "m".to_string(),
+        }),
+        Message::MemoryRejected(MemoryRejected {
+            item: memory_item(),
+        }),
+        Message::MemoryCorrect(MemoryCorrect {
+            memory_item_id: "m".to_string(),
+            statement: "Revenue grew 12% in Q3 2026.".to_string(),
+            expires_at_ms: None,
+        }),
+        Message::MemoryCorrected(MemoryCorrected {
+            item: memory_item(),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1099,5 +1124,25 @@ fn skill_view() -> SkillView {
         tools: vec!["workspace.search".to_string()],
         requires: vec!["tool_calling".to_string()],
         limits: serde_json::json!({"model_calls": 16}),
+    }
+}
+
+/// A memory item as Core lists it (M5 T5.7).
+fn memory_item() -> MemoryItemView {
+    MemoryItemView {
+        memory_item_id: "m".to_string(),
+        memory_id: "m".to_string(),
+        version: 1,
+        statement: "Revenue grew 12% in Q3.".to_string(),
+        sources: serde_json::json!([{"source_id": "s", "passage": 1}]),
+        data_class: "INTERNAL".to_string(),
+        proposed_by_run: Some("r".to_string()),
+        tainted: true,
+        status: "KEPT".to_string(),
+        decided_by: Some("ctl".to_string()),
+        decided_at_ms: Some(2),
+        expires_at_ms: None,
+        supersedes: None,
+        created_at_ms: 1,
     }
 }

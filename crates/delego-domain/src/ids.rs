@@ -150,6 +150,10 @@ define_id!(
     /// A skill package.
     SkillId
 );
+define_id!(
+    /// One version of a curated memory item (M5 T5.7).
+    MemoryItemId
+);
 
 #[cfg(test)]
 mod tests {

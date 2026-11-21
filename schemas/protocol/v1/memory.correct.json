@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `memory.correct`: a new version with the person's statement, kept; the old version\nis superseded. The same rule as [`MemoryKeep`].",
+  "properties": {
+    "expires_at_ms": {
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "memory_item_id": {
+      "type": "string"
+    },
+    "statement": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "memory_item_id",
+    "statement"
+  ],
+  "title": "MemoryCorrect",
+  "type": "object"
+}

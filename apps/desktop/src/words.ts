@@ -175,6 +175,7 @@ const TOOL_ABILITY: Record<string, string> = {
   "source.read": "Read a document",
   "inbox.read": "Read a file from the inbox",
   "artifact.write": "Write an output version (a report, a table)",
+  "memory.propose": "Propose a fact for you to keep in memory (nothing is kept without your yes)",
   "repository.publish": "Publish one output version to the account's repository",
 };
 

@@ -107,7 +107,15 @@
         "tool_server.remove",
         "tool_server.removed",
         "tool.review",
-        "tool.reviewed"
+        "tool.reviewed",
+        "memory.list",
+        "memory.listing",
+        "memory.keep",
+        "memory.kept",
+        "memory.reject",
+        "memory.rejected",
+        "memory.correct",
+        "memory.corrected"
       ],
       "type": "string"
     }

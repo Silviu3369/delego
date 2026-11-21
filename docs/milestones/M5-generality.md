@@ -570,7 +570,7 @@ Done when: the window test passes; the live run is recorded as evidence; Silviu 
 
 Done when: the tests pass; the recovery suite passes 20 consecutive runs with two runs in flight.
 
-**Status (21 Nov 2026).** Built. Silviu's choices (21 Nov 2026, each as recommended): at most four runs at once, fixed in code (a setting in M7 if needed); reconciliations and the closing of cancelled runs in a lane of their own; the worker's limit is the concurrency cap of `security.md` §14, and the per-run "concurrent operations" budget leaves `architecture.md` §8.7, since a run does its operations one after another.
+**Status (21 Nov 2026).** Done: the tests pass, and the recovery suite passed 20 consecutive runs with two runs in flight (`bash ci/recovery-suite.sh 20`, 21 Nov 2026). Silviu's choices (21 Nov 2026, each as recommended): at most four runs at once, fixed in code (a setting in M7 if needed); reconciliations and the closing of cancelled runs in a lane of their own; the worker's limit is the concurrency cap of `security.md` §14, and the per-run "concurrent operations" budget leaves `architecture.md` §8.7, since a run does its operations one after another.
 - **The worker** (`architecture.md` §5.3): each run is its own task on the worker's one thread, in the runs lane (four) or the checks lane (four: reconciliation, and closing a run whose cancellation was asked for, `ledger::runs_to_close`). A run is driven by one task at a time (`lanes.rs`, with its tests); its room is freed however its task ends. F1 (the lease held during a long call) was done in T5.15.
 - **The scripted model** of development builds may take its time (`delay_ms` per turn, at most ten minutes): the long calls the tests need.
 - **Tests first** (both failed on the old worker: the quick run waited for the long one, and six slow runs took 18.7 s): `apps/engine/tests/concurrency.rs`. A run in a 12-second model call delays neither another run nor the closing of a cancelled one. Six 3-second runs finish in under 15 s with at most four at once. Every lease is claimed and released by one driver at a time, from the event record in its global order.
@@ -588,6 +588,10 @@ Done when: the tests pass; the recovery suite passes 20 consecutive runs with tw
 - Tests first for each rule: no memory without a yes, supersession, expiry, source deletion, taint, and the manifest.
 
 Done when: the tests pass; a W1 run through `ctl` uses a kept item and its manifest lists it.
+
+**Status (21 Nov 2026).** Done. Silviu's choices (21 Nov 2026, each as recommended): Delego cannot delete a source yet, so a changed document's new version sends the items resting on it back for review (deletion will use the same rule); a kept item is the person's statement and taints nothing, the manifest keeping its origin's taint; a run is told every kept item that holds now and that it could read, pinned when the run is created, newest first, within a token budget; keeping and correcting through `ctl` only in development builds until T5.8. As built: `architecture.md` §13.2.
+- **Tests first**, each rule: no memory without a yes, a proposal checked (its statement, its passages, secret data) and recorded once, taint, supersession, expiry, review after a document's new version (`crates/delego-ledger/tests/memory.rs`); what a run is told (`delego-memory`); the memory slot and its budget in the manifest (`crates/delego-runtime/tests/engine.rs`).
+- **Done when, through `ctl`** (`apps/engine/tests/memory.rs`): a scripted run proposes an item; a W1 run before it is kept is told nothing; once kept, the next W1 run is told it, its manifest lists `memory.<item>` with its version, and the run still passes its check by code; a correction is told instead of the old version; a rejection withdraws it; a task that names memory itself is refused.
 
 ## T5.8 — Memory from the window
 

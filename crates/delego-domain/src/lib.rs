@@ -17,7 +17,8 @@ pub use capability::ModelCapability;
 pub use classes::{DataClass, Locality, SideEffectClass};
 pub use ids::{
     ApprovalId, ArtifactId, AttemptId, ConnectionId, EventId, GrantId, IdError, IdSource,
-    OperationId, ProviderId, RunId, SkillId, SourceId, SystemIds, TaskId, WorkspaceId,
+    MemoryItemId, OperationId, ProviderId, RunId, SkillId, SourceId, SystemIds, TaskId,
+    WorkspaceId,
 };
 pub use status::{OperationStatus, Phase, RunStatus, TransitionError, WaitingReason};
 pub use taint::Taint;

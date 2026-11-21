@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `memory.keep`: the person keeps an item (proposed, or kept again after a review),\noptionally until a time. It reaches later model calls, so until M5 T5.8 decides the window's\nconfirmation only `ctl` in development builds may send it.",
+  "properties": {
+    "expires_at_ms": {
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "memory_item_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "memory_item_id"
+  ],
+  "title": "MemoryKeep",
+  "type": "object"
+}

@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "MemoryItemView": {
+      "additionalProperties": false,
+      "description": "One version of a curated memory item (M5 T5.7, ADR-017; architecture.md §13.2).",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "decided_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_id": {
+          "description": "The item, across its versions.",
+          "type": "string"
+        },
+        "memory_item_id": {
+          "description": "This version's id.",
+          "type": "string"
+        },
+        "proposed_by_run": {
+          "description": "The run whose model proposed it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "description": "The passages it rests on: `{\"source_id\", \"passage\"}`."
+        },
+        "statement": {
+          "description": "Exactly what was proposed, or what the person corrected it to.",
+          "type": "string"
+        },
+        "status": {
+          "description": "`PROPOSED`, `KEPT`, `REJECTED`, `SUPERSEDED`, `EXPIRED` (a kept item past its expiry) or\n`REVIEW` (a kept item resting on a document that has a newer version).",
+          "type": "string"
+        },
+        "supersedes": {
+          "description": "The version this one corrected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tainted": {
+          "description": "Whether that run was tainted when it proposed it.",
+          "type": "boolean"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "memory_item_id",
+        "memory_id",
+        "version",
+        "statement",
+        "sources",
+        "data_class",
+        "tainted",
+        "status",
+        "created_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `memory.kept`.",
+  "properties": {
+    "item": {
+      "$ref": "#/$defs/MemoryItemView"
+    }
+  },
+  "required": [
+    "item"
+  ],
+  "title": "MemoryKept",
+  "type": "object"
+}

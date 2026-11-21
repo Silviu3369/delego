@@ -223,6 +223,8 @@ mod tests {
         let mut expected = vec![
             "artifact.write",
             "inbox.read",
+            // M5 T5.7: a model proposes; the person keeps.
+            "memory.propose",
             "repository.publish",
             "source.read",
             "workspace.search",

@@ -268,6 +268,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         }),
         handover: None,
         agent: None,
+        memory: Vec::new(),
     };
     let run = start_run(
         &database,

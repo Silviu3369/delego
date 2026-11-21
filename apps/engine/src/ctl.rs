@@ -39,6 +39,8 @@ pub enum CtlCommand {
     #[command(subcommand)]
     Grant(GrantCommand),
     #[command(subcommand)]
+    Memory(MemoryCommand),
+    #[command(subcommand)]
     Toolserver(ToolServerCommand),
     #[command(subcommand)]
     Model(ModelCommand),
@@ -450,6 +452,41 @@ pub enum GrantCommand {
     Revoke { id: String },
 }
 
+/// Curated memory (M5 T5.7): what models proposed and the person decided.
+#[derive(Debug, Subcommand)]
+pub enum MemoryCommand {
+    /// Every version of every memory item, with its status.
+    List,
+    /// Keeps an item, optionally for N days. Development builds only until M5 T5.8.
+    #[cfg(feature = "dev-approvals")]
+    Keep {
+        id: String,
+        #[arg(long)]
+        expires_days: Option<u32>,
+    },
+    /// Rejects an item: later runs are not told it.
+    Reject { id: String },
+    /// Corrects an item: a new version with this statement, kept; the old one superseded.
+    /// Development builds only until M5 T5.8.
+    #[cfg(feature = "dev-approvals")]
+    Correct {
+        id: String,
+        statement: String,
+        #[arg(long)]
+        expires_days: Option<u32>,
+    },
+}
+
+/// Now plus `days`, in Unix milliseconds.
+#[cfg(feature = "dev-approvals")]
+fn days_from_now(days: Option<u32>) -> Option<i64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    days.map(|days| i64::try_from(now).unwrap_or(i64::MAX) + i64::from(days) * 86_400_000)
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Answer {
     Approve,
@@ -604,6 +641,31 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             })
         }
         CtlCommand::Grant(GrantCommand::List) => Message::GrantList(delego_protocol::GrantList {}),
+        CtlCommand::Memory(MemoryCommand::List) => {
+            Message::MemoryList(delego_protocol::MemoryList {})
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Memory(MemoryCommand::Keep { id, expires_days }) => {
+            Message::MemoryKeep(delego_protocol::MemoryKeep {
+                memory_item_id: id.clone(),
+                expires_at_ms: days_from_now(*expires_days),
+            })
+        }
+        CtlCommand::Memory(MemoryCommand::Reject { id }) => {
+            Message::MemoryReject(delego_protocol::MemoryReject {
+                memory_item_id: id.clone(),
+            })
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Memory(MemoryCommand::Correct {
+            id,
+            statement,
+            expires_days,
+        }) => Message::MemoryCorrect(delego_protocol::MemoryCorrect {
+            memory_item_id: id.clone(),
+            statement: statement.clone(),
+            expires_at_ms: days_from_now(*expires_days),
+        }),
         CtlCommand::Grant(GrantCommand::Revoke { id }) => {
             Message::GrantRevoke(delego_protocol::GrantRevoke {
                 grant_id: id.clone(),

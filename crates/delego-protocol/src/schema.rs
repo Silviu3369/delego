@@ -11,16 +11,17 @@ use crate::message::{
     ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
     DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
     GrantList, GrantListing, GrantRevoke, GrantRevoked, HealthGet, HealthStatus, InboxAdd,
-    InboxAdded, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText,
-    ProviderAdd, ProviderAdded, ProviderGet, ProviderList, ProviderListing, ProviderModelList,
-    ProviderModels, ProviderRemove, ProviderRemoved, ProviderSetEnabled, ProviderTest,
-    ProviderTested, ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel,
-    RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
-    RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing,
-    TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList, ToolListing, ToolReview,
-    ToolReviewed, ToolServerAdd, ToolServerAdded, ToolServerList, ToolServerListing,
-    ToolServerRefresh, ToolServerRefreshed, ToolServerRemove, ToolServerRemoved, WatchlistGet,
-    WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    InboxAdded, MemoryCorrect, MemoryCorrected, MemoryKeep, MemoryKept, MemoryList, MemoryListing,
+    MemoryReject, MemoryRejected, ModelEnable, ModelEnabled, ModelQualified, ModelQualify,
+    PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList,
+    ProviderListing, ProviderModelList, ProviderModels, ProviderRemove, ProviderRemoved,
+    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
+    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
+    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
+    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
+    ToolListing, ToolReview, ToolReviewed, ToolServerAdd, ToolServerAdded, ToolServerList,
+    ToolServerListing, ToolServerRefresh, ToolServerRefreshed, ToolServerRemove, ToolServerRemoved,
+    WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -263,6 +264,22 @@ enum Kind {
     ToolReview,
     #[serde(rename = "tool.reviewed")]
     ToolReviewed,
+    #[serde(rename = "memory.list")]
+    MemoryList,
+    #[serde(rename = "memory.listing")]
+    MemoryListing,
+    #[serde(rename = "memory.keep")]
+    MemoryKeep,
+    #[serde(rename = "memory.kept")]
+    MemoryKept,
+    #[serde(rename = "memory.reject")]
+    MemoryReject,
+    #[serde(rename = "memory.rejected")]
+    MemoryRejected,
+    #[serde(rename = "memory.correct")]
+    MemoryCorrect,
+    #[serde(rename = "memory.corrected")]
+    MemoryCorrected,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -407,5 +424,13 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ),
         ("tool.review.json", value(schema_for!(ToolReview))),
         ("tool.reviewed.json", value(schema_for!(ToolReviewed))),
+        ("memory.list.json", value(schema_for!(MemoryList))),
+        ("memory.listing.json", value(schema_for!(MemoryListing))),
+        ("memory.keep.json", value(schema_for!(MemoryKeep))),
+        ("memory.kept.json", value(schema_for!(MemoryKept))),
+        ("memory.reject.json", value(schema_for!(MemoryReject))),
+        ("memory.rejected.json", value(schema_for!(MemoryRejected))),
+        ("memory.correct.json", value(schema_for!(MemoryCorrect))),
+        ("memory.corrected.json", value(schema_for!(MemoryCorrected))),
     ]
 }

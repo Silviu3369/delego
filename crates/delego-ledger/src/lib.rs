@@ -6,6 +6,7 @@ pub mod digest;
 pub mod dispatch;
 pub mod events;
 pub mod leases;
+pub mod memory;
 pub mod operations;
 pub mod preferences;
 pub mod providers;
@@ -32,6 +33,11 @@ pub use events::{
     verify_chain,
 };
 pub use leases::{Lease, claim, lease_holder, release, renew};
+pub use memory::{
+    MEMORY_SOURCES_MAX, MEMORY_STATEMENT_MAX_CHARS, MemoryProposal, MemoryRecord, MemorySource,
+    MemoryStatus, check_memory_statement, correct_memory, keep_memory, memory_item, memory_items,
+    propose_memory, reject_memory,
+};
 pub use operations::{
     Fence, NewOperation, OperationKind, OperationRecord, Proposal, ToolIdentity, idempotency_key,
     propose, transition,
