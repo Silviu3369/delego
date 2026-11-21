@@ -1,7 +1,8 @@
-import { CircleCheck, CircleQuestionMark, FileText, KeyRound } from "lucide-react";
+import { CircleCheck, CircleQuestionMark, FileText, KeyRound, Wrench } from "lucide-react";
 import { AGENTS, agentName, cap } from "./presets";
 import { AgentTile } from "./Agents";
-import type { ApprovalView, ArtifactSummary, RunSummary } from "./core";
+import type { ApprovalView, ArtifactSummary, RunSummary, ToolServerView } from "./core";
+import { changedTools } from "./ToolServers";
 import { ApprovalRow } from "./Approvals";
 import { QuestionCard } from "./Conversation";
 import { usePolled } from "./poll";
@@ -11,7 +12,8 @@ import { lastLine, stepsLine } from "./Work";
 import { TERMINAL, eventWithKind, localTime, stateWords, statusText, waitingText } from "./words";
 
 // M3 T3.6, T3.6a, T3.6b: the Control room (ux.md §4.1). What needs the person (approvals,
-// questions from agents, unknown outcomes) always first, then the agents, the work in progress
+// questions from agents, unknown outcomes, runs waiting for an account, tools changed since the
+// person reviewed them: M5 T5.12) always first, then the agents, the work in progress
 // with what each did last, what finished recently, the latest outputs and the engine. All read
 // from Core, nothing kept between openings.
 
@@ -51,16 +53,20 @@ export function Home({
   onOpenAgent,
   onAssign,
   onOpenPermissions,
+  onOpenToolServers,
 }: {
   version: string;
   onOpenRun: (runId: string) => void;
   onOpenAgent: (agentId: string) => void;
   onAssign: (agentId?: string) => void;
   onOpenPermissions: () => void;
+  onOpenToolServers: () => void;
 }) {
   const runs = usePolled<{ runs: RunSummary[] }>("run_list");
   const approvals = usePolled<{ approvals: ApprovalView[] }>("approval_list");
   const reports = usePolled<{ artifacts: ArtifactSummary[] }>("artifact_list");
+  const servers = usePolled<{ servers: ToolServerView[] }>("tool_server_list");
+  const changed = (servers.value?.servers ?? []).map((server) => ({ server, tools: changedTools(server) })).filter((entry) => entry.tools.length > 0);
   const pending = approvals.value?.approvals ?? [];
   const all = runs.value?.runs ?? [];
   const unknown = all.filter((r) => r.waiting_reason === "RECONCILIATION");
@@ -68,7 +74,7 @@ export function Home({
   const accounts = all.filter((r) => r.waiting_reason === "CONNECTION_REQUIRED");
   const live = all.filter((r) => !TERMINAL.includes(r.status));
   const finished = all.filter((r) => TERMINAL.includes(r.status));
-  const needs = pending.length + unknown.length + questions.length + accounts.length;
+  const needs = pending.length + unknown.length + questions.length + accounts.length + changed.length;
 
   return (
     <section className="page" aria-labelledby="control-title">
@@ -138,6 +144,17 @@ export function Home({
               }
             >
               <p>{`"${run.goal}" waits for an account: enter a new token for it in Connections, Accounts. Nothing was sent.`}</p>
+            </DelegoCard>
+          ))}
+          {changed.map(({ server, tools }) => (
+            <DelegoCard key={server.server_id} label="A tool changed" icon={Wrench} tone="auth"
+              actions={
+                <button type="button" className="btn" onClick={onOpenToolServers}>
+                  Open Tool servers
+                </button>
+              }
+            >
+              <p>{`${server.name} changed ${tools.length === 1 ? `the tool ${tools[0].name}` : `${tools.length} tools`} since you reviewed ${tools.length === 1 ? "it" : "them"}: agents cannot use ${tools.length === 1 ? "it" : "them"} until you look again.`}</p>
             </DelegoCard>
           ))}
         </div>

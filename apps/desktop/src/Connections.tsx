@@ -1,8 +1,9 @@
-import { Cpu, KeyRound, Plus, ShieldCheck, Wrench } from "lucide-react";
+import { Cpu, KeyRound, Plus, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { call, type AccountView, type ConnectorView, type ModelView, type ProviderView, type ToolView } from "./core";
 import { usePolled } from "./poll";
-import { Facts, Glyph, PageHead, Pill, Planned } from "./ui";
+import { ToolServers } from "./ToolServers";
+import { Facts, Glyph, PageHead, Pill } from "./ui";
 import {
   capabilityText,
   dataClassText,
@@ -17,12 +18,13 @@ import {
 
 // M3 T3.7 (ux.md §4.6, §5): Connections. Models: where each class of your data may go, the
 // providers, and each model's qualification per capability, with a paused qualification and how
-// to continue it. Tools: the catalogue of this build's tools, read-only. Accounts (M4 T4.2): what
+// to continue it. Tools: the catalogue of this build's tools, read-only. Tool servers (M5 T5.12,
+// ToolServers.tsx): remote MCP servers and the review of each tool. Accounts (M4 T4.2): what
 // a connector acts on, its one destination and its token's name. Everything shown is Core's
 // answer; every change goes through a shell command that Core checks; a key or a token is typed
 // only in the shell's Windows prompt.
 
-type Tab = "models" | "tools" | "servers" | "accounts";
+export type ConnectionsTab = "models" | "tools" | "servers" | "accounts";
 
 const CLASSES = ["PUBLIC", "INTERNAL", "CONFIDENTIAL"];
 const LOCALITIES = ["LOCAL", "LAN", "REMOTE"];
@@ -660,9 +662,9 @@ function Accounts() {
   );
 }
 
-export function ConnectionsPlace() {
-  const [tab, setTab] = useState<Tab>("models");
-  const tabs: [Tab, string][] = [
+export function ConnectionsPlace({ initial }: { initial?: ConnectionsTab }) {
+  const [tab, setTab] = useState<ConnectionsTab>(initial ?? "models");
+  const tabs: [ConnectionsTab, string][] = [
     ["models", "Models"],
     ["tools", "Tools"],
     ["servers", "Tool servers"],
@@ -670,7 +672,7 @@ export function ConnectionsPlace() {
   ];
   return (
     <section className="page" aria-labelledby="connections-title">
-      <PageHead id="connections-title" title="Connections" lead="The parts Delego works with: the models it may call, the tools agents may use, the accounts connectors act on, and later tool servers." />
+      <PageHead id="connections-title" title="Connections" lead="The parts Delego works with: the models it may call, the tools agents may use, the tool servers that offer more of them, and the accounts connectors act on." />
       <div className="tabs" role="tablist" aria-label="Connections">
         {tabs.map(([name, label]) => (
           <button key={name} type="button" role="tab" aria-selected={tab === name} className="tab" onClick={() => setTab(name)}>
@@ -680,13 +682,7 @@ export function ConnectionsPlace() {
       </div>
       {tab === "models" && <Models />}
       {tab === "tools" && <ToolsCatalogue />}
-      {tab === "servers" && (
-        <div className="later-box">
-          <p>
-            <Glyph icon={Wrench} size={14} /> Tool servers (MCP): remote servers first, each reviewed tool by tool before an agent may use it; local servers after ADR-028. <Planned when="M5" />
-          </p>
-        </div>
-      )}
+      {tab === "servers" && <ToolServers />}
       {tab === "accounts" && <Accounts />}
     </section>
   );

@@ -43,6 +43,11 @@ export type Command =
   | "table_save_csv"
   | "grant_list"
   | "grant_revoke"
+  | "tool_server_list"
+  | "tool_server_add"
+  | "tool_server_refresh"
+  | "tool_server_remove"
+  | "tool_review"
   | "account_add"
   | "account_remove"
   | "key_enter"
@@ -310,6 +315,38 @@ export type ToolView = {
   allowed: number;
   asked: number;
   refused: number;
+};
+
+/** One tool of a tool server, as listed and as reviewed (M5 T5.12). Its description, schema and
+ * annotations are the server's own: text Delego cannot vouch for. */
+export type ServerToolView = {
+  tool_id: string;
+  name: string;
+  description: string;
+  input_schema: unknown;
+  annotations: unknown;
+  /** What a review fixes: the tool's name, description and input schema. */
+  digest: string;
+  /** UNREVIEWED, APPROVED, REFUSED, CHANGED (approved for another digest) or GONE. */
+  status: string;
+  class: string | null;
+  egress: boolean | null;
+  reviewed_description: string | null;
+  reviewed_schema: unknown;
+  reviewed_at_ms: number | null;
+};
+
+/** A remote tool server the person added (M5 T5.12); its label is its own words. */
+export type ToolServerView = {
+  server_id: string;
+  name: string;
+  url: string;
+  locality: string;
+  label: string;
+  protocol_version: string;
+  added_at_ms: number;
+  checked_at_ms: number | null;
+  tools: ServerToolView[];
 };
 
 /** An agent as Core defines it (M5 T5.3): its version, its skill, the tools it may use with what

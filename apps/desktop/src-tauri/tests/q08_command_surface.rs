@@ -24,7 +24,8 @@ use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending,
     ApprovalView, ArtifactContent, DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode,
-    HealthStatus, InboxAdded, Message, ProviderAdded, ProviderView, SkillImported, SkillView,
+    HealthStatus, InboxAdded, Message, ProviderAdded, ProviderView, ServerToolView, SkillImported,
+    SkillView, ToolDecision, ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView,
     change_subject,
 };
 use serde_json::{Value, json};
@@ -62,9 +63,11 @@ enum Answer {
     /// `artifact.content` with a one-row table for `artifact.get` (M5 T5.6); `not_found` for
     /// anything else.
     Table,
-    /// The three changes that widen where data may go (M5 T5.16): `confirmation_required`
-    /// without `confirmed`, their answer with it; `data_policy.state` for `data_policy.get`
-    /// (INTERNAL: LOCAL); `not_found` for anything else.
+    /// The three changes that widen where data may go (M5 T5.16) and the two that widen what
+    /// agents may do (M5 T5.12: a tool server added, a tool approved): `confirmation_required`
+    /// without `confirmed`, their answer with it; a tool refused is answered at once;
+    /// `data_policy.state` for `data_policy.get` (INTERNAL: LOCAL); [`listed_server`] for
+    /// `tool_server.list`; `not_found` for anything else.
     Changes,
 }
 
@@ -78,6 +81,38 @@ fn account_record(id: &str, credential_ref: &str) -> AccountView {
         destination: "owner/repository".to_string(),
         credential_ref: credential_ref.to_string(),
         added_at_ms: 1_794_086_826_616,
+    }
+}
+
+/// The tool server the fake Core lists (M5 T5.12): `docs`, with one tool, `search`, listed with
+/// TOOL_DIGEST.
+const SERVER: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40cc";
+const TOOL_DIGEST: &str = "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9";
+
+fn listed_server() -> ToolServerView {
+    ToolServerView {
+        server_id: SERVER.to_string(),
+        name: "docs".to_string(),
+        url: "https://docs.example.test/mcp".to_string(),
+        locality: "REMOTE".to_string(),
+        label: "Docs".to_string(),
+        protocol_version: "2025-06-18".to_string(),
+        added_at_ms: 1_794_086_826_616,
+        checked_at_ms: Some(1_794_086_826_616),
+        tools: vec![ServerToolView {
+            tool_id: "mcp.docs.search".to_string(),
+            name: "search".to_string(),
+            description: "Searches the documentation.".to_string(),
+            input_schema: json!({"type": "object", "properties": {"question": {"type": "string"}}}),
+            annotations: json!({"readOnlyHint": true}),
+            digest: TOOL_DIGEST.to_string(),
+            status: "UNREVIEWED".to_string(),
+            class: None,
+            egress: None,
+            reviewed_description: None,
+            reviewed_schema: None,
+            reviewed_at_ms: None,
+        }],
     }
 }
 
@@ -311,6 +346,30 @@ impl FakeCore {
                                         }
                                         Message::DataPolicySet(set) if set.confirmed.is_none() => {
                                             confirmation()
+                                        }
+                                        Message::ToolServerAdd(add) if add.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::ToolServerAdd(_) => {
+                                            Message::ToolServerAdded(ToolServerAdded {
+                                                server: listed_server(),
+                                            })
+                                        }
+                                        Message::ToolReview(review)
+                                            if review.decision == ToolDecision::Approve
+                                                && review.confirmed.is_none() =>
+                                        {
+                                            confirmation()
+                                        }
+                                        Message::ToolReview(_) => {
+                                            Message::ToolReviewed(ToolReviewed {
+                                                server: listed_server(),
+                                            })
+                                        }
+                                        Message::ToolServerList(_) => {
+                                            Message::ToolServerListing(ToolServerListing {
+                                                servers: vec![listed_server()],
+                                            })
                                         }
                                         Message::DataPolicySet(_) | Message::DataPolicyGet(_) => {
                                             Message::DataPolicyState(DataPolicyState {
@@ -568,6 +627,19 @@ fn valid(command: &str) -> (Value, &'static str) {
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
         "grant_list" => (json!({}), "grant.list"),
         "grant_revoke" => (json!({"grant_id": run}), "grant.revoke"),
+        // M5 T5.12: tool servers. Approving a tool goes to Core as asked first; only a
+        // `confirmation_required` answer opens the native confirmation.
+        "tool_server_list" => (json!({}), "tool_server.list"),
+        "tool_server_add" => (
+            json!({"name": "docs", "url": "https://docs.example.test/mcp"}),
+            "tool_server.add",
+        ),
+        "tool_server_refresh" => (json!({"server_id": SERVER}), "tool_server.refresh"),
+        "tool_server_remove" => (json!({"server_id": SERVER}), "tool_server.remove"),
+        "tool_review" => (
+            json!({"server_id": SERVER, "tool": "search", "decision": "approve", "digest": TOOL_DIGEST, "class": "R1", "description": "Searches the documentation for articles."}),
+            "tool.review",
+        ),
         "watchlist_set" => (
             json!({"items": [{"kind": "run", "id": run}, {"kind": "agent", "id": "investigator"}]}),
             "watchlist.set",
@@ -962,6 +1034,20 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "account.added",
             "Add w2-test",
         ),
+        (
+            "tool_server_add",
+            json!({"name": "docs", "url": "https://docs.example.test/mcp"}),
+            "tool_server.add",
+            "tool_server.added",
+            "Add docs",
+        ),
+        (
+            "tool_review",
+            json!({"server_id": SERVER, "tool": "search", "decision": "approve", "digest": TOOL_DIGEST, "class": "R1"}),
+            "tool.review",
+            "tool.reviewed",
+            "Allow search",
+        ),
     ];
     for (command, args, kind, answer_kind, label) in changes {
         let call = json!({ "args": args });
@@ -1013,6 +1099,83 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
         .find(|text| text.confirm_label == "Allow INTERNAL to REMOTE")
         .expect("the policy's confirmation");
     assert!(policy.content.contains("Now: LOCAL"), "{}", policy.content);
+}
+
+/// M5 T5.12: a tool is approved only as Core lists it, for the digest the person saw; the
+/// confirmation shows its server's address and what the model is told; refusing one narrows
+/// and needs no confirmation.
+#[test]
+fn q08_a_tool_is_approved_only_as_core_lists_it_and_refused_without_a_confirmation() {
+    let core = FakeCore::start("tools");
+    core.answer_with(Answer::Changes);
+    let shown: Arc<Mutex<Vec<ConfirmationText>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = shown.clone();
+    let show: ShowConfirmation = Arc::new(move |text: &ConfirmationText, _owner| {
+        log.lock().expect("log").push(text.clone());
+        true
+    });
+    let (_app, main, _link) = app_confirming(&core, show);
+
+    // Refused: sent as asked, answered at once, nothing shown.
+    let refused = invoke(
+        &main,
+        "tool_review",
+        json!({"args": {"server_id": SERVER, "tool": "search", "decision": "refuse"}}),
+        LOCAL,
+    )
+    .expect("refused tool");
+    assert_eq!(refused["kind"], "tool.reviewed", "{refused}");
+    assert!(shown.lock().expect("log").is_empty(), "no confirmation");
+
+    // A digest other than the one Core lists: Core is asked, the window is not shown, and
+    // nothing confirmed is sent.
+    let before = core.received().len();
+    let changed = invoke(
+        &main,
+        "tool_review",
+        json!({"args": {"server_id": SERVER, "tool": "search", "decision": "approve", "digest": "ab".repeat(32), "class": "R1"}}),
+        LOCAL,
+    )
+    .expect_err("another digest");
+    assert_eq!(changed["code"], "conflict", "{changed}");
+    assert!(shown.lock().expect("log").is_empty(), "no confirmation");
+    let kinds: Vec<&str> = core.received()[before..]
+        .iter()
+        .map(|envelope| envelope.message.kind())
+        .collect();
+    assert_eq!(kinds, ["tool.review", "tool_server.list"]);
+
+    // As listed: the window shows the tool from Core's listing, and what the model is told.
+    let approved = invoke(
+        &main,
+        "tool_review",
+        json!({"args": {"server_id": SERVER, "tool": "search", "decision": "approve", "digest": TOOL_DIGEST, "class": "R1"}}),
+        LOCAL,
+    )
+    .expect("approved");
+    assert_eq!(approved["kind"], "tool.reviewed", "{approved}");
+    let text = shown.lock().expect("log").last().cloned().expect("shown");
+    assert!(
+        text.content
+            .contains("Server: docs at https://docs.example.test/mcp"),
+        "{text:?}"
+    );
+    assert!(
+        text.content
+            .contains("The model is told: Searches the documentation."),
+        "{text:?}"
+    );
+    assert!(text.content.contains("Class: R1, reads only"), "{text:?}");
+    match &core.received().last().expect("sent").message {
+        Message::ToolReview(review) => {
+            assert_eq!(review.digest.as_deref(), Some(TOOL_DIGEST));
+            assert_eq!(
+                review.confirmed,
+                change_subject(&Message::ToolReview(review.clone()))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// M5 T5.6: a table's CSV copy is written by the shell, where the person chose in its save

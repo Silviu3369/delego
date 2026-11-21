@@ -29,7 +29,7 @@ export type Place =
   | { name: "work" }
   | { name: "workflows" }
   | { name: "agents" }
-  | { name: "connections" }
+  | { name: "connections"; tab?: "models" | "tools" | "servers" | "accounts" }
   | { name: "library" }
   | { name: "permissions" }
   | { name: "activity" }

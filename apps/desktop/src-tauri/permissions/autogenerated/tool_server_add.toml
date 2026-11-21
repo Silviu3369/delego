@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tool-server-add"
+description = "Enables the tool_server_add command without any pre-configured scope."
+commands.allow = ["tool_server_add"]
+
+[[permission]]
+identifier = "deny-tool-server-add"
+description = "Denies the tool_server_add command without any pre-configured scope."
+commands.deny = ["tool_server_add"]

@@ -45,6 +45,11 @@
     "allow-table-save-csv",
     "allow-grant-list",
     "allow-grant-revoke",
+    "allow-tool-server-list",
+    "allow-tool-server-add",
+    "allow-tool-server-refresh",
+    "allow-tool-server-remove",
+    "allow-tool-review",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

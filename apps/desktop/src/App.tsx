@@ -152,6 +152,7 @@ function App() {
                 onOpenAgent={openAgent}
                 onAssign={assign}
                 onOpenPermissions={() => open({ name: "permissions" })}
+                onOpenToolServers={() => open({ name: "connections", tab: "servers" })}
               />
             )}
             {place.name === "work" && <WorkBoard onOpenRun={openRun} onAssign={() => assign()} />}
@@ -171,7 +172,7 @@ function App() {
             )}
             {place.name === "permissions" && <Permissions onOpenRun={openRun} />}
             {place.name === "settings" && <SettingsPlace version={engine.version} />}
-            {place.name === "connections" && <ConnectionsPlace />}
+            {place.name === "connections" && <ConnectionsPlace key={place.tab ?? "models"} initial={place.tab} />}
             {place.name === "library" && <LibraryPlace onOpenRun={openRun} />}
             {["workflows", "activity"].includes(place.name) && <LaterPlace name={place.name} />}
           </>

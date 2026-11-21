@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tool-review"
+description = "Enables the tool_review command without any pre-configured scope."
+commands.allow = ["tool_review"]
+
+[[permission]]
+identifier = "deny-tool-review"
+description = "Denies the tool_review command without any pre-configured scope."
+commands.deny = ["tool_review"]

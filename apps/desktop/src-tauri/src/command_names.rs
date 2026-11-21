@@ -47,4 +47,9 @@ pub const COMMANDS: &[&str] = &[
     "table_save_csv",
     "grant_list",
     "grant_revoke",
+    "tool_server_list",
+    "tool_server_add",
+    "tool_server_refresh",
+    "tool_server_remove",
+    "tool_review",
 ];
