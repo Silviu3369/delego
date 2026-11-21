@@ -567,14 +567,36 @@ impl CoreState {
             Message::MemoryList(_) => {
                 crate::memory::list(&self.database, self.workspace, self.now())
             }
+            // M5 T5.8: checked, then completed only in the native confirmation (or ctl in
+            // development builds), as a change that widens what later runs are told.
             Message::MemoryKeep(keep) => {
-                crate::memory::keep(&self.database, self.workspace, keep, client, self.now())
+                crate::memory::check_keep(&self.database, self.workspace, keep, self.now())
+                    .and_then(|()| self.widening(&request.message, client))
+                    .and_then(|()| {
+                        crate::memory::keep(
+                            &self.database,
+                            self.workspace,
+                            keep,
+                            client,
+                            self.now(),
+                        )
+                    })
             }
             Message::MemoryReject(reject) => {
                 crate::memory::reject(&self.database, self.workspace, reject, client, self.now())
             }
             Message::MemoryCorrect(correct) => {
-                crate::memory::correct(&self.database, self.workspace, correct, client, self.now())
+                crate::memory::check_correct(&self.database, self.workspace, correct, self.now())
+                    .and_then(|()| self.widening(&request.message, client))
+                    .and_then(|()| {
+                        crate::memory::correct(
+                            &self.database,
+                            self.workspace,
+                            correct,
+                            client,
+                            self.now(),
+                        )
+                    })
             }
             Message::ToolServerList(_) => crate::toolservers::list(&self.database),
             Message::ToolServerRemove(remove) => {
@@ -779,6 +801,8 @@ impl CoreState {
             Message::AccountAdd(add) => add.confirmed.as_ref(),
             Message::ToolServerAdd(add) => add.confirmed.as_ref(),
             Message::ToolReview(review) => review.confirmed.as_ref(),
+            Message::MemoryKeep(keep) => keep.confirmed.as_ref(),
+            Message::MemoryCorrect(correct) => correct.confirmed.as_ref(),
             Message::DataPolicySet(set) => {
                 let reader = self.database.reader().map_err(internal)?;
                 let policy = ledger::data_policy(&reader, self.workspace)

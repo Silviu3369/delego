@@ -1,8 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Body of `memory.keep`: the person keeps an item (proposed, or kept again after a review),\noptionally until a time. It reaches later model calls, so until M5 T5.8 decides the window's\nconfirmation only `ctl` in development builds may send it.",
+  "description": "Body of `memory.keep`: the person keeps an item (proposed, or kept again after a review),\noptionally until a time. It reaches later model calls as the person's statement, so the\ndesktop's native confirmation completes it (M5 T5.8; Silviu, 21 Nov 2026); `ctl` keeps one\nonly in development builds.",
   "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
     "expires_at_ms": {
       "format": "int64",
       "type": [

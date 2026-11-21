@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-correct"
+description = "Enables the memory_correct command without any pre-configured scope."
+commands.allow = ["memory_correct"]
+
+[[permission]]
+identifier = "deny-memory-correct"
+description = "Denies the memory_correct command without any pre-configured scope."
+commands.deny = ["memory_correct"]

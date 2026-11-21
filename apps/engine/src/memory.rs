@@ -1,14 +1,17 @@
 //! Curated memory through Core (M5 T5.7; ADR-017; architecture.md §13.2).
 //!
 //! - A model proposes (`memory.propose`, in the worker); the person keeps, rejects or corrects
-//!   here. Keeping and correcting reach later model calls, so until M5 T5.8 decides the
-//!   window's confirmation only `ctl` in development builds may do them (Silviu, 21 Nov 2026).
-//!   Rejecting narrows and is open to every client.
+//!   here. Keeping and correcting reach later model calls as the person's statement, so the
+//!   desktop's native confirmation completes them, and `ctl` does them only in development
+//!   builds (M5 T5.8; Silviu, 21 Nov 2026): Core's `widening`, as for a provider. Each is
+//!   checked first ([`check_keep`], [`check_correct`]), so the person confirms only a change
+//!   Core will make. Rejecting narrows and is open to every client.
 //! - When Core creates a run it pins the kept items that hold now and that the run could read
 //!   ([`delego_memory::for_run`]); a task never names them.
 
 use crate::approvals::Client;
 use delego_domain::{DataClass, EventId, MemoryItemId, SystemIds, Timestamp, WorkspaceId};
+use delego_ledger::check_memory_statement;
 use delego_ledger::{self as ledger, LedgerError, MemoryRecord, MemoryStatus};
 use delego_protocol::{
     ErrorCode, MemoryCorrect, MemoryCorrected, MemoryItemView, MemoryKeep, MemoryKept,
@@ -74,21 +77,69 @@ pub fn list(
     }))
 }
 
-/// Who may keep or correct an item now, and as whom it is recorded.
-fn keeper(client: Client) -> Result<&'static str, Refusal> {
+/// As whom a keep or a correction is recorded; Core's `widening` let it through first.
+fn keeper(client: Client) -> &'static str {
     match client {
-        Client::Engine if cfg!(feature = "dev-approvals") => Ok("ctl (dev-approvals)"),
-        Client::Engine => Err((
-            ErrorCode::Refused,
-            "keeping memory through ctl is for development builds until the window offers it \
-             (M5 T5.8)"
-                .to_string(),
-        )),
-        Client::Desktop => Err((
-            ErrorCode::Refused,
-            "keeping memory from the window arrives with M5 T5.8".to_string(),
-        )),
+        Client::Engine => "ctl (dev-approvals)",
+        Client::Desktop => "desktop (native confirmation)",
     }
+}
+
+/// The latest version `id` of an item of `workspace`, if the person may still decide on it.
+fn decidable(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    now: Timestamp,
+) -> Result<MemoryRecord, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let record = ledger::memory_items(&reader, workspace, now)
+        .map_err(refusal)?
+        .into_iter()
+        .find(|record| record.id == id)
+        .ok_or_else(|| (ErrorCode::NotFound, format!("no memory item `{id}`")))?;
+    match record.status {
+        MemoryStatus::Superseded => Err((
+            ErrorCode::Conflict,
+            "this version was corrected: decide on its latest version".to_string(),
+        )),
+        MemoryStatus::Rejected => Err((ErrorCode::Conflict, "this item was rejected".to_string())),
+        _ => Ok(record),
+    }
+}
+
+fn check_expiry(expires_at_ms: Option<i64>, now: Timestamp) -> Result<(), Refusal> {
+    match expires_at_ms {
+        Some(at) if at <= now.unix_millis() => Err((
+            ErrorCode::InvalidBody,
+            "an expiry is in the future".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What keeping needs, checked before the confirmation is asked for.
+pub fn check_keep(
+    database: &Database,
+    workspace: WorkspaceId,
+    keep: &MemoryKeep,
+    now: Timestamp,
+) -> Result<(), Refusal> {
+    check_expiry(keep.expires_at_ms, now)?;
+    decidable(database, workspace, &keep.memory_item_id, now).map(|_| ())
+}
+
+/// What a correction needs, checked before the confirmation is asked for.
+pub fn check_correct(
+    database: &Database,
+    workspace: WorkspaceId,
+    correct: &MemoryCorrect,
+    now: Timestamp,
+) -> Result<(), Refusal> {
+    check_memory_statement(&correct.statement)
+        .map_err(|reason| (ErrorCode::InvalidBody, reason))?;
+    check_expiry(correct.expires_at_ms, now)?;
+    decidable(database, workspace, &correct.memory_item_id, now).map(|_| ())
 }
 
 fn decider(client: Client) -> &'static str {
@@ -105,7 +156,7 @@ pub fn keep(
     client: Client,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
-    let by = keeper(client)?;
+    let by = keeper(client);
     let record = ledger::keep_memory(
         database,
         workspace,
@@ -149,7 +200,7 @@ pub fn correct(
     client: Client,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
-    let by = keeper(client)?;
+    let by = keeper(client);
     let record = ledger::correct_memory(
         database,
         workspace,

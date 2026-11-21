@@ -52,4 +52,8 @@ pub const COMMANDS: &[&str] = &[
     "tool_server_refresh",
     "tool_server_remove",
     "tool_review",
+    "memory_list",
+    "memory_keep",
+    "memory_reject",
+    "memory_correct",
 ];

@@ -4,14 +4,16 @@ import { call, type ArtifactSummary, type DocumentView, type RunSummary } from "
 import { usePolled } from "./poll";
 import { agentName, cap } from "./presets";
 import { OutputView } from "./RunView";
-import { Glyph, PageHead, Planned, Untrusted } from "./ui";
+import { MemoryPlace } from "./Memory";
+import { Glyph, PageHead, Untrusted } from "./ui";
 import { dataClassText, describe, localTime, sizeText } from "./words";
 
 // M3 T3.7 (ux.md §4.7): the Library. Reports and, since M5 T5.6, tables, each with its version,
 // the task that wrote it and its agent, opened in the reader with its citations (shown as text,
 // never as HTML).
 // Documents, each once at its latest version, by file name; adding one takes a file the person
-// chooses in the shell's Windows dialog, with a class they choose. Memory arrives with M5.
+// chooses in the shell's Windows dialog, with a class they choose. Memory (M5 T5.8, Memory.tsx):
+// facts a model proposed, kept only on the person's yes.
 // T3.9: a file for the inbox, chosen in the same kind of dialog; an agent reads it only when the
 // task names it, and its text stays content Delego cannot vouch for.
 
@@ -214,13 +216,7 @@ export function LibraryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void
       </div>
       {tab === "reports" && <Reports onOpenRun={onOpenRun} />}
       {tab === "documents" && <Documents />}
-      {tab === "memory" && (
-        <div className="later-box">
-          <p>
-            Facts an agent proposes to remember, each with its passage, kept only when you say yes. <Planned when="M5" />
-          </p>
-        </div>
-      )}
+      {tab === "memory" && <MemoryPlace onOpenRun={onOpenRun} />}
     </section>
   );
 }

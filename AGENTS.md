@@ -83,7 +83,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 # tool servers (M5 T5.11): toolserver add <name> <https-url> | list | refresh <id> | remove <id> | review <id> <tool> approve --class R1|R2|R3 --digest <hex> [--description <text>] | review <id> <tool> refuse
 #   (add and approve need --features dev-approvals; release builds complete them in the desktop's native confirmation)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
-# memory (M5 T5.7): memory list | reject <id>; memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals until T5.8
+# memory (M5 T5.7): memory list | reject <id>; memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
+#   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
 #   [--model-calls N --tool-calls N --total-tokens N --max-output-tokens N --model-attempts N] | update <id> [same, --all-tools, --clear-model] | retire <id>
 cargo fmt --all -- --check
@@ -94,7 +95,7 @@ bash ci/recovery-suite.sh 20                     # the recovery suite 20 times i
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 98%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
-bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1), an account added and removed (T4.2), W2 from a report's page (T4.6) a provider and a wider data rule confirmed natively (T5.16), and W3 from the window with its CSV copy saved through the Windows save dialog (T5.6) a standing permission made and revoked (T5.17), and a tool server added, its tool reviewed and the server removed (T5.12) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
+bash ci/ui-suite.sh 20                           # gates Q12 and Q8 (approvals), answering an agent (T3.6b) and adding a document through the Windows file dialog (T3.7) and W1 from the window only (T3.9), stray typing in the native confirmation (T4.1), an account added and removed (T4.2), W2 from a report's page (T4.6) a provider and a wider data rule confirmed natively (T5.16), and W3 from the window with its CSV copy saved through the Windows save dialog (T5.6) a standing permission made and revoked (T5.17), a tool server added, its tool reviewed and the server removed (T5.12), and a fact kept, corrected and rejected in Library → Memory (T5.8) with the real desktop window 20 times in a row (opens the window; needs Node; leave keyboard and mouse alone while it runs, as `ci/check-all.sh` runs the same tests)
 cargo test -p delego-models --test contract      # Q13 provider contract suite: the same scenarios on every protocol family
 cargo test -p delego-models --test conformance   # the qualification scenarios against fake servers (T2.9)
 cargo test -p delego-tools --test repository     # the repository connector's contract against its fake (T4.3)

@@ -50,6 +50,10 @@
     "allow-tool-server-refresh",
     "allow-tool-server-remove",
     "allow-tool-review",
+    "allow-memory-list",
+    "allow-memory-keep",
+    "allow-memory-reject",
+    "allow-memory-correct",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

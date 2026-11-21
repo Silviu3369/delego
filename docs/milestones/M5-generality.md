@@ -601,6 +601,11 @@ Done when: the tests pass; a W1 run through `ctl` uses a kept item and its manif
 
 Done when: the window test passes; Silviu tries it.
 
+**Status (21 Nov 2026).** Built; the window test passes; Silviu's try is next. His choices (21 Nov 2026, each as recommended): keeping and correcting are completed in the native confirmation (a compromised window could otherwise plant a "statement of the person" in every later task), rejecting needs none; `ctl` keeps only in development builds; the window offers no end (the default), 30 days, 90 days or 1 year; he tries it on a development build with facts proposed by scripted runs.
+- **Core and the shell:** `memory.keep` and `memory.correct` carry `confirmed` and go through Core's `widening`, checked first; the shell's `memory_list`, `memory_keep`, `memory_reject` and `memory_correct`, the native confirmation showing the statement from Core's record, where it comes from, what it rests on and until when (`render_change`); Q8 covers them.
+- **The window:** Library → Memory (`ux.md` §4.7).
+- **Window test t58:** two facts proposed by scripted runs; one kept ("Not now" keeps nothing) and the other rejected in the window; the kept one corrected; both keeps completed in the native confirmation and recorded as the desktop's; the next run is told the correction, and its manifest lists it.
+
 ## T5.9 — Routines in Core (Q14)
 
 - Routine definitions (`architecture.md` §14). Each routine stores:

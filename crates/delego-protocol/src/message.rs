@@ -1298,14 +1298,18 @@ pub struct MemoryListing {
 }
 
 /// Body of `memory.keep`: the person keeps an item (proposed, or kept again after a review),
-/// optionally until a time. It reaches later model calls, so until M5 T5.8 decides the window's
-/// confirmation only `ctl` in development builds may send it.
+/// optionally until a time. It reaches later model calls as the person's statement, so the
+/// desktop's native confirmation completes it (M5 T5.8; Silviu, 21 Nov 2026); `ctl` keeps one
+/// only in development builds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryKeep {
     pub memory_item_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
 }
 
 /// Body of `memory.kept`.
@@ -1338,6 +1342,9 @@ pub struct MemoryCorrect {
     pub statement: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
 }
 
 /// Body of `memory.corrected`: the new version.
@@ -2355,6 +2362,19 @@ pub fn change_subject(message: &Message) -> Option<Value> {
                 "description": review.description,
             }))
         }
+        // M5 T5.8: what later runs are told as the person's statement. An item's version is
+        // immutable, so its id names exactly the text kept.
+        Message::MemoryKeep(keep) => Some(serde_json::json!({
+            "change": "memory.keep",
+            "memory_item_id": keep.memory_item_id,
+            "expires_at_ms": keep.expires_at_ms,
+        })),
+        Message::MemoryCorrect(correct) => Some(serde_json::json!({
+            "change": "memory.correct",
+            "memory_item_id": correct.memory_item_id,
+            "statement": correct.statement,
+            "expires_at_ms": correct.expires_at_ms,
+        })),
         _ => None,
     }
 }
@@ -2434,5 +2454,30 @@ mod change_tests {
         assert_eq!(subject["class"], "R1");
         review.decision = ToolDecision::Refuse;
         assert_eq!(change_subject(&Message::ToolReview(review)), None);
+    }
+
+    #[test]
+    fn keeping_or_correcting_memory_is_a_change_and_rejecting_is_not() {
+        let keep = MemoryKeep {
+            memory_item_id: "m1".to_string(),
+            expires_at_ms: Some(9),
+            confirmed: None,
+        };
+        let subject = change_subject(&Message::MemoryKeep(keep)).expect("a change");
+        assert_eq!(subject["change"], "memory.keep");
+        assert_eq!(subject["memory_item_id"], "m1");
+        assert_eq!(subject["expires_at_ms"], 9);
+        let correct = MemoryCorrect {
+            memory_item_id: "m1".to_string(),
+            statement: "Revenue grew 12% in Q3 2026.".to_string(),
+            expires_at_ms: None,
+            confirmed: None,
+        };
+        let subject = change_subject(&Message::MemoryCorrect(correct)).expect("a change");
+        assert_eq!(subject["statement"], "Revenue grew 12% in Q3 2026.");
+        let reject = MemoryReject {
+            memory_item_id: "m1".to_string(),
+        };
+        assert_eq!(change_subject(&Message::MemoryReject(reject)), None);
     }
 }

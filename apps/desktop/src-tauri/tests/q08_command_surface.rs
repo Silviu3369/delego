@@ -24,7 +24,8 @@ use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending,
     ApprovalView, ArtifactContent, DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode,
-    GrantScope, HealthStatus, InboxAdded, Message, ProviderAdded, ProviderView, ServerToolView,
+    GrantScope, HealthStatus, InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept,
+    MemoryListing, MemoryRejected, Message, ProviderAdded, ProviderView, ServerToolView,
     SkillImported, SkillView, ToolDecision, ToolReviewed, ToolServerAdded, ToolServerListing,
     ToolServerView, change_subject,
 };
@@ -116,6 +117,28 @@ fn listed_server() -> ToolServerView {
             reviewed_schema: None,
             reviewed_at_ms: None,
         }],
+    }
+}
+
+/// The memory item the fake Core lists (M5 T5.8): proposed by a tainted run.
+const MEMORY_ITEM: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40ee";
+
+fn listed_memory() -> MemoryItemView {
+    MemoryItemView {
+        memory_item_id: MEMORY_ITEM.to_string(),
+        memory_id: MEMORY_ITEM.to_string(),
+        version: 1,
+        statement: "Revenue grew 12% in Q3.".to_string(),
+        sources: json!([{"source_id": "s", "passage": 1}]),
+        data_class: "INTERNAL".to_string(),
+        proposed_by_run: Some("0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4001".to_string()),
+        tainted: true,
+        status: "PROPOSED".to_string(),
+        decided_by: None,
+        decided_at_ms: None,
+        expires_at_ms: None,
+        supersedes: None,
+        created_at_ms: 1_794_086_826_616,
     }
 }
 
@@ -395,6 +418,32 @@ impl FakeCore {
                                                 servers: vec![listed_server()],
                                             })
                                         }
+                                        Message::MemoryKeep(keep) if keep.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::MemoryKeep(_) => Message::MemoryKept(MemoryKept {
+                                            item: listed_memory(),
+                                        }),
+                                        Message::MemoryCorrect(correct)
+                                            if correct.confirmed.is_none() =>
+                                        {
+                                            confirmation()
+                                        }
+                                        Message::MemoryCorrect(_) => {
+                                            Message::MemoryCorrected(MemoryCorrected {
+                                                item: listed_memory(),
+                                            })
+                                        }
+                                        Message::MemoryReject(_) => {
+                                            Message::MemoryRejected(MemoryRejected {
+                                                item: listed_memory(),
+                                            })
+                                        }
+                                        Message::MemoryList(_) => {
+                                            Message::MemoryListing(MemoryListing {
+                                                items: vec![listed_memory()],
+                                            })
+                                        }
                                         Message::DataPolicySet(_) | Message::DataPolicyGet(_) => {
                                             Message::DataPolicyState(DataPolicyState {
                                                 workspace_id: "w".to_string(),
@@ -672,6 +721,18 @@ fn valid(command: &str) -> (Value, &'static str) {
         // M5 T5.12: tool servers. Approving a tool goes to Core as asked first; only a
         // `confirmation_required` answer opens the native confirmation.
         "tool_server_list" => (json!({}), "tool_server.list"),
+        // M5 T5.8: keeping and correcting go to Core as asked first; only a
+        // `confirmation_required` answer opens the native confirmation.
+        "memory_list" => (json!({}), "memory.list"),
+        "memory_keep" => (
+            json!({"memory_item_id": MEMORY_ITEM, "expires_at_ms": 1_900_000_000_000_i64}),
+            "memory.keep",
+        ),
+        "memory_reject" => (json!({"memory_item_id": MEMORY_ITEM}), "memory.reject"),
+        "memory_correct" => (
+            json!({"memory_item_id": MEMORY_ITEM, "statement": "Revenue grew 12% in Q3 2026."}),
+            "memory.correct",
+        ),
         "tool_server_add" => (
             json!({"name": "docs", "url": "https://docs.example.test/mcp"}),
             "tool_server.add",
@@ -1089,6 +1150,20 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "tool.review",
             "tool.reviewed",
             "Allow search",
+        ),
+        (
+            "memory_keep",
+            json!({"memory_item_id": MEMORY_ITEM}),
+            "memory.keep",
+            "memory.kept",
+            "Keep it",
+        ),
+        (
+            "memory_correct",
+            json!({"memory_item_id": MEMORY_ITEM, "statement": "Revenue grew 12% in Q3 2026."}),
+            "memory.correct",
+            "memory.corrected",
+            "Keep the correction",
         ),
     ];
     for (command, args, kind, answer_kind, label) in changes {

@@ -14,6 +14,9 @@
 //! M5 T5.17: a standing permission made with an approval in the native confirmation, listed in
 //! Permissions with its use, and revoked there.
 //!
+//! M5 T5.8: a fact a scripted run proposed is kept, corrected and rejected in Library → Memory,
+//! keeping and correcting completed only in the native confirmation; the next run is told it.
+//!
 //! M5 T5.12: a tool server added, its tool reviewed and approved in the native confirmation, a
 //! changed tool blocked and shown in Needs you, and the server removed, on the fake MCP server;
 //! and a permission for any question to that server made from a public search's approval card.
@@ -2332,4 +2335,164 @@ fn t512_any_question_to_a_server_is_allowed_from_a_public_searchs_approval_card(
     let second = submit(&dir, &public_search("event log retention"));
     wait_for_run(&dir, &second, |body| body["status"] == "SUCCEEDED");
     assert_eq!(pending_approvals(&dir), 0, "nothing asked");
+}
+
+/// A run whose model proposes `statement`, resting on passage 1 of `source` (M5 T5.8).
+fn proposing(statement: &str, source: &str) -> Value {
+    json!({
+        "goal": "Note what matters about Q3",
+        "config": {
+            "system": [],
+            "tools": ["memory.propose"],
+            "max_class": "R2",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 3, "tool_calls": 3, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "model_script": [
+                {"tool_calls": [{"name": "memory.propose", "arguments": {"statement": statement, "sources": [{"source_id": source, "passage": 1}]}}]},
+                {"text": "Proposed."}
+            ]
+        }
+    })
+}
+
+/// A run with no tool, to see what it is told.
+fn telling() -> Value {
+    json!({
+        "goal": "What do you know about Q3?",
+        "config": {
+            "system": [],
+            "tools": [],
+            "max_class": "R1",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 2, "tool_calls": 1, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "model_script": [{"text": "Revenue grew."}]
+        }
+    })
+}
+
+/// The memory items of `run`'s first context manifest.
+fn memory_told(dir: &Path, run: &str) -> Vec<Value> {
+    let db = delego_storage::rusqlite::Connection::open_with_flags(
+        dir.join("delego.db"),
+        delego_storage::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("database");
+    let text: String = db
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND e.kind = 'context.manifest' ORDER BY e.seq LIMIT 1",
+            [run],
+            |row| row.get(0),
+        )
+        .expect("a manifest");
+    let manifest: Value = serde_json::from_str(&text).expect("json");
+    manifest["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item["slot"] == "memory")
+        .cloned()
+        .collect()
+}
+
+/// The latest memory item of `statement`, as `ctl memory list` gives it.
+fn fact(dir: &Path, statement: &str) -> Value {
+    answered(dir, &["memory", "list"])["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .rev()
+        .find(|item| item["statement"] == statement)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// M5 T5.8 (`ux.md` §4.7) in the real window: two facts proposed by scripted runs; in Library →
+/// Memory one is kept ("Not now" keeps nothing) and the other rejected; the kept one is then
+/// corrected, each keep completed only in the native confirmation, recorded as the desktop's;
+/// the next run is told the correction, and its manifest lists it.
+#[test]
+fn t58_a_fact_is_kept_corrected_and_rejected_in_the_window_and_the_next_run_is_told_it() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "memory");
+    let _core = Core::start(&dir);
+    let file = dir.join("q3.md");
+    std::fs::write(
+        &file,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n\nCosts rose 4%.",
+    )
+    .expect("document");
+    let q3 = answered(&dir, &["document", "add", file.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("source")
+        .to_string();
+    for statement in ["Revenue grew 12% in Q3.", "Costs rose 4% in Q3."] {
+        let run = submit(&dir, &proposing(statement, &q3));
+        wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    }
+
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Library");
+    window.when_shown("the Memory tab", || window.select_tab("Memory"));
+    window.wait_for(&[
+        "Proposed, waiting for your yes".to_string(),
+        "Revenue grew 12% in Q3.".to_string(),
+        "Costs rose 4% in Q3.".to_string(),
+    ]);
+
+    // Kept: "Not now" keeps nothing; confirmed, it is kept as the desktop's decision.
+    let keep = "Keep \u{201c}Revenue grew 12% in Q3.\u{201d}\u{2026}";
+    window.press_when_shown(MAIN_WINDOW, keep);
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not changed: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    assert_eq!(fact(&dir, "Revenue grew 12% in Q3.")["status"], "PROPOSED");
+    window.press_when_shown(MAIN_WINDOW, keep);
+    window.confirm_change("Keep it");
+    until_ctl(&dir, &["memory", "list"], |_| {
+        (fact(&dir, "Revenue grew 12% in Q3.")["status"] == "KEPT").then_some(())
+    });
+    assert_eq!(
+        fact(&dir, "Revenue grew 12% in Q3.")["decided_by"],
+        "desktop (native confirmation)"
+    );
+
+    // Rejected, with no confirmation (it narrows).
+    window.press_when_shown(MAIN_WINDOW, "Reject \u{201c}Costs rose 4% in Q3.\u{201d}");
+    until_ctl(&dir, &["memory", "list"], |_| {
+        (fact(&dir, "Costs rose 4% in Q3.")["status"] == "REJECTED").then_some(())
+    });
+
+    // Corrected: a new version, kept in the native confirmation.
+    window.press_when_shown(
+        MAIN_WINDOW,
+        "Correct \u{201c}Revenue grew 12% in Q3.\u{201d}\u{2026}",
+    );
+    window.when_shown("the statement", || {
+        window.fill("Your statement", "Revenue grew 12% in Q3 2026.")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Keep the correction\u{2026}");
+    window.confirm_change("Keep the correction");
+    let corrected = until_ctl(&dir, &["memory", "list"], |_| {
+        let item = fact(&dir, "Revenue grew 12% in Q3 2026.");
+        (item["status"] == "KEPT").then_some(item)
+    });
+    assert_eq!(corrected["version"], 2);
+    window.wait_for(&["Version 1: Revenue grew 12% in Q3.".to_string()]);
+
+    // The next run is told the correction, and only it.
+    let run = submit(&dir, &telling());
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    let told = memory_told(&dir, &run);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0]["version"],
+        format!("v2 {}", corrected["memory_item_id"].as_str().expect("id"))
+    );
 }

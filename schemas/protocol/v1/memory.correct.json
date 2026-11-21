@@ -3,6 +3,9 @@
   "additionalProperties": false,
   "description": "Body of `memory.correct`: a new version with the person's statement, kept; the old version\nis superseded. The same rule as [`MemoryKeep`].",
   "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
     "expires_at_ms": {
       "format": "int64",
       "type": [

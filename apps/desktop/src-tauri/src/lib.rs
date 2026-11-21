@@ -475,6 +475,38 @@ async fn tool_server_remove(link: Link<'_>, args: Value) -> Answer {
 
 /// Approving a tool shows the tool as Core lists it in the native confirmation; refusing one
 /// narrows and is sent as asked (Core needs no confirmation for it).
+// M5 T5.8: curated memory. Keeping and correcting are completed only by the native
+// confirmation (`delego_client::shell::change`); rejecting narrows and listing only reads.
+#[tauri::command]
+async fn memory_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "memory_list", args).await
+}
+
+#[tauri::command]
+async fn memory_keep<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "memory_keep", args).await
+}
+
+#[tauri::command]
+async fn memory_reject(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "memory_reject", args).await
+}
+
+#[tauri::command]
+async fn memory_correct<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "memory_correct", args).await
+}
+
 #[tauri::command]
 async fn tool_review<R: Runtime>(
     app: AppHandle<R>,
@@ -694,6 +726,10 @@ pub fn build<R: Runtime>(
             tool_server_refresh,
             tool_server_remove,
             tool_review,
+            memory_list,
+            memory_keep,
+            memory_reject,
+            memory_correct,
         ])
         .build(tauri::generate_context!())
 }

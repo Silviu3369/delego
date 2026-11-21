@@ -457,7 +457,8 @@ pub enum GrantCommand {
 pub enum MemoryCommand {
     /// Every version of every memory item, with its status.
     List,
-    /// Keeps an item, optionally for N days. Development builds only until M5 T5.8.
+    /// Keeps an item, optionally for N days. Development builds only: release builds keep one
+    /// in the desktop's native confirmation (M5 T5.8).
     #[cfg(feature = "dev-approvals")]
     Keep {
         id: String,
@@ -467,7 +468,7 @@ pub enum MemoryCommand {
     /// Rejects an item: later runs are not told it.
     Reject { id: String },
     /// Corrects an item: a new version with this statement, kept; the old one superseded.
-    /// Development builds only until M5 T5.8.
+    /// Development builds only, as keeping.
     #[cfg(feature = "dev-approvals")]
     Correct {
         id: String,
@@ -649,6 +650,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::MemoryKeep(delego_protocol::MemoryKeep {
                 memory_item_id: id.clone(),
                 expires_at_ms: days_from_now(*expires_days),
+                confirmed: None,
             })
         }
         CtlCommand::Memory(MemoryCommand::Reject { id }) => {
@@ -665,6 +667,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             memory_item_id: id.clone(),
             statement: statement.clone(),
             expires_at_ms: days_from_now(*expires_days),
+            confirmed: None,
         }),
         CtlCommand::Grant(GrantCommand::Revoke { id }) => {
             Message::GrantRevoke(delego_protocol::GrantRevoke {

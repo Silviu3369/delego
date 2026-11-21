@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-keep"
+description = "Enables the memory_keep command without any pre-configured scope."
+commands.allow = ["memory_keep"]
+
+[[permission]]
+identifier = "deny-memory-keep"
+description = "Denies the memory_keep command without any pre-configured scope."
+commands.deny = ["memory_keep"]

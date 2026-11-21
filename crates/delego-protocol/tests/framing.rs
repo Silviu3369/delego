@@ -785,6 +785,7 @@ fn round_trip_of_every_message_kind() {
         Message::MemoryKeep(MemoryKeep {
             memory_item_id: "m".to_string(),
             expires_at_ms: Some(9),
+            confirmed: Some(serde_json::json!({"change": "memory.keep"})),
         }),
         Message::MemoryKept(MemoryKept {
             item: memory_item(),
@@ -799,6 +800,7 @@ fn round_trip_of_every_message_kind() {
             memory_item_id: "m".to_string(),
             statement: "Revenue grew 12% in Q3 2026.".to_string(),
             expires_at_ms: None,
+            confirmed: None,
         }),
         Message::MemoryCorrected(MemoryCorrected {
             item: memory_item(),

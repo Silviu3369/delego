@@ -48,6 +48,10 @@ export type Command =
   | "tool_server_refresh"
   | "tool_server_remove"
   | "tool_review"
+  | "memory_list"
+  | "memory_keep"
+  | "memory_reject"
+  | "memory_correct"
   | "account_add"
   | "account_remove"
   | "key_enter"
@@ -238,6 +242,25 @@ export type ArtifactSummary = {
 };
 
 export type ArtifactContent = ArtifactSummary & { sha256: string; bytes: number; text: string | null };
+
+/** One version of a memory item (M5 T5.7, T5.8), as Core lists it. */
+export type MemoryItemView = {
+  memory_item_id: string;
+  memory_id: string;
+  version: number;
+  statement: string;
+  sources: unknown;
+  data_class: string;
+  proposed_by_run: string | null;
+  tainted: boolean;
+  /** PROPOSED, KEPT, REJECTED, SUPERSEDED, EXPIRED or REVIEW. */
+  status: string;
+  decided_by: string | null;
+  decided_at_ms: number | null;
+  expires_at_ms: number | null;
+  supersedes: string | null;
+  created_at_ms: number;
+};
 
 export type PassageText = {
   source_id: string;
