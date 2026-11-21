@@ -390,13 +390,17 @@ pub enum ApprovalCommand {
     /// Approvals waiting for the user, with exactly what each authorises.
     List,
     /// Decides an approval. Development builds only (ADR-012). With approve, --grant-days
-    /// 7|30|90 also allows the same action without asking for that long (M5 T5.17).
+    /// 7|30|90 also allows the same action without asking for that long (M5 T5.17); with
+    /// --any-question as well, any question the tool sends to the same server, for an approval
+    /// that offers it (M5 T5.12).
     #[cfg(feature = "dev-approvals")]
     Decide {
         id: String,
         decision: Answer,
         #[arg(long)]
         grant_days: Option<u32>,
+        #[arg(long, requires = "grant_days")]
+        any_question: bool,
     },
 }
 
@@ -584,6 +588,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             id,
             decision,
             grant_days,
+            any_question,
         }) => {
             use delego_protocol::{ApprovalAnswer, ApprovalDecide};
             Message::ApprovalDecide(ApprovalDecide {
@@ -595,6 +600,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                     Answer::Deny => ApprovalAnswer::Deny,
                 },
                 grant_days: *grant_days,
+                grant_scope: any_question.then_some(delego_protocol::GrantScope::AnyQuestion),
             })
         }
         CtlCommand::Grant(GrantCommand::List) => Message::GrantList(delego_protocol::GrantList {}),

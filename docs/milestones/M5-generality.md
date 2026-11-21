@@ -533,7 +533,7 @@ Done when: the tests pass and the network suite passes 20 consecutive runs.
   - the client reporting a call cut off after it was sent;
   - through the dispatcher with the fake server (`crates/delego-tools/tests/mcp.rs`): the class from the review, never annotations; a tainted internal run asks even with a public grant; a public run with the grant searches alone; a tool changed after its review is not called; a call cut off after it was sent is UNKNOWN for R3 and repeated for R1;
   - through `ctl` (`an_approved_tool_server_tool_runs_through_the_dispatcher`): the approved tool in the catalogue at once; an unapproved tool or a named server refused; the tainted run's search asks for approval (connection and destination on the approval) and, approved, reaches the server with exactly the model's arguments.
-- **Found:** the exception's grant bounds no argument, and a person cannot make one yet: a grant comes only with an approval and fixes its arguments (T5.17). How a person makes one (for example on the approval card of a public search) is for T5.12, with Silviu. Until then such a search asks for each call.
+- **Found:** the exception's grant bounds no argument, and a person cannot make one yet: a grant comes only with an approval and fixes its arguments (T5.17). How a person makes one (for example on the approval card of a public search) is for T5.12, with Silviu. Until then such a search asks for each call. *Decided and built at T5.12 (Silviu, 21 Nov 2026): from the approval card, `security.md` §5.1.*
 
 ## T5.12 — Tool servers from the window, Microsoft Learn live
 

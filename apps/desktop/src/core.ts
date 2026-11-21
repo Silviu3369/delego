@@ -223,6 +223,9 @@ export type ApprovalView = {
   digest: string;
   reason: string | null;
   subject: unknown;
+  /** M5 T5.12: approving may also allow any question this tool sends to its server, for a
+   * public read; Core decides it from its own record. */
+  any_question?: boolean;
 };
 
 export type ArtifactSummary = {

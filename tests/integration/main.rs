@@ -15,7 +15,8 @@
 //! Permissions with its use, and revoked there.
 //!
 //! M5 T5.12: a tool server added, its tool reviewed and approved in the native confirmation, a
-//! changed tool blocked and shown in Needs you, and the server removed, on the fake MCP server.
+//! changed tool blocked and shown in Needs you, and the server removed, on the fake MCP server;
+//! and a permission for any question to that server made from a public search's approval card.
 //!
 //! Gate Q8, the approval part with the real window (T3.4): pressing Approve in the WebView opens
 //! the native confirmation; cancelled there, nothing is decided; confirmed there, the run goes
@@ -2223,4 +2224,96 @@ fn t512_a_tool_server_is_added_its_tool_reviewed_and_removed_in_the_window() {
         answered(&dir, &["toolserver", "list"])["servers"],
         json!([])
     );
+}
+
+/// A task that asks the reviewed search one question in a run holding only PUBLIC data.
+fn public_search(query: &str) -> Value {
+    json!({
+        "goal": "Find what keeps credentials on Windows",
+        "config": {
+            "system": ["You are a careful assistant."],
+            "tools": ["mcp.docs.docs_search"],
+            "max_class": "R1",
+            "data_class": "PUBLIC",
+            "budgets": {"model_calls": 4, "tool_calls": 4, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
+            "model_script": [
+                {"tool_calls": [{"name": "mcp.docs.docs_search", "arguments": {"query": query}}]},
+                {"text": "Found it."}
+            ]
+        }
+    })
+}
+
+/// M5 T5.12 in the real window: the approval card of a public search offers a permission for
+/// any question to its server; confirmed in the native window, it is listed in Permissions as
+/// such, and another question runs without asking.
+#[test]
+fn t512_any_question_to_a_server_is_allowed_from_a_public_searchs_approval_card() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let server = fake_mcp_server(vec![docs_search(
+        "Searches public documentation for a query.",
+    )]);
+    server.answer_calls_with("Windows Credential Manager keeps them.");
+    let dir = fresh_dir("ui", "any-question");
+    let _core = Core::start(&dir);
+    // The server and its tool, through ctl (development build); the window part is the card.
+    let added = answered(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = added["tools"][0]["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    answered(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &digest,
+        ],
+    );
+    let first = submit(&dir, &public_search("credential manager"));
+    wait_for_run(&dir, &first, |body| body["status"] == "WAITING");
+
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Permissions 1 waiting for your answer");
+    window.wait_for(&[
+        format!("Approval needed: mcp.docs.docs_search to {}", server.url()),
+        "Also allow any question to this server without asking, in tasks that hold only PUBLIC data:"
+            .to_string(),
+    ]);
+    window.when_shown("the permission's choice", || {
+        window.select_tab("for 30 days")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Approve");
+    window.approve_in_confirmation_of(&format!(
+        "Call to {}, allow any question 30 days",
+        server.url()
+    ));
+    wait_for_run(&dir, &first, |body| body["status"] == "SUCCEEDED");
+    let grant = until_ctl(&dir, &["grant", "list"], |body| {
+        body["grants"][0]["grant_id"].as_str().map(str::to_string)
+    });
+    let listed = answered(&dir, &["grant", "list"])["grants"][0].clone();
+    assert_eq!(listed["grant_id"], grant.as_str());
+    assert_eq!(listed["bounds"], json!([]));
+    assert_eq!(listed["data_class"], "PUBLIC");
+    window.wait_for(&[
+        "any question this tool sends to this server, in tasks that hold only PUBLIC data"
+            .to_string(),
+        "tool server docs".to_string(),
+        "up to PUBLIC".to_string(),
+    ]);
+
+    // Another question runs without asking.
+    let second = submit(&dir, &public_search("event log retention"));
+    wait_for_run(&dir, &second, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(pending_approvals(&dir), 0, "nothing asked");
 }

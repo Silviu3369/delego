@@ -24,9 +24,9 @@ use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending,
     ApprovalView, ArtifactContent, DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode,
-    HealthStatus, InboxAdded, Message, ProviderAdded, ProviderView, ServerToolView, SkillImported,
-    SkillView, ToolDecision, ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView,
-    change_subject,
+    GrantScope, HealthStatus, InboxAdded, Message, ProviderAdded, ProviderView, ServerToolView,
+    SkillImported, SkillView, ToolDecision, ToolReviewed, ToolServerAdded, ToolServerListing,
+    ToolServerView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -63,6 +63,9 @@ enum Answer {
     /// `artifact.content` with a one-row table for `artifact.get` (M5 T5.6); `not_found` for
     /// anything else.
     Table,
+    /// [`pending_search`] for `approval.list`, `approval.decided` with a grant for
+    /// `approval.decide` (M5 T5.12); `not_found` for anything else.
+    Searches,
     /// The three changes that widen where data may go (M5 T5.16) and the two that widen what
     /// agents may do (M5 T5.12: a tool server added, a tool approved): `confirmation_required`
     /// without `confirmed`, their answer with it; a tool refused is answered at once;
@@ -137,7 +140,28 @@ fn pending_approval() -> ApprovalView {
             "arguments": {"to": "ops@example.test", "body": "Q3 report"},
             "artifacts": [], "digest": DIGEST
         }),
+        any_question: false,
     }
+}
+
+/// A public search waiting for its approval (M5 T5.12): Core offers a permission for any
+/// question to its server.
+const SEARCH_APPROVAL: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40dd";
+const SEARCH_DIGEST: &str = "7e2a0de2b7a94a3e9d58e0c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5";
+
+fn pending_search() -> ApprovalView {
+    let mut approval = pending_approval();
+    approval.approval_id = SEARCH_APPROVAL.to_string();
+    approval.digest = SEARCH_DIGEST.to_string();
+    approval.reason = Some("TAINTED_EGRESS".to_string());
+    approval.subject = json!({
+        "tool": "mcp.docs.search", "operation": "call", "class": "R1",
+        "destination": "https://docs.example.test/mcp", "connection": SERVER,
+        "arguments": {"question": "credential manager"},
+        "artifacts": [], "digest": SEARCH_DIGEST
+    });
+    approval.any_question = true;
+    approval
 }
 
 /// A pipe server in this process, at the name written in its data directory, that records
@@ -387,6 +411,24 @@ impl FakeCore {
                                         }),
                                     }
                                 }
+                                Answer::Searches => match &envelope.message {
+                                    Message::ApprovalList(_) => {
+                                        Message::ApprovalPending(ApprovalPending {
+                                            approvals: vec![pending_search()],
+                                        })
+                                    }
+                                    Message::ApprovalDecide(decide) => {
+                                        Message::ApprovalDecided(ApprovalDecided {
+                                            approval_id: decide.approval_id.clone(),
+                                            decision: decide.decision,
+                                            grant_id: decide.grant_days.map(|_| "g-2".to_string()),
+                                        })
+                                    }
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
                                 Answer::Approvals => match &envelope.message {
                                     Message::ApprovalList(_) => {
                                         Message::ApprovalPending(ApprovalPending {
@@ -1294,6 +1336,73 @@ fn q08_a_standing_permission_comes_only_with_an_approval_the_native_window_shows
         Message::ApprovalDecide(decide) => {
             assert_eq!(decide.grant_days, Some(30));
             assert_eq!(decide.confirmed_digest.as_deref(), Some(DIGEST));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// M5 T5.12: a permission for any question to a server comes only with an approval Core says
+/// offers it, is said in words in the native confirmation, and reaches Core with what it fixes.
+#[test]
+fn q08_a_permission_for_any_question_comes_only_where_core_offers_it() {
+    let core = FakeCore::start("anyquestion");
+    let shown: Arc<Mutex<Vec<ConfirmationText>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = shown.clone();
+    let show: ShowConfirmation = Arc::new(move |text: &ConfirmationText, _owner| {
+        log.lock().expect("log").push(text.clone());
+        true
+    });
+    let (_app, main, _link) = app_confirming(&core, show);
+
+    // Not offered (an action outside Delego): refused before any confirmation or decision.
+    core.answer_with(Answer::Approvals);
+    let refused = invoke(
+        &main,
+        "approval_decide",
+        json!({"args": {"approval_id": APPROVAL, "decision": "approve", "grant_days": 30, "grant_scope": "any_question"}}),
+        LOCAL,
+    )
+    .expect_err("not offered");
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert!(shown.lock().expect("log").is_empty(), "no confirmation");
+    assert!(
+        core.received()
+            .iter()
+            .all(|envelope| envelope.message.kind() != "approval.decide"),
+        "nothing decided"
+    );
+
+    // Offered: the window says it, and Core gets the digest it showed and what it fixes.
+    core.answer_with(Answer::Searches);
+    let decided = invoke(
+        &main,
+        "approval_decide",
+        json!({"args": {"approval_id": SEARCH_APPROVAL, "decision": "approve", "grant_days": 30, "grant_scope": "any_question"}}),
+        LOCAL,
+    )
+    .expect("approved");
+    assert_eq!(decided["body"]["grant_id"], "g-2", "{decided}");
+    let text = shown.lock().expect("log").last().cloned().expect("shown");
+    assert!(
+        text.instruction.contains(
+            "allow any question to https://docs.example.test/mcp with this tool for 30 days"
+        ),
+        "{text:?}"
+    );
+    assert!(
+        text.content
+            .contains("only while the task holds PUBLIC data"),
+        "{text:?}"
+    );
+    assert_eq!(
+        text.confirm_label,
+        "Call to https://docs.example.test/mcp, allow any question 30 days"
+    );
+    match &core.received().last().expect("sent").message {
+        Message::ApprovalDecide(decide) => {
+            assert_eq!(decide.grant_days, Some(30));
+            assert_eq!(decide.grant_scope, Some(GrantScope::AnyQuestion));
+            assert_eq!(decide.confirmed_digest.as_deref(), Some(SEARCH_DIGEST));
         }
         other => panic!("{other:?}"),
     }

@@ -4,6 +4,11 @@
       "additionalProperties": false,
       "description": "One approval waiting for the user.",
       "properties": {
+        "any_question": {
+          "default": false,
+          "description": "Whether approving may also make a standing permission for any question this tool sends\nto its server (M5 T5.12; `security.md` §3, refinement 3, its one exception). Core sets\nit only for a read (R1) whose request leaves the machine, in a run that holds only\n`PUBLIC` data, with its server and address fixed.",
+          "type": "boolean"
+        },
         "approval_id": {
           "type": "string"
         },

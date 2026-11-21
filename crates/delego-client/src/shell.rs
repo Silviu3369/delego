@@ -33,11 +33,11 @@ use delego_protocol::{
     AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, AgentGet, AgentList,
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
     DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
-    HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
-    ProviderList, ProviderModels, ProviderRemove, ProviderSetEnabled, ProviderTest, RunAnswer,
-    RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList,
-    TaskBrief, TaskSubmit, ToolDecision, ToolList, ToolServerList, ToolServerView, WatchlistGet,
-    WatchlistSet, change_subject,
+    GrantScope, HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd,
+    ProviderGet, ProviderList, ProviderModels, ProviderRemove, ProviderSetEnabled, ProviderTest,
+    RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport,
+    SkillList, TaskBrief, TaskSubmit, ToolDecision, ToolList, ToolServerList, ToolServerView,
+    WatchlistGet, WatchlistSet, change_subject,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -237,12 +237,18 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let asked: DecideArgs = parse(args)?;
             check_identifier("approval_id", &asked.approval_id)?;
             check_grant_days(asked.decision, asked.grant_days)?;
+            if asked.grant_scope.is_some() && asked.grant_days.is_none() {
+                return Err(Rejection::invalid(
+                    "grant_scope: what a standing permission fixes comes only with grant_days",
+                ));
+            }
             (
                 Message::ApprovalDecide(ApprovalDecide {
                     approval_id: asked.approval_id,
                     confirmed_digest: None,
                     decision: asked.decision,
                     grant_days: asked.grant_days,
+                    grant_scope: asked.grant_scope,
                 }),
                 "approval.decided",
             )
@@ -1046,6 +1052,10 @@ struct DecideArgs {
     /// With approve: also allow the same without asking for 7, 30 or 90 days (M5 T5.17).
     #[serde(default)]
     grant_days: Option<u32>,
+    /// With `grant_days`: `any_question` allows any question to the same server, for an
+    /// approval Core says offers it (M5 T5.12); absent, the same action.
+    #[serde(default)]
+    grant_scope: Option<GrantScope>,
 }
 
 /// The lifetimes a standing permission may be given, in days (M5 T5.17); Core checks them too.
@@ -1082,6 +1092,29 @@ pub fn with_grant(text: ConfirmationText, days: u32) -> ConfirmationText {
         confirm_label: format!("{}, allow {days} days", text.confirm_label),
         verification: "I have checked this action, its destination and the standing permission"
             .to_string(),
+        ..text
+    }
+}
+
+/// The native confirmation of an approval that also allows any question to the same server
+/// (M5 T5.12): the permission said in words, named on the button and in the box the person
+/// ticks. `destination` is the server's address, from Core's record of the approval.
+pub fn with_any_question(text: ConfirmationText, days: u32, destination: &str) -> ConfirmationText {
+    let destination = shown(destination);
+    ConfirmationText {
+        instruction: format!(
+            "{} And allow any question to {destination} with this tool for {days} days?",
+            text.instruction
+        ),
+        content: format!(
+            "{}\nStanding permission: for {days} days any question this tool sends to \
+             {destination} runs without asking you, but only while the task holds PUBLIC data. \
+             It fixes the tool, the server and its address, never the question. Revoke it any \
+             time in Permissions.",
+            text.content
+        ),
+        confirm_label: format!("{}, allow any question {days} days", text.confirm_label),
+        verification: "I have checked this server and the standing permission".to_string(),
         ..text
     }
 }
@@ -1859,9 +1892,22 @@ pub async fn decide(
                 format!("no pending approval `{}`", shorten(&asked.approval_id)),
             )
         })?;
+    // M5 T5.12: a permission for any question only where Core's record offers one; Core
+    // refuses it anywhere else too.
+    if asked.grant_scope == Some(GrantScope::AnyQuestion) && !approval.any_question {
+        return Err(Rejection::invalid(
+            "this approval offers no permission for any question: only a read that leaves this \
+             computer, in a task that holds only PUBLIC data, does",
+        ));
+    }
     let mut text = render_confirmation(&approval, now_ms())?;
     if let Some(days) = asked.grant_days {
-        text = with_grant(text, days);
+        text = match asked.grant_scope {
+            Some(GrantScope::AnyQuestion) => {
+                with_any_question(text, days, &field(&approval.subject, "destination"))
+            }
+            Some(GrantScope::SameAction) | None => with_grant(text, days),
+        };
     }
     let digest = text.digest.clone();
     let confirmed = confirm(text)?.await.unwrap_or(false);
@@ -1877,6 +1923,7 @@ pub async fn decide(
             confirmed_digest: Some(digest),
             decision: ApprovalAnswer::Approve,
             grant_days: asked.grant_days,
+            grant_scope: asked.grant_scope,
         }),
         answer_kind: "approval.decided",
     };
@@ -2176,7 +2223,60 @@ mod tests {
             digest: "4f1c".repeat(16),
             reason: Some("SIDE_EFFECT".to_string()),
             subject,
+            any_question: false,
         }
+    }
+
+    #[test]
+    fn a_permission_for_any_question_comes_with_its_days_and_is_said_in_words() {
+        let asked = |args: Value| prepare("approval_decide", args).map(|_| ());
+        assert!(
+            asked(json!({"approval_id": "a1", "decision": "approve", "grant_days": 30, "grant_scope": "any_question"}))
+                .is_ok()
+        );
+        for bad in [
+            json!({"approval_id": "a1", "decision": "approve", "grant_scope": "any_question"}),
+            json!({"approval_id": "a1", "decision": "deny", "grant_days": 30, "grant_scope": "any_question"}),
+            json!({"approval_id": "a1", "decision": "approve", "grant_days": 30, "grant_scope": "every_question"}),
+        ] {
+            assert_eq!(
+                asked(bad.clone()).map_err(|refused| refused.code),
+                Err("invalid_argument".to_string()),
+                "{bad}"
+            );
+        }
+        let base = render_confirmation(
+            &approval(json!({
+                "tool": "mcp.docs.docs_search", "operation": "call", "class": "R1",
+                "destination": "https://docs.example.test/mcp",
+                "connection": "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4012",
+                "arguments": {"query": "credential manager"},
+                "artifacts": [], "digest": "4f1c".repeat(16)
+            })),
+            1_000_000,
+        )
+        .expect("rendered");
+        let text = with_any_question(base, 30, "https://docs.example.test/mcp\u{202E}");
+        assert!(
+            text.instruction.ends_with(
+                "And allow any question to https://docs.example.test/mcp with this tool for 30 days?"
+            ),
+            "{}",
+            text.instruction
+        );
+        assert!(
+            text.content
+                .contains("only while the task holds PUBLIC data")
+        );
+        assert!(text.content.contains("never the question"));
+        assert_eq!(
+            text.confirm_label,
+            "Call to https://docs.example.test/mcp, allow any question 30 days"
+        );
+        assert_eq!(
+            text.verification,
+            "I have checked this server and the standing permission"
+        );
     }
 
     #[test]

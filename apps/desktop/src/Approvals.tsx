@@ -1,6 +1,6 @@
 import { ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { call, type AccountView, type ApprovalView } from "./core";
+import { call, type AccountView, type ApprovalView, type ToolServerView } from "./core";
 import { DelegoCard, Facts, PageHead } from "./ui";
 import { describe, localTime, reasonText } from "./words";
 
@@ -54,13 +54,19 @@ export function ApprovalRow({
   const [outcome, setOutcome] = useState<string | null>(null);
   // M5 T5.17: approving may also allow the same exact action without asking for a while; the
   // native confirmation says so. Only an action that fixes an account and a destination can.
+  // M5 T5.12: for a public read that leaves this computer, Core offers instead any question to
+  // the same server (its address fixed, the question free, only in tasks holding PUBLIC data).
   const [grantDays, setGrantDays] = useState<number | null>(null);
+  const anyQuestion = approval.any_question === true;
   const decide = (decision: "approve" | "deny") => {
     setBusy(true);
     setOutcome(null);
     const args: Record<string, unknown> = { approval_id: approval.approval_id, decision };
     if (decision === "approve" && grantDays !== null) {
       args.grant_days = grantDays;
+      if (anyQuestion) {
+        args.grant_scope = "any_question";
+      }
     }
     call<{ grant_id?: string }>("approval_decide", args)
       .then((answer) =>
@@ -68,7 +74,9 @@ export function ApprovalRow({
           decision === "deny"
             ? "Denied"
             : answer.body.grant_id
-              ? `Approved, and the same action may run without asking for ${grantDays} days (Permissions, Standing permissions).`
+              ? anyQuestion
+                ? `Approved, and any question this tool sends to the same server may run without asking for ${grantDays} days, in tasks that hold only PUBLIC data (Permissions, Standing permissions).`
+                : `Approved, and the same action may run without asking for ${grantDays} days (Permissions, Standing permissions).`
               : "Approved",
         ),
       )
@@ -122,8 +130,12 @@ export function ApprovalRow({
         />
       )}
       {grantable && (
-        <div className="small grant-pick" role="radiogroup" aria-label="Also allow the same action without asking">
-          <span>Also allow the same action without asking:</span>
+        <div
+          className="small grant-pick"
+          role="radiogroup"
+          aria-label={anyQuestion ? "Also allow any question to this server without asking" : "Also allow the same action without asking"}
+        >
+          <span>{anyQuestion ? "Also allow any question to this server without asking, in tasks that hold only PUBLIC data:" : "Also allow the same action without asking:"}</span>
           {GRANT_CHOICES.map((days) => (
             <label key={days ?? "no"}>
               <input
@@ -231,8 +243,18 @@ function boundsText(grant: GrantView): string {
   return grant.bounds.map((bound) => (bound.equals !== undefined ? `${bound.name} = ${bound.equals}` : `${bound.name} at most ${bound.at_most}`)).join("; ");
 }
 
-/** One standing permission (M5 T5.17): what it lets run without asking, its use, revoking it. */
-function GrantRow({ grant, accounts, onChanged }: { grant: GrantView; accounts: Map<string, string>; onChanged: () => void }) {
+/** What a standing permission lets run without asking, in words. */
+function grantReach(grant: GrantView): string {
+  // M5 T5.12: no argument fixed is the permission for any question, only for PUBLIC data.
+  if (grant.bounds.length === 0) {
+    return "any question this tool sends to this server, in tasks that hold only PUBLIC data";
+  }
+  return "the same tool, on the same account and destination, with exactly these arguments";
+}
+
+/** One standing permission (M5 T5.17): what it lets run without asking, its use, revoking it.
+ * `names` gives each account and tool server by the name the person gave it. */
+function GrantRow({ grant, names, onChanged }: { grant: GrantView; names: Map<string, string>; onChanged: () => void }) {
   const [revoking, setRevoking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const active = grant.revoked_at_ms === null && grant.expires_at_ms > Date.now();
@@ -258,8 +280,8 @@ function GrantRow({ grant, accounts, onChanged }: { grant: GrantView; accounts: 
       </div>
       <Facts
         rows={[
-          ["Runs without asking", "the same tool, on the same account and destination, with exactly these arguments"],
-          ["Account", grant.connection_id === null ? "any" : (accounts.get(grant.connection_id) ?? `${grant.connection_id} (no longer an account)`)],
+          ["Runs without asking", grantReach(grant)],
+          ["Account or server", grant.connection_id === null ? "any" : (names.get(grant.connection_id) ?? `${grant.connection_id} (no longer an account or a tool server)`)],
           ["Arguments", <span className="code">{boundsText(grant) || "any"}</span>],
           ["Data", `up to ${grant.data_class}`],
           ["Used", grant.uses === 0 ? "not yet" : grant.uses === 1 ? "once" : `${grant.uses} times`],
@@ -290,16 +312,25 @@ function GrantRow({ grant, accounts, onChanged }: { grant: GrantView; accounts: 
  */
 function StandingPermissions({ refresh }: { refresh: number }) {
   const [grants, setGrants] = useState<GrantView[] | null>(null);
-  const [accounts, setAccounts] = useState<Map<string, string>>(new Map());
+  const [names, setNames] = useState<Map<string, string>>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
   useEffect(() => {
     let active = true;
-    // Each account by the name the person gave it.
-    Promise.all([call<{ grants: GrantView[] }>("grant_list"), call<{ accounts: AccountView[] }>("account_list")])
-      .then(([listing, known]) => {
+    // Each account and tool server by the name the person gave it.
+    Promise.all([
+      call<{ grants: GrantView[] }>("grant_list"),
+      call<{ accounts: AccountView[] }>("account_list"),
+      call<{ servers: ToolServerView[] }>("tool_server_list"),
+    ])
+      .then(([listing, known, servers]) => {
         if (active) {
-          setAccounts(new Map(known.body.accounts.map((account) => [account.account_id, account.name])));
+          setNames(
+            new Map([
+              ...known.body.accounts.map((account): [string, string] => [account.account_id, account.name]),
+              ...servers.body.servers.map((server): [string, string] => [server.server_id, `tool server ${server.name}`]),
+            ]),
+          );
           setGrants(listing.body.grants);
           setProblem(null);
         }
@@ -314,12 +345,12 @@ function StandingPermissions({ refresh }: { refresh: number }) {
       <h3 id="grants-title" className="block-title">
         Standing permissions
       </h3>
-      <p className="small muted">An action that runs without asking you. You make one when you approve an action ("Also allow the same action without asking"); it covers only that exact action, until it expires or you revoke it.</p>
+      <p className="small muted">An action that runs without asking you. You make one when you approve an action ("Also allow the same action without asking"); it covers only that exact action, until it expires or you revoke it. For a public search that leaves this computer it may instead cover any question to the same server, only in tasks that hold PUBLIC data.</p>
       {problem && <p role="alert">{`The permissions could not be read: ${problem}`}</p>}
       {grants !== null && grants.length === 0 && <p className="muted">No standing permission.</p>}
       <div className="stack">
         {grants?.map((grant) => (
-          <GrantRow key={grant.grant_id} grant={grant} accounts={accounts} onChanged={() => setReads((n) => n + 1)} />
+          <GrantRow key={grant.grant_id} grant={grant} names={names} onChanged={() => setReads((n) => n + 1)} />
         ))}
       </div>
     </section>

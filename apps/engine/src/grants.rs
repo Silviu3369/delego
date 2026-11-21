@@ -9,14 +9,23 @@
 //! - Every run is tainted from its first model answer, and a tainted run may use only a grant
 //!   that fixes the account, the destination and the arguments (security.md §3). An approval
 //!   that fixes none of them would make a grant no run could use, so none is made.
+//! - One exception (M5 T5.12; Silviu, 21 Nov 2026; security.md §3, refinement 3): for a read
+//!   (R1) whose request leaves the machine, in a run that holds only `PUBLIC` data, the person
+//!   may allow any question to the same server: the grant fixes the tool, the operation, the
+//!   server and its address, and no argument, and only a `PUBLIC` run may use it
+//!   (`delego_policy`'s `covers_public_read`). Core offers it only where the policy could use it.
 //! - Revoking withdraws the standing permission (Silviu, 15 Nov 2026): the actions it covered
 //!   need again what they need without it. It narrows what may run, so it needs no native
 //!   confirmation.
 
-use delego_domain::{ConnectionId, DataClass, EventId, GrantId, SystemIds, Timestamp, WorkspaceId};
+use delego_domain::{
+    ConnectionId, DataClass, EventId, GrantId, SideEffectClass, SystemIds, Timestamp, WorkspaceId,
+};
 use delego_ledger::{self as ledger, LedgerError};
 use delego_policy::{BoundRule, Grant, ParamBound};
-use delego_protocol::{ErrorCode, GrantListing, GrantRevoke, GrantRevoked, GrantView, Message};
+use delego_protocol::{
+    ErrorCode, GrantListing, GrantRevoke, GrantRevoked, GrantScope, GrantView, Message,
+};
 use delego_storage::Database;
 use serde_json::{Value, json};
 
@@ -110,13 +119,35 @@ pub fn revoke(
     }))
 }
 
+/// Whether an approval may make a standing permission for any question (M5 T5.12): its tool
+/// only reads (R1) and sends its request off the machine (`tool`, the tool as this build
+/// registers it now), the run holds only `PUBLIC` data, and the approval fixes the tool's
+/// server and its address. Only such a grant can ever be used (`delego_policy`'s
+/// `covers_public_read`), so nothing else is offered.
+pub fn offers_any_question(
+    subject: &Value,
+    data_class: DataClass,
+    tool: Option<&delego_tools::ToolDescriptor>,
+) -> bool {
+    let fixed = |key: &str| subject[key].as_str().is_some_and(|text| !text.is_empty());
+    data_class == DataClass::Public
+        && tool.is_some_and(|tool| tool.class == SideEffectClass::R1 && tool.egress)
+        && subject["class"] == "R1"
+        && fixed("connection")
+        && fixed("destination")
+}
+
 /// The grant an approval's record makes, for `days` from `now` (M5 T5.17). `subject` is the
-/// approval's subject as Core recorded it; `data_class` is the run's.
+/// approval's subject as Core recorded it; `data_class` is the run's. With
+/// [`GrantScope::AnyQuestion`] (M5 T5.12) it fixes no argument and is `PUBLIC`, and it is made
+/// only when `any_question` ([`offers_any_question`]) says the approval offers it.
 pub fn from_approval(
     subject: &Value,
     workspace: WorkspaceId,
     data_class: DataClass,
     days: u32,
+    scope: GrantScope,
+    any_question: bool,
     now: Timestamp,
 ) -> Result<Grant, Refusal> {
     if !GRANT_DAYS.contains(&days) {
@@ -135,6 +166,32 @@ pub fn from_approval(
         ),
     };
     let destination = text("destination").map(str::to_string);
+    if scope == GrantScope::AnyQuestion {
+        if !any_question {
+            return Err((
+                ErrorCode::Refused,
+                "a permission for any question is only for a read that leaves this computer, \
+                 in a task that holds only PUBLIC data, to a fixed server; approve it each time"
+                    .to_string(),
+            ));
+        }
+        let expires_at = now
+            .checked_add_millis(i64::from(days) * 86_400_000)
+            .ok_or_else(|| internal("the expiry overflows"))?;
+        return Ok(Grant {
+            id: GrantId::new(&mut SystemIds),
+            workspace,
+            tool_id: tool.to_string(),
+            operation: operation.to_string(),
+            connection,
+            destination,
+            // No argument is fixed: the question is free, its server and address are not.
+            param_bounds: Vec::new(),
+            data_class: DataClass::Public,
+            expires_at,
+            revoked_at: None,
+        });
+    }
     let mut param_bounds = Vec::new();
     for (name, value) in subject["arguments"].as_object().into_iter().flatten() {
         let rule = match value {
@@ -199,8 +256,16 @@ mod tests {
     fn a_grant_fixes_exactly_what_its_approval_fixed() {
         let now = Timestamp::from_unix_millis(1_793_500_000_000);
         let workspace = WorkspaceId::new(&mut SystemIds);
-        let grant =
-            from_approval(&subject(), workspace, DataClass::Internal, 30, now).expect("grant");
+        let grant = from_approval(
+            &subject(),
+            workspace,
+            DataClass::Internal,
+            30,
+            GrantScope::SameAction,
+            false,
+            now,
+        )
+        .expect("grant");
         assert_eq!(grant.tool_id, "fake.write_idempotent");
         assert_eq!(grant.operation, "send");
         assert_eq!(grant.destination.as_deref(), Some("ops@example.test"));
@@ -231,7 +296,15 @@ mod tests {
         let now = Timestamp::from_unix_millis(1_793_500_000_000);
         let workspace = WorkspaceId::new(&mut SystemIds);
         let make = |subject: &Value, days| {
-            from_approval(subject, workspace, DataClass::Internal, days, now)
+            from_approval(
+                subject,
+                workspace,
+                DataClass::Internal,
+                days,
+                GrantScope::SameAction,
+                false,
+                now,
+            )
         };
         for days in [0, 1, 31, 365] {
             assert_eq!(
@@ -254,5 +327,128 @@ mod tests {
         let mut nested = subject();
         nested["arguments"]["attachments"] = json!(["a", "b"]);
         assert_eq!(make(&nested, 30).expect_err("nested").0, ErrorCode::Refused);
+    }
+
+    fn search() -> Value {
+        json!({
+            "tool": "mcp.docs.docs_search", "operation": "call", "class": "R1",
+            "connection": "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4012",
+            "destination": "https://docs.example.test/mcp",
+            "arguments": {"query": "credential manager"}
+        })
+    }
+
+    fn descriptor(class: SideEffectClass, egress: bool) -> delego_tools::ToolDescriptor {
+        delego_tools::ToolDescriptor {
+            id: "mcp.docs.docs_search".to_string(),
+            version: "d".repeat(64),
+            operation: "call".to_string(),
+            description: "Searches public documentation for a query.".to_string(),
+            class,
+            idempotent: true,
+            egress,
+            destination_argument: None,
+            schema: json!({"type": "object"}),
+            queryable: false,
+            artifact_arguments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn any_question_is_offered_only_for_a_public_read_that_leaves_to_a_fixed_server() {
+        let read = descriptor(SideEffectClass::R1, true);
+        assert!(offers_any_question(
+            &search(),
+            DataClass::Public,
+            Some(&read)
+        ));
+        // Data that is not public, a tool that writes or stays here, a tool no longer
+        // registered, and an approval without its server or address: never.
+        assert!(!offers_any_question(
+            &search(),
+            DataClass::Internal,
+            Some(&read)
+        ));
+        assert!(!offers_any_question(
+            &search(),
+            DataClass::Public,
+            Some(&descriptor(SideEffectClass::R3, true))
+        ));
+        assert!(!offers_any_question(
+            &search(),
+            DataClass::Public,
+            Some(&descriptor(SideEffectClass::R1, false))
+        ));
+        assert!(!offers_any_question(&search(), DataClass::Public, None));
+        for key in ["connection", "destination"] {
+            let mut missing = search();
+            missing[key] = Value::Null;
+            assert!(
+                !offers_any_question(&missing, DataClass::Public, Some(&read)),
+                "{key}"
+            );
+        }
+        let mut written = search();
+        written["class"] = json!("R3");
+        assert!(!offers_any_question(
+            &written,
+            DataClass::Public,
+            Some(&read)
+        ));
+    }
+
+    #[test]
+    fn any_question_fixes_the_server_and_its_address_and_no_argument_and_is_public() {
+        let now = Timestamp::from_unix_millis(1_793_500_000_000);
+        let workspace = WorkspaceId::new(&mut SystemIds);
+        let grant = from_approval(
+            &search(),
+            workspace,
+            DataClass::Public,
+            90,
+            GrantScope::AnyQuestion,
+            true,
+            now,
+        )
+        .expect("grant");
+        assert_eq!(grant.tool_id, "mcp.docs.docs_search");
+        assert_eq!(grant.operation, "call");
+        assert_eq!(
+            grant.connection.map(|id| id.to_string()).as_deref(),
+            Some("0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4012")
+        );
+        assert_eq!(
+            grant.destination.as_deref(),
+            Some("https://docs.example.test/mcp")
+        );
+        assert!(grant.param_bounds.is_empty());
+        assert_eq!(grant.data_class, DataClass::Public);
+        assert_eq!(
+            grant.expires_at.unix_millis(),
+            now.unix_millis() + 90 * 86_400_000
+        );
+        // Not offered: refused, whatever the WebView or ctl asked; the lifetimes still hold.
+        let refused = from_approval(
+            &search(),
+            workspace,
+            DataClass::Public,
+            30,
+            GrantScope::AnyQuestion,
+            false,
+            now,
+        )
+        .expect_err("not offered");
+        assert_eq!(refused.0, ErrorCode::Refused);
+        let days = from_approval(
+            &search(),
+            workspace,
+            DataClass::Public,
+            5,
+            GrantScope::AnyQuestion,
+            true,
+            now,
+        )
+        .expect_err("days");
+        assert_eq!(days.0, ErrorCode::InvalidBody);
     }
 }

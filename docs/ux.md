@@ -147,7 +147,7 @@ Reports (versions, producing task and agent, evidence, safe text preview), Docum
 
 ### 4.8 Permissions
 
-Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (M5 T5.17: each with what it lets run alone, its account by name, its fixed arguments, data class, until when and its uses, and "Revoke…"; one is made only from an approval's card, "Also allow the same action without asking" for 7, 30 or 90 days, `security.md` §5.1); your answers; proof (check the record; export a verifiable record, M7).
+Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (M5 T5.17: each with what it lets run alone, its account by name, its fixed arguments, data class, until when and its uses, and "Revoke…"; one is made only from an approval's card, "Also allow the same action without asking" for 7, 30 or 90 days, or, for a public search that leaves this computer, "Also allow any question to this server without asking" (M5 T5.12), `security.md` §5.1); your answers; proof (check the record; export a verifiable record, M7).
 
 ### 4.9 Activity and Settings
 

@@ -7,6 +7,21 @@
         "deny"
       ],
       "type": "string"
+    },
+    "GrantScope": {
+      "description": "What a standing permission made with an approval fixes (M5 T5.12).",
+      "oneOf": [
+        {
+          "const": "same_action",
+          "description": "The same action: tool, operation, account, destination and every argument (T5.17).",
+          "type": "string"
+        },
+        {
+          "const": "any_question",
+          "description": "Any question to the same server: tool, operation, server and address; no argument is\nfixed, and only a run that holds `PUBLIC` data may use it.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -35,6 +50,17 @@
         "integer",
         "null"
       ]
+    },
+    "grant_scope": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GrantScope"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "With `grant_days`: what the standing permission fixes. Absent, the same action, every\nargument as approved (T5.17). `any_question` (M5 T5.12): the same tool, server and\naddress, no argument fixed, usable only while a run holds `PUBLIC` data; Core makes it\nonly for an approval that offers it ([`ApprovalView::any_question`])."
     }
   },
   "required": [

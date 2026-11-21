@@ -1569,10 +1569,18 @@ impl CoreState {
 
     fn pending(&self) -> Result<Message, Refusal> {
         let reader = self.database.reader().map_err(internal)?;
-        let approvals = ledger::pending_approvals(&reader, self.now())
-            .map_err(ledger_refusal)?
-            .into_iter()
-            .map(|pending| ApprovalView {
+        let tools = self.tools_now();
+        let mut approvals = Vec::new();
+        for pending in ledger::pending_approvals(&reader, self.now()).map_err(ledger_refusal)? {
+            let data_class = self.run_data_class(&reader, &pending.run_id)?;
+            let any_question = crate::grants::offers_any_question(
+                &pending.subject,
+                data_class,
+                pending.subject["tool"]
+                    .as_str()
+                    .and_then(|tool| tools.get(tool)),
+            );
+            approvals.push(ApprovalView {
                 approval_id: pending.approval_id,
                 digest: pending.digest,
                 reason: pending.reason,
@@ -1580,9 +1588,25 @@ impl CoreState {
                 operation_id: pending.operation_id,
                 expires_at_ms: pending.expires_at.unix_millis(),
                 subject: pending.subject,
-            })
-            .collect();
+                any_question,
+            });
+        }
         Ok(Message::ApprovalPending(ApprovalPending { approvals }))
+    }
+
+    /// The data class a run was pinned with.
+    fn run_data_class(
+        &self,
+        reader: &delego_storage::rusqlite::Connection,
+        run: &str,
+    ) -> Result<delego_domain::DataClass, Refusal> {
+        let record = ledger::run(reader, run_id(run)?)
+            .map_err(ledger_refusal)?
+            .ok_or_else(|| (ErrorCode::NotFound, format!("no run `{run}`")))?;
+        record.pinned_config["data_class"]
+            .as_str()
+            .and_then(delego_domain::DataClass::parse)
+            .ok_or_else(|| internal("the run's data class"))
     }
 
     /// Records the user's decision on an approval, if `crate::approvals::may_decide` allows it:
@@ -1615,6 +1639,11 @@ impl CoreState {
         // M5 T5.17: a standing grant made with the approval, from the approval's own record,
         // checked before anything is decided. It comes only with an approval, which only the
         // desktop's native confirmation completes (or ctl in development builds).
+        if decide.grant_scope.is_some() && decide.grant_days.is_none() {
+            return Err(invalid(
+                "what a standing permission fixes comes only with its days (grant_days)",
+            ));
+        }
         let grant = match decide.grant_days {
             None => None,
             Some(_) if answer == Answer::Deny => {
@@ -1629,18 +1658,25 @@ impl CoreState {
                     .into_iter()
                     .find(|pending| pending.approval_id == decide.approval_id)
                     .ok_or_else(not_found)?;
-                let run_record = ledger::run(&reader, run_id(&pending.run_id)?)
-                    .map_err(ledger_refusal)?
-                    .ok_or_else(not_found)?;
-                let data_class = run_record.pinned_config["data_class"]
-                    .as_str()
-                    .and_then(delego_domain::DataClass::parse)
-                    .ok_or_else(|| internal("the run's data class"))?;
+                let data_class = self.run_data_class(&reader, &pending.run_id)?;
+                let tools = self.tools_now();
+                // M5 T5.12: offered exactly as `approval.pending` says, from Core's own record.
+                let any_question = crate::grants::offers_any_question(
+                    &pending.subject,
+                    data_class,
+                    pending.subject["tool"]
+                        .as_str()
+                        .and_then(|tool| tools.get(tool)),
+                );
                 Some(crate::grants::from_approval(
                     &pending.subject,
                     self.workspace,
                     data_class,
                     days,
+                    decide
+                        .grant_scope
+                        .unwrap_or(delego_protocol::GrantScope::SameAction),
+                    any_question,
                     self.now(),
                 )?)
             }

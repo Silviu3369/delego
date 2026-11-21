@@ -947,6 +947,12 @@ pub struct ApprovalView {
     /// Exactly what the approval authorises: tool, operation, class, destination, account,
     /// canonical arguments and action digest.
     pub subject: Value,
+    /// Whether approving may also make a standing permission for any question this tool sends
+    /// to its server (M5 T5.12; `security.md` §3, refinement 3, its one exception). Core sets
+    /// it only for a read (R1) whose request leaves the machine, in a run that holds only
+    /// `PUBLIC` data, with its server and address fixed.
+    #[serde(default)]
+    pub any_question: bool,
 }
 
 /// Body of `approval.pending`.
@@ -980,6 +986,23 @@ pub struct ApprovalDecide {
     /// confirmation shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_days: Option<u32>,
+    /// With `grant_days`: what the standing permission fixes. Absent, the same action, every
+    /// argument as approved (T5.17). `any_question` (M5 T5.12): the same tool, server and
+    /// address, no argument fixed, usable only while a run holds `PUBLIC` data; Core makes it
+    /// only for an approval that offers it ([`ApprovalView::any_question`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_scope: Option<GrantScope>,
+}
+
+/// What a standing permission made with an approval fixes (M5 T5.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantScope {
+    /// The same action: tool, operation, account, destination and every argument (T5.17).
+    SameAction,
+    /// Any question to the same server: tool, operation, server and address; no argument is
+    /// fixed, and only a run that holds `PUBLIC` data may use it.
+    AnyQuestion,
 }
 
 /// Body of `approval.decided`.

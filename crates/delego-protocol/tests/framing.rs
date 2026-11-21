@@ -175,6 +175,7 @@ fn round_trip_of_every_message_kind() {
                 operation_id: "o".to_string(),
                 expires_at_ms: 1,
                 subject: serde_json::json!({"tool": "fake.write_idempotent"}),
+                any_question: false,
             }],
         }),
         Message::ApprovalDecide(ApprovalDecide {
@@ -182,6 +183,7 @@ fn round_trip_of_every_message_kind() {
             approval_id: "a".to_string(),
             decision: ApprovalAnswer::Approve,
             grant_days: Some(30),
+            grant_scope: Some(GrantScope::AnyQuestion),
         }),
         Message::ApprovalDecided(ApprovalDecided {
             approval_id: "a".to_string(),

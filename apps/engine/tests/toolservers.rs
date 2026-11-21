@@ -275,6 +275,11 @@ fn a_tool_server_needs_an_https_address_or_a_reachable_server() {
 
 /// A task that asks the reviewed search `tool` one question, then answers.
 fn search_task(tool: &str, data_class: &str, connections: Value) -> Value {
+    question_task(tool, data_class, connections, "credential manager")
+}
+
+/// A task that asks the reviewed search `tool` the question `query`, then answers.
+fn question_task(tool: &str, data_class: &str, connections: Value, query: &str) -> Value {
     json!({
         "goal": "Find what keeps credentials on Windows",
         "config": {
@@ -285,7 +290,7 @@ fn search_task(tool: &str, data_class: &str, connections: Value) -> Value {
             "connections": connections,
             "budgets": {"model_calls": 4, "tool_calls": 4, "total_tokens": 100000, "max_output_tokens": 1000, "model_attempts": 2},
             "model_script": [
-                {"tool_calls": [{"name": tool, "arguments": {"query": "credential manager"}}]},
+                {"tool_calls": [{"name": tool, "arguments": {"query": query}}]},
                 {"text": "Found it."}
             ]
         }
@@ -403,6 +408,131 @@ fn an_approved_tool_server_tool_runs_through_the_dispatcher() {
         call.json()["params"]["arguments"],
         json!({"query": "credential manager"})
     );
+}
+
+/// The approval a run waits for.
+fn approval_of(dir: &Path, run: &str) -> Value {
+    ok(dir, &["approval", "list"])["approvals"]
+        .as_array()
+        .expect("approvals")
+        .iter()
+        .find(|approval| approval["run_id"] == run)
+        .unwrap_or_else(|| panic!("the approval of {run}"))
+        .clone()
+}
+
+/// M5 T5.12 (Silviu, 21 Nov 2026; `security.md` §3, refinement 3, its one exception): with the
+/// approval of a public search, a standing permission for any question to its server. It is
+/// offered only in a run that holds `PUBLIC` data, fixes the tool, the server and its address
+/// and no argument; another question then runs without asking, while an `INTERNAL` run asks.
+#[test]
+fn a_permission_for_any_question_lets_public_searches_to_that_server_run_without_asking() {
+    let server = fake_server(Era::Legacy, vec![search()]);
+    server.answer_calls_with("Windows Credential Manager keeps them.");
+    let dir = fresh_dir("engine-toolservers", "any-question");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &digest,
+        ],
+    );
+    let tool_id = "mcp.docs.docs_search";
+
+    // An INTERNAL run: it asks, offers no permission for any question, and refuses one.
+    let internal = submit(&dir, &search_task(tool_id, "INTERNAL", json!({})));
+    wait_for_run(&dir, &internal, |body| body["status"] == "WAITING");
+    let approval = approval_of(&dir, &internal);
+    assert_eq!(approval["any_question"], false, "{approval}");
+    let id = approval["approval_id"].as_str().expect("id").to_string();
+    let reason = refused(
+        &dir,
+        &[
+            "approval",
+            "decide",
+            &id,
+            "approve",
+            "--grant-days",
+            "30",
+            "--any-question",
+        ],
+    );
+    assert!(reason.contains("any question"), "{reason}");
+    assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
+    ok(&dir, &["approval", "decide", &id, "deny"]);
+
+    // A PUBLIC run: offered; approved with the permission, which fixes the server, not the
+    // question.
+    let public = submit(&dir, &search_task(tool_id, "PUBLIC", json!({})));
+    wait_for_run(&dir, &public, |body| body["status"] == "WAITING");
+    let approval = approval_of(&dir, &public);
+    assert_eq!(approval["any_question"], true, "{approval}");
+    ok(
+        &dir,
+        &[
+            "approval",
+            "decide",
+            approval["approval_id"].as_str().expect("id"),
+            "approve",
+            "--grant-days",
+            "30",
+            "--any-question",
+        ],
+    );
+    wait_for_run(&dir, &public, |body| body["status"] == "SUCCEEDED");
+    let grants = ok(&dir, &["grant", "list"])["grants"].clone();
+    assert_eq!(grants.as_array().expect("grants").len(), 1, "{grants}");
+    let grant = &grants[0];
+    assert_eq!(grant["tool_id"], tool_id);
+    assert_eq!(grant["operation"], "call");
+    assert_eq!(grant["connection_id"], server_id.as_str());
+    assert_eq!(grant["destination"], server.url());
+    assert_eq!(grant["bounds"], json!([]));
+    assert_eq!(grant["data_class"], "PUBLIC");
+
+    // Another question, in another PUBLIC run: no approval; it reaches the server as asked.
+    let other = submit(
+        &dir,
+        &question_task(tool_id, "PUBLIC", json!({}), "event log retention"),
+    );
+    wait_for_run(&dir, &other, |body| body["status"] == "SUCCEEDED");
+    let asked: Vec<Value> = server
+        .received()
+        .into_iter()
+        .filter(|request| request.method == "tools/call")
+        .map(|request| request.json()["params"]["arguments"].clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            json!({"query": "credential manager"}),
+            json!({"query": "event log retention"})
+        ]
+    );
+    assert_eq!(
+        ok(&dir, &["grant", "list"])["grants"][0]["uses"],
+        1,
+        "the second search used it"
+    );
+
+    // An INTERNAL run still asks, whatever the permission says.
+    let again = submit(&dir, &search_task(tool_id, "INTERNAL", json!({})));
+    let waiting = wait_for_run(&dir, &again, |body| body["status"] == "WAITING");
+    assert_eq!(waiting["waiting_reason"], "APPROVAL", "{waiting}");
 }
 
 /// The refusal's text, from a task submission that must fail.
