@@ -564,9 +564,18 @@ impl CoreState {
             Message::ToolServerRemove(remove) => {
                 crate::toolservers::remove(&self.database, self.workspace, remove, self.now())
             }
-            Message::ToolReview(review) => self.widening(&request.message, client).and_then(|()| {
-                crate::toolservers::review(&self.database, self.workspace, review, self.now())
-            }),
+            // M5 T5.12: the review is checked whole before the confirmation is asked for.
+            Message::ToolReview(review) => crate::toolservers::decision(&self.database, review)
+                .and_then(|decision| {
+                    self.widening(&request.message, client)?;
+                    crate::toolservers::review(
+                        &self.database,
+                        self.workspace,
+                        review,
+                        decision,
+                        self.now(),
+                    )
+                }),
             Message::AccountGet(get) => crate::accounts::get(&self.database, get),
             Message::AccountRemove(remove) => {
                 let answer = crate::accounts::remove(
@@ -627,7 +636,10 @@ impl CoreState {
             return answer;
         }
         let result = match &request.message {
-            Message::ToolServerAdd(add) => match self.widening(&request.message, client) {
+            // M5 T5.12: its name and address are checked before the confirmation is asked for.
+            Message::ToolServerAdd(add) => match crate::toolservers::check_add(&self.database, add)
+                .and_then(|()| self.widening(&request.message, client))
+            {
                 Ok(()) => {
                     crate::toolservers::add(&self.database, self.workspace, add, self.now()).await
                 }

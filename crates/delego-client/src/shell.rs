@@ -833,7 +833,13 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
             let name = shown(&tool.name);
             let server_name = shown(&server.name);
             let address = shown(&server.url);
-            let told = review.description.as_deref().unwrap_or(&tool.description);
+            // Unless the person wrote it, Core tells the model the server's text on one line.
+            let told = review.description.clone().unwrap_or_else(|| {
+                tool.description
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
             (
                 format!("Let agents use the tool {name} of {server_name}?"),
                 format!(
@@ -847,7 +853,7 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      is blocked until you look at it again.",
                     id = shown(&tool.tool_id),
                     class = class_words(review.class.as_deref()),
-                    told = shown_up_to(told, MAX_TOOL_DESCRIPTION_CHARS),
+                    told = shown_up_to(&told, MAX_TOOL_DESCRIPTION_CHARS),
                 ),
                 format!("Allow {name}"),
                 "I have checked this tool".to_string(),
@@ -2601,6 +2607,26 @@ mod tests {
         assert!(
             own.content
                 .contains("The model is told: Finds articles by their words.")
+        );
+
+        // The server's text with line breaks is shown on one line, as Core tells it to the model.
+        let lined = render_change(
+            &approving(None, &digest),
+            &Current::Server(listed_server(
+                "Searches.
+
+Returns  passages	with pages.
+",
+            )),
+        )
+        .expect("text");
+        assert!(
+            lined.content.contains(
+                "The model is told: Searches. Returns passages with pages.
+"
+            ),
+            "{}",
+            lined.content
         );
 
         // A tool that changed since it was listed, or is listed no more, is not shown as approvable.

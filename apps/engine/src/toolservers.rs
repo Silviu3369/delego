@@ -14,8 +14,15 @@
 //!   (`delego_tools::close_for_review`) and the description the model will be told, checked as
 //!   every tool's is (`delego_tools::check_description`).
 //! - Adding a server and approving a tool widen what agents may do: Core's `widening` lets them
-//!   through only with the native confirmation (or `ctl` in development builds) before this
-//!   module is called. Refusing a tool and removing a server narrow, and need neither.
+//!   through only with the native confirmation (or `ctl` in development builds). Refusing a
+//!   tool and removing a server narrow, and need neither.
+//! - Checked before the confirmation is asked for (M5 T5.12, found live): a server's name and
+//!   address ([`check_add`]), and a tool's whole approval ([`decision`]), so the person confirms
+//!   only a change Core will make. Live, a name typed `Learn` was refused only after the person
+//!   had confirmed it.
+//! - Unless the person writes it, the model is told the server's own description on one line
+//!   ([`told`]), as the confirmation shows it: every description the first real server listed
+//!   had line breaks, which a tool's description may not hold.
 
 use delego_domain::{
     ConnectionId, EventId, Locality, SideEffectClass, SystemIds, Timestamp, WorkspaceId,
@@ -150,6 +157,22 @@ pub fn view(server: &ToolServerRecord) -> ToolServerView {
             })
             .collect(),
     }
+}
+
+/// What adding `add` needs before anything is asked of the person or sent anywhere: a valid
+/// name, an address this build may connect to, and a name no active server has.
+pub fn check_add(database: &Database, add: &ToolServerAdd) -> Result<(), Refusal> {
+    ledger::check_tool_server_name(&add.name).map_err(invalid)?;
+    delego_tools::mcp::egress_rules(&add.url).map_err(invalid)?;
+    let reader = database.reader().map_err(internal)?;
+    let taken = ledger::tool_servers(&reader)
+        .map_err(refusal)?
+        .iter()
+        .any(|server| server.name == add.name && server.removed_at.is_none());
+    if taken {
+        return Err(refusal(LedgerError::ToolServerExists));
+    }
+    Ok(())
 }
 
 /// Adds a tool server: discovered first, then recorded with its tools unreviewed.
@@ -292,13 +315,18 @@ pub fn server_bindings(
     Ok(bindings)
 }
 
-/// Records the person's review of one tool.
-pub fn review(
-    database: &Database,
-    workspace: WorkspaceId,
-    review: &ToolReview,
-    now: Timestamp,
-) -> Result<Message, Refusal> {
+/// What the model is told a tool does when the person writes nothing: the server's own text,
+/// every run of white space (line breaks, tabs) made one space, as the native confirmation
+/// shows it. Any other control character stays, and `delego_tools::check_description` refuses
+/// it.
+pub fn told(description: &str) -> String {
+    description.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The person's review of one tool, checked whole: for an approval, the tool listed now with
+/// the digest the person saw, a class, a schema Delego can close and a description the model
+/// may be told. Called before the native confirmation is asked for.
+pub fn decision(database: &Database, review: &ToolReview) -> Result<ReviewDecision, Refusal> {
     let decision = match review.decision {
         ToolDecision::Refuse => ReviewDecision::Refuse,
         ToolDecision::Approve => {
@@ -318,6 +346,9 @@ pub fn review(
                     .find(|tool| tool.name == review.tool)
                     .ok_or_else(|| refusal(LedgerError::UnknownTool))?
             };
+            if digest != tool.digest {
+                return Err(refusal(LedgerError::ToolChanged));
+            }
             let schema = delego_tools::close_for_review(&tool.input_schema).map_err(|reason| {
                 (
                     ErrorCode::Refused,
@@ -327,11 +358,14 @@ pub fn review(
             let description = review
                 .description
                 .clone()
-                .unwrap_or_else(|| tool.description.clone());
+                .unwrap_or_else(|| told(&tool.description));
             delego_tools::check_description(&review.tool, &description).map_err(|reason| {
                 (
                     ErrorCode::Refused,
-                    format!("{reason}; give the description the model is told (`--description`)"),
+                    format!(
+                        "{reason}; write the description the model is told (in the window, \
+                         \"What the model is told\"; with ctl, --description)"
+                    ),
                 )
             })?;
             ReviewDecision::Approve(ToolApproval {
@@ -345,6 +379,17 @@ pub fn review(
             })
         }
     };
+    Ok(decision)
+}
+
+/// Records the person's review of one tool, as [`decision`] checked it.
+pub fn review(
+    database: &Database,
+    workspace: WorkspaceId,
+    review: &ToolReview,
+    decision: ReviewDecision,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
     let record = ledger::review_tool(
         database,
         workspace,

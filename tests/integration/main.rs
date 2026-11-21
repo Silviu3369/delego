@@ -2145,13 +2145,29 @@ fn t512_a_tool_server_is_added_its_tool_reviewed_and_removed_in_the_window() {
         "Local tool servers, programs on this computer, are not available yet: they would run with your own rights, and how Delego contains them is not decided yet (ADR-028).".to_string(),
     ]);
 
-    // Added: "Not now" adds nothing; confirmed, its tool is listed, waiting for review.
+    // A name Core does not take is refused before any confirmation (found live: `Learn` was
+    // refused only after the person had confirmed it).
     window.press_when_shown(MAIN_WINDOW, "Add a tool server");
     window.when_shown("the server's name", || {
-        window.fill("Name (an id you choose)", "docs")
+        window.fill("Name (an id you choose)", "Docs")
     });
     window.when_shown("the server's address", || {
         window.fill("Address (https://…)", &server.url())
+    });
+    window.press_when_shown(MAIN_WINDOW, "Add the server");
+    window.wait_for(&[
+        "Not added: tool server name `Docs`: lowercase letters, digits and `-`, 1 to 16 characters"
+            .to_string(),
+    ]);
+    assert_ne!(
+        window.confirmation_in(CHANGE_CONFIRMATION, "open", &[], NOT_NOW),
+        0,
+        "no confirmation was asked for"
+    );
+
+    // Added: "Not now" adds nothing; confirmed, its tool is listed, waiting for review.
+    window.when_shown("the server's name", || {
+        window.fill("Name (an id you choose)", "docs")
     });
     window.press_when_shown(MAIN_WINDOW, "Add the server");
     window.when_shown("the confirmation", || {

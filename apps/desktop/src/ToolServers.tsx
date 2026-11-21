@@ -87,6 +87,10 @@ function ToolRow({ server, tool, onChanged }: { server: ToolServerView; tool: Se
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
   const status = toolStatus(tool.status);
+  // Unless the person writes it, Core tells the model the server's text on one line, and only
+  // if it fits a tool's description (1024 characters); found live, a real server's did not.
+  const serverText = tool.description.split(/\s+/).filter(Boolean).join(" ");
+  const mustWrite = [...serverText].length > 1024 || serverText.length === 0;
   const decide = (decision: "approve" | "refuse") => {
     setBusy(true);
     setOutcome(null);
@@ -140,14 +144,20 @@ function ToolRow({ server, tool, onChanged }: { server: ToolServerView; tool: Se
           </div>
           <p className="small">{`Off this computer: yes, every call sends its arguments to ${server.url}.`}</p>
           <label className="field">
-            <span>What the model is told (empty: the server's text above)</span>
+            <span>{mustWrite ? "What the model is told (needed: the server's text is too long or empty)" : "What the model is told (empty: the server's text above, on one line)"}</span>
             <input value={told} onChange={(event) => setTold(event.target.value)} maxLength={1024} disabled={busy} />
           </label>
           <div className="row form-foot">
             <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => decide("refuse")} aria-label={`Refuse ${tool.name}`}>
               Refuse the tool
             </button>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => decide("approve")} aria-label={`Approve ${tool.name}…`}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || (mustWrite && !told.trim())}
+              onClick={() => decide("approve")}
+              aria-label={`Approve ${tool.name}…`}
+            >
               Approve…
             </button>
           </div>

@@ -1,19 +1,18 @@
 # An example skill to import (M5 T5.12): it answers from a remote documentation server added in
-# Connections → Tool servers under the name `learn`, with its search and fetch tools reviewed by
-# you as R1 (reads only). Import this folder in Agents → Skills, then enable it.
+# Connections → Tool servers under the name `learn`, with its search tool reviewed by you as R1
+# (reads only). Import this folder in Agents → Skills, then enable it.
 manifest: "1"
 id: example/docs-answer
-version: 1.0.0
+version: 1.1.0
 tools:
   - mcp.learn.microsoft_docs_search
-  - mcp.learn.microsoft_docs_fetch
   - artifact.write
 requires:
   - tool_calling
 schemas:
   output: schemas/output.json
 limits:
-  model_calls: 6
-  tool_calls: 6
-  total_tokens: 60000
+  model_calls: 5
+  tool_calls: 4
+  total_tokens: 50000
   max_output_tokens: 3000

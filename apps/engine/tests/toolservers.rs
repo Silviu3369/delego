@@ -665,3 +665,106 @@ fn the_example_skill_answers_from_a_tool_server_and_its_cited_addresses_are_chec
     let problems = lines[0]["body"]["problems"].to_string();
     assert!(problems.contains("rubric: citation_not_read"), "{problems}");
 }
+
+/// M5 T5.12, found live on the first real server: every description it listed had line breaks,
+/// and one was longer than a tool's description may be. Unless the person writes one, the model
+/// is told the server's text on one line; a text too long is refused, saying what to do, and the
+/// person's own description is then approved. A digest other than the listed one is refused.
+#[test]
+fn a_servers_description_is_told_on_one_line_and_one_too_long_needs_the_persons_own() {
+    let lined = FakeTool {
+        name: "docs_search".to_string(),
+        description: "Searches the documentation.\n\nReturns passages\twith their pages.\n"
+            .to_string(),
+        input_schema: json!({"type": "object", "properties": {"query": {"type": "string"}}}),
+        annotations: json!({"readOnlyHint": true}),
+    };
+    let long = FakeTool {
+        name: "docs_fetch".to_string(),
+        description: format!("{}\n", "Reads a documentation page. ".repeat(40)),
+        input_schema: json!({"type": "object", "properties": {"url": {"type": "string"}}}),
+        annotations: json!({"readOnlyHint": true}),
+    };
+    let server = fake_server(Era::Legacy, vec![lined, long]);
+    let dir = fresh_dir("engine-toolservers", "descriptions");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest_of = |name: &str| {
+        tool(&added, name)["digest"]
+            .as_str()
+            .expect("digest")
+            .to_string()
+    };
+    let approve = |name: &str, digest: &str, description: Option<&str>| {
+        let mut args = vec![
+            "toolserver",
+            "review",
+            &server_id,
+            name,
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            digest,
+        ];
+        if let Some(text) = description {
+            args.extend(["--description", text]);
+        }
+        ctl(&dir, &args)
+    };
+
+    let (code, lines, stderr) = approve("docs_search", &digest_of("docs_search"), None);
+    assert_eq!(code, Some(0), "{lines:?} {stderr}");
+    let approved = tool(&lines[0]["body"]["server"], "docs_search").clone();
+    assert_eq!(approved["status"], "APPROVED");
+    assert_eq!(
+        approved["reviewed_description"],
+        "Searches the documentation. Returns passages with their pages."
+    );
+
+    let fetch = digest_of("docs_fetch");
+    let reason = refused(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_fetch",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &fetch,
+        ],
+    );
+    assert!(reason.contains("longer than 1024"), "{reason}");
+    assert!(
+        reason.contains("write the description the model is told"),
+        "{reason}"
+    );
+    let stale = refused(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_fetch",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &"0".repeat(64),
+            "--description",
+            "Reads one documentation page.",
+        ],
+    );
+    assert!(stale.contains("changed"), "{stale}");
+    let (code, lines, stderr) =
+        approve("docs_fetch", &fetch, Some("Reads one documentation page."));
+    assert_eq!(code, Some(0), "{lines:?} {stderr}");
+    assert_eq!(
+        tool(&lines[0]["body"]["server"], "docs_fetch")["reviewed_description"],
+        "Reads one documentation page."
+    );
+}

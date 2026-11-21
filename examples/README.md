@@ -9,7 +9,7 @@ A skill that answers a question about a public product or service from a remote 
 It expects the Microsoft Learn MCP Server (`https://learn.microsoft.com/api/mcp`; no account, no charge; using it means agreeing to the Microsoft Learn Terms of Use):
 
 1. **Connections → Tool servers → Add a tool server:** name `learn`, address `https://learn.microsoft.com/api/mcp`, confirmed in the Windows confirmation. The skill names its tools `mcp.learn.<tool>`, so the name must be `learn`.
-2. **Review** `microsoft_docs_search` and `microsoft_docs_fetch` as "Reads only (R1)", each confirmed in the Windows confirmation. The third tool, `microsoft_code_sample_search`, is not used.
+2. **Review** `microsoft_docs_search` as "Reads only (R1)", confirmed in the Windows confirmation. Its results are passages of pages with their addresses, enough to answer and cite; the skill reads no whole page (`microsoft_docs_fetch`), which keeps a task small. The other tools are not used.
 3. **Agents → Skills:** import this folder, then enable it.
 4. An agent with this skill, for example through `ctl agent add docs-helper --skill example/docs-answer`, given a task whose data is `PUBLIC`.
 
