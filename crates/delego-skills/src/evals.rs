@@ -328,6 +328,72 @@ const ADDRESS_SEARCH_DEPTH: usize = 16;
 /// The longest address a report may cite.
 pub const ADDRESS_MAX_CHARS: usize = 2048;
 
+/// `text` with JSON's escapes undone where they are whole (`\uXXXX`, surrogate pairs included,
+/// and `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`); anything else is kept as it is.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('u') => {
+                chars.next();
+                let first: String = chars.by_ref().take(4).collect();
+                let Some(high) = u32::from_str_radix(&first, 16)
+                    .ok()
+                    .filter(|_| first.len() == 4)
+                else {
+                    out.push_str("\\u");
+                    out.push_str(&first);
+                    continue;
+                };
+                let code = if (0xD800..0xDC00).contains(&high) {
+                    let mut ahead = chars.clone();
+                    let low = (ahead.next() == Some('\\') && ahead.next() == Some('u'))
+                        .then(|| ahead.by_ref().take(4).collect::<String>())
+                        .and_then(|hex| u32::from_str_radix(&hex, 16).ok())
+                        .filter(|low| (0xDC00..0xE000).contains(low));
+                    match low {
+                        Some(low) => {
+                            chars = ahead;
+                            0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+                        }
+                        None => high,
+                    }
+                } else {
+                    high
+                };
+                out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+            }
+            Some(escaped) => {
+                let plain = match escaped {
+                    '"' => Some('"'),
+                    '\\' => Some('\\'),
+                    '/' => Some('/'),
+                    'b' => Some('\u{8}'),
+                    'f' => Some('\u{C}'),
+                    'n' => Some('\n'),
+                    'r' => Some('\r'),
+                    't' => Some('\t'),
+                    _ => None,
+                };
+                match plain {
+                    Some(plain) => {
+                        chars.next();
+                        out.push(plain);
+                    }
+                    None => out.push('\\'),
+                }
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 /// Every web address in `text`, as written: from `https://` or `http://` up to a space, a quote,
 /// a bracket, a backslash or a control character, without a closing punctuation mark.
 pub fn addresses_in(text: &str) -> Vec<String> {
@@ -419,6 +485,14 @@ impl Reads {
                 };
                 match parsed {
                     Some(parsed) => self.collect_addresses(&parsed, depth + 1),
+                    // Not whole JSON: often JSON cut at the answer's limit (found live, M5
+                    // T5.12: every answer of the first real server was cut at 16 KiB). Its
+                    // escapes are undone as JSON would undo them, so an address written with
+                    // `\u0026` for `&` counts as written, never cut at its backslash.
+                    // Such a text is read only once undone, so a cut address never counts as well.
+                    None if text.contains('\\') => {
+                        self.addresses.extend(addresses_in(&unescaped(text)));
+                    }
                     None => self.addresses.extend(addresses_in(text)),
                 }
             }
@@ -867,6 +941,18 @@ mod tests {
         assert_eq!(
             addresses_in("http://, https:// and httpx://a"),
             Vec::<String>::new()
+        );
+
+        // JSON cut at the answer's limit (found live): its escapes are undone all the same.
+        let cut = Reads::from_receipts(&[json!({
+            "text": "{\"results\":[{\"contentUrl\":\"https:\\/\\/docs.example.test\\/g?x=1\\u0026y=2\",\"content\":\"See \\u003Chttps://docs.example.test/h\\u003E and \\ud83d\\ude00\"},{\"contentUrl\":\"https://docs.exa"
+        })]);
+        assert!(cut.returned("https://docs.example.test/g?x=1&y=2"));
+        assert!(cut.returned("https://docs.example.test/h"));
+        assert!(!cut.returned("https://docs.example.test/g?x=1"));
+        assert_eq!(
+            unescaped("a\\u00e9\\ud83d\\ude00\\q\\u12"),
+            "a\u{e9}\u{1F600}\\q\\u12"
         );
     }
 

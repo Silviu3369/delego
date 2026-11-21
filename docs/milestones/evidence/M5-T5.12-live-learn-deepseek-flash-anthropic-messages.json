@@ -1,0 +1,171 @@
+{
+  "run_id": "01a1fe43-7313-704c-9b1d-a4be2183ea08",
+  "date": "2026-11-21",
+  "task": "T5.12, live: a public question answered from a remote MCP tool server, with every cited address checked by code",
+  "question": "How do I list, and then delete, credentials saved in Windows Credential Manager from the command line? Answer from the official documentation and cite the pages.",
+  "data_class": "PUBLIC",
+  "build": "release build (target/release/delego-desktop.exe and delego-engine.exe), on a copy of the live W3 data folder (target/t512-live); the server, its tool's review and the standing permission were made by Silviu in the window, each completed in the native confirmation",
+  "tool_server": {
+    "name": "learn",
+    "url": "https://learn.microsoft.com/api/mcp",
+    "label": "Microsoft Learn MCP Server (its own words)",
+    "locality": "REMOTE",
+    "protocol_version": "2025-06-18",
+    "tools_listed": [
+      "microsoft_code_sample_search",
+      "microsoft_docs_fetch",
+      "microsoft_docs_search"
+    ],
+    "reviewed": {
+      "microsoft_docs_search": {
+        "class": "R1",
+        "digest": "483175790b42498143dcdc2e689d492ce50c04299388bece8fbce1896bd84cf8",
+        "description": "the server's own text, on one line"
+      }
+    },
+    "note": "microsoft_code_sample_search was also approved (R1) by mistake while looking for the search tool; no agent requests it. microsoft_docs_fetch was left unreviewed."
+  },
+  "standing_permission": {
+    "grant_id": "01a1fe40-6c4b-7342-9288-999e5c48a3c2",
+    "made": "from the approval card of the first live run's first search: \"Also allow any question to this server without asking\", 30 days, confirmed natively",
+    "fixes": "tool mcp.learn.microsoft_docs_search, operation call, the server, its address; no argument; PUBLIC",
+    "uses": 4,
+    "note": "every search of this run was allowed by it (policy basis GRANT); none asked"
+  },
+  "agent": {
+    "id": "01a1fe32-1805-70b6-86fa-c3105b2241d0",
+    "name": "docs-helper",
+    "version": 1,
+    "made_by": "ctl agent add"
+  },
+  "skill": {
+    "id": "example/docs-answer",
+    "version": "1.1.1",
+    "digest": "b8e194399077950df8c4a9456154d49d50ed5098b7604250b193164161181b1f",
+    "trust": "IMPORTED",
+    "folder": "examples/skills/docs-answer"
+  },
+  "model": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "protocol": "anthropic-messages"
+  },
+  "model_calls": 4,
+  "tokens": {
+    "input": 20833,
+    "output": 1651
+  },
+  "tool_operations": [
+    {
+      "id": "mcp.learn.microsoft_docs_search",
+      "class": "R1",
+      "query": "cmdkey list credentials command line Windows Credential Manager",
+      "answer_bytes": 16415
+    },
+    {
+      "id": "mcp.learn.microsoft_docs_search",
+      "class": "R1",
+      "query": "cmdkey delete credentials syntax",
+      "answer_bytes": 15864
+    },
+    {
+      "id": "mcp.learn.microsoft_docs_search",
+      "class": "R1",
+      "query": "Credential Manager Windows remove saved credentials",
+      "answer_bytes": 16415
+    },
+    {
+      "id": "artifact.write",
+      "class": "R2",
+      "path": "reports/credential-manager-cli-list-delete.json"
+    }
+  ],
+  "report_sha256": "2651b1ddd99ab925b12c7f4508a9bf7cedf980c87a89392134a051b9b575035c",
+  "run_check": "passed (ctl run check: no problems; every cited address came back in a search answer of this run, as written there)",
+  "event_chain": "intact, 38 events (ctl events verify)",
+  "found_on_the_way": [
+    "A server name typed `Learn` was refused by Core only after Silviu had confirmed it natively. Core now checks the name, the address and a free name, and a tool's whole approval, before it asks for the native confirmation (window test: a name refused with no confirmation asked).",
+    "Every description the server listed had line breaks, and microsoft_docs_fetch's was 1065 characters, so no tool could be approved with the server's text. Unless the person writes one, the model is now told the server's text on one line, as the confirmation shows it; a text too long is refused before the confirmation and the review form asks for one.",
+    "The long descriptions pushed the search tool far down the page and the first tool was reviewed by mistake; a long description is now shown cut, with \"Show all of it\".",
+    "The first live run (01a1fe3f-d5e3-761c-b70b-4b773d316266, skill 1.1.0) cited its addresses as bare strings, not as {\"url\": ...} objects, and the rubric refused the report (not_a_report): the model does not support structured output, so the schema did not constrain it (as W3 found for numbers). The skill's procedure now shows a citation's exact form (1.1.1). Its four addresses had all come back in its searches.",
+    "Every search answer was cut at 16 KiB, so it is not whole JSON and its escapes (& for &) stay in the text. The rubric now undoes JSON's escapes in such a text before it looks for addresses, so an address is neither cut at its backslash nor counted cut.",
+    "Found in the tests before the live run: the acceptance check read every operation.succeeded receipt, a model call's included, whose tool-call arguments hold the report's own addresses; only tool receipts count now."
+  ],
+  "report": {
+    "title": "Listing and deleting Windows Credential Manager entries from the command line",
+    "question": "How do I list, and then delete, credentials saved in Windows Credential Manager from the command line? Answer from the official documentation and cite the pages.",
+    "summary": "The documented command-line tool for the Windows Credential Manager store is cmdkey.exe, which \"creates, lists, and deletes stored user names and passwords or credentials\". You list entries with `cmdkey /list` (optionally narrowing to one target with `cmdkey /list:<targetname>`), and you delete a specific entry with `cmdkey /delete:<targetname>` or the stored remote-access entry with `cmdkey /delete /ras`. The documentation also notes that stored passwords are not displayed after they are saved, so the list shows the target/user names rather than the secrets.",
+    "findings": [
+      {
+        "claim": "cmdkey is the Windows command that creates, lists, and deletes stored user names and passwords or credentials.",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey"
+          }
+        ]
+      },
+      {
+        "claim": "The documented cmdkey syntax is: cmdkey [{/add:<targetname>|/generic:<targetname>}] {/smartcard | /user:<username> [/pass:<password>]} [/delete{:<targetname> | /ras}] /list:<targetname>.",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey"
+          }
+        ]
+      },
+      {
+        "claim": "The /list:<targetname> parameter displays the list of stored user names and credentials, and if <targetname> isn't specified, all stored user names and credentials are listed.",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey"
+          }
+        ]
+      },
+      {
+        "claim": "To display a list of all user names and credentials that are stored, the documented example is: cmdkey /list.",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey#examples"
+          }
+        ]
+      },
+      {
+        "claim": "The /delete:{<targetname> | /ras} parameter deletes a user name and password from the list: specifying <targetname> deletes that entry, while /ras deletes the stored remote access entry.",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey"
+          }
+        ]
+      },
+      {
+        "claim": "The documented delete examples are `cmdkey /delete /ras` for the credential stored by remote access and `cmdkey /delete:server01` to delete the credential stored for Server01, so the target name to use is the one shown next to the entry in the cmdkey /list output.",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey#examples"
+          }
+        ]
+      },
+      {
+        "claim": "Passwords stored with cmdkey are not displayed after they're stored, which is why listing shows the target and user name rather than the secret itself.",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey"
+          }
+        ]
+      },
+      {
+        "claim": "The non-command-line documented alternative for removing an entry is Credential Manager (Start > Control Panel > Credential Manager): expand the credential set and choose \"Remove from Vault\".",
+        "citations": [
+          {
+            "url": "https://learn.microsoft.com/troubleshoot/outlook/authentication/outlook-prompts-credentials#symptoms"
+          }
+        ]
+      }
+    ],
+    "gaps": [
+      "The documentation found in this run does not state whether cmdkey /list or /delete:<targetname> supports wildcards or partial target names, so it doesn't confirm a way to match many entries at once.",
+      "It does not document a separate command-line switch to list or delete only generic credentials (as opposed to domain credentials) beyond adding them with /generic:<targetname>.",
+      "It does not state the privilege level (elevation) or required permissions for running cmdkey /delete.",
+      "No first-party PowerShell cmdlet for enumerating or deleting Windows Credential Manager entries was returned by these searches; only the Win32 CredEnumerate/CredDelete API functions were shown."
+    ]
+  }
+}

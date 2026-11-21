@@ -16,7 +16,7 @@ Answer the user's question from public documentation only, with a short report i
    - `media_type`: `application/json`
    - `content`: a JSON document that matches `schemas/output.json`:
      - `title`, `question` (the user's question), `summary` (a few sentences);
-     - `findings`: each a `claim` with `citations`, each citation the `url` of a page a tool returned to you in this run, copied exactly as the tool wrote it;
+     - `findings`: each a `claim` with `citations`; each citation is an object with one field, `url`, the address of a page a tool returned to you in this run, copied exactly as the tool wrote it, for example `{"claim": "…", "citations": [{"url": "https://…"}]}`, never a bare address such as `["https://…"]`;
      - `gaps`: what the documentation does not answer (an empty list if nothing is missing).
 3. **Finish.** Answer the user in one or two sentences and name the report's path.
 

@@ -12,6 +12,9 @@ import { describe, effectText, localTime, localitiesText } from "./words";
 // Adding a server and approving a tool are completed in the shell's native confirmation; the
 // shell shows the tool as Core lists it, for the digest it was listed with.
 
+/** How much of a server's description a tool's row shows before "Show all of it". */
+const DESCRIPTION_SHOWN = 240;
+
 const CLASS_CHOICES: [string, string][] = [
   ["R1", "Reads only (R1)"],
   ["R2", "Writes inside Delego (R2)"],
@@ -86,6 +89,10 @@ function ToolRow({ server, tool, onChanged }: { server: ToolServerView; tool: Se
   const [told, setTold] = useState("");
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
+  // Found live: a real server's long descriptions pushed the next tools far down the page, and
+  // the wrong tool was reviewed first. A long one is shown cut, with the whole of it a click away.
+  const [whole, setWhole] = useState(false);
+  const long = [...tool.description].length > DESCRIPTION_SHOWN;
   const status = toolStatus(tool.status);
   // Unless the person writes it, Core tells the model the server's text on one line, and only
   // if it fits a tool's description (1024 characters); found live, a real server's did not.
@@ -127,7 +134,14 @@ function ToolRow({ server, tool, onChanged }: { server: ToolServerView; tool: Se
           </button>
         )}
       </div>
-      <Untrusted source={`What ${server.name} says it does`}>{tool.description || "(no description)"}</Untrusted>
+      <Untrusted source={`What ${server.name} says it does`}>
+        {!tool.description ? "(no description)" : long && !whole ? `${[...tool.description].slice(0, DESCRIPTION_SHOWN).join("")}…` : tool.description}
+      </Untrusted>
+      {long && (
+        <button type="button" className="link" onClick={() => setWhole((shown) => !shown)} aria-expanded={whole} aria-label={`${whole ? "Show less of" : "Show all of"} what ${tool.name} says it does`}>
+          {whole ? "Show less" : "Show all of it"}
+        </button>
+      )}
       <p className="small muted">{`Its id for skills: ${tool.tool_id} · arguments: ${argumentsOf(tool.input_schema)} · hints from the server, not applied: ${hintsText(tool.annotations)}`}</p>
       {tool.status === "APPROVED" && tool.reviewed_description && (
         <p className="small">{`${effectText(tool.class)} · the model is told: "${tool.reviewed_description}"`}</p>

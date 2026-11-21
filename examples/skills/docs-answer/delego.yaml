@@ -3,7 +3,7 @@
 # (reads only). Import this folder in Agents → Skills, then enable it.
 manifest: "1"
 id: example/docs-answer
-version: 1.1.0
+version: 1.1.1
 tools:
   - mcp.learn.microsoft_docs_search
   - artifact.write

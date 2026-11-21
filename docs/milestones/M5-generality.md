@@ -544,6 +544,19 @@ Done when: the tests pass and the network suite passes 20 consecutive runs.
 
 Done when: the window test passes; the live run is recorded as evidence; Silviu tries the screens.
 
+**Status (21 Nov 2026).** Built; the live run passed its check by code on the release build, with the screens used by Silviu. His choices (21 Nov 2026, each as recommended): the skill is an imported example; a permission for any question to a server is made from the approval card; the report's cited addresses are checked by code.
+- **The window** (`ux.md` §5.6, item 9): Connections → Tool servers, with the review, "Check again", removal, local servers named as not available (ADR-028), and a changed tool in Needs you; the shell's five commands, adding a server and approving a tool completed only in the native confirmation (Q8). Window tests `t512_…` (the fake MCP server).
+- **Any question to one server** (`security.md` §5.1): offered on the approval card only for an R1 tool that leaves the machine, in a run holding only `PUBLIC` data; it fixes the tool, the server and its address, no argument (the policy's `covers_public_read` of T5.11).
+- **The example skill** `examples/skills/docs-answer` (`examples/README.md`), and the rubric's address citations: a report may cite `{"url": …}` only if a tool's answer in its run held that address as written (`architecture.md` §12).
+- **Live** (`deepseek-flash`, `anthropic-messages`, on a copy of the live W3 data): Silviu added the Microsoft Learn MCP Server as `learn`, reviewed its search as R1 and, on the first search's card, allowed any question to it for 30 days. The agent `docs-helper` (made with `ctl`) answered how to list and delete saved credentials from the command line: 4 model calls, 3 searches (all under the permission), one report with 8 findings, every cited address returned by a search of the run; **the check by code passed**; the event chain intact (38 events); [evidence](evidence/M5-T5.12-live-learn-deepseek-flash-anthropic-messages.json).
+- **Found live, and fixed with their tests** (the evidence lists them):
+  - a server name (`Learn`) refused only after its native confirmation: Core now checks a server and a tool's whole approval before it asks for the confirmation;
+  - every description the server listed had line breaks, one was 1065 characters: the server's text is told on one line, and one too long asks for the person's own;
+  - long descriptions hid the next tools, and the wrong tool was reviewed first: they are shown cut, with "Show all of it";
+  - the first live run cited bare addresses, not `{"url": …}`: the skill's procedure shows the exact form (1.1.1);
+  - every answer was cut at 16 KiB, so not whole JSON: its escapes are undone before addresses are looked for;
+  - (in the tests) a model call's receipt counted as what the run read: only tool receipts count.
+
 ## T5.19 — A worker that drives several runs (audit F3)
 
 - The worker drives runs as separate tasks, with a small cap (for example four), and the database keeps its one writer thread.
