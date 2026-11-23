@@ -265,6 +265,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
             version: skill.version.clone(),
             digest: hex(&skill.digest),
             procedure: skill.procedure.clone(),
+            files: Vec::new(),
         }),
         handover: None,
         agent: None,

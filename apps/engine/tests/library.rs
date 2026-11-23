@@ -657,3 +657,97 @@ fn a_file_is_added_to_the_inbox_through_ctl_and_read_by_a_run() {
         .clone();
     assert_eq!(from_inbox["from_inbox"], true);
 }
+
+/// M5 T5.13 (architecture.md §12, progressive loading): a skill's `references/` and `assets/`
+/// text files are pinned with the run and read only on demand, with `skill.read`, and only as
+/// pinned; anything else of the package is never read.
+#[test]
+fn a_skills_reference_is_read_on_demand_and_only_as_pinned() {
+    let dir = fresh_dir("engine-library", "references");
+    let _core = Core::start(&dir);
+    let copy = copy_of_evidence_report(&dir, "1.2.0");
+    std::fs::create_dir_all(copy.join("references")).expect("references");
+    std::fs::write(
+        copy.join("references").join("prices.md"),
+        "# Prices\n\nSB-40: 12.50 euro per unit.",
+    )
+    .expect("reference");
+    std::fs::create_dir_all(copy.join("scripts")).expect("scripts");
+    std::fs::write(copy.join("scripts").join("tool.md"), "Never read.").expect("script");
+    let imported = ok(&dir, &["skill", "import", copy.to_str().expect("p")])["skill"].clone();
+    assert_eq!(imported["status"], "VALIDATED", "{imported}");
+    ok(
+        &dir,
+        &[
+            "skill",
+            "enable",
+            imported["digest"].as_str().expect("digest"),
+        ],
+    );
+
+    let script = json!([
+        {"tool_calls": [{"name": "skill.read", "arguments": {"path": "references/prices.md"}}]},
+        {"tool_calls": [{"name": "skill.read", "arguments": {"path": "scripts/tool.md"}}]},
+        {"text": "SB-40 costs 12.50 euro per unit."}
+    ]);
+    let run = submit(&dir, &w1_task(script, json!([])));
+    let done = wait_for_run(&dir, &run, |body| {
+        body["status"] != "QUEUED" && body["status"] != "ACTIVE"
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    let pinned: String = db
+        .query_row(
+            "SELECT pinned_config_json FROM runs WHERE id = ?1",
+            params![run],
+            |row| row.get(0),
+        )
+        .expect("run");
+    let pinned: Value = serde_json::from_str(&pinned).expect("json");
+    assert_eq!(pinned["skill"]["version"], "1.2.0");
+    let files = pinned["skill"]["files"].as_array().expect("files");
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["path"], "references/prices.md");
+    assert_eq!(files[0]["sha256"].as_str().map(str::len), Some(64));
+    assert!(
+        pinned["tools"]
+            .as_array()
+            .expect("tools")
+            .contains(&json!("skill.read")),
+        "{}",
+        pinned["tools"]
+    );
+    let said = |text: &str| -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND CAST(p.body AS TEXT) LIKE ?2",
+            params![run, format!("%{text}%")],
+            |row| row.get(0),
+        )
+        .expect("count")
+    };
+    assert!(
+        said("SB-40: 12.50 euro per unit.") > 0,
+        "the reference was read"
+    );
+    assert!(
+        said("not a file of this skill") > 0,
+        "the script was refused"
+    );
+    assert_eq!(
+        said("Never read."),
+        0,
+        "nothing of scripts/ reached the run"
+    );
+
+    // The run's check by code does not count the skill's own reader as a tool outside it (it
+    // fails for the report the run did not write, and for nothing else).
+    let (_, lines, stderr) = ctl(&dir, &["run", "check", &run]);
+    let problems = lines
+        .first()
+        .map(|line| line["body"]["problems"].to_string());
+    let problems = problems.unwrap_or_else(|| panic!("no answer: {stderr}"));
+    assert!(!problems.contains("skill.read"), "{problems}");
+    assert!(problems.contains("no_report"), "{problems}");
+}

@@ -18,5 +18,7 @@ pub mod skill;
 pub mod store;
 pub mod yaml;
 
-pub use package::{Package, PackageError, read_package};
+pub use package::{
+    Package, PackageError, READABLE_FOLDERS, ReadableFile, SKILL_READ_TOOL, read_package,
+};
 pub use skill::{Skill, SkillLimits, validate};

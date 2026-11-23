@@ -796,12 +796,27 @@ impl<G: ModelGateway> Engine<G> {
         }
         if let Some(skill) = &config.skill {
             let provenance = format!("skill {}@{}", skill.id, skill.version);
+            // M5 T5.13 (progressive loading): the skill's own files are named here and read
+            // only when the model asks for one, with `skill.read`.
+            let mut text = skill.procedure.clone();
+            if !skill.files.is_empty() {
+                let named: Vec<String> = skill
+                    .files
+                    .iter()
+                    .map(|file| format!("{} ({} bytes)", file.path, file.bytes))
+                    .collect();
+                text.push_str(&format!(
+                    "\n\nFiles of this skill, to read with skill.read when the procedure needs \
+                     one (by path): {}.",
+                    named.join(", ")
+                ));
+            }
             let mut entry = item(
                 format!("skill.{}", skill.id),
                 Slot::Skills,
                 &provenance,
                 false,
-                skill.procedure.clone(),
+                text,
             );
             // The package digest names exactly what the run follows.
             entry.version = format!("sha256:{}", skill.digest.get(..16).unwrap_or(&skill.digest));

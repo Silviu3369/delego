@@ -156,6 +156,7 @@ const TOOL_WORDS: Record<string, string> = {
   "inbox.read": "Read a file from the inbox",
   "artifact.write": "Wrote an output version",
   "repository.publish": "Published an output version",
+  "skill.read": "Read a file of its skill",
 };
 
 /** A step's name: what it did in words, with the tool's own name beside it. */
@@ -177,6 +178,7 @@ const TOOL_ABILITY: Record<string, string> = {
   "artifact.write": "Write an output version (a report, a table)",
   "memory.propose": "Propose a fact for you to keep in memory (nothing is kept without your yes)",
   "repository.publish": "Publish one output version to the account's repository",
+  "skill.read": "Read a file of the skill it follows, when the skill needs it",
 };
 
 /** What a tool lets an agent do, for a brief; the tool's own name beside it. */

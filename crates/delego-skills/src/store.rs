@@ -245,6 +245,24 @@ pub fn load(connection: &Connection, digest: &str) -> Result<Package, SkillStore
     Ok(package)
 }
 
+/// A readable file of a stored package (`Package::readable_files`), its whole package checked
+/// against its digest first; `None` when the package holds no such readable file (M5 T5.13).
+pub fn readable_file(
+    connection: &Connection,
+    digest: &str,
+    path: &str,
+) -> Result<Option<Vec<u8>>, SkillStoreError> {
+    let package = load(connection, digest)?;
+    if !package
+        .readable_files()
+        .iter()
+        .any(|file| file.path == path)
+    {
+        return Ok(None);
+    }
+    Ok(package.file(path).map(|file| file.bytes.clone()))
+}
+
 /// Validates the stored package. On success it becomes VALIDATED (an enabled, deprecated or
 /// revoked one keeps its status); on failure the problems are stored and returned.
 pub fn validate_stored(

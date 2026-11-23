@@ -266,3 +266,59 @@ fn the_first_party_evidence_report_skill_is_valid() {
     assert_eq!(skill.evals.as_deref(), Some("evals/cases.json"));
     assert!(skill.procedure.starts_with("# Evidence report"));
 }
+
+#[test]
+fn a_run_may_read_only_the_text_files_of_references_and_assets() {
+    let root = dir("readable");
+    let folder = demo(&root, "1.0.0", true);
+    for (path, bytes) in [
+        (
+            "references/prices.md",
+            b"# Prices\n\nSB-40: 12.50 euro.".to_vec(),
+        ),
+        ("references/deep/notes.txt", b"Notes.".to_vec()),
+        ("assets/template.json", b"{\"title\": \"\"}".to_vec()),
+        ("assets/logo.png", vec![0x89, b'P', b'N', b'G']),
+        ("references/latin1.txt", vec![0xe9, 0x74, 0xe9]),
+        ("scripts/run.md", b"never read".to_vec()),
+    ] {
+        let to = folder.join(path);
+        std::fs::create_dir_all(to.parent().expect("parent")).expect("dirs");
+        std::fs::write(to, bytes).expect("write");
+    }
+    let package = read_package(&folder).expect("read");
+    let readable: Vec<String> = package
+        .readable_files()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(
+        readable,
+        [
+            "assets/template.json",
+            "references/deep/notes.txt",
+            "references/prices.md"
+        ]
+    );
+    let database = Database::open(&root.join("delego.db"), &FixedClock).expect("open");
+    let stored = import(&database, &package, Trust::Imported, NOW).expect("import");
+    let reader = database.reader().expect("reader");
+    assert_eq!(
+        delego_skills::store::readable_file(&reader, &stored.digest, "references/prices.md")
+            .expect("read")
+            .as_deref(),
+        Some(b"# Prices\n\nSB-40: 12.50 euro.".as_slice())
+    );
+    for refused in [
+        "scripts/run.md",
+        "assets/logo.png",
+        "SKILL.md",
+        "references/missing.md",
+    ] {
+        assert_eq!(
+            delego_skills::store::readable_file(&reader, &stored.digest, refused).expect("read"),
+            None,
+            "{refused}"
+        );
+    }
+}

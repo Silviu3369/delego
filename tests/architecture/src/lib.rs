@@ -137,6 +137,8 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
             "delego-artifacts",
             "delego-retrieval",
             "delego-observability",
+            // `skill.read` reads a pinned skill's own files through the store (M5 T5.13).
+            "delego-skills",
         ]),
     ),
     (

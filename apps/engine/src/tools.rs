@@ -226,6 +226,8 @@ mod tests {
             // M5 T5.7: a model proposes; the person keeps.
             "memory.propose",
             "repository.publish",
+            // M5 T5.13: a skill's own files, read on demand.
+            "skill.read",
             "source.read",
             "workspace.search",
         ];

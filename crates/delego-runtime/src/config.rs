@@ -119,6 +119,21 @@ pub struct SkillPin {
     /// The body of the skill's `SKILL.md`.
     #[serde(default)]
     pub procedure: String,
+    /// The files of the version a run may read on demand with `skill.read` (M5 T5.13): its
+    /// `references/` and `assets/` text files, each with its SHA-256. Core fills them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SkillFilePin>,
+}
+
+/// A file of the pinned skill a run may read on demand (M5 T5.13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillFilePin {
+    /// Its path in the package, as `references/prices.md`.
+    pub path: String,
+    /// Hex SHA-256 of its bytes: what `skill.read` checks before it answers.
+    pub sha256: String,
+    pub bytes: u64,
 }
 
 /// The provider and model a run is pinned to (architecture.md §8.2). A task gives `provider`

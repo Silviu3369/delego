@@ -27,9 +27,9 @@ use delego_protocol::{
     SkillImported, SkillListing, SkillView,
 };
 use delego_retrieval::index_source;
-use delego_runtime::{RunConfig, SkillPin};
+use delego_runtime::{RunConfig, SkillFilePin, SkillPin};
 use delego_skills::store::{self, SkillRecord, SkillStoreError, Trust};
-use delego_skills::{read_package, validate};
+use delego_skills::{SKILL_READ_TOOL, read_package, validate};
 use delego_storage::Database;
 use delego_storage::paths::{check_logical_path, resolve_under};
 use delego_storage::rusqlite::{Connection, params};
@@ -361,9 +361,13 @@ pub fn list_skills(database: &Database) -> Result<Message, Refusal> {
     }))
 }
 
+/// Enables a validated package (`store::enable`). Since M5 T5.13 only when every tool it
+/// requests is one agents may use now (`tools`: this build's tools and the tool servers' tools
+/// the person approved): a skill naming a tool server's tool waits for that tool's review.
 pub fn enable_skill(
     database: &Database,
     workspace: WorkspaceId,
+    tools: &std::collections::BTreeMap<String, delego_tools::ToolDescriptor>,
     enable: &SkillEnable,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
@@ -376,6 +380,27 @@ pub fn enable_skill(
                 format!("no skill package {}", enable.digest),
             )
         })?;
+    // A package that does not validate is refused by `store::enable` with its problems.
+    if let Ok(skill) = store::load(&reader, &enable.digest)
+        .map_err(|error| error.to_string())
+        .and_then(|package| validate(&package).map_err(|problems| problems.join("; ")))
+    {
+        let waiting: Vec<&String> = skill
+            .tools
+            .iter()
+            .filter(|tool| !tools.contains_key(tool.as_str()))
+            .collect();
+        if !waiting.is_empty() {
+            let named: Vec<String> = waiting.iter().map(|tool| format!("`{tool}`")).collect();
+            return Err((
+                ErrorCode::Conflict,
+                format!(
+                    "the skill requests {}, which agents may not use yet: a tool server's tool                      is used only once you approve it (Connections, Tool servers)",
+                    named.join(", ")
+                ),
+            ));
+        }
+    }
     let replaced = match &target.skill_id {
         Some(id) => store::enabled(&reader, id)
             .map_err(skill_refusal)?
@@ -459,13 +484,35 @@ pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refu
     if let Some(limit) = limits.max_output_tokens {
         budgets.max_output_tokens = budgets.max_output_tokens.min(limit);
     }
+    // M5 T5.13: the files a run may read on demand, and the tool it reads them with, which the
+    // skill does not request: it reads only this version's own text files, nothing else.
+    let files = readable_files(database, &digest)?;
+    if !files.is_empty() && !config.tools.iter().any(|tool| tool == SKILL_READ_TOOL) {
+        config.tools.push(SKILL_READ_TOOL.to_string());
+    }
     config.skill = Some(SkillPin {
         id: skill.id,
         version: skill.version,
         digest,
         procedure: skill.procedure,
+        files,
     });
     Ok(())
+}
+
+/// The files of a stored package a run may read on demand (M5 T5.13), each with its SHA-256.
+fn readable_files(database: &Database, digest: &str) -> Result<Vec<SkillFilePin>, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let package = store::load(&reader, digest).map_err(skill_refusal)?;
+    Ok(package
+        .readable_files()
+        .into_iter()
+        .map(|file| SkillFilePin {
+            path: file.path,
+            sha256: file.sha256,
+            bytes: file.bytes,
+        })
+        .collect())
 }
 
 pub fn data_policy(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {

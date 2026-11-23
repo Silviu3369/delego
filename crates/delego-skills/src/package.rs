@@ -21,6 +21,31 @@ pub const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024;
 /// The deepest folder inside a package (`references/a/b/c` is depth 3).
 const MAX_DEPTH: usize = 4;
 
+/// The tool through which a run reads its skill's own files on demand (M5 T5.13; architecture.md
+/// §12, progressive loading): only the readable files of the version it pinned.
+pub const SKILL_READ_TOOL: &str = "skill.read";
+
+/// The folders of a package a run may read on demand.
+pub const READABLE_FOLDERS: [&str; 2] = ["references/", "assets/"];
+
+/// A file of a package a run may read on demand: in `references/` or `assets/`, a `.md`,
+/// `.markdown`, `.txt`, `.csv` or `.json` file of UTF-8 text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadableFile {
+    pub path: String,
+    /// Hex SHA-256 of its bytes.
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+fn is_text_name(path: &str) -> bool {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    ["md", "markdown", "txt", "csv", "json"].contains(&extension.as_str())
+}
+
 #[derive(Debug)]
 pub enum PackageError {
     Io(std::io::Error),
@@ -64,6 +89,24 @@ pub struct Package {
 impl Package {
     pub fn file(&self, path: &str) -> Option<&PackageFile> {
         self.files.iter().find(|file| file.path == path)
+    }
+
+    /// The files a run may read on demand, by path (see [`ReadableFile`]); scripts never.
+    pub fn readable_files(&self) -> Vec<ReadableFile> {
+        self.files
+            .iter()
+            .filter(|file| {
+                READABLE_FOLDERS
+                    .iter()
+                    .any(|folder| file.path.starts_with(folder))
+            })
+            .filter(|file| is_text_name(&file.path) && std::str::from_utf8(&file.bytes).is_ok())
+            .map(|file| ReadableFile {
+                path: file.path.clone(),
+                sha256: hex(&Sha256::digest(&file.bytes)),
+                bytes: file.bytes.len() as u64,
+            })
+            .collect()
     }
 
     /// SHA-256 of the RFC 8785 form of `{"d": "delego.skill.v1", "files": [{path, sha256}…]}`.

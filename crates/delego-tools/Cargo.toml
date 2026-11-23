@@ -18,6 +18,8 @@ delego-observability = { path = "../delego-observability" }
 delego-policy = { path = "../delego-policy" }
 delego-retrieval = { path = "../delego-retrieval" }
 delego-secrets = { path = "../delego-secrets" }
+# `skill.read` (M5 T5.13): a pinned skill's own files, through the store's digest check.
+delego-skills = { path = "../delego-skills" }
 delego-storage = { path = "../delego-storage" }
 serde.workspace = true
 serde_json.workspace = true

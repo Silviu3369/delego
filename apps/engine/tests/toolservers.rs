@@ -768,3 +768,69 @@ fn a_servers_description_is_told_on_one_line_and_one_too_long_needs_the_persons_
         "Reads one documentation page."
     );
 }
+
+/// M5 T5.13: a skill that names a tool server's tool is enabled only once that tool is approved;
+/// until then enabling is refused with the tool it waits for.
+#[test]
+fn a_skill_naming_a_tool_servers_tool_is_enabled_only_once_that_tool_is_approved() {
+    let server = fake_server(
+        Era::Legacy,
+        vec![
+            docs_tool("microsoft_docs_search", "query"),
+            docs_tool("microsoft_docs_fetch", "url"),
+        ],
+    );
+    let dir = fresh_dir("engine-toolservers", "skill-waits");
+    let _core = Core::start(&dir);
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/skills/docs-answer");
+    let imported = ok(&dir, &["skill", "import", folder.to_str().expect("path")])["skill"].clone();
+    assert_eq!(imported["status"], "VALIDATED", "{imported}");
+    let digest = imported["digest"].as_str().expect("digest").to_string();
+
+    // No such server yet: refused, naming the tool.
+    let message = refused(&dir, &["skill", "enable", &digest]);
+    assert!(
+        message.contains("mcp.learn.microsoft_docs_search"),
+        "{message}"
+    );
+    assert!(message.contains("approve"), "{message}");
+
+    // The server is added, its tool listed but not approved: still refused.
+    let added = ok(&dir, &["toolserver", "add", "learn", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let message = refused(&dir, &["skill", "enable", &digest]);
+    assert!(
+        message.contains("mcp.learn.microsoft_docs_search"),
+        "{message}"
+    );
+    let listing = ok(&dir, &["skill", "list"]);
+    let still = listing["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .find(|skill| skill["digest"] == digest.as_str())
+        .expect("listed");
+    assert_eq!(still["status"], "VALIDATED", "nothing enabled");
+
+    // Approved: enabled.
+    let search_digest = tool(&added, "microsoft_docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "microsoft_docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &search_digest,
+        ],
+    );
+    let enabled = ok(&dir, &["skill", "enable", &digest])["skill"].clone();
+    assert_eq!(enabled["status"], "ENABLED", "{enabled}");
+}

@@ -1728,6 +1728,7 @@ async fn a_pinned_skill_enters_every_model_call_after_the_agent_text() {
 1. Read q3.txt.
 "
         .to_string(),
+        files: Vec::new(),
     };
     let pinned = pin.clone();
     let w = world(

@@ -7,6 +7,7 @@
 //! | `inbox.read` | R1, local | ingests a file the user added to the inbox folder (untrusted) and reads it |
 //! | `artifact.write` | R2, local | creates a version of a Delego-managed artifact |
 //! | `memory.propose` | R2, local | proposes a fact for the person to keep (M5 T5.7); never memory by itself |
+//! | `skill.read` | R1, local | reads a file the run pinned of its skill's `references/` or `assets/` (M5 T5.13) |
 //!
 //! Invariants protected here:
 //! - A tool works only inside the run the dispatcher names ([`ToolRun`]): its workspace, its
@@ -23,12 +24,14 @@ mod artifact;
 mod inbox;
 mod memory;
 mod search;
+mod skill;
 mod source;
 
 pub use artifact::ArtifactWrite;
 pub use inbox::{INBOX_MAX_BYTES, InboxRead};
 pub use memory::MemoryPropose;
 pub use search::WorkspaceSearch;
+pub use skill::SkillRead;
 pub use source::SourceRead;
 
 use crate::tool::{BoxFuture, Tool, ToolDescriptor, ToolFailure, ToolOutcome, ToolRun};
@@ -54,7 +57,7 @@ pub struct Builtins {
 }
 
 impl Builtins {
-    /// The five tools, ready to register.
+    /// The six tools, ready to register.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         vec![
             Arc::new(WorkspaceSearch::new(self.clone())),
@@ -62,6 +65,7 @@ impl Builtins {
             Arc::new(InboxRead::new(self.clone())),
             Arc::new(ArtifactWrite::new(self.clone())),
             Arc::new(MemoryPropose::new(self.clone())),
+            Arc::new(SkillRead::new(self.clone())),
         ]
     }
 }

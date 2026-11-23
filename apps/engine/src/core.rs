@@ -589,9 +589,13 @@ impl CoreState {
                 crate::library::import_skill(&self.database, self.workspace, import, self.now())
             }
             Message::SkillList(_) => crate::library::list_skills(&self.database),
-            Message::SkillEnable(enable) => {
-                crate::library::enable_skill(&self.database, self.workspace, enable, self.now())
-            }
+            Message::SkillEnable(enable) => crate::library::enable_skill(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                enable,
+                self.now(),
+            ),
             Message::RunCheck(check) => self.check_run(&check.run_id),
             Message::DataPolicyGet(_) => {
                 crate::library::data_policy(&self.database, self.workspace)
