@@ -13,6 +13,13 @@
           "format": "int64",
           "type": "integer"
         },
+        "inputs": {
+          "description": "The inbox files it named.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "latest_run_status": {
           "type": [
             "string",
@@ -24,7 +31,7 @@
           "type": "string"
         },
         "outcome": {
-          "description": "`ON_TIME`, `LATE` (a missed firing run once, late), `MISSED`, `OVERLAP` or `REFUSED`.",
+          "description": "`ON_TIME`, `LATE` (a missed firing run once, late), `MISSED`, `OVERLAP`, `REFUSED` or\n`NOTHING_NEW` (no new inbox file to read).",
           "type": "string"
         },
         "reason": {
@@ -72,6 +79,7 @@
         "scheduled_at_ms",
         "local_time",
         "outcome",
+        "inputs",
         "runs",
         "attempts",
         "decided_at_ms"
@@ -112,6 +120,13 @@
         },
         "goal": {
           "type": "string"
+        },
+        "inbox": {
+          "description": "`NEW`: it reads the inbox's new files.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "missed": {
           "type": "string"

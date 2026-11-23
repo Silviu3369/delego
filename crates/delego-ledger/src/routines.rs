@@ -14,6 +14,9 @@
 //!   only after its last run FAILED, only once per attempt, and never once a later firing of
 //!   the routine created a task.
 //! - The scheduler's mark (`considered_until`) only moves forward.
+//! - For a version that reads the inbox's new files (M5 T5.10), what is no longer new
+//!   (`inbox_seen`) is taken when it is enabled and extended, in the transaction that records a
+//!   firing, by the files that firing named: a file is named once per content.
 //! - Every change of a routine and every firing is an event on the workspace stream, in the
 //!   same transaction.
 //!
@@ -99,6 +102,9 @@ pub struct RoutineFields {
     pub missed: String,
     /// How many times a failed task is tried again, 0 to [`ROUTINE_RETRIES_MAX`].
     pub retries: u32,
+    /// `NEW`: each firing names the inbox files new or changed since the version was enabled
+    /// or last named files, and creates no task when there is none (M5 T5.10).
+    pub inbox: Option<String>,
 }
 
 /// One version of a routine, as stored.
@@ -115,6 +121,8 @@ pub struct RoutineRecord {
     /// Every scheduled instant up to this one (UTC milliseconds) was decided.
     pub considered_until: Option<i64>,
     pub created_at: Timestamp,
+    /// For `inbox` = `NEW`: `{file name: SHA-256}` of the inbox files no longer new.
+    pub inbox_seen: Option<Value>,
 }
 
 /// What became of one scheduled instant.
@@ -130,6 +138,8 @@ pub enum FiringOutcome {
     Overlap,
     /// Core would not create the task; the reason says why.
     Refused,
+    /// The routine reads the inbox's new files and none had come: no task (M5 T5.10).
+    NothingNew,
 }
 
 impl FiringOutcome {
@@ -140,6 +150,7 @@ impl FiringOutcome {
             FiringOutcome::Missed => "MISSED",
             FiringOutcome::Overlap => "OVERLAP",
             FiringOutcome::Refused => "REFUSED",
+            FiringOutcome::NothingNew => "NOTHING_NEW",
         }
     }
 
@@ -150,6 +161,7 @@ impl FiringOutcome {
             FiringOutcome::Missed,
             FiringOutcome::Overlap,
             FiringOutcome::Refused,
+            FiringOutcome::NothingNew,
         ]
         .into_iter()
         .find(|outcome| outcome.as_str() == text)
@@ -174,6 +186,8 @@ pub struct Firing {
     pub reason: Option<String>,
     /// When the scheduler decided it, by its clock.
     pub decided_at: i64,
+    /// The inbox files it named, `[{"name", "sha256"}]` (M5 T5.10); empty otherwise.
+    pub inputs: Value,
 }
 
 /// A firing as read, with its task's runs.
@@ -234,12 +248,16 @@ fn check_fields(fields: &RoutineFields) -> Result<(), LedgerError> {
     if !fields.trigger.is_object() {
         return Err(invalid("a routine's trigger is an object"));
     }
+    if fields.inbox.as_deref().is_some_and(|inbox| inbox != "NEW") {
+        return Err(invalid("a routine's `inbox` is `NEW` or nothing"));
+    }
     Ok(())
 }
 
 const COLUMNS: &str = "id, version, workspace_id, name, agent_id, agent_version, goal, task_json, \
                        trigger_json, time_zone, missed, retries, status, status_reason, \
-                       enabled_by, enabled_at, considered_until, created_at";
+                       enabled_by, enabled_at, considered_until, created_at, inbox, \
+                       inbox_seen_json";
 
 fn bad(what: &str) -> delego_storage::rusqlite::Error {
     delego_storage::rusqlite::Error::InvalidColumnType(
@@ -269,6 +287,7 @@ fn read_routine(row: &Row<'_>) -> Result<RoutineRecord, delego_storage::rusqlite
             time_zone: row.get(9)?,
             missed: row.get(10)?,
             retries: row.get(11)?,
+            inbox: row.get(18)?,
         },
         status: RoutineStatus::parse(&status).ok_or_else(|| bad("status"))?,
         status_reason: row.get(13)?,
@@ -278,6 +297,10 @@ fn read_routine(row: &Row<'_>) -> Result<RoutineRecord, delego_storage::rusqlite
             .map(Timestamp::from_unix_millis),
         considered_until: row.get(16)?,
         created_at: Timestamp::from_unix_millis(row.get(17)?),
+        inbox_seen: match row.get::<_, Option<String>>(19)? {
+            Some(text) => Some(serde_json::from_str(&text).map_err(|_| bad("inbox_seen_json"))?),
+            None => None,
+        },
     })
 }
 
@@ -334,6 +357,7 @@ fn payload(record: &RoutineRecord) -> Value {
         "overlap": "SKIP",
         "missed": record.fields.missed,
         "retries": record.fields.retries,
+        "inbox": record.fields.inbox,
     })
 }
 
@@ -348,8 +372,8 @@ fn insert(
     tx.execute(
         "INSERT INTO routines (id, version, workspace_id, name, agent_id, agent_version, goal,
                                task_json, trigger_json, time_zone, overlap, missed, retries,
-                               status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'SKIP', ?11, ?12, 'DRAFT', ?13)",
+                               inbox, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'SKIP', ?11, ?12, ?13, 'DRAFT', ?14)",
         params![
             id,
             version,
@@ -363,6 +387,7 @@ fn insert(
             fields.time_zone,
             fields.missed,
             fields.retries,
+            fields.inbox,
             now.unix_millis()
         ],
     )?;
@@ -435,7 +460,8 @@ pub fn update_routine(
 
 /// Enables the latest version of a routine for `by`, with the event `routine.enabled`; every
 /// other version is superseded. The scheduler considers instants after `from` (its clock now):
-/// nothing before is caught up.
+/// nothing before is caught up. For a version that reads the inbox's new files, `inbox_seen` is
+/// what is in the inbox now (`{name: sha256}`): none of it is new.
 #[allow(clippy::too_many_arguments)]
 pub fn enable_routine(
     database: &Database,
@@ -444,6 +470,7 @@ pub fn enable_routine(
     version: u32,
     by: &str,
     from: i64,
+    inbox_seen: Option<Value>,
     event_id: EventId,
     now: Timestamp,
 ) -> Result<RoutineRecord, LedgerError> {
@@ -462,11 +489,23 @@ pub fn enable_routine(
              WHERE id = ?1 AND version <> ?2 AND status <> 'SUPERSEDED'",
             params![id, version],
         )?;
+        if latest.fields.inbox.is_some() != inbox_seen.is_some() {
+            return Err(invalid(
+                "a version that reads the inbox's new files is enabled with what the inbox holds",
+            ));
+        }
         tx.execute(
             "UPDATE routines SET status = 'ENABLED', status_reason = NULL, enabled_by = ?3,
-                                 enabled_at = ?4, considered_until = ?5
+                                 enabled_at = ?4, considered_until = ?5, inbox_seen_json = ?6
              WHERE id = ?1 AND version = ?2",
-            params![id, version, by, now.unix_millis(), from],
+            params![
+                id,
+                version,
+                by,
+                now.unix_millis(),
+                from,
+                inbox_seen.as_ref().map(Value::to_string)
+            ],
         )?;
         let record = version_in(tx, workspace, &id, version)?.ok_or_else(|| unknown(&id))?;
         let mut body = payload(&record);
@@ -656,14 +695,15 @@ pub fn record_firing(
                     params![firing.routine_id],
                 )?;
                 insert_run(tx, run, run_event, now)?;
+                mark_seen(tx, &firing)?;
                 (Some(run.task.to_string()), 1)
             }
             None => (None, 0),
         };
         tx.execute(
             "INSERT INTO routine_firings (routine_id, version, scheduled_at, local_time, outcome,
-                                          reason, task_id, attempts, decided_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                          reason, inputs_json, task_id, attempts, decided_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 firing.routine_id,
                 firing.version,
@@ -671,6 +711,7 @@ pub fn record_firing(
                 firing.local_time,
                 firing.outcome.as_str(),
                 firing.reason,
+                firing.inputs.to_string(),
                 task,
                 attempts,
                 firing.decided_at
@@ -683,6 +724,7 @@ pub fn record_firing(
             "local_time": firing.local_time,
             "outcome": firing.outcome.as_str(),
             "reason": firing.reason,
+            "inputs": firing.inputs,
             "task_id": task,
             "run_id": run.as_ref().map(|run| run.run.to_string()),
         });
@@ -690,6 +732,42 @@ pub fn record_firing(
         append_with_payload(tx, fired_event, stream, "routine.fired", &body, now)?;
         Ok(true)
     })
+}
+
+/// Adds the inbox files a firing named to what its version no longer finds new.
+fn mark_seen(tx: &Transaction<'_>, firing: &Firing) -> Result<(), LedgerError> {
+    let Some(named) = firing.inputs.as_array().filter(|named| !named.is_empty()) else {
+        return Ok(());
+    };
+    let seen: Option<String> = tx.query_row(
+        "SELECT inbox_seen_json FROM routines WHERE id = ?1 AND version = ?2",
+        params![firing.routine_id, firing.version],
+        |row| row.get(0),
+    )?;
+    let mut seen: serde_json::Map<String, Value> = match seen {
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|_| invalid("a routine's inbox_seen_json is not an object"))?,
+        None => {
+            return Err(invalid(
+                "a firing named inbox files its version does not read",
+            ));
+        }
+    };
+    for file in named {
+        let (Some(name), Some(hash)) = (file["name"].as_str(), file["sha256"].as_str()) else {
+            return Err(invalid("a named inbox file has a `name` and a `sha256`"));
+        };
+        seen.insert(name.to_string(), json!(hash));
+    }
+    tx.execute(
+        "UPDATE routines SET inbox_seen_json = ?3 WHERE id = ?1 AND version = ?2",
+        params![
+            firing.routine_id,
+            firing.version,
+            Value::Object(seen).to_string()
+        ],
+    )?;
+    Ok(())
 }
 
 fn runs_of(connection: &Connection, task: &str) -> Result<Vec<(String, String)>, LedgerError> {
@@ -709,7 +787,7 @@ pub fn firings(
 ) -> Result<Vec<FiringRecord>, LedgerError> {
     let mut statement = connection.prepare(
         "SELECT f.routine_id, f.version, f.scheduled_at, f.local_time, f.outcome, f.reason,
-                f.decided_at, f.task_id, f.attempts, f.retry_at
+                f.decided_at, f.task_id, f.attempts, f.retry_at, f.inputs_json
          FROM routine_firings f JOIN routines r ON r.id = f.routine_id AND r.version = f.version
          WHERE f.routine_id = ?1 AND r.workspace_id = ?2
          ORDER BY f.scheduled_at DESC, f.version DESC LIMIT ?3",
@@ -727,6 +805,8 @@ pub fn firings(
                     outcome: FiringOutcome::parse(&outcome).ok_or_else(|| bad("outcome"))?,
                     reason: row.get(5)?,
                     decided_at: row.get(6)?,
+                    inputs: serde_json::from_str(&row.get::<_, String>(10)?)
+                        .map_err(|_| bad("inputs_json"))?,
                 },
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, u32>(8)?,

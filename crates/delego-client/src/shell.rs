@@ -101,6 +101,12 @@ pub const COMMANDS: &[&str] = &[
     "memory_keep",
     "memory_reject",
     "memory_correct",
+    "routine_list",
+    "routine_get",
+    "routine_add",
+    "routine_update",
+    "routine_enable",
+    "routine_disable",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -499,6 +505,39 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             }
             (Message::MemoryCorrect(correct), "memory.corrected")
         }
+        // M5 T5.10: routines. Enabling lets tasks run with no one watching, so it goes through
+        // [`change`]; the rest is sent as asked, and Core checks every definition.
+        "routine_list" => (
+            Message::RoutineList(parse::<delego_protocol::RoutineList>(args)?),
+            "routine.listing",
+        ),
+        "routine_get" => {
+            let get: delego_protocol::RoutineGet = parse(args)?;
+            check_identifier("routine_id", &get.routine_id)?;
+            (Message::RoutineGet(get), "routine.shown")
+        }
+        "routine_add" => {
+            let add: delego_protocol::RoutineAdd = parse(args)?;
+            check_routine(&add.routine)?;
+            (Message::RoutineAdd(add), "routine.added")
+        }
+        "routine_update" => {
+            let update: delego_protocol::RoutineUpdate = parse(args)?;
+            check_identifier("routine_id", &update.routine_id)?;
+            check_routine(&update.routine)?;
+            (Message::RoutineUpdate(update), "routine.updated")
+        }
+        "routine_enable" => {
+            let enable: delego_protocol::RoutineEnable = parse(args)?;
+            refuse_confirmed(enable.confirmed.is_some())?;
+            check_identifier("routine_id", &enable.routine_id)?;
+            (Message::RoutineEnable(enable), "routine.enabled")
+        }
+        "routine_disable" => {
+            let disable: delego_protocol::RoutineDisable = parse(args)?;
+            check_identifier("routine_id", &disable.routine_id)?;
+            (Message::RoutineDisable(disable), "routine.disabled")
+        }
         // M5 T5.6: the place is chosen in the shell's save dialog, and the shell writes the
         // copy ([`save_table_csv`]); the WebView names only the table's artifact.
         "table_save_csv" => {
@@ -605,6 +644,7 @@ pub async fn change(
             | "tool_review"
             | "memory_keep"
             | "memory_correct"
+            | "routine_enable"
     ) {
         return Err(Rejection::new(
             "internal",
@@ -638,6 +678,7 @@ pub async fn change(
             item: current_memory(link, &correct.memory_item_id).await?,
             now_ms: now_ms(),
         },
+        Message::RoutineEnable(enable) => current_routine(link, enable).await?,
         _ => Current::Nothing,
     };
     let text = render_change(&prepared.message, &current)?;
@@ -658,6 +699,7 @@ pub async fn change(
         Message::ToolReview(review) => review.confirmed = subject,
         Message::MemoryKeep(keep) => keep.confirmed = subject,
         Message::MemoryCorrect(correct) => correct.confirmed = subject,
+        Message::RoutineEnable(enable) => enable.confirmed = subject,
         _ => {}
     }
     let confirmed_change = Prepared {
@@ -748,6 +790,122 @@ async fn current_memory(
     }
 }
 
+/// One answer of Core, or a rejection naming what was expected.
+async fn ask(link: &CoreLink, message: Message, expected: &str) -> Result<Message, Rejection> {
+    let envelope = link.request(message).await.map_err(link_rejection)?;
+    match envelope.message {
+        Message::Error(error) => Err(core_rejection(&error)),
+        answer if answer.kind() == expected => Ok(answer),
+        other => Err(Rejection::new(
+            "unexpected_answer",
+            format!(
+                "Core answered `{}` where `{expected}` was expected",
+                other.kind()
+            ),
+        )),
+    }
+}
+
+/// The routine version to enable, its agent and where its model runs, as Core records them now
+/// (M5 T5.10): the confirmation shows what will run unattended from Core's record, never from the
+/// WebView.
+async fn current_routine(
+    link: &CoreLink,
+    enable: &delego_protocol::RoutineEnable,
+) -> Result<Current, Rejection> {
+    let get = delego_protocol::RoutineGet {
+        routine_id: enable.routine_id.clone(),
+    };
+    let Message::RoutineShown(shown) = ask(link, Message::RoutineGet(get), "routine.shown").await?
+    else {
+        return Err(Rejection::new("unexpected_answer", "not a routine"));
+    };
+    let routine = shown
+        .versions
+        .into_iter()
+        .find(|version| version.version == enable.version)
+        .ok_or_else(|| Rejection::new("not_found", "this routine version is no longer listed"))?;
+    let get = delego_protocol::AgentGet {
+        agent_id: routine.agent_id.clone(),
+    };
+    let Message::AgentState(agent) = ask(link, Message::AgentGet(get), "agent.state").await? else {
+        return Err(Rejection::new("unexpected_answer", "not an agent"));
+    };
+    let model = match routine.config.get("model") {
+        Some(model) => model["provider"]
+            .as_str()
+            .zip(model["model"].as_str())
+            .map(|(provider, model)| (provider.to_string(), model.to_string())),
+        None => agent
+            .model
+            .as_ref()
+            .map(|model| (model.provider_id.clone(), model.model_id.clone())),
+    };
+    let model = match model {
+        Some((provider, model)) => {
+            let get = delego_protocol::ProviderGet {
+                provider_id: provider.clone(),
+            };
+            let locality = match ask(link, Message::ProviderGet(get), "provider.state").await? {
+                Message::ProviderState(view) => view.locality,
+                _ => None,
+            };
+            Some(RoutineModel {
+                provider,
+                model,
+                locality,
+            })
+        }
+        None => None,
+    };
+    Ok(Current::Routine {
+        routine: Box::new(routine),
+        agent: Box::new(agent),
+        model,
+    })
+}
+
+/// The model a routine's tasks use, and where it runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutineModel {
+    pub provider: String,
+    pub model: String,
+    pub locality: Option<String>,
+}
+
+/// When a routine fires, in words: `every Monday at 09:00, Europe/Brussels`.
+fn trigger_words(routine: &delego_protocol::RoutineView) -> String {
+    let at = routine.trigger["at"]
+        .as_str()
+        .map_or("?".to_string(), shown);
+    let every = match (
+        routine.trigger["every"].as_str(),
+        routine.trigger["on"].as_str(),
+    ) {
+        (Some("week"), Some(day)) => {
+            let day = shown(day);
+            let mut letters = day.chars();
+            let day: String = letters
+                .next()
+                .map(|first| first.to_uppercase().chain(letters).collect())
+                .unwrap_or_default();
+            format!("every {day}")
+        }
+        _ => "every day".to_string(),
+    };
+    format!("{every} at {at}, {}", shown(&routine.time_zone))
+}
+
+/// Where data sent to a model goes, in the words of the data rules (`ux.md` §4.8).
+fn locality_words(locality: Option<&str>) -> &'static str {
+    match locality {
+        Some("LOCAL") => "only this computer",
+        Some("LAN") => "this computer and your network",
+        Some("REMOTE") => "online, off this computer",
+        _ => "not known yet",
+    }
+}
+
 /// What Core's record holds now, read by the shell for the confirmation of a change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Current {
@@ -761,6 +919,12 @@ pub enum Current {
     Memory {
         item: delego_protocol::MemoryItemView,
         now_ms: i64,
+    },
+    /// The routine version to enable, its agent and its model, as Core records them (M5 T5.10).
+    Routine {
+        routine: Box<delego_protocol::RoutineView>,
+        agent: Box<delego_protocol::AgentView>,
+        model: Option<RoutineModel>,
     },
 }
 
@@ -919,6 +1083,89 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 ),
                 format!("Add {name}"),
                 "I have checked this address".to_string(),
+            )
+        }
+        // M5 T5.10: what runs with no one watching, from Core's record.
+        Message::RoutineEnable(enable) => {
+            let Current::Routine {
+                routine,
+                agent,
+                model,
+            } = current
+            else {
+                return Err(Rejection::new(
+                    "internal",
+                    "enabling a routine is confirmed with the routine as Core records it",
+                ));
+            };
+            if routine.version != enable.version {
+                return Err(Rejection::new(
+                    "internal",
+                    "the routine shown is not the version to enable",
+                ));
+            }
+            let name = shown(&routine.name);
+            let tools = if agent.tools.is_empty() {
+                "no tool".to_string()
+            } else {
+                agent
+                    .tools
+                    .iter()
+                    .map(|tool| format!("{} ({})", shown(&tool.tool_id), shown(&tool.class)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let model = match model {
+                Some(model) => format!(
+                    "{} of {}; its data goes to {}",
+                    shown(&model.model),
+                    shown(&model.provider),
+                    locality_words(model.locality.as_deref())
+                ),
+                None => "none chosen: each task is refused until one is".to_string(),
+            };
+            let data_class = routine.config["data_class"]
+                .as_str()
+                .map_or("the agent's".to_string(), shown);
+            let inbox = if routine.inbox.is_some() {
+                "Inbox: each firing names the files new in the inbox since it last looked (up to                  20); none of what is there now; when nothing is new, no task.\n"
+            } else {
+                ""
+            };
+            let missed = if routine.missed == "LATEST_ONCE" {
+                "the latest missed firing runs once when Delego runs again"
+            } else {
+                "nothing runs; it is shown as missed"
+            };
+            let retries = match routine.retries {
+                0 => "it is not tried again".to_string(),
+                1 => "it is tried again once, 15 minutes later".to_string(),
+                n => format!("it is tried again up to {n} times, 15 minutes apart"),
+            };
+            (
+                format!("Let the routine {name} run on its own?"),
+                format!(
+                    "Routine: {name}, version {version}\n\
+                     When: {when}\n\
+                     Task: {goal}\n\
+                     Agent: {agent_name}, version {agent_version}, may use: {tools}\n\
+                     Model: {model}\n\
+                     Data class: {data_class}\n\
+                     {inbox}\
+                     When the PC is off or asleep at that time: {missed}\n\
+                     If a task fails: {retries}\n\
+                     What it means: each firing creates a task with no one watching. It may read \
+                     your {data_class} documents and inbox files, send them to that model and \
+                     write its result in Delego; it changes nothing outside Delego (read-only \
+                     routines only). Pause it at any time in Workflows.",
+                    version = routine.version,
+                    when = trigger_words(routine),
+                    goal = shown_up_to(&routine.goal, 300),
+                    agent_name = shown(&agent.name),
+                    agent_version = routine.agent_version,
+                ),
+                "Let it run".to_string(),
+                "I have checked when it runs and what it may do".to_string(),
             )
         }
         // M5 T5.8: what later runs are told as the person's statement, from Core's record.
@@ -2213,6 +2460,24 @@ fn check_tool_description(value: &str) -> Result<(), Rejection> {
     Ok(())
 }
 
+/// A routine's definition as the shell lets it through (M5 T5.10); Core checks the rest.
+fn check_routine(routine: &delego_protocol::RoutineDefinition) -> Result<(), Rejection> {
+    check_free_text("name", &routine.name, 80)?;
+    check_free_text("goal", &routine.goal, 4000)?;
+    check_identifier("agent_id", &routine.agent_id)?;
+    check_identifier("time_zone", &routine.time_zone)?;
+    if !(routine.config.is_object() || routine.config.is_null()) {
+        return Err(Rejection::invalid("config must be a JSON object"));
+    }
+    if !(routine.acceptance.is_object() || routine.acceptance.is_null()) {
+        return Err(Rejection::invalid("acceptance must be a JSON object"));
+    }
+    if !routine.trigger.is_object() {
+        return Err(Rejection::invalid("trigger must be a JSON object"));
+    }
+    Ok(())
+}
+
 /// A memory statement the person writes (M5 T5.8): as Core checks it, one or more lines,
 /// at most [`MAX_MEMORY_STATEMENT_CHARS`], no control character but a line break.
 fn check_memory_statement(value: &str) -> Result<(), Rejection> {
@@ -3087,5 +3352,120 @@ Returns  passages	with pages.
             rejection.message
         );
         assert!(!rejection.message.contains('\u{1b}'));
+    }
+
+    // --- M5 T5.10: routines. ---
+
+    fn routine_view() -> delego_protocol::RoutineView {
+        delego_protocol::RoutineView {
+            routine_id: "r1".to_string(),
+            version: 2,
+            name: "Monday\u{202E} inbox".to_string(),
+            agent_id: "delego/investigator".to_string(),
+            agent_version: 1,
+            goal: "What came into the inbox last week?".to_string(),
+            config: json!({"data_class": "INTERNAL", "model": {"provider": "remote", "model": "m1"}}),
+            acceptance: json!({}),
+            trigger: json!({"every": "week", "on": "monday", "at": "09:00"}),
+            time_zone: "Europe/Brussels".to_string(),
+            overlap: "SKIP".to_string(),
+            missed: "SKIP".to_string(),
+            retries: 1,
+            inbox: Some("NEW".to_string()),
+            status: "DRAFT".to_string(),
+            status_reason: None,
+            enabled_by: None,
+            enabled_at_ms: None,
+            next_firing_ms: None,
+            next_firing_local: None,
+            created_at_ms: 1,
+        }
+    }
+
+    fn investigator() -> delego_protocol::AgentView {
+        let tool = |id: &str, class: &str| delego_protocol::AgentTool {
+            tool_id: id.to_string(),
+            class: class.to_string(),
+            egress: false,
+        };
+        delego_protocol::AgentView {
+            agent_id: "delego/investigator".to_string(),
+            version: 1,
+            name: "Investigator".to_string(),
+            role: "Evidence reports".to_string(),
+            purpose: "Answers a question from your documents.".to_string(),
+            skill_id: "delego/evidence-report".to_string(),
+            tools: vec![tool("workspace.search", "R1"), tool("artifact.write", "R2")],
+            narrowed: false,
+            max_class: "R2".to_string(),
+            model: None,
+            limits: delego_protocol::AgentLimits {
+                model_calls: 16,
+                tool_calls: 24,
+                total_tokens: 400_000,
+                max_output_tokens: 8_000,
+                model_attempts: 2,
+            },
+            first_party: true,
+            created_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn enabling_a_routine_shows_from_core_when_it_runs_what_its_agent_may_do_and_where_data_goes() {
+        let enable =
+            prepare("routine_enable", json!({"routine_id": "r1", "version": 2})).expect("valid");
+        assert_eq!(enable.answer_kind, "routine.enabled");
+        let current = Current::Routine {
+            routine: Box::new(routine_view()),
+            agent: Box::new(investigator()),
+            model: Some(RoutineModel {
+                provider: "remote".to_string(),
+                model: "m1".to_string(),
+                locality: Some("REMOTE".to_string()),
+            }),
+        };
+        let text = render_change(&enable.message, &current).expect("text");
+        assert_eq!(
+            text.instruction,
+            "Let the routine Monday inbox run on its own?"
+        );
+        for shown in [
+            "When: every Monday at 09:00, Europe/Brussels",
+            "Task: What came into the inbox last week?",
+            "Agent: Investigator, version 1, may use: workspace.search (R1), artifact.write (R2)",
+            "Model: m1 of remote; its data goes to online, off this computer",
+            "Data class: INTERNAL",
+            "Inbox: each firing names the files new in the inbox",
+            "When the PC is off or asleep at that time: nothing runs; it is shown as missed",
+            "If a task fails: it is tried again once, 15 minutes later",
+            "it changes nothing outside Delego",
+        ] {
+            assert!(text.content.contains(shown), "{shown}: {}", text.content);
+        }
+        assert!(
+            !text.content.contains('\u{202E}'),
+            "a name cannot be made to read as another"
+        );
+        assert_eq!(text.confirm_label, "Let it run");
+
+        // Only from Core's record of that exact version; never confirmed by the WebView.
+        assert!(render_change(&enable.message, &Current::Nothing).is_err());
+        let other =
+            prepare("routine_enable", json!({"routine_id": "r1", "version": 3})).expect("valid");
+        assert!(render_change(&other.message, &current).is_err());
+        assert!(
+            prepare(
+                "routine_enable",
+                json!({"routine_id": "r1", "version": 2, "confirmed": {}})
+            )
+            .is_err()
+        );
+        let add = prepare(
+            "routine_add",
+            json!({"routine": {"name": "N", "agent_id": "delego/investigator", "goal": "G",
+                               "trigger": "every day", "time_zone": "Europe/Brussels"}}),
+        );
+        assert!(add.is_err(), "a trigger is an object");
     }
 }

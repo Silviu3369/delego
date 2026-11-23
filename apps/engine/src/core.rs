@@ -493,6 +493,7 @@ impl CoreState {
             self.workspace,
             &self.tools_now(),
             self,
+            &self.data.join("inbox"),
             self.routine_now(),
             self.now(),
         )
@@ -731,6 +732,7 @@ impl CoreState {
                 crate::routines::enable(
                     &self.database,
                     self.workspace,
+                    &self.data.join("inbox"),
                     enable,
                     client,
                     self.routine_now(),

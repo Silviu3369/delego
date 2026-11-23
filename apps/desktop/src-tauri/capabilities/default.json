@@ -54,6 +54,12 @@
     "allow-memory-keep",
     "allow-memory-reject",
     "allow-memory-correct",
+    "allow-routine-list",
+    "allow-routine-get",
+    "allow-routine-add",
+    "allow-routine-update",
+    "allow-routine-enable",
+    "allow-routine-disable",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

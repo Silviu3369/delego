@@ -56,4 +56,10 @@ pub const COMMANDS: &[&str] = &[
     "memory_keep",
     "memory_reject",
     "memory_correct",
+    "routine_list",
+    "routine_get",
+    "routine_add",
+    "routine_update",
+    "routine_enable",
+    "routine_disable",
 ];

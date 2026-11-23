@@ -52,6 +52,12 @@ export type Command =
   | "memory_keep"
   | "memory_reject"
   | "memory_correct"
+  | "routine_list"
+  | "routine_get"
+  | "routine_add"
+  | "routine_update"
+  | "routine_enable"
+  | "routine_disable"
   | "account_add"
   | "account_remove"
   | "key_enter"
@@ -260,6 +266,53 @@ export type MemoryItemView = {
   expires_at_ms: number | null;
   supersedes: string | null;
   created_at_ms: number;
+};
+
+/** One version of a routine (M5 T5.9, T5.10), as Core lists it. */
+export type RoutineView = {
+  routine_id: string;
+  version: number;
+  name: string;
+  agent_id: string;
+  agent_version: number;
+  goal: string;
+  config: Record<string, unknown>;
+  acceptance: unknown;
+  /** `{every: "day", at}` or `{every: "week", on, at}`. */
+  trigger: { every: string; on?: string; at: string };
+  time_zone: string;
+  overlap: string;
+  /** SKIP or LATEST_ONCE. */
+  missed: string;
+  retries: number;
+  /** NEW: it reads the inbox's new files. */
+  inbox: string | null;
+  /** DRAFT, ENABLED, PAUSED, NEEDS_REVIEW or SUPERSEDED. */
+  status: string;
+  status_reason: string | null;
+  enabled_by: string | null;
+  enabled_at_ms: number | null;
+  next_firing_ms: number | null;
+  next_firing_local: string | null;
+  created_at_ms: number;
+};
+
+/** What became of one scheduled instant of a routine. */
+export type FiringView = {
+  routine_id: string;
+  version: number;
+  scheduled_at_ms: number;
+  local_time: string;
+  /** ON_TIME, LATE, MISSED, OVERLAP, REFUSED or NOTHING_NEW. */
+  outcome: string;
+  reason: string | null;
+  inputs: string[];
+  task_id: string | null;
+  runs: string[];
+  latest_run_status: string | null;
+  attempts: number;
+  retry_at_ms: number | null;
+  decided_at_ms: number;
 };
 
 export type PassageText = {

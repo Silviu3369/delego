@@ -4,15 +4,6 @@ import { PageHead, Planned } from "./ui";
 // and which task builds it (ux.md §4, §9); none shows invented data.
 
 const LATER: Record<string, { title: string; lead: string; when: string; holds: string[] }> = {
-  workflows: {
-    title: "Workflows",
-    lead: "Agents chained by exact, checked artifacts and your approvals.",
-    when: "M4–M5",
-    holds: [
-      "M4: hand a checked report from one agent to another, from the task page",
-      "M5: workflow definitions and schedules; a workflow creates ordinary tasks",
-    ],
-  },
   activity: {
     title: "Activity",
     lead: "Every decision across all work, as Core recorded it.",

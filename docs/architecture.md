@@ -681,6 +681,7 @@ As built (M5 T5.9; Silviu's choices of 21 Nov 2026):
 - **Daylight-saving time.** `jiff`'s `compatible`: a time in a spring-forward gap fires once at the time after the gap (02:30 on 28 Mar 2027 in Brussels is 03:30), a time repeated by a fall-back fold once at the earlier (`sources.md`).
 - **Overlap.** A firing while a task of the routine still has a run not finished creates none (OVERLAP).
 - **Retries.** None by default, up to 3: 15 minutes (routine clock) after a run failed, a new run of the same task with the same pinned configuration, made once per attempt; a later firing that creates a task drops a retry still due.
+- **The inbox's new files** (M5 T5.10; Silviu, 23 Nov 2026). A version may read them (`inbox` = `NEW`): what the inbox holds when it is enabled is not new; each firing names in its task's goal, as a JSON list of names (data, not instructions), up to 20 files `inbox.read` would read that are new or changed since by content (SHA-256), and those become seen in the transaction that records the firing. When none is new, the firing creates no task and calls no model (NOTHING_NEW).
 - **One task per key.** A firing is unique by (routine, version, instant) and a firing that creates a task creates it, with its first run, in the same transaction; a duplicate tick or a Core restart decides nothing twice. Every change and every firing is an event on the workspace stream. Gate Q14: `tests/recovery/` (`q14_*`), the rest in `apps/engine/tests/routines.rs`.
 
 ---

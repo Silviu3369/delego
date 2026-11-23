@@ -1,0 +1,413 @@
+import { CalendarClock } from "lucide-react";
+import { useState } from "react";
+import { useModels } from "./Assign";
+import { call, type CoreAgent, type FiringView, type RoutineView } from "./core";
+import { usePolled } from "./poll";
+import { Facts, Glyph, PageHead, Pill, type Tone } from "./ui";
+import { dataClassText, describe, effectText, localitiesText } from "./words";
+
+// M5 T5.10 (ux.md §4.5): Workflows. A routine is an agent's task on a schedule (ADR-019): each
+// firing creates an ordinary task. Each routine is shown with what it may do (its agent's tools
+// and their classes), when it fires next, what it does when the PC was off or asleep (said
+// plainly) and what each firing created. Enabling one lets tasks run with no one watching, so
+// the shell completes it in the native confirmation from Core's record (Silviu, 21 Nov 2026);
+// pausing needs none. Everything shown is Core's answer.
+
+const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+function capitalised(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/** When a routine fires, in words: "Every Monday at 09:00 (Europe/Brussels)". */
+export function triggerWords(routine: Pick<RoutineView, "trigger" | "time_zone">): string {
+  const every = routine.trigger.every === "week" && routine.trigger.on ? `Every ${capitalised(routine.trigger.on)}` : "Every day";
+  return `${every} at ${routine.trigger.at} (${routine.time_zone})`;
+}
+
+/** An instant as the routine's zone shows it. */
+function zoned(ms: number, zone: string): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, { timeZone: zone, dateStyle: "full", timeStyle: "short" }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleString();
+  }
+}
+
+function statusWords(status: string): { words: string; tone: Tone } {
+  switch (status) {
+    case "ENABLED":
+      return { words: "Enabled: runs on its own", tone: "live" };
+    case "PAUSED":
+      return { words: "Paused", tone: "plain" };
+    case "NEEDS_REVIEW":
+      return { words: "Stopped: its agent changed", tone: "warn" };
+    case "SUPERSEDED":
+      return { words: "Replaced by a newer version", tone: "plain" };
+    default:
+      return { words: "Draft: not running", tone: "plain" };
+  }
+}
+
+function outcomeWords(firing: FiringView): { words: string; tone: Tone } {
+  switch (firing.outcome) {
+    case "ON_TIME":
+      return { words: "Ran on time", tone: "ok" };
+    case "LATE":
+      return { words: "Missed, then run once when Delego ran again", tone: "ok" };
+    case "MISSED":
+      return { words: "Missed: Delego was not running then", tone: "plain" };
+    case "OVERLAP":
+      return { words: "Skipped: its previous task was still running", tone: "plain" };
+    case "NOTHING_NEW":
+      return { words: "Nothing new in the inbox: no task", tone: "plain" };
+    default:
+      return { words: `Refused: ${firing.reason ?? "no reason given"}`, tone: "bad" };
+  }
+}
+
+function missedWords(missed: string): string {
+  return missed === "LATEST_ONCE"
+    ? "Nothing runs then; the latest missed firing runs once when Delego runs again."
+    : "Nothing runs; the firing is shown as missed.";
+}
+
+function retryWords(retries: number): string {
+  if (retries === 0) {
+    return "It is not tried again; the next firing runs as usual.";
+  }
+  return retries === 1 ? "It is tried again once, 15 minutes later." : `It is tried again up to ${retries} times, 15 minutes apart.`;
+}
+
+/** The definition of a version, as `routine.update` takes it. */
+function definitionOf(routine: RoutineView): Record<string, unknown> {
+  return {
+    name: routine.name,
+    agent_id: routine.agent_id,
+    goal: routine.goal,
+    config: routine.config,
+    acceptance: routine.acceptance,
+    trigger: routine.trigger,
+    time_zone: routine.time_zone,
+    missed: routine.missed,
+    retries: routine.retries,
+    ...(routine.inbox ? { inbox: routine.inbox } : {}),
+  };
+}
+
+function Firings({ routineId, zone, onOpenRun }: { routineId: string; zone: string; onOpenRun: (runId: string) => void }) {
+  const shown = usePolled<{ firings: FiringView[] }>("routine_get", { routine_id: routineId });
+  const firings = (shown.value?.firings ?? []).slice(0, 10);
+  if (shown.problem) {
+    return <p role="alert">{`Its firings could not be read: ${shown.problem}`}</p>;
+  }
+  if (firings.length === 0) {
+    return <p className="small muted">No firing yet.</p>;
+  }
+  return (
+    <div className="stack" role="group" aria-label="Its firings, newest first">
+      {firings.map((firing) => {
+        const outcome = outcomeWords(firing);
+        const when = zoned(firing.scheduled_at_ms, zone);
+        const run = firing.runs[firing.runs.length - 1];
+        return (
+          <section key={`${firing.version}-${firing.scheduled_at_ms}`} className="row firing" aria-label={`Firing of ${firing.local_time}`}>
+            <span className="small grow">{when}</span>
+            <Pill tone={outcome.tone}>{outcome.words}</Pill>
+            {firing.inputs.length > 0 && <span className="small">{`Read ${firing.inputs.join(", ")}`}</span>}
+            {firing.runs.length > 1 && <span className="small">{`Tried ${firing.runs.length} times`}</span>}
+            {run && (
+              <button type="button" className="btn btn-quiet" onClick={() => onOpenRun(run)} aria-label={`Open the task of ${firing.local_time}`}>
+                Open the task
+              </button>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function RoutineCard({
+  versions,
+  agents,
+  onChanged,
+  onOpenRun,
+}: {
+  versions: RoutineView[];
+  agents: Map<string, CoreAgent>;
+  onChanged: (outcome: string) => void;
+  onOpenRun: (runId: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const sorted = [...versions].sort((a, b) => b.version - a.version);
+  const latest = sorted[0];
+  const running = sorted.find((version) => version.status === "ENABLED");
+  const shown = running ?? latest;
+  const status = statusWords(shown.status);
+  const agent = agents.get(shown.agent_id);
+  const name = shown.name;
+  const act = (command: "routine_enable" | "routine_disable" | "routine_update", args: Record<string, unknown>, done: string) => {
+    setBusy(true);
+    setProblem(null);
+    call(command, args)
+      .then(() => onChanged(done))
+      .catch((error: unknown) => setProblem(`Not changed: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  const tools = agent ? agent.tools.map((tool) => `${tool.tool_id}: ${effectText(tool.class)}`).join("; ") : "its agent is not listed";
+  const model = shown.config.model as { provider: string; model: string } | undefined;
+  return (
+    <section className="card" aria-label={`Routine ${name}`}>
+      <div className="model-head">
+        <span className="agent-icon" aria-hidden="true">
+          <Glyph icon={CalendarClock} size={18} />
+        </span>
+        <h4 className="grow">{`${name}, version ${shown.version}`}</h4>
+        <Pill tone={status.tone}>{status.words}</Pill>
+      </div>
+      <Facts
+        rows={[
+          ["When", triggerWords(shown)],
+          ...(shown.status === "ENABLED" && shown.next_firing_ms !== null ? ([["Next", zoned(shown.next_firing_ms, shown.time_zone)]] as [string, string][]) : []),
+          ["Agent", `${agent?.name ?? shown.agent_id}, version ${shown.agent_version}`],
+          ["What it may do", tools],
+          ["Task", shown.goal],
+          ["Model", model ? `${model.model} of ${model.provider}` : "the agent's"],
+          ["Data", dataClassText((shown.config.data_class as string | undefined) ?? null)],
+          ...(shown.inbox ? ([["Inbox", "Reads the files new in the inbox since it last looked (up to 20); when nothing is new, no task."]] as [string, string][]) : []),
+          ["When the PC is off or asleep", missedWords(shown.missed)],
+          ["If a task fails", retryWords(shown.retries)],
+          ...(shown.status_reason ? ([["Why it stopped", shown.status_reason]] as [string, string][]) : []),
+          ...(running && latest.version !== running.version ? ([["Newer version", `Version ${latest.version} is a draft: enable it to replace this one.`]] as [string, string][]) : []),
+        ]}
+      />
+      <div className="row form-foot">
+        {latest.status !== "ENABLED" && latest.status !== "NEEDS_REVIEW" && (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => act("routine_enable", { routine_id: latest.routine_id, version: latest.version }, `Enabled: ${name} now runs on its own.`)}
+            aria-label={`Enable “${name}”…`}
+          >
+            Enable…
+          </button>
+        )}
+        {latest.status === "NEEDS_REVIEW" && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => act("routine_update", { routine_id: latest.routine_id, routine: definitionOf(latest) }, `Written again with the agent as it is now: enable ${name} to let it run.`)}
+          >
+            Take the agent as it is now
+          </button>
+        )}
+        {(shown.status === "ENABLED" || shown.status === "NEEDS_REVIEW") && (
+          <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act("routine_disable", { routine_id: shown.routine_id }, `Paused: ${name} runs nothing until you enable it again.`)} aria-label={`Pause “${name}”`}>
+            Pause
+          </button>
+        )}
+      </div>
+      {latest.status !== "ENABLED" && <p className="small muted">Enabling opens a Windows confirmation outside this window; only that confirmation lets it run.</p>}
+      {problem && <p role="alert">{problem}</p>}
+      <Firings routineId={shown.routine_id} zone={shown.time_zone} onOpenRun={onOpenRun} />
+    </section>
+  );
+}
+
+const DEFAULT_GOAL = "Write an evidence report on what came into the inbox: what each new file says, with citations, and what needs attention.";
+
+function RoutineForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome: string) => void }) {
+  const models = useModels();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [name, setName] = useState("Monday inbox");
+  const [agentId, setAgentId] = useState(agents.some((agent) => agent.agent_id === "delego/investigator") ? "delego/investigator" : (agents[0]?.agent_id ?? ""));
+  const [goal, setGoal] = useState(DEFAULT_GOAL);
+  const [weekly, setWeekly] = useState(true);
+  const [weekday, setWeekday] = useState("monday");
+  const [at, setAt] = useState("09:00");
+  const [timeZone, setTimeZone] = useState(zone);
+  const [modelKey, setModelKey] = useState("");
+  const [dataClass, setDataClass] = useState("INTERNAL");
+  const [inbox, setInbox] = useState(true);
+  const [catchUp, setCatchUp] = useState(false);
+  const [retries, setRetries] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const agent = agents.find((candidate) => candidate.agent_id === agentId);
+  const choice = models.models.find((model) => `${model.provider}/${model.model}` === modelKey) ?? models.models[0];
+  const save = () => {
+    if (!agent) {
+      return;
+    }
+    setBusy(true);
+    setProblem(null);
+    const config: Record<string, unknown> = { data_class: dataClass, budgets: agent.limits, ask_user: false };
+    if (choice) {
+      config.model = { provider: choice.provider, model: choice.model };
+    }
+    const routine: Record<string, unknown> = {
+      name: name.trim(),
+      agent_id: agentId,
+      goal: goal.trim(),
+      config,
+      acceptance: {},
+      trigger: weekly ? { every: "week", on: weekday, at: at.trim() } : { every: "day", at: at.trim() },
+      time_zone: timeZone.trim(),
+      missed: catchUp ? "LATEST_ONCE" : "SKIP",
+      retries,
+      ...(inbox ? { inbox: "NEW" } : {}),
+    };
+    call("routine_add", { routine })
+      .then(() => onAdded(`Saved as a draft: enable ${name.trim()} to let it run.`))
+      .catch((error: unknown) => setProblem(`Not saved: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="card stack" aria-label="New routine">
+      <h3 className="block-title">New routine</h3>
+      <label className="field">
+        <span>Routine name</span>
+        <input value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={busy} />
+      </label>
+      <label className="field">
+        <span>Agent</span>
+        <select value={agentId} onChange={(event) => setAgentId(event.target.value)} disabled={busy}>
+          {agents.map((candidate) => (
+            <option key={candidate.agent_id} value={candidate.agent_id}>
+              {`${candidate.name}: ${candidate.role} (${effectText(candidate.max_class)})`}
+            </option>
+          ))}
+        </select>
+      </label>
+      {agent && <p className="small muted">{`It may use: ${agent.tools.map((tool) => `${tool.tool_id} (${effectText(tool.class)})`).join(", ")}. In M5 a routine runs only an agent that reads, and writes nothing outside Delego.`}</p>}
+      <label className="field">
+        <span>Task for the agent</span>
+        <textarea value={goal} onChange={(event) => setGoal(event.target.value)} rows={3} maxLength={4000} disabled={busy} />
+      </label>
+      <div className="small grant-pick" role="radiogroup" aria-label="How often">
+        <span>How often:</span>
+        <label>
+          <input type="radio" name="routine-every" checked={weekly} disabled={busy} onChange={() => setWeekly(true)} /> Every week
+        </label>
+        <label>
+          <input type="radio" name="routine-every" checked={!weekly} disabled={busy} onChange={() => setWeekly(false)} /> Every day
+        </label>
+      </div>
+      {weekly && (
+        <label className="field">
+          <span>Weekday</span>
+          <select value={weekday} onChange={(event) => setWeekday(event.target.value)} disabled={busy}>
+            {WEEKDAYS.map((day) => (
+              <option key={day} value={day}>
+                {capitalised(day)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="field">
+        <span>At (HH:MM, local time)</span>
+        <input value={at} onChange={(event) => setAt(event.target.value)} maxLength={5} disabled={busy} />
+      </label>
+      <label className="field">
+        <span>Time zone (IANA, as Europe/Brussels)</span>
+        <input value={timeZone} onChange={(event) => setTimeZone(event.target.value)} maxLength={64} disabled={busy} />
+      </label>
+      <label className="field">
+        <span>Model</span>
+        <select value={choice ? `${choice.provider}/${choice.model}` : ""} onChange={(event) => setModelKey(event.target.value)} disabled={busy}>
+          {models.models.length === 0 && <option value="">No model enabled: add one in Connections</option>}
+          {models.models.map((model) => (
+            <option key={`${model.provider}/${model.model}`} value={`${model.provider}/${model.model}`}>
+              {`${model.model} of ${model.provider}${model.locality ? `, ${localitiesText([model.locality])}` : ""}`}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span>Data it may read</span>
+        <select value={dataClass} onChange={(event) => setDataClass(event.target.value)} disabled={busy}>
+          {["PUBLIC", "INTERNAL", "CONFIDENTIAL"].map((cls) => (
+            <option key={cls} value={cls}>
+              {dataClassText(cls)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="small">
+        <input type="checkbox" checked={inbox} disabled={busy} onChange={(event) => setInbox(event.target.checked)} /> Read the files new in the inbox since it last looked
+      </label>
+      <div className="small grant-pick" role="radiogroup" aria-label="When the PC is off or asleep at that time">
+        <span>When the PC is off or asleep at that time:</span>
+        <label>
+          <input type="radio" name="routine-missed" checked={!catchUp} disabled={busy} onChange={() => setCatchUp(false)} /> Nothing runs (shown as missed)
+        </label>
+        <label>
+          <input type="radio" name="routine-missed" checked={catchUp} disabled={busy} onChange={() => setCatchUp(true)} /> Run the latest missed firing once
+        </label>
+      </div>
+      <label className="field">
+        <span>If a task fails, try again</span>
+        <select value={retries} onChange={(event) => setRetries(Number(event.target.value))} disabled={busy}>
+          {[0, 1, 2, 3].map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? "No" : n === 1 ? "Once, 15 minutes later" : `Up to ${n} times, 15 minutes apart`}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="row form-foot">
+        <button type="button" className="btn btn-primary" disabled={busy || !agent || !name.trim() || !goal.trim()} onClick={save}>
+          Save as a draft
+        </button>
+      </div>
+      <p className="small muted">Nothing runs until you enable it. Routines run only while Delego runs.</p>
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+/** Workflows: the routines, each at the version that runs (or its latest), with its firings. */
+export function WorkflowsPlace({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
+  const listing = usePolled<{ routines: RoutineView[] }>("routine_list");
+  const agentList = usePolled<{ agents: CoreAgent[] }>("agent_list");
+  const [adding, setAdding] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const agents = agentList.value?.agents ?? [];
+  const byId = new Map(agents.map((agent) => [agent.agent_id, agent]));
+  const byRoutine = new Map<string, RoutineView[]>();
+  for (const version of listing.value?.routines ?? []) {
+    byRoutine.set(version.routine_id, [...(byRoutine.get(version.routine_id) ?? []), version]);
+  }
+  const changed = (text: string) => {
+    setOutcome(text);
+    setAdding(false);
+    listing.reload();
+  };
+  return (
+    <section className="page" aria-labelledby="workflows-title">
+      <PageHead id="workflows-title" title="Workflows" lead="Routines: an agent's task on a schedule. Each firing creates an ordinary task you can open.">
+        <button type="button" className="btn" onClick={() => setAdding((on) => !on)} aria-expanded={adding}>
+          New routine…
+        </button>
+      </PageHead>
+      <div className="stack">
+        {listing.problem && <p role="alert">{`The routines could not be read: ${listing.problem}`}</p>}
+        {outcome && (
+          <p className="small" role="status">
+            {outcome}
+          </p>
+        )}
+        {adding && agents.length > 0 && <RoutineForm agents={agents} onAdded={changed} />}
+        {listing.value && byRoutine.size === 0 && !adding && <p className="muted">No routine yet. A routine runs an agent's task every day or every week, at a local time.</p>}
+        {[...byRoutine.values()].map((versions) => (
+          <RoutineCard key={versions[0].routine_id} versions={versions} agents={byId} onChanged={changed} onOpenRun={onOpenRun} />
+        ))}
+      </div>
+    </section>
+  );
+}

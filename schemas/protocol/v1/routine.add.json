@@ -18,6 +18,13 @@
         "goal": {
           "type": "string"
         },
+        "inbox": {
+          "description": "`NEW`: each firing names the inbox files new since the routine was enabled or last named\nfiles, up to 20, and creates no task when none is new (M5 T5.10).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "missed": {
           "description": "`SKIP` (the default: a missed firing is recorded, nothing runs) or `LATEST_ONCE` (the\nlatest missed firing runs once, late).",
           "type": [

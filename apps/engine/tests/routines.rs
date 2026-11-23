@@ -298,3 +298,56 @@ fn a_paused_routine_fires_nothing_and_catches_nothing_up() {
         instant("2027-01-13T08:00:00Z")
     );
 }
+
+#[test]
+fn a_routine_that_reads_the_inbox_names_only_new_files_and_creates_no_task_when_none_is() {
+    let dir = fresh_dir("engine-routines", "inbox");
+    let _core = Core::start(&dir);
+    let inbox = dir.join("inbox");
+    std::fs::write(inbox.join("old.md"), "Already there when it was enabled.").expect("old");
+    std::fs::write(inbox.join("photo.png"), "not a text file").expect("png");
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let mut definition = routine_definition("Inbox", daily_nine(), "Europe/Brussels", answered());
+    definition["inbox"] = json!("NEW");
+    let routine = add_and_enable_routine(&dir, &definition);
+    assert_eq!(
+        ctl_ok(&dir, &["routine", "show", &routine])["versions"][0]["inbox"],
+        "NEW"
+    );
+
+    // What the inbox held when it was enabled is not new: no task, no model call.
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(firings[0]["outcome"], "NOTHING_NEW", "{firings:?}");
+    assert!(firings[0]["task_id"].is_null());
+
+    // A new file is named in the task's goal, and only it.
+    std::fs::write(inbox.join("new.md"), "Came in on Monday.").expect("new");
+    set_clock(&dir, instant("2027-01-12T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 2);
+    assert_eq!(firings[0]["outcome"], "ON_TIME", "{firings:?}");
+    assert_eq!(firings[0]["inputs"], json!(["new.md"]));
+    let run = firings[0]["runs"][0].as_str().expect("run").to_string();
+    let end = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    let goal = end["goal"].as_str().unwrap_or("");
+    assert!(goal.starts_with("What came into the inbox?"), "{goal}");
+    assert!(goal.contains("[\"new.md\"]"), "{goal}");
+    assert!(
+        !goal.contains("old.md") && !goal.contains("photo.png"),
+        "{goal}"
+    );
+
+    // Named once: the next day nothing is new again.
+    set_clock(&dir, instant("2027-01-13T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 3);
+    assert_eq!(firings[0]["outcome"], "NOTHING_NEW", "{firings:?}");
+
+    // A file whose content changed is new again.
+    std::fs::write(inbox.join("old.md"), "Changed since.").expect("changed");
+    set_clock(&dir, instant("2027-01-14T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 4);
+    assert_eq!(firings[0]["outcome"], "ON_TIME", "{firings:?}");
+    assert_eq!(firings[0]["inputs"], json!(["old.md"]));
+    let run = firings[0]["runs"][0].as_str().expect("run").to_string();
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+}

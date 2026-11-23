@@ -11,6 +11,7 @@ import { RunView } from "./RunView";
 import { Palette, Rail, placeLabel, type Place } from "./Shell";
 import { PageHead, Planned } from "./ui";
 import { WorkBoard } from "./Work";
+import { WorkflowsPlace } from "./Workflows";
 import { describe } from "./words";
 import "./App.css";
 
@@ -174,7 +175,8 @@ function App() {
             {place.name === "settings" && <SettingsPlace version={engine.version} />}
             {place.name === "connections" && <ConnectionsPlace key={place.tab ?? "models"} initial={place.tab} />}
             {place.name === "library" && <LibraryPlace onOpenRun={openRun} />}
-            {["workflows", "activity"].includes(place.name) && <LaterPlace name={place.name} />}
+            {place.name === "workflows" && <WorkflowsPlace onOpenRun={openRun} />}
+            {place.name === "activity" && <LaterPlace name={place.name} />}
           </>
         )}
       </main>

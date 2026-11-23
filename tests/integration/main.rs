@@ -37,7 +37,7 @@
 #[path = "../../apps/engine/tests/common/mod.rs"]
 mod common;
 
-use common::{Core, TestToken, ctl, fresh_dir, submit, wait_for_run};
+use common::{Core, TestToken, ctl, fresh_dir, instant, set_clock, submit, wait_for_run};
 use delego_models::adapters::{FAMILIES, ToolNames};
 use delego_models::fake_provider::{FakeProvider, FakeReply};
 use delego_models::fake_scripts::{FAKE_MODEL, Script, render};
@@ -2495,4 +2495,171 @@ fn t58_a_fact_is_kept_corrected_and_rejected_in_the_window_and_the_next_run_is_t
         told[0]["version"],
         format!("v2 {}", corrected["memory_item_id"].as_str().expect("id"))
     );
+}
+
+/// A routine's latest version and firings, as `ctl routine show` gives them.
+fn routine_shown(dir: &Path, routine: &str) -> (Value, Vec<Value>) {
+    let shown = answered(dir, &["routine", "show", routine]);
+    let versions = shown["versions"].as_array().cloned().unwrap_or_default();
+    let latest = versions.last().cloned().unwrap_or(Value::Null);
+    let firings = shown["firings"].as_array().cloned().unwrap_or_default();
+    (latest, firings)
+}
+
+/// M5 T5.10 in the real window, with Core's test clock: the first routine from Workflows. It
+/// is written in the form (the Investigator, every Monday at 09:00 in Brussels, on the inbox's
+/// new files), saved as a draft and enabled only in the native confirmation ("Not now" enables
+/// nothing). A file comes into the inbox; at Monday 09:00 one task reads it, writes its report
+/// and passes its check by code, and the window shows the firing and opens its task. The next
+/// Monday nothing is new: no task. Then it is paused. Only the model and a document are set up
+/// through `ctl`.
+#[test]
+fn t510_a_weekly_routine_is_made_and_enabled_in_the_window_and_runs_on_the_inbox_new_file() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "routine");
+    let _core = Core::start(&dir);
+    let q3 = dir.join("q3.md");
+    std::fs::write(
+        &q3,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n\nCosts rose 4%.",
+    )
+    .expect("document");
+    let source = answered(&dir, &["document", "add", q3.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("source")
+        .to_string();
+    let family = FAMILIES[0];
+    let mut replies = qualification(family);
+    replies.extend(w1_turns(family, &source));
+    let provider = fake_provider(replies);
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+    // Monday 11 Jan 2027, 08:00 in Brussels.
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+
+    // Written in the form, saved as a draft.
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Workflows");
+    window.press_when_shown(MAIN_WINDOW, "New routine\u{2026}");
+    window.when_shown("the time zone", || {
+        window.fill("Time zone (IANA, as Europe/Brussels)", "Europe/Brussels")
+    });
+    window.when_shown("the task", || {
+        window.fill(
+            "Task for the agent",
+            "How did revenue develop in Q3? Write an evidence report.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Save as a draft");
+    window.wait_for(&[
+        "Saved as a draft: enable Monday inbox to let it run.".to_string(),
+        "Draft: not running".to_string(),
+        "Every Monday at 09:00 (Europe/Brussels)".to_string(),
+        "Nothing runs; the firing is shown as missed.".to_string(),
+    ]);
+    let routine = until_ctl(&dir, &["routine", "list"], |body| {
+        body["routines"][0]["routine_id"]
+            .as_str()
+            .map(str::to_string)
+    });
+    let (draft, _) = routine_shown(&dir, &routine);
+    assert_eq!(draft["agent_id"], "delego/investigator", "{draft}");
+    assert_eq!(draft["inbox"], "NEW");
+    assert_eq!(draft["missed"], "SKIP");
+    assert_eq!(draft["retries"], 0);
+    assert_eq!(draft["config"]["model"]["provider"], "fake");
+    assert_eq!(
+        draft["trigger"],
+        json!({"every": "week", "on": "monday", "at": "09:00"})
+    );
+
+    // "Not now" enables nothing; confirmed, it is enabled as the desktop's decision.
+    let enable = "Enable \u{201c}Monday inbox\u{201d}\u{2026}";
+    window.press_when_shown(MAIN_WINDOW, enable);
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not changed: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    assert_eq!(routine_shown(&dir, &routine).0["status"], "DRAFT");
+    window.press_when_shown(MAIN_WINDOW, enable);
+    window.confirm_change("Let it run");
+    let enabled = until_ctl(&dir, &["routine", "show", &routine], |body| {
+        let latest = body["versions"][0].clone();
+        (latest["status"] == "ENABLED").then_some(latest)
+    });
+    assert_eq!(enabled["enabled_by"], "desktop (native confirmation)");
+    assert_eq!(enabled["next_firing_ms"], instant("2027-01-11T08:00:00Z"));
+    window.wait_for(&["Enabled: runs on its own".to_string()]);
+
+    // A file comes into the inbox; Monday 09:00 comes: one task reads it and passes its check.
+    std::fs::write(
+        dir.join("inbox").join("analyst-note.md"),
+        "# Analyst note\n\nChurn rose to 4% in Q3.",
+    )
+    .expect("inbox file");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firing = until_ctl(&dir, &["routine", "show", &routine], |body| {
+        body["firings"]
+            .get(0)
+            .filter(|firing| firing["outcome"] == "ON_TIME")
+            .cloned()
+    });
+    assert_eq!(firing["inputs"], json!(["analyst-note.md"]), "{firing}");
+    let run = firing["runs"][0].as_str().expect("run").to_string();
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    assert_eq!(done["pinned"]["agent"]["id"], "delego/investigator");
+    assert_eq!(done["pinned"]["max_class"], "R2");
+    let checked = answered(&dir, &["run", "check", &run]);
+    assert_eq!(checked["passed"], true, "{checked}");
+    let local = "2027-01-11T09:00:00+01:00[Europe/Brussels]";
+    window.wait_for(&[
+        "Ran on time".to_string(),
+        "Read analyst-note.md".to_string(),
+    ]);
+    window.press_when_shown(MAIN_WINDOW, &format!("Open the task of {local}"));
+    window.wait_for(&[format!("Run {run}"), "Status: SUCCEEDED".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Check the run by code");
+    window.wait_for(&["Check passed: the report and its citations hold.".to_string()]);
+
+    // The next Monday nothing is new: no task, and no call to the model.
+    set_clock(&dir, instant("2027-01-18T08:00:01Z"));
+    until_ctl(&dir, &["routine", "show", &routine], |body| {
+        (body["firings"][0]["outcome"] == "NOTHING_NEW").then_some(())
+    });
+    let (_, firings) = routine_shown(&dir, &routine);
+    assert_eq!(firings.len(), 2, "{firings:?}");
+    assert!(firings[0]["task_id"].is_null());
+    window.press_when_shown(MAIN_WINDOW, "Workflows");
+    window.wait_for(&["Nothing new in the inbox: no task".to_string()]);
+
+    // Paused, with no confirmation (it narrows).
+    window.press_when_shown(MAIN_WINDOW, "Pause \u{201c}Monday inbox\u{201d}");
+    until_ctl(&dir, &["routine", "show", &routine], |body| {
+        (body["versions"][0]["status"] == "PAUSED").then_some(())
+    });
+    window.wait_for(&["Paused".to_string()]);
 }

@@ -5,8 +5,9 @@
 # confirmation (T4.1), an account added and removed (T4.2), W2 from a report's page (T4.6),
 # a provider and a wider data rule confirmed natively (T5.16), W3 with its CSV copy (T5.6) and a
 # standing permission made and revoked (T5.17), a tool server added, its tool reviewed and the
-# server removed (T5.12), and a fact kept, corrected and rejected in Library → Memory (T5.8) with
-# the real desktop window (tests/integration/main.rs), one window at a time. Builds what it needs
+# server removed (T5.12), a fact kept, corrected and rejected in Library → Memory (T5.8), and a
+# weekly routine made and enabled in Workflows that fires on the inbox's new file with Core's test
+# clock (T5.10) with the real desktop window (tests/integration/main.rs), one window at a time. Builds what it needs
 # first:
 # the frontend (apps/desktop/dist), the development desktop and the development engine.
 # Usage: bash ci/ui-suite.sh [runs]

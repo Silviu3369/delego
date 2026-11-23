@@ -507,6 +507,43 @@ async fn memory_correct<R: Runtime>(
     confirmed_change(app, link, confirmations, "memory_correct", args).await
 }
 
+// M5 T5.10: routines. Enabling one lets its tasks run with no one watching, so it is completed
+// only by the native confirmation (`delego_client::shell::change`); the rest is sent as asked.
+#[tauri::command]
+async fn routine_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "routine_list", args).await
+}
+
+#[tauri::command]
+async fn routine_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "routine_get", args).await
+}
+
+#[tauri::command]
+async fn routine_add(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "routine_add", args).await
+}
+
+#[tauri::command]
+async fn routine_update(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "routine_update", args).await
+}
+
+#[tauri::command]
+async fn routine_disable(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "routine_disable", args).await
+}
+
+#[tauri::command]
+async fn routine_enable<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "routine_enable", args).await
+}
+
 #[tauri::command]
 async fn tool_review<R: Runtime>(
     app: AppHandle<R>,
@@ -730,6 +767,12 @@ pub fn build<R: Runtime>(
             memory_keep,
             memory_reject,
             memory_correct,
+            routine_list,
+            routine_get,
+            routine_add,
+            routine_update,
+            routine_enable,
+            routine_disable,
         ])
         .build(tauri::generate_context!())
 }

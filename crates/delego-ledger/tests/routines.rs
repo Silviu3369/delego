@@ -65,6 +65,7 @@ fn weekly() -> RoutineFields {
         time_zone: "Europe/Brussels".to_string(),
         missed: "SKIP".to_string(),
         retries: 1,
+        inbox: None,
     }
 }
 
@@ -79,6 +80,7 @@ fn enabled(database: &Database, workspace: WorkspaceId) -> String {
         1,
         "desktop",
         MONDAY - DAY,
+        None,
         event(),
         NOW,
     )
@@ -95,6 +97,7 @@ fn on_time(id: &str, version: u32, at: i64) -> Firing {
         outcome: FiringOutcome::OnTime,
         reason: None,
         decided_at: at + 1_000,
+        inputs: json!([]),
     }
 }
 
@@ -158,13 +161,33 @@ fn a_routine_is_versioned_and_a_version_never_changes() {
     assert_eq!((second.version, second.status), (2, RoutineStatus::Draft));
 
     // Only the latest version can be enabled.
-    let older = enable_routine(&database, workspace, &id, 1, "ctl", MONDAY, event(), NOW);
+    let older = enable_routine(
+        &database,
+        workspace,
+        &id,
+        1,
+        "ctl",
+        MONDAY,
+        None,
+        event(),
+        NOW,
+    );
     assert!(
         matches!(older, Err(LedgerError::InvalidOperation(_))),
         "{older:?}"
     );
-    let on =
-        enable_routine(&database, workspace, &id, 2, "ctl", MONDAY, event(), NOW).expect("enable");
+    let on = enable_routine(
+        &database,
+        workspace,
+        &id,
+        2,
+        "ctl",
+        MONDAY,
+        None,
+        event(),
+        NOW,
+    )
+    .expect("enable");
     assert_eq!(on.status, RoutineStatus::Enabled);
     assert_eq!(on.considered_until, Some(MONDAY));
     assert_eq!(on.enabled_by.as_deref(), Some("ctl"));
@@ -227,7 +250,18 @@ fn enabling_a_newer_version_supersedes_the_one_running() {
         [RoutineStatus::Enabled, RoutineStatus::Draft],
         "an edit does not stop the version running until it is enabled"
     );
-    enable_routine(&database, workspace, &id, 2, "ctl", MONDAY, event(), NOW).expect("enable");
+    enable_routine(
+        &database,
+        workspace,
+        &id,
+        2,
+        "ctl",
+        MONDAY,
+        None,
+        event(),
+        NOW,
+    )
+    .expect("enable");
     let versions = routine_versions(&reader, workspace, &id).expect("versions");
     assert_eq!(
         versions.iter().map(|v| v.status).collect::<Vec<_>>(),
@@ -354,6 +388,7 @@ fn only_an_enabled_version_fires() {
         1,
         "ctl",
         MONDAY + DAY,
+        None,
         event(),
         NOW,
     )
@@ -580,4 +615,105 @@ fn a_new_firing_drops_a_retry_still_due() {
         .expect("dropped")
     );
     assert_eq!(count(&path, "SELECT count(*) FROM runs"), 2);
+}
+
+#[test]
+fn a_firing_that_names_inbox_files_makes_them_no_longer_new() {
+    let (database, path, workspace) = workspace("inbox");
+    let id = RoutineId::new(&mut SystemIds);
+    let reads_inbox = RoutineFields {
+        inbox: Some("NEW".to_string()),
+        ..weekly()
+    };
+    add_routine(&database, workspace, id, reads_inbox, event(), NOW).expect("add");
+    let id = id.to_string();
+    // Enabled with what the inbox holds; enabling without it is refused.
+    let without = enable_routine(
+        &database,
+        workspace,
+        &id,
+        1,
+        "ctl",
+        MONDAY,
+        None,
+        event(),
+        NOW,
+    );
+    assert!(
+        matches!(without, Err(LedgerError::InvalidOperation(_))),
+        "{without:?}"
+    );
+    let snapshot = json!({"old.md": "h0"});
+    let on = enable_routine(
+        &database,
+        workspace,
+        &id,
+        1,
+        "ctl",
+        MONDAY - DAY,
+        Some(snapshot),
+        event(),
+        NOW,
+    )
+    .expect("enable");
+    assert_eq!(on.inbox_seen, Some(json!({"old.md": "h0"})));
+    assert_eq!(on.fields.inbox.as_deref(), Some("NEW"));
+
+    let nothing = Firing {
+        outcome: FiringOutcome::NothingNew,
+        reason: Some("nothing new in the inbox".to_string()),
+        ..on_time(&id, 1, MONDAY)
+    };
+    assert!(record_firing(&database, workspace, nothing, None, events(), NOW).expect("nothing"));
+    let named = Firing {
+        inputs: json!([{"name": "a.md", "sha256": "h1"}, {"name": "old.md", "sha256": "h2"}]),
+        ..on_time(&id, 1, MONDAY + 7 * DAY)
+    };
+    assert!(
+        record_firing(
+            &database,
+            workspace,
+            named,
+            Some(new_run(workspace)),
+            events(),
+            NOW
+        )
+        .expect("fire")
+    );
+    let reader = database.reader().expect("reader");
+    let versions = routine_versions(&reader, workspace, &id).expect("versions");
+    assert_eq!(
+        versions[0].inbox_seen,
+        Some(json!({"old.md": "h2", "a.md": "h1"})),
+        "the named files, at the content named"
+    );
+    let listed = firings(&reader, workspace, &id, 10).expect("firings");
+    assert_eq!(listed[0].firing.inputs[0]["name"], "a.md");
+    assert_eq!(listed[1].firing.outcome, FiringOutcome::NothingNew);
+    assert_eq!(listed[1].task_id, None);
+    assert_eq!(count(&path, "SELECT count(*) FROM tasks"), 1);
+
+    // A version that does not read the inbox never names files.
+    let other = enabled(&database, workspace);
+    let stray = Firing {
+        inputs: json!([{"name": "a.md", "sha256": "h1"}]),
+        ..on_time(&other, 1, MONDAY)
+    };
+    let refused = record_firing(
+        &database,
+        workspace,
+        stray,
+        Some(new_run(workspace)),
+        events(),
+        NOW,
+    );
+    assert!(
+        matches!(refused, Err(LedgerError::InvalidOperation(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        count(&path, "SELECT count(*) FROM tasks"),
+        1,
+        "nothing written"
+    );
 }

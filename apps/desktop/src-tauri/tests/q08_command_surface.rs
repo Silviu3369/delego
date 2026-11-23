@@ -22,10 +22,11 @@ use delego_client::shell::{EnteredKey, KeyFor, KeyPrompt, Pick};
 use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
-    AccountAdded, AccountResume, AccountResumed, AccountView, ApprovalDecided, ApprovalPending,
-    ApprovalView, ArtifactContent, DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode,
-    GrantScope, HealthStatus, InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept,
-    MemoryListing, MemoryRejected, Message, ProviderAdded, ProviderView, ServerToolView,
+    AccountAdded, AccountResume, AccountResumed, AccountView, AgentLimits, AgentTool, AgentView,
+    ApprovalDecided, ApprovalPending, ApprovalView, ArtifactContent, DataPolicyState,
+    DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope, HealthStatus, InboxAdded,
+    MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected, Message,
+    ProviderAdded, ProviderView, RoutineEnabled, RoutineShown, RoutineView, ServerToolView,
     SkillImported, SkillView, ToolDecision, ToolReviewed, ToolServerAdded, ToolServerListing,
     ToolServerView, change_subject,
 };
@@ -117,6 +118,63 @@ fn listed_server() -> ToolServerView {
             reviewed_schema: None,
             reviewed_at_ms: None,
         }],
+    }
+}
+
+/// The routine the fake Core lists (M5 T5.10): a draft of the Investigator, weekly.
+const ROUTINE: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40dd";
+
+fn listed_routine() -> RoutineView {
+    RoutineView {
+        routine_id: ROUTINE.to_string(),
+        version: 1,
+        name: "Monday inbox".to_string(),
+        agent_id: "delego/investigator".to_string(),
+        agent_version: 1,
+        goal: "What came into the inbox last week?".to_string(),
+        config: json!({"data_class": "INTERNAL"}),
+        acceptance: json!({}),
+        trigger: json!({"every": "week", "on": "monday", "at": "09:00"}),
+        time_zone: "Europe/Brussels".to_string(),
+        overlap: "SKIP".to_string(),
+        missed: "SKIP".to_string(),
+        retries: 0,
+        inbox: Some("NEW".to_string()),
+        status: "DRAFT".to_string(),
+        status_reason: None,
+        enabled_by: None,
+        enabled_at_ms: None,
+        next_firing_ms: None,
+        next_firing_local: None,
+        created_at_ms: 1,
+    }
+}
+
+fn listed_agent() -> AgentView {
+    AgentView {
+        agent_id: "delego/investigator".to_string(),
+        version: 1,
+        name: "Investigator".to_string(),
+        role: "Evidence reports".to_string(),
+        purpose: "Answers a question from your documents.".to_string(),
+        skill_id: "delego/evidence-report".to_string(),
+        tools: vec![AgentTool {
+            tool_id: "workspace.search".to_string(),
+            class: "R1".to_string(),
+            egress: false,
+        }],
+        narrowed: false,
+        max_class: "R1".to_string(),
+        model: None,
+        limits: AgentLimits {
+            model_calls: 16,
+            tool_calls: 24,
+            total_tokens: 400_000,
+            max_output_tokens: 8_000,
+            model_attempts: 2,
+        },
+        first_party: true,
+        created_at_ms: 1,
     }
 }
 
@@ -444,6 +502,25 @@ impl FakeCore {
                                                 items: vec![listed_memory()],
                                             })
                                         }
+                                        Message::RoutineEnable(enable)
+                                            if enable.confirmed.is_none() =>
+                                        {
+                                            confirmation()
+                                        }
+                                        Message::RoutineEnable(_) => {
+                                            Message::RoutineEnabled(RoutineEnabled {
+                                                routine: listed_routine(),
+                                            })
+                                        }
+                                        Message::RoutineGet(_) => {
+                                            Message::RoutineShown(RoutineShown {
+                                                versions: vec![listed_routine()],
+                                                firings: Vec::new(),
+                                            })
+                                        }
+                                        Message::AgentGet(_) => {
+                                            Message::AgentState(listed_agent())
+                                        }
                                         Message::DataPolicySet(_) | Message::DataPolicyGet(_) => {
                                             Message::DataPolicyState(DataPolicyState {
                                                 workspace_id: "w".to_string(),
@@ -729,6 +806,23 @@ fn valid(command: &str) -> (Value, &'static str) {
             "memory.keep",
         ),
         "memory_reject" => (json!({"memory_item_id": MEMORY_ITEM}), "memory.reject"),
+        // M5 T5.10: enabling goes to Core as asked first; only a `confirmation_required` answer
+        // opens the native confirmation.
+        "routine_list" => (json!({}), "routine.list"),
+        "routine_get" => (json!({"routine_id": ROUTINE}), "routine.get"),
+        "routine_add" => (
+            json!({"routine": {"name": "Monday inbox", "agent_id": "delego/investigator", "goal": "What came in?", "config": {"data_class": "INTERNAL"}, "acceptance": {}, "trigger": {"every": "week", "on": "monday", "at": "09:00"}, "time_zone": "Europe/Brussels", "retries": 0, "inbox": "NEW"}}),
+            "routine.add",
+        ),
+        "routine_update" => (
+            json!({"routine_id": ROUTINE, "routine": {"name": "Monday inbox", "agent_id": "delego/investigator", "goal": "What came in?", "config": {"data_class": "INTERNAL"}, "acceptance": {}, "trigger": {"every": "day", "at": "07:30"}, "time_zone": "Europe/Brussels", "missed": "LATEST_ONCE", "retries": 1}}),
+            "routine.update",
+        ),
+        "routine_enable" => (
+            json!({"routine_id": ROUTINE, "version": 1}),
+            "routine.enable",
+        ),
+        "routine_disable" => (json!({"routine_id": ROUTINE}), "routine.disable"),
         "memory_correct" => (
             json!({"memory_item_id": MEMORY_ITEM, "statement": "Revenue grew 12% in Q3 2026."}),
             "memory.correct",
@@ -1164,6 +1258,13 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "memory.correct",
             "memory.corrected",
             "Keep the correction",
+        ),
+        (
+            "routine_enable",
+            json!({"routine_id": ROUTINE, "version": 1}),
+            "routine.enable",
+            "routine.enabled",
+            "Let it run",
         ),
     ];
     for (command, args, kind, answer_kind, label) in changes {

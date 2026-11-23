@@ -1441,6 +1441,10 @@ pub struct RoutineDefinition {
     /// How many times a failed task is tried again, 15 minutes apart: 0 (the default) to 3.
     #[serde(default)]
     pub retries: u32,
+    /// `NEW`: each firing names the inbox files new since the routine was enabled or last named
+    /// files, up to 20, and creates no task when none is new (M5 T5.10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<String>,
 }
 
 /// One version of a routine as clients see it.
@@ -1462,6 +1466,8 @@ pub struct RoutineView {
     pub overlap: String,
     pub missed: String,
     pub retries: u32,
+    /// `NEW`: it reads the inbox's new files.
+    pub inbox: Option<String>,
     /// `DRAFT`, `ENABLED`, `PAUSED`, `NEEDS_REVIEW` (its agent changed after it was enabled)
     /// or `SUPERSEDED`.
     pub status: String,
@@ -1484,9 +1490,12 @@ pub struct FiringView {
     pub scheduled_at_ms: i64,
     /// The instant in the routine's zone, RFC 9557.
     pub local_time: String,
-    /// `ON_TIME`, `LATE` (a missed firing run once, late), `MISSED`, `OVERLAP` or `REFUSED`.
+    /// `ON_TIME`, `LATE` (a missed firing run once, late), `MISSED`, `OVERLAP`, `REFUSED` or
+    /// `NOTHING_NEW` (no new inbox file to read).
     pub outcome: String,
     pub reason: Option<String>,
+    /// The inbox files it named.
+    pub inputs: Vec<String>,
     pub task_id: Option<String>,
     /// The task's runs, oldest first: the first, then each retry.
     pub runs: Vec<String>,

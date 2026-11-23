@@ -619,7 +619,7 @@ Done when: the window test passes; Silviu tries it.
 
 Done when: Q14 passes, looped 20 times with the recovery suite.
 
-**Status (23 Nov 2026).** Built; Q14 passes; the loop of 20 is next. Silviu's choices (21 Nov 2026, each as recommended): a missed firing is recorded and skipped, and a routine may declare that its latest missed firing runs once; no retry by default, up to 3 at 15 minutes, each a new run of the same task; enabling is completed in the native confirmation (`ctl` only in development builds); a version remembers its agent's version, and after the agent changes the routine is held until it is enabled again. As built: `architecture.md` §14.
+**Status (23 Nov 2026).** Done (commit b854193): Q14 passes, and the recovery suite with Q14 passed 20 consecutive runs (`bash ci/recovery-suite.sh 20`, 23 Nov 2026: each run 22 recovery tests, Q3, Q10 and Q11). Found on the way, and updated at once as security advisories are: `url` 2.5.9 (RUSTSEC-2026-0592) and `cookie` 0.18.3 (RUSTSEC-2026-0594), published after 21 Nov 2026 (`dependencies.md`). Silviu's choices (21 Nov 2026, each as recommended): a missed firing is recorded and skipped, and a routine may declare that its latest missed firing runs once; no retry by default, up to 3 at 15 minutes, each a new run of the same task; enabling is completed in the native confirmation (`ctl` only in development builds); a version remembers its agent's version, and after the agent changes the routine is held until it is enabled again. As built: `architecture.md` §14.
 - **Time zones:** `jiff` =0.2.40 with the embedded IANA database 2026e, no system time zone (`dependencies.md`); `apps/engine/src/schedule.rs` (pure: triggers, instants, daylight-saving gaps and folds, which instants create a task).
 - **Ledger:** `routines` and `routine_firings` (migration 0018), `crates/delego-ledger/src/routines.rs`: versions, one enabled version, one firing per (routine, version, instant) and its task in the same transaction, retries as new runs of the same task.
 - **Core:** `apps/engine/src/routines.rs`: definitions checked when written, `check_enable` (latest version, agent unchanged, read-only), the scheduler every second by the routine clock (a test clock in development builds, `dev-clock`), failpoints `routine.before_firing` and `routine.after_firing`; the protocol's `routine.*` messages; `ctl routine add|update|list|show|enable|disable`.
@@ -632,6 +632,12 @@ Done when: Q14 passes, looped 20 times with the recovery suite.
 - A window test with the test clock; a live firing a few minutes ahead on the release build.
 
 Done when: the window test passes; the live firing created exactly one task, which passed its check; Silviu enables the weekly routine.
+
+**Status (23 Nov 2026).** Built; the window test passes; the live firing and Silviu's weekly routine are next. His choices (23 Nov 2026, each as recommended): Core names the inbox's new files in each firing's goal (by content, up to 20), and the model reads them with `inbox.read` as before; when nothing is new, no task (no model call); what the inbox holds when the routine is enabled is not new; the weekly routine lives in his own Delego (the release build), and the live firing a few minutes ahead is tried first in a test folder with DeepSeek.
+- **Core:** a routine's `inbox` (`NEW`), what its version has seen (`inbox_seen_json`, taken at enabling, extended by each firing that named files), a firing's `inputs` and the outcome NOTHING_NEW (migration 0018, changed before any data folder outside the tests had it); `routines::inbox_files` lists only what `inbox.read` would read.
+- **Shell:** `routine_list`, `routine_get`, `routine_add`, `routine_update`, `routine_enable` (native confirmation, "Let it run", from Core's record: the routine version, its agent, the provider's locality), `routine_disable`; Q8 covers them.
+- **Window:** Workflows (`ux.md` §4.5).
+- **Tests:** window test t510; `apps/engine/tests/routines.rs` (the inbox's new files, nothing new); the ledger's `a_firing_that_names_inbox_files_makes_them_no_longer_new`; the shell's routine confirmation.
 
 ## T5.13 — Broader skill import, and skills written in Agent Studio
 

@@ -848,6 +848,7 @@ fn round_trip_of_every_message_kind() {
                 local_time: "2026-11-30T09:00:00+01:00[Europe/Brussels]".to_string(),
                 outcome: "ON_TIME".to_string(),
                 reason: None,
+                inputs: vec!["notes.md".to_string()],
                 task_id: Some("t".to_string()),
                 runs: vec!["run".to_string()],
                 latest_run_status: Some("SUCCEEDED".to_string()),
@@ -1192,6 +1193,7 @@ fn routine_definition() -> RoutineDefinition {
         time_zone: "Europe/Brussels".to_string(),
         missed: Some("LATEST_ONCE".to_string()),
         retries: 1,
+        inbox: Some("NEW".to_string()),
     }
 }
 
@@ -1210,6 +1212,7 @@ fn routine_view() -> RoutineView {
         overlap: "SKIP".to_string(),
         missed: "SKIP".to_string(),
         retries: 0,
+        inbox: None,
         status: "ENABLED".to_string(),
         status_reason: None,
         enabled_by: Some("desktop".to_string()),

@@ -35,6 +35,13 @@
         "goal": {
           "type": "string"
         },
+        "inbox": {
+          "description": "`NEW`: it reads the inbox's new files.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "missed": {
           "type": "string"
         },
