@@ -3,7 +3,8 @@
 # Flaky recovery tests hide real bugs, so every run must pass.
 #   - Q1, Q2 with real processes: tests/recovery (development build with failpoints), with the
 #     fake tools and, since M4 T4.4, W2's repository connector against its fake (q01_w2_*, q03_w2_*);
-#     since M5 T5.19 every q01_* case kills the worker with two runs in flight
+#     since M5 T5.19 every q01_* case kills the worker with two runs in flight; since M5 T5.9
+#     gate Q14 (q14_*): routines with Core's test clock, Core killed around a firing
 #   - Q3: crates/delego-tools/tests/dispatcher.rs; Q10, Q11: crates/delego-runtime/tests/engine.rs
 # Usage: bash ci/recovery-suite.sh [runs]
 set -euo pipefail

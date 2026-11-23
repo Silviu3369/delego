@@ -247,3 +247,100 @@ fn uuid_like() -> u128 {
         .expect("clock")
         .as_nanos()
 }
+
+// ---------------------------------------------------------------------------------------------
+// Routines (M5 T5.9): the test clock of a development Core and a routine of the Investigator.
+// ---------------------------------------------------------------------------------------------
+
+/// One day, in milliseconds.
+pub const DAY_MS: i64 = 86_400_000;
+
+/// An instant written as `2027-03-28T01:30:00Z`, in Unix milliseconds.
+pub fn instant(text: &str) -> i64 {
+    text.parse::<jiff::Timestamp>()
+        .expect("an instant")
+        .as_millisecond()
+}
+
+/// Sets the routines' test clock of a development Core (the file `dev-clock`, written whole):
+/// its scheduler reads it every second.
+pub fn set_clock(dir: &Path, ms: i64) {
+    let partial = dir.join("dev-clock.partial");
+    std::fs::write(&partial, ms.to_string()).expect("the test clock");
+    std::fs::rename(&partial, dir.join("dev-clock")).expect("the test clock");
+}
+
+/// A routine of the first-party Investigator (read-only) whose task's scripted model answers
+/// `script`; `trigger` and `time_zone` as given, missed firings skipped, no retry.
+pub fn routine_definition(name: &str, trigger: Value, time_zone: &str, script: Value) -> Value {
+    serde_json::json!({
+        "name": name,
+        "agent_id": "delego/investigator",
+        "goal": "What came into the inbox?",
+        "config": {
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 3, "tool_calls": 3, "total_tokens": 100000,
+                        "max_output_tokens": 1000, "model_attempts": 1},
+            "model_script": script
+        },
+        "trigger": trigger,
+        "time_zone": time_zone
+    })
+}
+
+/// `ctl` with `args`, which must succeed: its answer's body.
+pub fn ctl_ok(dir: &Path, args: &[&str]) -> Value {
+    let (code, lines, stderr) = ctl(dir, args);
+    assert_eq!(code, Some(0), "{args:?}: {stderr} {lines:?}");
+    lines[0]["body"].clone()
+}
+
+/// Adds `definition` as a routine; returns its id.
+pub fn add_routine(dir: &Path, definition: &Value) -> String {
+    let file = dir.join(format!("routine-{}.json", uuid_like()));
+    std::fs::write(&file, definition.to_string()).expect("routine file");
+    let added = ctl_ok(dir, &["routine", "add", file.to_str().expect("path")]);
+    added["routine"]["routine_id"]
+        .as_str()
+        .expect("routine id")
+        .to_string()
+}
+
+/// Adds `definition` as a routine and enables its version 1 (a development build); returns its
+/// id. The scheduler considers instants after the test clock's time then.
+pub fn add_and_enable_routine(dir: &Path, definition: &Value) -> String {
+    let id = add_routine(dir, definition);
+    let enabled = ctl_ok(dir, &["routine", "enable", &id, "1"]);
+    assert_eq!(enabled["routine"]["status"], "ENABLED", "{enabled}");
+    id
+}
+
+/// A routine's firings, newest first.
+pub fn firings_of(dir: &Path, routine: &str) -> Vec<Value> {
+    ctl_ok(dir, &["routine", "show", routine])["firings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Waits up to 30 s for a routine to have `count` firings; returns them, newest first.
+pub fn wait_for_firings(dir: &Path, routine: &str, count: usize) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let firings = firings_of(dir, routine);
+        if firings.len() >= count {
+            return firings;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "routine {routine}: {} firings, not {count}: {firings:?}",
+            firings.len()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Lets the scheduler look a few more times (it looks every second).
+pub fn let_the_scheduler_look() {
+    std::thread::sleep(Duration::from_millis(3_500));
+}

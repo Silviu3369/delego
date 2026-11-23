@@ -127,7 +127,20 @@ pub fn create_run(
     event_id: EventId,
     now: Timestamp,
 ) -> Result<(), LedgerError> {
-    database.writer().transact(move |tx| {
+    database
+        .writer()
+        .transact(move |tx| insert_run(tx, &new, event_id, now))
+}
+
+/// [`create_run`] inside a transaction: a routine's firing creates its task the same way
+/// (M5 T5.9).
+pub(crate) fn insert_run(
+    tx: &Transaction<'_>,
+    new: &NewRun,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    {
         // Invariant: a task follows only a run of its own workspace, checked in the transaction
         // that writes the link, so a link never points elsewhere.
         if let Some(followed) = new.follows {
@@ -166,17 +179,29 @@ pub fn create_run(
                 now.unix_millis()
             ],
         )?;
-        let mut payload = json!({ "task_id": new.task.to_string(), "workspace_id": new.workspace.to_string() });
+        let mut payload =
+            json!({ "task_id": new.task.to_string(), "workspace_id": new.workspace.to_string() });
         if let Some(followed) = new.follows {
             tx.execute(
                 "INSERT INTO task_links (task_id, follows_run_id, created_at) VALUES (?1, ?2, ?3)",
-                params![new.task.to_string(), followed.to_string(), now.unix_millis()],
+                params![
+                    new.task.to_string(),
+                    followed.to_string(),
+                    now.unix_millis()
+                ],
             )?;
             payload["follows"] = json!(followed.to_string());
         }
-        append_with_payload(tx, event_id, StreamId::Run(new.run), "run.created", &payload, now)?;
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Run(new.run),
+            "run.created",
+            &payload,
+            now,
+        )?;
         Ok(())
-    })
+    }
 }
 
 /// QUEUED → ACTIVE for the worker that holds the lease. A run already ACTIVE (its previous

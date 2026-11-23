@@ -524,7 +524,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `tool_servers` (connections) | id (a `ConnectionId`), workspace_id, name (the person's, part of tool ids `mcp.<server>.<tool>`), url, locality, label (the server's own name, a label only), protocol_version, created_at, checked_at, removed_at — M5 T5.11 |
 | `server_tools` | server_id, name, description, input_schema_json, annotations_json (the server's text, kept as data), digest, listed, listed_at, decision (UNREVIEWED, APPROVED, REFUSED), approved_digest, class, egress, approved_schema_json, approved_description, reviewed_at — M5 T5.11; CHANGED and GONE are derived when read, never stored |
 | `skills` | id, version, digest, state (imported/validated/enabled/deprecated/revoked), provenance_json |
-| `routines`, `firings` | routine version, trigger, timezone, envelope; firings unique (routine_version, scheduled_instant) |
+| `routines`, `routine_firings` | routine version, trigger, timezone, envelope; firings unique (routine_version, scheduled_instant) (M5 T5.9, §14) |
 | `context_manifests` | id, operation_id, items_json, truncation_json |
 
 There is no separate outbox table. The events table lives in the same database as the state it describes and is written in the same transaction, so it already is the outbox. Clients read it by `gseq`.
@@ -672,6 +672,16 @@ As built (M2 T2.13, `delego-retrieval`, migration 0006): every source carries a 
 ## 14. Routines
 
 A routine stores version, trigger, IANA timezone, authority envelope, overlap policy, missed-run policy, retry policy and output destination. Each firing creates an ordinary task with the unique key `(routine_version, scheduled_instant)`. Defaults: no overlap, no hidden catch-up, UTC storage with the original timezone, explicit handling of non-existent and repeated local times at DST changes. Enabling a routine that can cause side effects requires approval and shows exactly what can run unattended, to which destinations, within which limits, and what still pauses for approval. Routines only run while Core runs; a sleeping or powered-off PC runs nothing.
+
+As built (M5 T5.9; Silviu's choices of 21 Nov 2026):
+- **Definition.** A routine is versioned like an agent (`routines`, migration 0018): a change is a new version, a draft, and the version running goes on until the new one is enabled. A version names its agent and the agent's version the person saw, the task each firing creates (goal, the person's choices, acceptance), its trigger (a local `HH:MM` every day, or on one weekday) and an IANA time zone of the database embedded in `jiff` (no system time zone). Its output is its task's artifacts in the workspace: no destination outside Delego in M5.
+- **Authority.** Each firing's task is resolved as `task.submit` from the desktop would be: the tools, system texts and highest class come from the agent and its skill. Read-only only in M5: a version whose agent may use a tool above R2 cannot be enabled (refused with the reason), and a firing whose task would go above R2 creates none and holds the routine. Enabling is completed only in the desktop's native confirmation, `ctl` enables only in development builds; pausing needs none (`security.md` §5.3).
+- **Agent changed.** A firing after the agent's version changed creates no task (REFUSED, with the reason) and holds the routine (NEEDS_REVIEW) until the person writes it again, at the agent's new version, and enables it.
+- **Scheduler.** Core looks every second, by the routine clock (the system clock; a development build reads a test clock from `dev-clock` in the data directory). For each enabled version it takes the instants after its mark (`considered_until`) up to now, decides each once and moves the mark. Only the latest of instants due together may create a task: on time within 10 minutes; later than that it was missed (MISSED, "Delego was not running"), unless the routine declares `LATEST_ONCE` (it then runs once, LATE). Earlier instants are MISSED. Enabling sets the mark to that moment, so nothing paused or before is caught up.
+- **Daylight-saving time.** `jiff`'s `compatible`: a time in a spring-forward gap fires once at the time after the gap (02:30 on 28 Mar 2027 in Brussels is 03:30), a time repeated by a fall-back fold once at the earlier (`sources.md`).
+- **Overlap.** A firing while a task of the routine still has a run not finished creates none (OVERLAP).
+- **Retries.** None by default, up to 3: 15 minutes (routine clock) after a run failed, a new run of the same task with the same pinned configuration, made once per attempt; a later firing that creates a task drops a retry still due.
+- **One task per key.** A firing is unique by (routine, version, instant) and a firing that creates a task creates it, with its first run, in the same transaction; a duplicate tick or a Core restart decides nothing twice. Every change and every firing is an event on the workspace stream. Gate Q14: `tests/recovery/` (`q14_*`), the rest in `apps/engine/tests/routines.rs`.
 
 ---
 

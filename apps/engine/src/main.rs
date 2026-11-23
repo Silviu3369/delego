@@ -17,6 +17,8 @@ mod memory;
 mod paths;
 mod providers;
 mod reports;
+mod routines;
+mod schedule;
 mod sealer;
 mod tools;
 mod toolservers;

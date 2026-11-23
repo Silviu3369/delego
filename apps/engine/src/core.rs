@@ -309,6 +309,31 @@ async fn schedule(state: Arc<CoreState>) {
             }
             Err(error) => tracing::warn!(%error, "scheduler"),
         }
+        // M5 T5.9: the routines, by the routine clock.
+        match state.tick_routines() {
+            Ok(true) => state.wake.notify_one(),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "routines"),
+        }
+    }
+}
+
+/// A routine's firing resolves its task as `task.submit` from the desktop would (M5 T5.9): the
+/// agent and its skill give the tools, system texts and highest class.
+impl crate::routines::TaskMaker for CoreState {
+    fn make(
+        &self,
+        goal: &str,
+        config: &Value,
+        acceptance: &Value,
+    ) -> Result<crate::routines::Made, Refusal> {
+        let (config, acceptance) = self.resolve(goal, config, acceptance, Client::Desktop)?;
+        Ok(crate::routines::Made {
+            agent_version: config.agent.as_ref().map(|agent| agent.version),
+            max_class: config.max_class.clone(),
+            pinned_config: serde_json::to_value(&config).map_err(internal)?,
+            acceptance: serde_json::to_value(&acceptance).map_err(internal)?,
+        })
     }
 }
 
@@ -455,6 +480,24 @@ impl CoreState {
         self.clock.now()
     }
 
+    /// The time routines fire by (M5 T5.9): the system clock, or the test clock of a
+    /// development build.
+    fn routine_now(&self) -> i64 {
+        crate::clock::routine_now(&self.data)
+    }
+
+    /// One look of the scheduler at the enabled routines (M5 T5.9).
+    fn tick_routines(&self) -> Result<bool, String> {
+        crate::routines::tick(
+            &self.database,
+            self.workspace,
+            &self.tools_now(),
+            self,
+            self.routine_now(),
+            self.now(),
+        )
+    }
+
     fn handle(&self, request: &Envelope, client: Client) -> Envelope {
         let idempotent = matches!(
             request.message,
@@ -484,6 +527,10 @@ impl CoreState {
                 | Message::MemoryKeep(_)
                 | Message::MemoryReject(_)
                 | Message::MemoryCorrect(_)
+                | Message::RoutineAdd(_)
+                | Message::RoutineUpdate(_)
+                | Message::RoutineEnable(_)
+                | Message::RoutineDisable(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -652,6 +699,57 @@ impl CoreState {
                 self.wake.notify_one();
                 answer
             }
+            // M5 T5.9: routines. Enabling is checked whole, then completed only in the native
+            // confirmation (or ctl in development builds): its tasks run with no one watching.
+            Message::RoutineAdd(add) => crate::routines::add(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                self,
+                add,
+                self.routine_now(),
+                self.now(),
+            ),
+            Message::RoutineUpdate(update) => crate::routines::update(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                self,
+                update,
+                self.routine_now(),
+                self.now(),
+            ),
+            Message::RoutineEnable(enable) => crate::routines::check_enable(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                self,
+                enable,
+            )
+            .and_then(|()| self.widening(&request.message, client))
+            .and_then(|()| {
+                crate::routines::enable(
+                    &self.database,
+                    self.workspace,
+                    enable,
+                    client,
+                    self.routine_now(),
+                    self.now(),
+                )
+            }),
+            Message::RoutineDisable(disable) => crate::routines::disable(
+                &self.database,
+                self.workspace,
+                disable,
+                self.routine_now(),
+                self.now(),
+            ),
+            Message::RoutineList(_) => {
+                crate::routines::list(&self.database, self.workspace, self.routine_now())
+            }
+            Message::RoutineGet(get) => {
+                crate::routines::show(&self.database, self.workspace, get, self.routine_now())
+            }
             _ => Err((
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),
@@ -803,6 +901,7 @@ impl CoreState {
             Message::ToolReview(review) => review.confirmed.as_ref(),
             Message::MemoryKeep(keep) => keep.confirmed.as_ref(),
             Message::MemoryCorrect(correct) => correct.confirmed.as_ref(),
+            Message::RoutineEnable(enable) => enable.confirmed.as_ref(),
             Message::DataPolicySet(set) => {
                 let reader = self.database.reader().map_err(internal)?;
                 let policy = ledger::data_policy(&reader, self.workspace)

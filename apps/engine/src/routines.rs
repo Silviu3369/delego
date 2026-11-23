@@ -1,0 +1,671 @@
+//! Routines through Core (M5 T5.9; ADR-019; architecture.md §14).
+//!
+//! - A routine names an agent, and each firing creates an ordinary task as `task.submit` from
+//!   the desktop would: its tools, system texts and highest class come from the agent and its
+//!   skill (`agents::task_config`), the person's choices (model, data class, lower limits) from
+//!   the routine ([`TaskMaker`]).
+//! - Read-only only in M5: a version whose agent may use a tool above R2 cannot be enabled
+//!   (refused with the reason), and a firing whose task would go above R2 creates none and holds
+//!   the routine.
+//! - A version remembers the agent version the person saw. After the agent changes, a firing
+//!   creates no task and the routine is held (NEEDS_REVIEW) until the person writes and enables
+//!   it again (Silviu, 21 Nov 2026).
+//! - Enabling lets tasks run with no one watching, so Core checks it whole first
+//!   ([`check_enable`]), then its `widening` lets only the desktop's native confirmation (or
+//!   `ctl` in development builds) complete it (Silviu, 21 Nov 2026). Pausing needs none.
+//! - The scheduler ([`tick`]) decides every scheduled instant of an enabled version once, by the
+//!   routine clock (`clock::routine_now`), as `schedule` says; the ledger keeps one task per
+//!   (version, instant), so a duplicate tick or a restart creates no second one.
+//! - A failed task is tried again, as a new run of the same task, up to the routine's retries,
+//!   [`RETRY_DELAY_MS`] after it failed (Silviu, 21 Nov 2026).
+
+use crate::approvals::Client;
+use crate::schedule::{self, Decision, MissedPolicy, Trigger};
+use delego_domain::{EventId, RoutineId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId};
+use delego_ledger::{
+    self as ledger, Firing, FiringOutcome, FiringRecord, LedgerError, NewRun, RoutineFields,
+    RoutineRecord, RoutineStatus,
+};
+use delego_observability::failpoint;
+use delego_protocol::{
+    ErrorCode, FiringView, Message, RoutineAdd, RoutineAdded, RoutineDefinition, RoutineDisable,
+    RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet, RoutineListing, RoutineShown,
+    RoutineUpdate, RoutineUpdated, RoutineView,
+};
+use delego_storage::Database;
+use delego_tools::ToolDescriptor;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub type Refusal = (ErrorCode, String);
+
+type Tools = BTreeMap<String, ToolDescriptor>;
+
+/// How long after a failed run its task is tried again (Silviu, 21 Nov 2026).
+pub const RETRY_DELAY_MS: i64 = 15 * 60 * 1000;
+
+/// The most firings `routine.get` shows.
+const FIRINGS_SHOWN: u32 = 100;
+
+/// The classes a routine may run unattended in M5: reading, and writing Delego's own artifacts.
+const READ_ONLY: [&str; 3] = ["R0", "R1", "R2"];
+
+/// Failpoints of the recovery tests (gate Q14): Core stops just before or just after it records
+/// a firing.
+pub mod failpoints {
+    pub const BEFORE_FIRING: &str = "routine.before_firing";
+    pub const AFTER_FIRING: &str = "routine.after_firing";
+}
+
+const MISSED: &str = "Delego was not running at that time (the PC was off or asleep)";
+const EARLIER: &str = "a later firing came due at the same time; only the latest may run";
+const OVERLAP: &str = "the routine's previous task was still running";
+
+/// The task a firing would create, as Core resolves it now.
+pub struct Made {
+    pub pinned_config: Value,
+    pub acceptance: Value,
+    /// Its highest class, from the tools it pinned.
+    pub max_class: String,
+    /// The agent version it pinned.
+    pub agent_version: Option<u32>,
+}
+
+/// How Core resolves a task from the desktop (`CoreState::resolve` with `Client::Desktop`).
+pub trait TaskMaker {
+    fn make(&self, goal: &str, config: &Value, acceptance: &Value) -> Result<Made, Refusal>;
+}
+
+fn internal(error: impl std::fmt::Display) -> Refusal {
+    (ErrorCode::Internal, error.to_string())
+}
+
+fn invalid(reason: impl Into<String>) -> Refusal {
+    (ErrorCode::InvalidBody, reason.into())
+}
+
+fn refusal(error: LedgerError) -> Refusal {
+    match error {
+        LedgerError::InvalidOperation(reason) => (ErrorCode::InvalidBody, reason),
+        other => internal(other),
+    }
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+fn decider(client: Client) -> &'static str {
+    match client {
+        Client::Engine => "ctl (dev-approvals)",
+        Client::Desktop => "desktop (native confirmation)",
+    }
+}
+
+/// The next firing of an enabled version after `clock_now`, UTC and in its zone.
+fn next_firing(record: &RoutineRecord, clock_now: i64) -> Option<(i64, String)> {
+    let trigger = Trigger::parse(&record.fields.trigger).ok()?;
+    let (zone, _) = schedule::zone(&record.fields.time_zone).ok()?;
+    let after = record.considered_until.unwrap_or(clock_now).max(clock_now);
+    let next = schedule::next(trigger, &zone, after).ok()?;
+    Some((next, schedule::local_text(&zone, next)))
+}
+
+/// A version as clients see it.
+pub fn view(record: &RoutineRecord, clock_now: i64) -> RoutineView {
+    let next = if record.status == RoutineStatus::Enabled {
+        next_firing(record, clock_now)
+    } else {
+        None
+    };
+    RoutineView {
+        routine_id: record.id.clone(),
+        version: record.version,
+        name: record.fields.name.clone(),
+        agent_id: record.fields.agent_id.clone(),
+        agent_version: record.fields.agent_version,
+        goal: record.fields.goal.clone(),
+        config: record.fields.task["config"].clone(),
+        acceptance: record.fields.task["acceptance"].clone(),
+        trigger: record.fields.trigger.clone(),
+        time_zone: record.fields.time_zone.clone(),
+        overlap: "SKIP".to_string(),
+        missed: record.fields.missed.clone(),
+        retries: record.fields.retries,
+        status: record.status.as_str().to_string(),
+        status_reason: record.status_reason.clone(),
+        enabled_by: record.enabled_by.clone(),
+        enabled_at_ms: record.enabled_at.map(Timestamp::unix_millis),
+        next_firing_ms: next.as_ref().map(|(ms, _)| *ms),
+        next_firing_local: next.map(|(_, local)| local),
+        created_at_ms: record.created_at.unix_millis(),
+    }
+}
+
+fn firing_view(record: &FiringRecord) -> FiringView {
+    FiringView {
+        routine_id: record.firing.routine_id.clone(),
+        version: record.firing.version,
+        scheduled_at_ms: record.firing.scheduled_at,
+        local_time: record.firing.local_time.clone(),
+        outcome: record.firing.outcome.as_str().to_string(),
+        reason: record.firing.reason.clone(),
+        task_id: record.task_id.clone(),
+        runs: record.runs.clone(),
+        latest_run_status: record.latest_run_status.clone(),
+        attempts: record.attempts,
+        retry_at_ms: record.retry_at,
+        decided_at_ms: record.firing.decided_at,
+    }
+}
+
+/// A firing's task configuration: the person's choices, naming the routine's agent.
+fn with_agent(config: &Value, agent_id: &str) -> Value {
+    let mut config = config.clone();
+    if let Some(fields) = config.as_object_mut() {
+        fields.insert("agent".to_string(), json!({"id": agent_id}));
+    }
+    config
+}
+
+/// The task a version's firing would create now.
+fn task_now(maker: &dyn TaskMaker, fields: &RoutineFields) -> Result<Made, Refusal> {
+    let config = with_agent(&fields.task["config"], &fields.agent_id);
+    maker.make(&fields.goal, &config, &fields.task["acceptance"])
+}
+
+/// A definition checked and written as a version's fields: the trigger and zone parse, the
+/// policies are known, the agent is active (its current version recorded), and the task each
+/// firing would create is one Core accepts now.
+fn fields_of(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    definition: &RoutineDefinition,
+) -> Result<RoutineFields, Refusal> {
+    let trigger = Trigger::parse(&definition.trigger).map_err(invalid)?;
+    let (_, zone_name) = schedule::zone(&definition.time_zone).map_err(invalid)?;
+    let missed = match definition.missed.as_deref() {
+        None | Some("SKIP") => "SKIP",
+        Some("LATEST_ONCE") => "LATEST_ONCE",
+        Some(other) => {
+            return Err(invalid(format!(
+                "`missed` is `SKIP` (the default) or `LATEST_ONCE`, not `{other}`"
+            )));
+        }
+    };
+    let config = match &definition.config {
+        Value::Null => json!({}),
+        Value::Object(fields) if fields.contains_key("agent") => {
+            return Err(invalid(
+                "a routine names its agent in `agent_id`, not in `config`",
+            ));
+        }
+        Value::Object(_) => definition.config.clone(),
+        _ => return Err(invalid("a routine's `config` is an object")),
+    };
+    let agent = crate::agents::current(database, workspace, tools, &definition.agent_id)?;
+    let fields = RoutineFields {
+        name: definition.name.clone(),
+        agent_id: agent.agent_id,
+        agent_version: agent.version,
+        goal: definition.goal.clone(),
+        task: json!({"config": config, "acceptance": definition.acceptance}),
+        trigger: trigger.to_json(),
+        time_zone: zone_name,
+        missed: missed.to_string(),
+        retries: definition.retries,
+    };
+    task_now(maker, &fields)?;
+    Ok(fields)
+}
+
+fn versions(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+) -> Result<Vec<RoutineRecord>, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let versions = ledger::routine_versions(&reader, workspace, id).map_err(refusal)?;
+    if versions.is_empty() {
+        return Err((ErrorCode::NotFound, format!("no routine `{id}`")));
+    }
+    Ok(versions)
+}
+
+/// `routine.add`: version 1, a draft.
+pub fn add(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    add: &RoutineAdd,
+    clock_now: i64,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let fields = fields_of(database, workspace, tools, maker, &add.routine)?;
+    let id = RoutineId::new(&mut SystemIds);
+    let record =
+        ledger::add_routine(database, workspace, id, fields, event(), now).map_err(refusal)?;
+    Ok(Message::RoutineAdded(RoutineAdded {
+        routine: view(&record, clock_now),
+    }))
+}
+
+/// `routine.update`: the next version, a draft; the one running goes on until it is enabled.
+pub fn update(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    update: &RoutineUpdate,
+    clock_now: i64,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    versions(database, workspace, &update.routine_id)?;
+    let fields = fields_of(database, workspace, tools, maker, &update.routine)?;
+    let record = ledger::update_routine(
+        database,
+        workspace,
+        &update.routine_id,
+        fields,
+        event(),
+        now,
+    )
+    .map_err(refusal)?;
+    Ok(Message::RoutineUpdated(RoutineUpdated {
+        routine: view(&record, clock_now),
+    }))
+}
+
+/// The reason a task class or an agent's tool is not read-only, if it is not.
+fn above_read_only(class: &str, agent: &str, tool: Option<&str>) -> Option<String> {
+    if READ_ONLY.contains(&class) {
+        return None;
+    }
+    let what = match tool {
+        Some(tool) => format!("the agent `{agent}` may use `{tool}` ({class})"),
+        None => format!("a task of the agent `{agent}` would go up to {class}"),
+    };
+    Some(format!(
+        "read-only only in M5: {what}; a routine runs unattended only with tools that read or \
+         write Delego's own artifacts (R2 at most)"
+    ))
+}
+
+fn agent_changed(fields: &RoutineFields, now: u32) -> String {
+    format!(
+        "the agent `{}` changed since this routine was written (version {}, now {}): look at \
+         it, then write the routine again and enable it",
+        fields.agent_id, fields.agent_version, now
+    )
+}
+
+/// Whether the latest version may be enabled, checked whole before the native confirmation is
+/// asked for: it is the latest and not enabled already, its agent is the version the person
+/// saw, every tool of that agent is read-only (M5) and the task each firing would create is one
+/// Core accepts now, read-only too.
+pub fn check_enable(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    enable: &RoutineEnable,
+) -> Result<(), Refusal> {
+    let versions = versions(database, workspace, &enable.routine_id)?;
+    let latest = versions.last().ok_or_else(|| internal("no version"))?;
+    if latest.version != enable.version {
+        return Err((
+            ErrorCode::Conflict,
+            format!(
+                "only the latest version of a routine can be enabled: version {}",
+                latest.version
+            ),
+        ));
+    }
+    if latest.status == RoutineStatus::Enabled {
+        return Err((
+            ErrorCode::Conflict,
+            format!("version {} is enabled already", latest.version),
+        ));
+    }
+    let agent = crate::agents::current(database, workspace, tools, &latest.fields.agent_id)?;
+    if agent.version != latest.fields.agent_version {
+        return Err((
+            ErrorCode::Conflict,
+            agent_changed(&latest.fields, agent.version),
+        ));
+    }
+    for tool in &agent.tools {
+        if let Some(reason) = above_read_only(&tool.class, &agent.name, Some(&tool.tool_id)) {
+            return Err((ErrorCode::Refused, reason));
+        }
+    }
+    let made = task_now(maker, &latest.fields)?;
+    if let Some(reason) = above_read_only(&made.max_class, &agent.name, None) {
+        return Err((ErrorCode::Refused, reason));
+    }
+    Ok(())
+}
+
+/// `routine.enable`, after [`check_enable`] and Core's `widening`: the scheduler considers the
+/// instants after `clock_now` only, so nothing before is caught up.
+pub fn enable(
+    database: &Database,
+    workspace: WorkspaceId,
+    enable: &RoutineEnable,
+    client: Client,
+    clock_now: i64,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let record = ledger::enable_routine(
+        database,
+        workspace,
+        &enable.routine_id,
+        enable.version,
+        decider(client),
+        clock_now,
+        event(),
+        now,
+    )
+    .map_err(refusal)?;
+    Ok(Message::RoutineEnabled(RoutineEnabled {
+        routine: view(&record, clock_now),
+    }))
+}
+
+/// `routine.disable`: pauses the routine; it narrows, so any client may.
+pub fn disable(
+    database: &Database,
+    workspace: WorkspaceId,
+    disable: &RoutineDisable,
+    clock_now: i64,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    versions(database, workspace, &disable.routine_id)?;
+    let record = ledger::disable_routine(database, workspace, &disable.routine_id, event(), now)
+        .map_err(refusal)?;
+    Ok(Message::RoutineDisabled(RoutineDisabled {
+        routine: view(&record, clock_now),
+    }))
+}
+
+/// `routine.list`: every version of every routine of the workspace.
+pub fn list(
+    database: &Database,
+    workspace: WorkspaceId,
+    clock_now: i64,
+) -> Result<Message, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let routines = ledger::routines(&reader, workspace).map_err(refusal)?;
+    Ok(Message::RoutineListing(RoutineListing {
+        routines: routines
+            .iter()
+            .map(|record| view(record, clock_now))
+            .collect(),
+    }))
+}
+
+/// `routine.get`: every version and the latest firings.
+pub fn show(
+    database: &Database,
+    workspace: WorkspaceId,
+    get: &RoutineGet,
+    clock_now: i64,
+) -> Result<Message, Refusal> {
+    let versions = versions(database, workspace, &get.routine_id)?;
+    let reader = database.reader().map_err(internal)?;
+    let firings =
+        ledger::firings(&reader, workspace, &get.routine_id, FIRINGS_SHOWN).map_err(refusal)?;
+    Ok(Message::RoutineShown(RoutineShown {
+        versions: versions
+            .iter()
+            .map(|record| view(record, clock_now))
+            .collect(),
+        firings: firings.iter().map(firing_view).collect(),
+    }))
+}
+
+/// What a firing that is due becomes.
+enum TaskFor {
+    Run(Box<NewRun>),
+    Overlap,
+    /// No task; the routine stays enabled.
+    Refused(String),
+    /// No task, and the routine is held until the person enables it again.
+    Hold(String),
+}
+
+fn task_for(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    routine: &RoutineRecord,
+) -> Result<TaskFor, String> {
+    let fields = &routine.fields;
+    let agent = match crate::agents::current(database, workspace, tools, &fields.agent_id) {
+        Ok(agent) => agent,
+        Err((_, reason)) => return Ok(TaskFor::Hold(reason)),
+    };
+    if agent.version != fields.agent_version {
+        return Ok(TaskFor::Hold(agent_changed(fields, agent.version)));
+    }
+    let reader = database.reader().map_err(|error| error.to_string())?;
+    if ledger::routine_busy(&reader, &routine.id).map_err(|error| error.to_string())? {
+        return Ok(TaskFor::Overlap);
+    }
+    drop(reader);
+    let made = match task_now(maker, fields) {
+        Ok(made) => made,
+        Err((_, reason)) => return Ok(TaskFor::Refused(reason)),
+    };
+    if made.agent_version != Some(fields.agent_version) {
+        let now = made.agent_version.unwrap_or_default();
+        return Ok(TaskFor::Hold(agent_changed(fields, now)));
+    }
+    if let Some(reason) = above_read_only(&made.max_class, &agent.name, None) {
+        return Ok(TaskFor::Hold(reason));
+    }
+    Ok(TaskFor::Run(Box::new(NewRun {
+        workspace,
+        task: TaskId::new(&mut SystemIds),
+        run: RunId::new(&mut SystemIds),
+        owner: "routine".to_string(),
+        goal: fields.goal.clone(),
+        acceptance: made.acceptance,
+        pinned_config: made.pinned_config,
+        deadline_at: None,
+        follows: None,
+    })))
+}
+
+/// Decides every instant of `routine` that came due by `clock_now`, then moves its mark there.
+/// Returns whether a task was created.
+fn fire_due(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    routine: &RoutineRecord,
+    clock_now: i64,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let trigger = Trigger::parse(&routine.fields.trigger)?;
+    let (zone, _) = schedule::zone(&routine.fields.time_zone)?;
+    let from = routine.considered_until.unwrap_or(clock_now);
+    let due = schedule::instants(trigger, &zone, from, clock_now)?;
+    if due.is_empty() {
+        return Ok(false);
+    }
+    let missed = if routine.fields.missed == "LATEST_ONCE" {
+        MissedPolicy::LatestOnce
+    } else {
+        MissedPolicy::Skip
+    };
+    let decisions = schedule::decide(&due, clock_now, missed);
+    let latest = decisions.last().map(|(instant, _)| *instant);
+    let mut created = false;
+    for (instant, decision) in decisions {
+        let firing = |outcome: FiringOutcome, reason: Option<String>| Firing {
+            routine_id: routine.id.clone(),
+            version: routine.version,
+            scheduled_at: instant,
+            local_time: schedule::local_text(&zone, instant),
+            outcome,
+            reason,
+            decided_at: clock_now,
+        };
+        let mut hold = None;
+        let (decided, run) = match decision {
+            Decision::Missed if Some(instant) == latest => (
+                firing(FiringOutcome::Missed, Some(MISSED.to_string())),
+                None,
+            ),
+            Decision::Missed => (
+                firing(FiringOutcome::Missed, Some(EARLIER.to_string())),
+                None,
+            ),
+            Decision::OnTime | Decision::Late => {
+                let outcome = if decision == Decision::OnTime {
+                    FiringOutcome::OnTime
+                } else {
+                    FiringOutcome::Late
+                };
+                match task_for(database, workspace, tools, maker, routine)? {
+                    TaskFor::Run(run) => (firing(outcome, None), Some(*run)),
+                    TaskFor::Overlap => (
+                        firing(FiringOutcome::Overlap, Some(OVERLAP.to_string())),
+                        None,
+                    ),
+                    TaskFor::Refused(reason) => {
+                        (firing(FiringOutcome::Refused, Some(reason)), None)
+                    }
+                    TaskFor::Hold(reason) => {
+                        hold = Some(reason.clone());
+                        (firing(FiringOutcome::Refused, Some(reason)), None)
+                    }
+                }
+            }
+        };
+        let creates = run.is_some();
+        failpoint::hit(failpoints::BEFORE_FIRING);
+        let recorded =
+            ledger::record_firing(database, workspace, decided, run, [event(), event()], now)
+                .map_err(|error| error.to_string())?;
+        failpoint::hit(failpoints::AFTER_FIRING);
+        created |= recorded && creates;
+        if let Some(reason) = hold {
+            // The version is no longer enabled: its mark stays where it was.
+            ledger::hold_routine(
+                database,
+                workspace,
+                &routine.id,
+                routine.version,
+                &reason,
+                event(),
+                now,
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok(created);
+        }
+    }
+    ledger::advance_routine(database, &routine.id, routine.version, clock_now)
+        .map_err(|error| error.to_string())?;
+    Ok(created)
+}
+
+/// Tries the task of the routine's latest firing again when its last run failed: first sets
+/// when, [`RETRY_DELAY_MS`] later, then makes the new run once that time came, while the agent
+/// is still the version the person saw. Returns whether a run was created.
+fn retry_due(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    routine: &RoutineRecord,
+    clock_now: i64,
+    now: Timestamp,
+) -> Result<bool, String> {
+    if routine.fields.retries == 0 {
+        return Ok(false);
+    }
+    let reader = database.reader().map_err(|error| error.to_string())?;
+    let listed =
+        ledger::firings(&reader, workspace, &routine.id, 20).map_err(|error| error.to_string())?;
+    drop(reader);
+    let Some(latest) = listed.into_iter().find(|firing| firing.task_id.is_some()) else {
+        return Ok(false);
+    };
+    let failed = latest.latest_run_status.as_deref() == Some("FAILED");
+    if latest.firing.version != routine.version
+        || !failed
+        || latest.attempts > routine.fields.retries
+    {
+        return Ok(false);
+    }
+    let key = (&routine.id, routine.version, latest.firing.scheduled_at);
+    match latest.retry_at {
+        None => {
+            ledger::schedule_retry(
+                database,
+                key.0,
+                key.1,
+                key.2,
+                latest.attempts,
+                clock_now + RETRY_DELAY_MS,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(false)
+        }
+        Some(due) if due <= clock_now => {
+            let agent =
+                crate::agents::current(database, workspace, tools, &routine.fields.agent_id);
+            if agent.map(|agent| agent.version).ok() != Some(routine.fields.agent_version) {
+                return Ok(false);
+            }
+            ledger::retry_firing(
+                database,
+                workspace,
+                key.0,
+                key.1,
+                key.2,
+                latest.attempts,
+                clock_now,
+                RunId::new(&mut SystemIds),
+                [event(), event()],
+                now,
+            )
+            .map_err(|error| error.to_string())
+        }
+        Some(_) => Ok(false),
+    }
+}
+
+/// One look of the scheduler at every enabled routine of the workspace, by the routine clock
+/// `clock_now`. Returns whether a run was created (the worker is then woken).
+pub fn tick(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    clock_now: i64,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let reader = database.reader().map_err(|error| error.to_string())?;
+    let enabled =
+        ledger::enabled_routines(&reader, workspace).map_err(|error| error.to_string())?;
+    drop(reader);
+    let mut created = false;
+    for routine in enabled {
+        match fire_due(database, workspace, tools, maker, &routine, clock_now, now) {
+            Ok(made) => created |= made,
+            Err(error) => tracing::warn!(routine = %routine.id, %error, "routine not fired"),
+        }
+        match retry_due(database, workspace, tools, &routine, clock_now, now) {
+            Ok(made) => created |= made,
+            Err(error) => tracing::warn!(routine = %routine.id, %error, "routine task not retried"),
+        }
+    }
+    Ok(created)
+}

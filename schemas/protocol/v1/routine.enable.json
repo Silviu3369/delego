@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `routine.enable`: the person lets the latest version run unattended. Its tasks send\nworkspace data to the agent's model with no one watching, so the desktop's native\nconfirmation completes it (Silviu, 21 Nov 2026); `ctl` enables only in development builds.\nRead-only only in M5: an agent whose tools go above R2 cannot be enabled.",
+  "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
+    "routine_id": {
+      "type": "string"
+    },
+    "version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "routine_id",
+    "version"
+  ],
+  "title": "RoutineEnable",
+  "type": "object"
+}

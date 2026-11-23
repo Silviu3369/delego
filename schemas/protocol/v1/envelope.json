@@ -115,7 +115,19 @@
         "memory.reject",
         "memory.rejected",
         "memory.correct",
-        "memory.corrected"
+        "memory.corrected",
+        "routine.add",
+        "routine.added",
+        "routine.update",
+        "routine.updated",
+        "routine.enable",
+        "routine.enabled",
+        "routine.disable",
+        "routine.disabled",
+        "routine.list",
+        "routine.listing",
+        "routine.get",
+        "routine.shown"
       ],
       "type": "string"
     }

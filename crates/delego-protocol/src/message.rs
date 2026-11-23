@@ -228,11 +228,23 @@ pub enum Message {
     MemoryRejected(MemoryRejected),
     MemoryCorrect(MemoryCorrect),
     MemoryCorrected(MemoryCorrected),
+    RoutineAdd(RoutineAdd),
+    RoutineAdded(RoutineAdded),
+    RoutineUpdate(RoutineUpdate),
+    RoutineUpdated(RoutineUpdated),
+    RoutineEnable(RoutineEnable),
+    RoutineEnabled(RoutineEnabled),
+    RoutineDisable(RoutineDisable),
+    RoutineDisabled(RoutineDisabled),
+    RoutineList(RoutineList),
+    RoutineListing(RoutineListing),
+    RoutineGet(RoutineGet),
+    RoutineShown(RoutineShown),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 113] = [
+    pub const KINDS: [&'static str; 125] = [
         "error",
         "health.get",
         "health.status",
@@ -346,6 +358,18 @@ impl Message {
         "memory.rejected",
         "memory.correct",
         "memory.corrected",
+        "routine.add",
+        "routine.added",
+        "routine.update",
+        "routine.updated",
+        "routine.enable",
+        "routine.enabled",
+        "routine.disable",
+        "routine.disabled",
+        "routine.list",
+        "routine.listing",
+        "routine.get",
+        "routine.shown",
     ];
 
     /// The `kind` field for this message.
@@ -464,6 +488,18 @@ impl Message {
             Message::MemoryRejected(_) => "memory.rejected",
             Message::MemoryCorrect(_) => "memory.correct",
             Message::MemoryCorrected(_) => "memory.corrected",
+            Message::RoutineAdd(_) => "routine.add",
+            Message::RoutineAdded(_) => "routine.added",
+            Message::RoutineUpdate(_) => "routine.update",
+            Message::RoutineUpdated(_) => "routine.updated",
+            Message::RoutineEnable(_) => "routine.enable",
+            Message::RoutineEnabled(_) => "routine.enabled",
+            Message::RoutineDisable(_) => "routine.disable",
+            Message::RoutineDisabled(_) => "routine.disabled",
+            Message::RoutineList(_) => "routine.list",
+            Message::RoutineListing(_) => "routine.listing",
+            Message::RoutineGet(_) => "routine.get",
+            Message::RoutineShown(_) => "routine.shown",
         }
     }
 
@@ -583,6 +619,18 @@ impl Message {
             Message::MemoryRejected(body) => serde_json::to_value(body),
             Message::MemoryCorrect(body) => serde_json::to_value(body),
             Message::MemoryCorrected(body) => serde_json::to_value(body),
+            Message::RoutineAdd(body) => serde_json::to_value(body),
+            Message::RoutineAdded(body) => serde_json::to_value(body),
+            Message::RoutineUpdate(body) => serde_json::to_value(body),
+            Message::RoutineUpdated(body) => serde_json::to_value(body),
+            Message::RoutineEnable(body) => serde_json::to_value(body),
+            Message::RoutineEnabled(body) => serde_json::to_value(body),
+            Message::RoutineDisable(body) => serde_json::to_value(body),
+            Message::RoutineDisabled(body) => serde_json::to_value(body),
+            Message::RoutineList(body) => serde_json::to_value(body),
+            Message::RoutineListing(body) => serde_json::to_value(body),
+            Message::RoutineGet(body) => serde_json::to_value(body),
+            Message::RoutineShown(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -730,6 +778,18 @@ impl Message {
             "memory.rejected" => parse("memory.rejected", body).map(Message::MemoryRejected),
             "memory.correct" => parse("memory.correct", body).map(Message::MemoryCorrect),
             "memory.corrected" => parse("memory.corrected", body).map(Message::MemoryCorrected),
+            "routine.add" => parse("routine.add", body).map(Message::RoutineAdd),
+            "routine.added" => parse("routine.added", body).map(Message::RoutineAdded),
+            "routine.update" => parse("routine.update", body).map(Message::RoutineUpdate),
+            "routine.updated" => parse("routine.updated", body).map(Message::RoutineUpdated),
+            "routine.enable" => parse("routine.enable", body).map(Message::RoutineEnable),
+            "routine.enabled" => parse("routine.enabled", body).map(Message::RoutineEnabled),
+            "routine.disable" => parse("routine.disable", body).map(Message::RoutineDisable),
+            "routine.disabled" => parse("routine.disabled", body).map(Message::RoutineDisabled),
+            "routine.list" => parse("routine.list", body).map(Message::RoutineList),
+            "routine.listing" => parse("routine.listing", body).map(Message::RoutineListing),
+            "routine.get" => parse("routine.get", body).map(Message::RoutineGet),
+            "routine.shown" => parse("routine.shown", body).map(Message::RoutineShown),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1352,6 +1412,180 @@ pub struct MemoryCorrect {
 #[serde(deny_unknown_fields)]
 pub struct MemoryCorrected {
     pub item: MemoryItemView,
+}
+
+/// What one version of a routine says (M5 T5.9; architecture.md §14): the task each firing
+/// creates, when it fires and its policies. The authority comes from the agent, as for a task
+/// from the desktop: `config` holds the person's choices only (model, data class, lower limits).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineDefinition {
+    pub name: String,
+    /// The agent each firing's task follows, at its current version.
+    pub agent_id: String,
+    pub goal: String,
+    /// The person's choices for each firing's task, as `task.submit` takes them from the
+    /// desktop, without `agent` (the routine names it).
+    #[serde(default)]
+    pub config: Value,
+    #[serde(default)]
+    pub acceptance: Value,
+    /// `{"every": "day", "at": "HH:MM"}` or `{"every": "week", "on": "monday", "at": "HH:MM"}`.
+    pub trigger: Value,
+    /// An IANA time zone name, as `Europe/Brussels`.
+    pub time_zone: String,
+    /// `SKIP` (the default: a missed firing is recorded, nothing runs) or `LATEST_ONCE` (the
+    /// latest missed firing runs once, late).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<String>,
+    /// How many times a failed task is tried again, 15 minutes apart: 0 (the default) to 3.
+    #[serde(default)]
+    pub retries: u32,
+}
+
+/// One version of a routine as clients see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineView {
+    pub routine_id: String,
+    pub version: u32,
+    pub name: String,
+    pub agent_id: String,
+    /// The agent's version this routine version was written with.
+    pub agent_version: u32,
+    pub goal: String,
+    pub config: Value,
+    pub acceptance: Value,
+    pub trigger: Value,
+    pub time_zone: String,
+    /// `SKIP`: a firing while the routine's previous task runs creates none.
+    pub overlap: String,
+    pub missed: String,
+    pub retries: u32,
+    /// `DRAFT`, `ENABLED`, `PAUSED`, `NEEDS_REVIEW` (its agent changed after it was enabled)
+    /// or `SUPERSEDED`.
+    pub status: String,
+    pub status_reason: Option<String>,
+    pub enabled_by: Option<String>,
+    pub enabled_at_ms: Option<i64>,
+    /// For the enabled version: its next firing, UTC.
+    pub next_firing_ms: Option<i64>,
+    /// The same instant in the routine's zone, RFC 9557.
+    pub next_firing_local: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// One firing: what became of one scheduled instant of one version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FiringView {
+    pub routine_id: String,
+    pub version: u32,
+    pub scheduled_at_ms: i64,
+    /// The instant in the routine's zone, RFC 9557.
+    pub local_time: String,
+    /// `ON_TIME`, `LATE` (a missed firing run once, late), `MISSED`, `OVERLAP` or `REFUSED`.
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub task_id: Option<String>,
+    /// The task's runs, oldest first: the first, then each retry.
+    pub runs: Vec<String>,
+    pub latest_run_status: Option<String>,
+    pub attempts: u32,
+    pub retry_at_ms: Option<i64>,
+    pub decided_at_ms: i64,
+}
+
+/// Body of `routine.add`: version 1, a draft. Nothing fires until it is enabled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineAdd {
+    pub routine: RoutineDefinition,
+}
+
+/// Body of `routine.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineAdded {
+    pub routine: RoutineView,
+}
+
+/// Body of `routine.update`: the next version, a draft; the version running goes on until the
+/// new one is enabled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineUpdate {
+    pub routine_id: String,
+    pub routine: RoutineDefinition,
+}
+
+/// Body of `routine.updated`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineUpdated {
+    pub routine: RoutineView,
+}
+
+/// Body of `routine.enable`: the person lets the latest version run unattended. Its tasks send
+/// workspace data to the agent's model with no one watching, so the desktop's native
+/// confirmation completes it (Silviu, 21 Nov 2026); `ctl` enables only in development builds.
+/// Read-only only in M5: an agent whose tools go above R2 cannot be enabled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineEnable {
+    pub routine_id: String,
+    pub version: u32,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `routine.enabled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineEnabled {
+    pub routine: RoutineView,
+}
+
+/// Body of `routine.disable`: pauses the routine. It narrows, so any client may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineDisable {
+    pub routine_id: String,
+}
+
+/// Body of `routine.disabled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineDisabled {
+    pub routine: RoutineView,
+}
+
+/// Body of `routine.list`: no fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineList {}
+
+/// Body of `routine.listing`: every version of every routine of the workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineListing {
+    pub routines: Vec<RoutineView>,
+}
+
+/// Body of `routine.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineGet {
+    pub routine_id: String,
+}
+
+/// Body of `routine.shown`: every version, and the latest firings, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineShown {
+    pub versions: Vec<RoutineView>,
+    pub firings: Vec<FiringView>,
 }
 
 /// Body of `events.verify`.
@@ -2374,6 +2608,13 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "memory_item_id": correct.memory_item_id,
             "statement": correct.statement,
             "expires_at_ms": correct.expires_at_ms,
+        })),
+        // M5 T5.9: a routine version runs unattended once enabled. A version never changes, so
+        // its id and version name exactly the definition shown.
+        Message::RoutineEnable(enable) => Some(serde_json::json!({
+            "change": "routine.enable",
+            "routine_id": enable.routine_id,
+            "version": enable.version,
         })),
         _ => None,
     }

@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "RoutineDefinition": {
+      "additionalProperties": false,
+      "description": "What one version of a routine says (M5 T5.9; architecture.md §14): the task each firing\ncreates, when it fires and its policies. The authority comes from the agent, as for a task\nfrom the desktop: `config` holds the person's choices only (model, data class, lower limits).",
+      "properties": {
+        "acceptance": {
+          "default": null
+        },
+        "agent_id": {
+          "description": "The agent each firing's task follows, at its current version.",
+          "type": "string"
+        },
+        "config": {
+          "default": null,
+          "description": "The person's choices for each firing's task, as `task.submit` takes them from the\ndesktop, without `agent` (the routine names it)."
+        },
+        "goal": {
+          "type": "string"
+        },
+        "missed": {
+          "description": "`SKIP` (the default: a missed firing is recorded, nothing runs) or `LATEST_ONCE` (the\nlatest missed firing runs once, late).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "retries": {
+          "default": 0,
+          "description": "How many times a failed task is tried again, 15 minutes apart: 0 (the default) to 3.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "time_zone": {
+          "description": "An IANA time zone name, as `Europe/Brussels`.",
+          "type": "string"
+        },
+        "trigger": {
+          "description": "`{\"every\": \"day\", \"at\": \"HH:MM\"}` or `{\"every\": \"week\", \"on\": \"monday\", \"at\": \"HH:MM\"}`."
+        }
+      },
+      "required": [
+        "name",
+        "agent_id",
+        "goal",
+        "trigger",
+        "time_zone"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `routine.add`: version 1, a draft. Nothing fires until it is enabled.",
+  "properties": {
+    "routine": {
+      "$ref": "#/$defs/RoutineDefinition"
+    }
+  },
+  "required": [
+    "routine"
+  ],
+  "title": "RoutineAdd",
+  "type": "object"
+}

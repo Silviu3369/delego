@@ -10,6 +10,7 @@ pub mod memory;
 pub mod operations;
 pub mod preferences;
 pub mod providers;
+pub mod routines;
 pub mod runs;
 pub mod toolservers;
 
@@ -51,6 +52,13 @@ pub use providers::{
     model_profile, model_profiles, provider, providers, qualification_progress,
     record_qualification, remove_provider, save_qualification_progress, set_data_policy,
     set_provider_enabled,
+};
+pub use routines::{
+    FIRINGS_LISTED_MAX, Firing, FiringOutcome, FiringRecord, ROUTINE_GOAL_MAX_CHARS,
+    ROUTINE_NAME_MAX_CHARS, ROUTINE_RETRIES_MAX, RoutineFields, RoutineRecord, RoutineStatus,
+    add_routine, advance_routine, disable_routine, enable_routine, enabled_routines, firings,
+    hold_routine, record_firing, retry_firing, routine_busy, routine_versions, routines,
+    schedule_retry, update_routine,
 };
 pub use runs::{
     ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, RunSummaryRecord, activate,

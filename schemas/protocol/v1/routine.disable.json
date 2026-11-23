@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `routine.disable`: pauses the routine. It narrows, so any client may send it.",
+  "properties": {
+    "routine_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "routine_id"
+  ],
+  "title": "RoutineDisable",
+  "type": "object"
+}

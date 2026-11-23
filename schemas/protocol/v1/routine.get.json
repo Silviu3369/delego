@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `routine.get`.",
+  "properties": {
+    "routine_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "routine_id"
+  ],
+  "title": "RoutineGet",
+  "type": "object"
+}

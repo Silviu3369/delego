@@ -1,0 +1,300 @@
+//! Routines through ctl (M5 T5.9; architecture.md §14), with Core's test clock. What gate Q14
+//! (tests/recovery) does not cover: a definition is checked when it is written; read-only only
+//! in M5 (an agent whose tools go above R2 cannot be enabled, refused with the reason); a
+//! routine whose agent changed is held until it is written and enabled again; a paused routine
+//! fires nothing and catches nothing up. A development build (`dev-approvals`, `dev-fakes`).
+#![cfg(windows)]
+
+mod common;
+
+use common::{
+    Core, add_and_enable_routine, add_routine, ctl, ctl_ok, firings_of, fresh_dir, instant,
+    let_the_scheduler_look, routine_definition, set_clock, wait_for_firings, wait_for_run,
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+fn refused(dir: &Path, args: &[&str]) -> (String, String) {
+    let (code, lines, stderr) = ctl(dir, args);
+    assert_eq!(
+        code,
+        Some(1),
+        "{args:?} should be refused: {stderr} {lines:?}"
+    );
+    (
+        lines[0]["body"]["code"].as_str().unwrap_or("").to_string(),
+        lines[0]["body"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
+    )
+}
+
+fn routine_file(dir: &Path, name: &str, definition: &Value) -> PathBuf {
+    let file = dir.join(format!("{name}.json"));
+    std::fs::write(&file, definition.to_string()).expect("routine file");
+    file
+}
+
+fn daily_nine() -> Value {
+    json!({"every": "day", "at": "09:00"})
+}
+
+fn answered() -> Value {
+    json!([{"text": "Nothing new."}])
+}
+
+fn of_agent(agent: &str) -> Value {
+    let mut definition = routine_definition("Daily", daily_nine(), "Europe/Brussels", answered());
+    definition["agent_id"] = json!(agent);
+    definition
+}
+
+/// A copy of the first-party evidence-report skill as `test/writer`, which also asks for a
+/// development tool that writes outside Delego (R3).
+fn writer_skill(dir: &Path) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/evidence-report");
+    let target = dir.join("import").join("writer");
+    for path in [
+        "SKILL.md",
+        "delego.yaml",
+        "LICENSE",
+        "schemas/output.json",
+        "evals/cases.json",
+    ] {
+        let to = target.join(path);
+        std::fs::create_dir_all(to.parent().expect("parent")).expect("dirs");
+        let mut text = std::fs::read_to_string(source.join(path)).expect("read");
+        if path == "delego.yaml" {
+            text = text
+                .replace("id: delego/evidence-report", "id: test/writer")
+                .replace(
+                    "  - artifact.write",
+                    "  - artifact.write\n  - fake.write_nonidempotent",
+                );
+        }
+        if path == "SKILL.md" {
+            text = text.replace("name: evidence-report", "name: writer");
+        }
+        std::fs::write(to, text).expect("write");
+    }
+    target
+}
+
+#[test]
+fn a_definition_is_checked_when_it_is_written() {
+    let dir = fresh_dir("engine-routines", "checked");
+    let _core = Core::start(&dir);
+    let base = routine_definition("Daily", daily_nine(), "Europe/Brussels", answered());
+    let mut wrong: Vec<(&str, Value)> = Vec::new();
+    let mut with = |what: &'static str, field: &str, value: Value| {
+        let mut definition = base.clone();
+        definition[field] = value;
+        wrong.push((what, definition));
+    };
+    with(
+        "an hour of 24",
+        "trigger",
+        json!({"every": "day", "at": "24:00"}),
+    );
+    with(
+        "an hourly trigger",
+        "trigger",
+        json!({"every": "hour", "at": "09:00"}),
+    );
+    with(
+        "a Windows zone name",
+        "time_zone",
+        json!("W. Europe Standard Time"),
+    );
+    with("a catch-up of everything", "missed", json!("ALL"));
+    with("four retries", "retries", json!(4));
+    with(
+        "an agent in the config",
+        "config",
+        json!({"agent": {"id": "delego/investigator"}}),
+    );
+    with(
+        "tools in the config",
+        "config",
+        json!({"tools": ["fake.write_nonidempotent"]}),
+    );
+    with("no such agent", "agent_id", json!("delego/nobody"));
+    with("an empty goal", "goal", json!(" "));
+    for (what, definition) in wrong {
+        let file = routine_file(&dir, "wrong", &definition);
+        let (code, message) = refused(&dir, &["routine", "add", file.to_str().expect("path")]);
+        assert!(
+            ["invalid_body", "not_found"].contains(&code.as_str()),
+            "{what}: {code} {message}"
+        );
+    }
+    assert!(
+        ctl_ok(&dir, &["routine", "list"])["routines"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "nothing written"
+    );
+
+    // A good one is a draft, with the agent's version and its time zone as the database names
+    // it, and no next firing until it is enabled.
+    let id = add_routine(&dir, &base);
+    let shown = ctl_ok(&dir, &["routine", "show", &id]);
+    let version = &shown["versions"][0];
+    assert_eq!(version["status"], "DRAFT", "{shown}");
+    assert_eq!(version["agent_version"], 1);
+    assert_eq!(version["missed"], "SKIP");
+    assert_eq!(version["overlap"], "SKIP");
+    assert_eq!(version["next_firing_ms"], Value::Null);
+    let (code, _) = refused(&dir, &["routine", "enable", &id, "2"]);
+    assert_eq!(code, "conflict", "only the latest version");
+    let (code, _) = refused(
+        &dir,
+        &["routine", "show", "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4000"],
+    );
+    assert_eq!(code, "not_found");
+}
+
+#[test]
+fn a_routine_whose_agent_may_act_beyond_r2_cannot_be_enabled() {
+    let dir = fresh_dir("engine-routines", "read-only");
+    let _core = Core::start(&dir);
+    let folder = writer_skill(&dir);
+    let imported =
+        ctl_ok(&dir, &["skill", "import", folder.to_str().expect("path")])["skill"].clone();
+    assert_eq!(imported["status"], "VALIDATED", "{imported}");
+    ctl_ok(
+        &dir,
+        &[
+            "skill",
+            "enable",
+            imported["digest"].as_str().expect("digest"),
+        ],
+    );
+    let agent =
+        ctl_ok(&dir, &["agent", "add", "Writer", "--skill", "test/writer"])["agent"].clone();
+    assert_eq!(agent["max_class"], "R3", "{agent}");
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+
+    // Written as a draft: a task of this agent is a task Core accepts.
+    let routine = add_routine(&dir, &of_agent(&agent_id));
+    let (code, message) = refused(&dir, &["routine", "enable", &routine, "1"]);
+    assert_eq!(code, "refused", "{message}");
+    assert!(message.contains("read-only only in M5"), "{message}");
+    assert!(message.contains("fake.write_nonidempotent"), "{message}");
+    assert!(message.contains("R3"), "{message}");
+    let shown = ctl_ok(&dir, &["routine", "show", &routine]);
+    assert_eq!(shown["versions"][0]["status"], "DRAFT");
+
+    // The first-party Investigator reads and writes Delego's own artifacts only: enabled.
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let investigator = add_and_enable_routine(&dir, &of_agent("delego/investigator"));
+    let shown = ctl_ok(&dir, &["routine", "show", &investigator]);
+    assert_eq!(shown["versions"][0]["enabled_by"], "ctl (dev-approvals)");
+    assert_eq!(
+        shown["versions"][0]["next_firing_ms"],
+        instant("2027-01-11T08:00:00Z")
+    );
+}
+
+#[test]
+fn a_routine_is_held_when_its_agent_changes_until_it_is_written_and_enabled_again() {
+    let dir = fresh_dir("engine-routines", "agent-changed");
+    let _core = Core::start(&dir);
+    let agent = ctl_ok(
+        &dir,
+        &[
+            "agent",
+            "add",
+            "Searcher",
+            "--skill",
+            "delego/evidence-report",
+            "--tools",
+            "workspace.search",
+        ],
+    )["agent"]
+        .clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let definition = of_agent(&agent_id);
+    let routine = add_and_enable_routine(&dir, &definition);
+
+    // The person lets the agent read sources too: a new version the routine was not enabled
+    // with.
+    let updated = ctl_ok(
+        &dir,
+        &[
+            "agent",
+            "update",
+            &agent_id,
+            "--tools",
+            "workspace.search,source.read",
+        ],
+    );
+    assert_eq!(updated["agent"]["version"], 2);
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(firings[0]["outcome"], "REFUSED", "{firings:?}");
+    assert!(firings[0]["task_id"].is_null());
+    let reason = firings[0]["reason"].as_str().unwrap_or("");
+    assert!(reason.contains("changed"), "{reason}");
+    let shown = ctl_ok(&dir, &["routine", "show", &routine]);
+    assert_eq!(shown["versions"][0]["status"], "NEEDS_REVIEW", "{shown}");
+    assert_eq!(shown["versions"][0]["status_reason"], reason);
+
+    // Held: the next day fires nothing.
+    set_clock(&dir, instant("2027-01-12T08:00:01Z"));
+    let_the_scheduler_look();
+    assert_eq!(firings_of(&dir, &routine).len(), 1);
+
+    // Written again (the agent's version 2) and enabled: it fires from then on.
+    let file = routine_file(&dir, "again", &definition);
+    let again = ctl_ok(
+        &dir,
+        &["routine", "update", &routine, file.to_str().expect("path")],
+    );
+    assert_eq!(again["routine"]["version"], 2);
+    assert_eq!(again["routine"]["agent_version"], 2);
+    ctl_ok(&dir, &["routine", "enable", &routine, "2"]);
+    set_clock(&dir, instant("2027-01-13T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 2);
+    assert_eq!(firings[0]["outcome"], "ON_TIME", "{firings:?}");
+    assert_eq!(firings[0]["version"], 2);
+    let run = firings[0]["runs"][0].as_str().expect("run").to_string();
+    let end = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(end["pinned"]["agent"]["version"], 2, "{end}");
+    let versions = ctl_ok(&dir, &["routine", "show", &routine])["versions"].clone();
+    assert_eq!(versions[0]["status"], "SUPERSEDED");
+    assert_eq!(versions[1]["status"], "ENABLED");
+}
+
+#[test]
+fn a_paused_routine_fires_nothing_and_catches_nothing_up() {
+    let dir = fresh_dir("engine-routines", "paused");
+    let _core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let mut definition = routine_definition("Daily", daily_nine(), "Europe/Brussels", answered());
+    definition["missed"] = json!("LATEST_ONCE");
+    let routine = add_and_enable_routine(&dir, &definition);
+    let paused = ctl_ok(&dir, &["routine", "disable", &routine]);
+    assert_eq!(paused["routine"]["status"], "PAUSED");
+    assert_eq!(paused["routine"]["next_firing_ms"], Value::Null);
+    let (code, _) = refused(&dir, &["routine", "disable", &routine]);
+    assert_eq!(code, "invalid_body", "not enabled");
+
+    set_clock(&dir, instant("2027-01-12T12:00:00Z"));
+    let_the_scheduler_look();
+    assert!(firings_of(&dir, &routine).is_empty());
+
+    // Enabled again: only the instants after that moment, even with a catch-up declared.
+    ctl_ok(&dir, &["routine", "enable", &routine, "1"]);
+    let_the_scheduler_look();
+    assert!(firings_of(&dir, &routine).is_empty());
+    set_clock(&dir, instant("2027-01-13T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(firings[0]["outcome"], "ON_TIME", "{firings:?}");
+    assert_eq!(
+        firings[0]["scheduled_at_ms"],
+        instant("2027-01-13T08:00:00Z")
+    );
+}

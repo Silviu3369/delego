@@ -116,6 +116,9 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "providers",
             "qualification_progress",
             "request_log",
+            // Routines and their firings (M5 T5.9).
+            "routine_firings",
+            "routines",
             "runs",
             "schema_migrations",
             // Tool servers and their tools' reviews (M5 T5.11).

@@ -154,6 +154,10 @@ define_id!(
     /// One version of a curated memory item (M5 T5.7).
     MemoryItemId
 );
+define_id!(
+    /// A routine, across its versions (M5 T5.9).
+    RoutineId
+);
 
 #[cfg(test)]
 mod tests {

@@ -388,6 +388,23 @@ pub fn get(
     Ok(Message::AgentState(view(database, tools, record)?))
 }
 
+/// The current version of an active agent of `workspace`, with its tools and their classes as
+/// Core derives them (M5 T5.9: a routine's authority).
+pub fn current(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &BTreeMap<String, ToolDescriptor>,
+    id: &str,
+) -> Result<AgentView, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let record = ledger::agent(&reader, id)
+        .map_err(refusal)?
+        .filter(|agent| agent.retired_at.is_none() && agent.workspace_id == workspace.to_string())
+        .ok_or_else(|| (ErrorCode::NotFound, format!("no active agent `{id}`")))?;
+    drop(reader);
+    view(database, tools, record)
+}
+
 /// `agent.update`: the next version, with what is given changed and checked as for a new
 /// agent; the skill stays.
 pub fn update(

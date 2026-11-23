@@ -619,6 +619,12 @@ Done when: the window test passes; Silviu tries it.
 
 Done when: Q14 passes, looped 20 times with the recovery suite.
 
+**Status (23 Nov 2026).** Built; Q14 passes; the loop of 20 is next. Silviu's choices (21 Nov 2026, each as recommended): a missed firing is recorded and skipped, and a routine may declare that its latest missed firing runs once; no retry by default, up to 3 at 15 minutes, each a new run of the same task; enabling is completed in the native confirmation (`ctl` only in development builds); a version remembers its agent's version, and after the agent changes the routine is held until it is enabled again. As built: `architecture.md` §14.
+- **Time zones:** `jiff` =0.2.40 with the embedded IANA database 2026e, no system time zone (`dependencies.md`); `apps/engine/src/schedule.rs` (pure: triggers, instants, daylight-saving gaps and folds, which instants create a task).
+- **Ledger:** `routines` and `routine_firings` (migration 0018), `crates/delego-ledger/src/routines.rs`: versions, one enabled version, one firing per (routine, version, instant) and its task in the same transaction, retries as new runs of the same task.
+- **Core:** `apps/engine/src/routines.rs`: definitions checked when written, `check_enable` (latest version, agent unchanged, read-only), the scheduler every second by the routine clock (a test clock in development builds, `dev-clock`), failpoints `routine.before_firing` and `routine.after_firing`; the protocol's `routine.*` messages; `ctl routine add|update|list|show|enable|disable`.
+- **Tests:** gate Q14 in `tests/recovery/` (`q14_*`: duplicate ticks, Core killed before and after a firing is recorded, missed firings with and without the catch-up, overlap, daylight-saving time forward and backward, a retry); `apps/engine/tests/routines.rs` (a definition checked when written, read-only only, held when the agent changes, paused); `crates/delego-ledger/tests/routines.rs`; the schedule's unit tests.
+
 ## T5.10 — The first routine from the window
 
 - Workflows (`ux.md` §4.5): a schedule trigger for an agent, shown with what it may do, when it fires next, what it does when the PC was off (nothing, said plainly) and what it created.

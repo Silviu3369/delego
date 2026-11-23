@@ -83,6 +83,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 # tool servers (M5 T5.11): toolserver add <name> <https-url> | list | refresh <id> | remove <id> | review <id> <tool> approve --class R1|R2|R3 --digest <hex> [--description <text>] | review <id> <tool> refuse
 #   (add and approve need --features dev-approvals; release builds complete them in the desktop's native confirmation)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
+# routines (M5 T5.9): routine add <file> | update <id> <file> | list | show <id> | disable <id>; routine enable <id> <version> needs --features dev-approvals
+#   (release builds enable in the desktop's native confirmation; a development Core reads a test clock from <data-dir>\dev-clock)
 # memory (M5 T5.7): memory list | reject <id>; memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
 #   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
@@ -91,7 +93,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints   # e2e through ctl and the recovery gates (development build; also clippy with these features)
-bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate; since M5 T5.19 with two runs in flight)
+bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate; since M5 T5.19 with two runs in flight; since M5 T5.9 gate Q14)
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 98%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
@@ -105,6 +107,8 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test security  
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test grants   # a standing grant made with an approval, used, revoked (M5 T5.17)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test concurrency   # several runs at once: a long call delays no other run, at most four at once (M5 T5.19)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test memory   # curated memory: proposed, kept, told to a W1 run and listed in its manifest (M5 T5.7)
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test routines   # routines: checked when written, read-only only, held when the agent changes, paused (M5 T5.9)
+cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test recovery q14_   # gate Q14 with Core's test clock (M5 T5.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)

@@ -1,0 +1,212 @@
+{
+  "$defs": {
+    "FiringView": {
+      "additionalProperties": false,
+      "description": "One firing: what became of one scheduled instant of one version.",
+      "properties": {
+        "attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decided_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "latest_run_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "local_time": {
+          "description": "The instant in the routine's zone, RFC 9557.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "`ON_TIME`, `LATE` (a missed firing run once, late), `MISSED`, `OVERLAP` or `REFUSED`.",
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retry_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "routine_id": {
+          "type": "string"
+        },
+        "runs": {
+          "description": "The task's runs, oldest first: the first, then each retry.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scheduled_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "routine_id",
+        "version",
+        "scheduled_at_ms",
+        "local_time",
+        "outcome",
+        "runs",
+        "attempts",
+        "decided_at_ms"
+      ],
+      "type": "object"
+    },
+    "RoutineView": {
+      "additionalProperties": false,
+      "description": "One version of a routine as clients see it.",
+      "properties": {
+        "acceptance": true,
+        "agent_id": {
+          "type": "string"
+        },
+        "agent_version": {
+          "description": "The agent's version this routine version was written with.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config": true,
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "enabled_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "goal": {
+          "type": "string"
+        },
+        "missed": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_firing_local": {
+          "description": "The same instant in the routine's zone, RFC 9557.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "next_firing_ms": {
+          "description": "For the enabled version: its next firing, UTC.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "overlap": {
+          "description": "`SKIP`: a firing while the routine's previous task runs creates none.",
+          "type": "string"
+        },
+        "retries": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "routine_id": {
+          "type": "string"
+        },
+        "status": {
+          "description": "`DRAFT`, `ENABLED`, `PAUSED`, `NEEDS_REVIEW` (its agent changed after it was enabled)\nor `SUPERSEDED`.",
+          "type": "string"
+        },
+        "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_zone": {
+          "type": "string"
+        },
+        "trigger": true,
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "routine_id",
+        "version",
+        "name",
+        "agent_id",
+        "agent_version",
+        "goal",
+        "config",
+        "acceptance",
+        "trigger",
+        "time_zone",
+        "overlap",
+        "missed",
+        "retries",
+        "status",
+        "created_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `routine.shown`: every version, and the latest firings, newest first.",
+  "properties": {
+    "firings": {
+      "items": {
+        "$ref": "#/$defs/FiringView"
+      },
+      "type": "array"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/$defs/RoutineView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "versions",
+    "firings"
+  ],
+  "title": "RoutineShown",
+  "type": "object"
+}

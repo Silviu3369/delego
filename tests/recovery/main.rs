@@ -764,3 +764,393 @@ fn q01_w2_killed_around_the_wait_for_the_account_publishes_once_after_a_new_toke
     assert_eq!(verified["broken"], Value::Null);
     drop(stored);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Gate Q14 (M5 T5.9): routine reliability, with Core's test clock (`dev-clock`). Duplicate
+// ticks, a Core restart around a firing, missed firings, overlap, daylight-saving time forward
+// and backward, and retries: the behaviour the routine declares, one task per
+// (routine version, scheduled instant), every time.
+// ---------------------------------------------------------------------------------------------
+
+use common::{
+    add_and_enable_routine, ctl_ok, firings_of, instant, let_the_scheduler_look,
+    routine_definition, set_clock, wait_for_firings,
+};
+
+/// Every day at 09:00 in Brussels.
+fn daily_nine() -> Value {
+    json!({"every": "day", "at": "09:00"})
+}
+
+fn answered() -> Value {
+    json!([{"text": "Nothing new."}])
+}
+
+/// Tasks created by routines, as the ledger holds them.
+fn routine_tasks(dir: &Path) -> i64 {
+    database(dir)
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE owner = 'routine'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count")
+}
+
+/// For each (routine, version, instant) decided, one firing; for each routine task, exactly
+/// one firing.
+fn one_task_per_key(dir: &Path) {
+    let duplicates: i64 = database(dir)
+        .query_row(
+            "SELECT count(*) FROM (SELECT routine_id, version, scheduled_at FROM routine_firings
+                                   GROUP BY 1, 2, 3 HAVING count(*) > 1)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(duplicates, 0, "an instant decided twice");
+    let untracked: i64 = database(dir)
+        .query_row(
+            "SELECT count(*) FROM tasks t WHERE t.owner = 'routine'
+             AND (SELECT count(*) FROM routine_firings f WHERE f.task_id = t.id) <> 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(untracked, 0, "a routine task without exactly one firing");
+}
+
+fn outcomes(firings: &[Value]) -> Vec<String> {
+    firings
+        .iter()
+        .map(|firing| firing["outcome"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+fn first_run(firing: &Value) -> String {
+    firing["runs"][0].as_str().expect("a run").to_string()
+}
+
+fn succeeded(dir: &Path, run: &str) -> Value {
+    wait_for_run(dir, run, |body| body["status"] == "SUCCEEDED")
+}
+
+#[test]
+fn q14_a_firing_creates_one_task_and_duplicate_ticks_create_no_other() {
+    let dir = fresh_dir("recovery-q14", "duplicate-ticks");
+    let _core = Core::start(&dir);
+    // Monday 11 Jan 2027, 08:00 in Brussels.
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let routine = add_and_enable_routine(
+        &dir,
+        &routine_definition("Daily", daily_nine(), "Europe/Brussels", answered()),
+    );
+    let shown = ctl_ok(&dir, &["routine", "show", &routine]);
+    assert_eq!(
+        shown["versions"][0]["next_firing_local"],
+        "2027-01-11T09:00:00+01:00[Europe/Brussels]"
+    );
+    let_the_scheduler_look();
+    assert!(
+        firings_of(&dir, &routine).is_empty(),
+        "nothing before 09:00"
+    );
+
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(outcomes(&firings), ["ON_TIME"], "{firings:?}");
+    assert_eq!(
+        firings[0]["scheduled_at_ms"],
+        instant("2027-01-11T08:00:00Z")
+    );
+    let end = succeeded(&dir, &first_run(&firings[0]));
+    assert_eq!(end["pinned"]["agent"]["id"], "delego/investigator", "{end}");
+
+    // The clock goes back past the instant and forward again, and the scheduler looks many
+    // times: the instant was decided once.
+    set_clock(&dir, instant("2027-01-11T07:59:59Z"));
+    let_the_scheduler_look();
+    set_clock(&dir, instant("2027-01-11T08:00:02Z"));
+    let_the_scheduler_look();
+    assert_eq!(firings_of(&dir, &routine).len(), 1);
+    assert_eq!(routine_tasks(&dir), 1);
+
+    // The next day's instant is another key: one more task.
+    set_clock(&dir, instant("2027-01-12T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 2);
+    assert_eq!(outcomes(&firings), ["ON_TIME", "ON_TIME"], "{firings:?}");
+    succeeded(&dir, &first_run(&firings[0]));
+    assert_eq!(routine_tasks(&dir), 2);
+    one_task_per_key(&dir);
+}
+
+/// Core aborted once at `failpoint` as it decides a firing, then started again: exactly one
+/// task for the instant, which runs.
+fn q14_restart_case(name: &str, failpoint: &str) {
+    let dir = fresh_dir("recovery-q14", name);
+    let state = dir.join("failpoints");
+    std::fs::create_dir_all(&state).expect("state dir");
+    let spec = format!("{failpoint}=abort-once");
+    let state_text = state.to_string_lossy().into_owned();
+    let env = [
+        ("DELEGO_FAILPOINTS", spec.as_str()),
+        ("DELEGO_FAILPOINTS_STATE", state_text.as_str()),
+    ];
+    let mut core = Core::start_with_env(&dir, &env);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let routine = add_and_enable_routine(
+        &dir,
+        &routine_definition("Daily", daily_nine(), "Europe/Brussels", answered()),
+    );
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while core.child.try_wait().expect("wait").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{name}: Core never reached {failpoint}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(state.join(format!("{failpoint}.hit")).exists(), "{name}");
+    drop(core);
+
+    let _core = Core::start_with_env(&dir, &env);
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(outcomes(&firings), ["ON_TIME"], "{name}: {firings:?}");
+    succeeded(&dir, &first_run(&firings[0]));
+    let_the_scheduler_look();
+    assert_eq!(firings_of(&dir, &routine).len(), 1, "{name}");
+    assert_eq!(routine_tasks(&dir), 1, "{name}");
+    one_task_per_key(&dir);
+}
+
+#[test]
+fn q14_core_killed_before_a_firing_is_recorded_creates_one_task_after_its_restart() {
+    q14_restart_case("before-firing", "routine.before_firing");
+}
+
+#[test]
+fn q14_core_killed_after_a_firing_is_recorded_creates_no_second_task() {
+    q14_restart_case("after-firing", "routine.after_firing");
+}
+
+#[test]
+fn q14_missed_firings_are_recorded_and_only_a_declared_catch_up_runs_once() {
+    let dir = fresh_dir("recovery-q14", "missed");
+    let core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let skip = add_and_enable_routine(
+        &dir,
+        &routine_definition("Skips", daily_nine(), "Europe/Brussels", answered()),
+    );
+    let mut definition =
+        routine_definition("Catches up", daily_nine(), "Europe/Brussels", answered());
+    definition["missed"] = json!("LATEST_ONCE");
+    let catch_up = add_and_enable_routine(&dir, &definition);
+
+    // The PC is off from Monday 08:00 to Thursday 13:00 in Brussels: four firings missed.
+    drop(core);
+    set_clock(&dir, instant("2027-01-14T12:00:00Z"));
+    let _core = Core::start(&dir);
+    let skipped = wait_for_firings(&dir, &skip, 4);
+    assert_eq!(outcomes(&skipped), ["MISSED"; 4], "{skipped:?}");
+    assert!(
+        skipped[0]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not running"),
+        "{skipped:?}"
+    );
+    assert!(skipped.iter().all(|firing| firing["task_id"].is_null()));
+    let caught = wait_for_firings(&dir, &catch_up, 4);
+    assert_eq!(
+        outcomes(&caught),
+        ["LATE", "MISSED", "MISSED", "MISSED"],
+        "only the latest runs, once: {caught:?}"
+    );
+    assert_eq!(
+        caught[0]["scheduled_at_ms"],
+        instant("2027-01-14T08:00:00Z")
+    );
+    succeeded(&dir, &first_run(&caught[0]));
+    let_the_scheduler_look();
+    assert_eq!(firings_of(&dir, &skip).len(), 4);
+    assert_eq!(firings_of(&dir, &catch_up).len(), 4);
+    assert_eq!(routine_tasks(&dir), 1);
+    one_task_per_key(&dir);
+}
+
+#[test]
+fn q14_a_firing_while_the_previous_task_runs_creates_none() {
+    let dir = fresh_dir("recovery-q14", "overlap");
+    let _core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    // The task takes 12 s, longer than the next day's instant needs to come due.
+    let slow = json!([{"text": "Nothing new.", "delay_ms": 12_000}]);
+    let routine = add_and_enable_routine(
+        &dir,
+        &routine_definition("Slow", daily_nine(), "Europe/Brussels", slow),
+    );
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    let run = first_run(&firings[0]);
+    wait_for_run(&dir, &run, |body| body["status"] == "ACTIVE");
+
+    set_clock(&dir, instant("2027-01-12T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 2);
+    assert_eq!(outcomes(&firings), ["OVERLAP", "ON_TIME"], "{firings:?}");
+    assert!(firings[0]["task_id"].is_null());
+    succeeded(&dir, &run);
+
+    // Once it ended, the next instant creates its task.
+    set_clock(&dir, instant("2027-01-13T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 3);
+    assert_eq!(
+        outcomes(&firings),
+        ["ON_TIME", "OVERLAP", "ON_TIME"],
+        "{firings:?}"
+    );
+    succeeded(&dir, &first_run(&firings[0]));
+    assert_eq!(routine_tasks(&dir), 2);
+    one_task_per_key(&dir);
+}
+
+#[test]
+fn q14_a_time_in_the_spring_forward_gap_fires_once_after_the_gap() {
+    let dir = fresh_dir("recovery-q14", "dst-forward");
+    let _core = Core::start(&dir);
+    // 28 Mar 2027 in Brussels: 02:00 becomes 03:00, so 02:30 does not exist.
+    set_clock(&dir, instant("2027-03-27T12:00:00Z"));
+    let routine = add_and_enable_routine(
+        &dir,
+        &routine_definition(
+            "Night",
+            json!({"every": "day", "at": "02:30"}),
+            "Europe/Brussels",
+            answered(),
+        ),
+    );
+    // 01:30 in Brussels, before the change: nothing yet.
+    set_clock(&dir, instant("2027-03-28T00:30:01Z"));
+    let_the_scheduler_look();
+    assert!(firings_of(&dir, &routine).is_empty());
+
+    set_clock(&dir, instant("2027-03-28T01:30:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(outcomes(&firings), ["ON_TIME"], "{firings:?}");
+    assert_eq!(
+        firings[0]["local_time"],
+        "2027-03-28T03:30:00+02:00[Europe/Brussels]"
+    );
+    succeeded(&dir, &first_run(&firings[0]));
+    set_clock(&dir, instant("2027-03-28T20:00:00Z"));
+    let_the_scheduler_look();
+    assert_eq!(firings_of(&dir, &routine).len(), 1, "once that day");
+
+    // The next day at 02:30 summer time.
+    set_clock(&dir, instant("2027-03-29T00:30:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 2);
+    assert_eq!(
+        firings[0]["local_time"],
+        "2027-03-29T02:30:00+02:00[Europe/Brussels]"
+    );
+    succeeded(&dir, &first_run(&firings[0]));
+    assert_eq!(routine_tasks(&dir), 2);
+    one_task_per_key(&dir);
+}
+
+#[test]
+fn q14_a_time_repeated_by_the_fall_back_fold_fires_once_at_the_earlier() {
+    let dir = fresh_dir("recovery-q14", "dst-backward");
+    let _core = Core::start(&dir);
+    // 31 Oct 2027 in Brussels: 03:00 becomes 02:00, so 02:30 occurs twice.
+    set_clock(&dir, instant("2027-10-30T12:00:00Z"));
+    let routine = add_and_enable_routine(
+        &dir,
+        &routine_definition(
+            "Night",
+            json!({"every": "day", "at": "02:30"}),
+            "Europe/Brussels",
+            answered(),
+        ),
+    );
+    set_clock(&dir, instant("2027-10-31T00:30:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(outcomes(&firings), ["ON_TIME"], "{firings:?}");
+    assert_eq!(
+        firings[0]["local_time"],
+        "2027-10-31T02:30:00+02:00[Europe/Brussels]"
+    );
+    succeeded(&dir, &first_run(&firings[0]));
+
+    // The second 02:30, in winter time: no firing.
+    set_clock(&dir, instant("2027-10-31T01:30:01Z"));
+    let_the_scheduler_look();
+    assert_eq!(firings_of(&dir, &routine).len(), 1, "once that day");
+
+    set_clock(&dir, instant("2027-11-01T01:30:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 2);
+    assert_eq!(
+        firings[0]["local_time"],
+        "2027-11-01T02:30:00+01:00[Europe/Brussels]"
+    );
+    succeeded(&dir, &first_run(&firings[0]));
+    assert_eq!(routine_tasks(&dir), 2);
+    one_task_per_key(&dir);
+}
+
+#[test]
+fn q14_a_failed_task_is_tried_again_as_declared_in_the_same_task() {
+    let dir = fresh_dir("recovery-q14", "retry");
+    let _core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let mut definition = routine_definition("Retried", daily_nine(), "Europe/Brussels", answered());
+    // The task needs a search it never makes: every run fails its completion checks.
+    definition["acceptance"] = json!({"required_receipts": ["workspace.search"]});
+    definition["retries"] = json!(1);
+    let routine = add_and_enable_routine(&dir, &definition);
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    wait_for_run(&dir, &first_run(&firings[0]), |body| {
+        body["status"] == "FAILED"
+    });
+
+    // The retry is set for 15 minutes later, by the routine clock.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let retry_at = loop {
+        let firing = firings_of(&dir, &routine)[0].clone();
+        if let Some(at) = firing["retry_at_ms"].as_i64() {
+            break at;
+        }
+        assert!(Instant::now() < deadline, "no retry set: {firing}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(retry_at, instant("2027-01-11T08:15:01Z"));
+    let_the_scheduler_look();
+    let runs = |firing: &Value| firing["runs"].as_array().map(Vec::len);
+    assert_eq!(runs(&firings_of(&dir, &routine)[0]), Some(1));
+
+    set_clock(&dir, retry_at);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let retried = loop {
+        let firing = firings_of(&dir, &routine)[0].clone();
+        if runs(&firing) == Some(2) {
+            break firing;
+        }
+        assert!(Instant::now() < deadline, "not retried: {firing}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(retried["attempts"], 2);
+    let second = retried["runs"][1].as_str().expect("run").to_string();
+    wait_for_run(&dir, &second, |body| body["status"] == "FAILED");
+
+    // One retry declared: no third run, however late it gets that day.
+    set_clock(&dir, instant("2027-01-11T12:00:00Z"));
+    let_the_scheduler_look();
+    let firings = firings_of(&dir, &routine);
+    assert_eq!(firings.len(), 1);
+    assert_eq!(runs(&firings[0]), Some(2), "{firings:?}");
+    assert_eq!(firings[0]["retry_at_ms"], Value::Null);
+    assert_eq!(routine_tasks(&dir), 1);
+    one_task_per_key(&dir);
+}

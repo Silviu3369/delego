@@ -41,6 +41,8 @@ pub enum CtlCommand {
     #[command(subcommand)]
     Memory(MemoryCommand),
     #[command(subcommand)]
+    Routine(RoutineCommand),
+    #[command(subcommand)]
     Toolserver(ToolServerCommand),
     #[command(subcommand)]
     Model(ModelCommand),
@@ -452,6 +454,26 @@ pub enum GrantCommand {
     Revoke { id: String },
 }
 
+/// Routines (M5 T5.9): an agent's task on a schedule.
+#[derive(Debug, Subcommand)]
+pub enum RoutineCommand {
+    /// Adds the routine in a JSON file (`name`, `agent_id`, `goal`, `config`, `acceptance`,
+    /// `trigger`, `time_zone`, `missed`, `retries`) as a draft.
+    Add { file: PathBuf },
+    /// Writes the next version of a routine from a JSON file, as a draft.
+    Update { id: String, file: PathBuf },
+    /// Every version of every routine, with its status and next firing.
+    List,
+    /// A routine's versions and its latest firings.
+    Show { id: String },
+    /// Enables the latest version. Development builds only: release builds enable a routine
+    /// in the desktop's native confirmation.
+    #[cfg(feature = "dev-approvals")]
+    Enable { id: String, version: u32 },
+    /// Pauses a routine.
+    Disable { id: String },
+}
+
 /// Curated memory (M5 T5.7): what models proposed and the person decided.
 #[derive(Debug, Subcommand)]
 pub enum MemoryCommand {
@@ -476,6 +498,12 @@ pub enum MemoryCommand {
         #[arg(long)]
         expires_days: Option<u32>,
     },
+}
+
+/// A routine's definition from a JSON file (M5 T5.9).
+fn definition_in(file: &std::path::Path) -> Result<delego_protocol::RoutineDefinition, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Now plus `days`, in Unix milliseconds.
@@ -642,6 +670,38 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             })
         }
         CtlCommand::Grant(GrantCommand::List) => Message::GrantList(delego_protocol::GrantList {}),
+        CtlCommand::Routine(RoutineCommand::Add { file }) => {
+            Message::RoutineAdd(delego_protocol::RoutineAdd {
+                routine: definition_in(file)?,
+            })
+        }
+        CtlCommand::Routine(RoutineCommand::Update { id, file }) => {
+            Message::RoutineUpdate(delego_protocol::RoutineUpdate {
+                routine_id: id.clone(),
+                routine: definition_in(file)?,
+            })
+        }
+        CtlCommand::Routine(RoutineCommand::List) => {
+            Message::RoutineList(delego_protocol::RoutineList {})
+        }
+        CtlCommand::Routine(RoutineCommand::Show { id }) => {
+            Message::RoutineGet(delego_protocol::RoutineGet {
+                routine_id: id.clone(),
+            })
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Routine(RoutineCommand::Enable { id, version }) => {
+            Message::RoutineEnable(delego_protocol::RoutineEnable {
+                routine_id: id.clone(),
+                version: *version,
+                confirmed: None,
+            })
+        }
+        CtlCommand::Routine(RoutineCommand::Disable { id }) => {
+            Message::RoutineDisable(delego_protocol::RoutineDisable {
+                routine_id: id.clone(),
+            })
+        }
         CtlCommand::Memory(MemoryCommand::List) => {
             Message::MemoryList(delego_protocol::MemoryList {})
         }

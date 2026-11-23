@@ -805,6 +805,57 @@ fn round_trip_of_every_message_kind() {
         Message::MemoryCorrected(MemoryCorrected {
             item: memory_item(),
         }),
+        Message::RoutineAdd(RoutineAdd {
+            routine: routine_definition(),
+        }),
+        Message::RoutineAdded(RoutineAdded {
+            routine: routine_view(),
+        }),
+        Message::RoutineUpdate(RoutineUpdate {
+            routine_id: "r".to_string(),
+            routine: routine_definition(),
+        }),
+        Message::RoutineUpdated(RoutineUpdated {
+            routine: routine_view(),
+        }),
+        Message::RoutineEnable(RoutineEnable {
+            routine_id: "r".to_string(),
+            version: 2,
+            confirmed: Some(serde_json::json!({"change": "routine.enable"})),
+        }),
+        Message::RoutineEnabled(RoutineEnabled {
+            routine: routine_view(),
+        }),
+        Message::RoutineDisable(RoutineDisable {
+            routine_id: "r".to_string(),
+        }),
+        Message::RoutineDisabled(RoutineDisabled {
+            routine: routine_view(),
+        }),
+        Message::RoutineList(RoutineList {}),
+        Message::RoutineListing(RoutineListing {
+            routines: vec![routine_view()],
+        }),
+        Message::RoutineGet(RoutineGet {
+            routine_id: "r".to_string(),
+        }),
+        Message::RoutineShown(RoutineShown {
+            versions: vec![routine_view()],
+            firings: vec![FiringView {
+                routine_id: "r".to_string(),
+                version: 1,
+                scheduled_at_ms: 1_796_025_600_000,
+                local_time: "2026-11-30T09:00:00+01:00[Europe/Brussels]".to_string(),
+                outcome: "ON_TIME".to_string(),
+                reason: None,
+                task_id: Some("t".to_string()),
+                runs: vec!["run".to_string()],
+                latest_run_status: Some("SUCCEEDED".to_string()),
+                attempts: 1,
+                retry_at_ms: None,
+                decided_at_ms: 1_796_025_601_000,
+            }],
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1130,6 +1181,45 @@ fn skill_view() -> SkillView {
 }
 
 /// A memory item as Core lists it (M5 T5.7).
+fn routine_definition() -> RoutineDefinition {
+    RoutineDefinition {
+        name: "Monday inbox".to_string(),
+        agent_id: "delego/investigator".to_string(),
+        goal: "What came into the inbox last week?".to_string(),
+        config: serde_json::json!({"data_class": "INTERNAL"}),
+        acceptance: serde_json::Value::Null,
+        trigger: serde_json::json!({"every": "week", "on": "monday", "at": "09:00"}),
+        time_zone: "Europe/Brussels".to_string(),
+        missed: Some("LATEST_ONCE".to_string()),
+        retries: 1,
+    }
+}
+
+fn routine_view() -> RoutineView {
+    RoutineView {
+        routine_id: "r".to_string(),
+        version: 1,
+        name: "Monday inbox".to_string(),
+        agent_id: "delego/investigator".to_string(),
+        agent_version: 1,
+        goal: "What came into the inbox last week?".to_string(),
+        config: serde_json::json!({"data_class": "INTERNAL"}),
+        acceptance: serde_json::json!({}),
+        trigger: serde_json::json!({"every": "week", "on": "monday", "at": "09:00"}),
+        time_zone: "Europe/Brussels".to_string(),
+        overlap: "SKIP".to_string(),
+        missed: "SKIP".to_string(),
+        retries: 0,
+        status: "ENABLED".to_string(),
+        status_reason: None,
+        enabled_by: Some("desktop".to_string()),
+        enabled_at_ms: Some(1),
+        next_firing_ms: Some(1_796_025_600_000),
+        next_firing_local: Some("2026-11-30T09:00:00+01:00[Europe/Brussels]".to_string()),
+        created_at_ms: 1,
+    }
+}
+
 fn memory_item() -> MemoryItemView {
     MemoryItemView {
         memory_item_id: "m".to_string(),

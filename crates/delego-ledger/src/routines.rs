@@ -1,0 +1,887 @@
+//! Routines and their firings (M5 T5.9; ADR-019; architecture.md §14).
+//!
+//! Invariants protected here:
+//! - A version never changes: a change is a new version. Only a version's status changes, and
+//!   only the latest version can be enabled. At most one version of a routine is ENABLED
+//!   (a unique index); enabling one supersedes every other version.
+//! - Each scheduled instant of a version is decided once: a firing is unique by
+//!   (routine, version, instant), and a second decision of the same instant writes nothing.
+//! - A firing that creates a task (ON_TIME, LATE) creates it, with its first run, in the same
+//!   transaction as the firing; one that does not (MISSED, OVERLAP, REFUSED) creates none.
+//! - Only an ENABLED version fires, checked in the transaction that records the firing, so a
+//!   routine paused or held in between never creates a task.
+//! - A retry is a new run of the firing's own task, with the same pinned configuration, made
+//!   only after its last run FAILED, only once per attempt, and never once a later firing of
+//!   the routine created a task.
+//! - The scheduler's mark (`considered_until`) only moves forward.
+//! - Every change of a routine and every firing is an event on the workspace stream, in the
+//!   same transaction.
+//!
+//! Core decides the rest before it writes: the trigger and time zone parse, the agent is the
+//! version the person saw, the agent's tools stay read-only (M5), the task would be accepted.
+
+use crate::dispatch::append_with_payload;
+use crate::events::{LedgerError, StreamId};
+use crate::runs::{NewRun, insert_run};
+use delego_domain::{EventId, RoutineId, RunId, Timestamp, WorkspaceId};
+use delego_storage::Database;
+use delego_storage::rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde_json::{Value, json};
+
+/// The longest routine name, in characters.
+pub const ROUTINE_NAME_MAX_CHARS: usize = 80;
+
+/// The longest goal a routine's task may have, in characters.
+pub const ROUTINE_GOAL_MAX_CHARS: usize = 4000;
+
+/// The most times a failed task of a firing is tried again (Silviu, 21 Nov 2026).
+pub const ROUTINE_RETRIES_MAX: u32 = 3;
+
+/// The most firings one listing returns.
+pub const FIRINGS_LISTED_MAX: u32 = 500;
+
+/// A routine version's status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineStatus {
+    /// Written, never enabled.
+    Draft,
+    /// The person enabled it: the scheduler fires it.
+    Enabled,
+    /// The person paused it.
+    Paused,
+    /// Stopped by Core: its agent changed after it was enabled (Silviu, 21 Nov 2026).
+    NeedsReview,
+    /// Another version of the routine was enabled.
+    Superseded,
+}
+
+impl RoutineStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RoutineStatus::Draft => "DRAFT",
+            RoutineStatus::Enabled => "ENABLED",
+            RoutineStatus::Paused => "PAUSED",
+            RoutineStatus::NeedsReview => "NEEDS_REVIEW",
+            RoutineStatus::Superseded => "SUPERSEDED",
+        }
+    }
+
+    fn parse(text: &str) -> Option<RoutineStatus> {
+        [
+            RoutineStatus::Draft,
+            RoutineStatus::Enabled,
+            RoutineStatus::Paused,
+            RoutineStatus::NeedsReview,
+            RoutineStatus::Superseded,
+        ]
+        .into_iter()
+        .find(|status| status.as_str() == text)
+    }
+}
+
+/// What one version of a routine says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutineFields {
+    pub name: String,
+    pub agent_id: String,
+    /// The agent's version the person saw when this version was written.
+    pub agent_version: u32,
+    /// The goal of each firing's task.
+    pub goal: String,
+    /// `{"config": {...}, "acceptance": ...}`: the person's choices for each firing's task, as
+    /// Core accepted them.
+    pub task: Value,
+    /// `{"every": "day"|"week", "on"?, "at": "HH:MM"}`, parsed by Core.
+    pub trigger: Value,
+    /// An IANA time zone name.
+    pub time_zone: String,
+    /// `SKIP` or `LATEST_ONCE`.
+    pub missed: String,
+    /// How many times a failed task is tried again, 0 to [`ROUTINE_RETRIES_MAX`].
+    pub retries: u32,
+}
+
+/// One version of a routine, as stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutineRecord {
+    pub id: String,
+    pub version: u32,
+    pub workspace_id: String,
+    pub fields: RoutineFields,
+    pub status: RoutineStatus,
+    pub status_reason: Option<String>,
+    pub enabled_by: Option<String>,
+    pub enabled_at: Option<Timestamp>,
+    /// Every scheduled instant up to this one (UTC milliseconds) was decided.
+    pub considered_until: Option<i64>,
+    pub created_at: Timestamp,
+}
+
+/// What became of one scheduled instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FiringOutcome {
+    /// Seen in time: its task was created.
+    OnTime,
+    /// Seen late, and the routine runs its latest missed firing once: its task was created.
+    Late,
+    /// Not seen in time (the PC was off or asleep), or an earlier one of several: no task.
+    Missed,
+    /// The routine's previous task was still running: no task (no overlap).
+    Overlap,
+    /// Core would not create the task; the reason says why.
+    Refused,
+}
+
+impl FiringOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FiringOutcome::OnTime => "ON_TIME",
+            FiringOutcome::Late => "LATE",
+            FiringOutcome::Missed => "MISSED",
+            FiringOutcome::Overlap => "OVERLAP",
+            FiringOutcome::Refused => "REFUSED",
+        }
+    }
+
+    fn parse(text: &str) -> Option<FiringOutcome> {
+        [
+            FiringOutcome::OnTime,
+            FiringOutcome::Late,
+            FiringOutcome::Missed,
+            FiringOutcome::Overlap,
+            FiringOutcome::Refused,
+        ]
+        .into_iter()
+        .find(|outcome| outcome.as_str() == text)
+    }
+
+    /// Whether this outcome creates a task.
+    pub fn creates_task(self) -> bool {
+        matches!(self, FiringOutcome::OnTime | FiringOutcome::Late)
+    }
+}
+
+/// One decision about one scheduled instant of one version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Firing {
+    pub routine_id: String,
+    pub version: u32,
+    /// The instant, UTC milliseconds.
+    pub scheduled_at: i64,
+    /// The instant in the routine's zone, RFC 9557.
+    pub local_time: String,
+    pub outcome: FiringOutcome,
+    pub reason: Option<String>,
+    /// When the scheduler decided it, by its clock.
+    pub decided_at: i64,
+}
+
+/// A firing as read, with its task's runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FiringRecord {
+    pub firing: Firing,
+    pub task_id: Option<String>,
+    /// The task's runs, oldest first.
+    pub runs: Vec<String>,
+    /// The status of the latest of them.
+    pub latest_run_status: Option<String>,
+    /// How many runs were created for the task.
+    pub attempts: u32,
+    /// When the next retry is due.
+    pub retry_at: Option<i64>,
+}
+
+fn invalid(reason: impl Into<String>) -> LedgerError {
+    LedgerError::InvalidOperation(reason.into())
+}
+
+fn text_field(what: &str, value: &str, max: usize, lines: bool) -> Result<(), LedgerError> {
+    if value.trim().is_empty() {
+        return Err(invalid(format!("a routine needs a {what}")));
+    }
+    let controls = value
+        .chars()
+        .any(|c| c.is_control() && !(lines && c == '\n'));
+    if value.chars().count() > max || controls {
+        return Err(invalid(format!(
+            "a routine's {what}: at most {max} characters, no control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn check_fields(fields: &RoutineFields) -> Result<(), LedgerError> {
+    text_field("name", &fields.name, ROUTINE_NAME_MAX_CHARS, false)?;
+    text_field("goal", &fields.goal, ROUTINE_GOAL_MAX_CHARS, true)?;
+    text_field("agent", &fields.agent_id, 128, false)?;
+    text_field("time zone", &fields.time_zone, 64, false)?;
+    if fields.agent_version == 0 {
+        return Err(invalid("a routine names its agent's version, from 1"));
+    }
+    if !["SKIP", "LATEST_ONCE"].contains(&fields.missed.as_str()) {
+        return Err(invalid(
+            "a routine's missed firings are `SKIP` (the default) or `LATEST_ONCE`",
+        ));
+    }
+    if fields.retries > ROUTINE_RETRIES_MAX {
+        return Err(invalid(format!(
+            "a routine tries a failed task again at most {ROUTINE_RETRIES_MAX} times"
+        )));
+    }
+    if !fields.task.get("config").is_some_and(Value::is_object) {
+        return Err(invalid("a routine's task has a `config` object"));
+    }
+    if !fields.trigger.is_object() {
+        return Err(invalid("a routine's trigger is an object"));
+    }
+    Ok(())
+}
+
+const COLUMNS: &str = "id, version, workspace_id, name, agent_id, agent_version, goal, task_json, \
+                       trigger_json, time_zone, missed, retries, status, status_reason, \
+                       enabled_by, enabled_at, considered_until, created_at";
+
+fn bad(what: &str) -> delego_storage::rusqlite::Error {
+    delego_storage::rusqlite::Error::InvalidColumnType(
+        0,
+        what.to_string(),
+        delego_storage::rusqlite::types::Type::Text,
+    )
+}
+
+fn read_routine(row: &Row<'_>) -> Result<RoutineRecord, delego_storage::rusqlite::Error> {
+    let json = |index: usize, what: &str| -> Result<Value, delego_storage::rusqlite::Error> {
+        let text: String = row.get(index)?;
+        serde_json::from_str(&text).map_err(|_| bad(what))
+    };
+    let status: String = row.get(12)?;
+    Ok(RoutineRecord {
+        id: row.get(0)?,
+        version: row.get(1)?,
+        workspace_id: row.get(2)?,
+        fields: RoutineFields {
+            name: row.get(3)?,
+            agent_id: row.get(4)?,
+            agent_version: row.get(5)?,
+            goal: row.get(6)?,
+            task: json(7, "task_json")?,
+            trigger: json(8, "trigger_json")?,
+            time_zone: row.get(9)?,
+            missed: row.get(10)?,
+            retries: row.get(11)?,
+        },
+        status: RoutineStatus::parse(&status).ok_or_else(|| bad("status"))?,
+        status_reason: row.get(13)?,
+        enabled_by: row.get(14)?,
+        enabled_at: row
+            .get::<_, Option<i64>>(15)?
+            .map(Timestamp::from_unix_millis),
+        considered_until: row.get(16)?,
+        created_at: Timestamp::from_unix_millis(row.get(17)?),
+    })
+}
+
+fn version_in(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+) -> Result<Option<RoutineRecord>, LedgerError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM routines WHERE id = ?1 AND version = ?2 AND workspace_id = ?3"
+            ),
+            params![id, version, workspace.to_string()],
+            read_routine,
+        )
+        .optional()?)
+}
+
+fn latest_in(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+) -> Result<Option<RoutineRecord>, LedgerError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM routines WHERE id = ?1 AND workspace_id = ?2
+                 ORDER BY version DESC LIMIT 1"
+            ),
+            params![id, workspace.to_string()],
+            read_routine,
+        )
+        .optional()?)
+}
+
+fn unknown(id: &str) -> LedgerError {
+    invalid(format!("no routine `{id}`"))
+}
+
+/// What the events of a version say.
+fn payload(record: &RoutineRecord) -> Value {
+    json!({
+        "routine_id": record.id,
+        "version": record.version,
+        "name": record.fields.name,
+        "agent_id": record.fields.agent_id,
+        "agent_version": record.fields.agent_version,
+        "goal": record.fields.goal,
+        "task": record.fields.task,
+        "trigger": record.fields.trigger,
+        "time_zone": record.fields.time_zone,
+        "overlap": "SKIP",
+        "missed": record.fields.missed,
+        "retries": record.fields.retries,
+    })
+}
+
+fn insert(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+    fields: &RoutineFields,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    tx.execute(
+        "INSERT INTO routines (id, version, workspace_id, name, agent_id, agent_version, goal,
+                               task_json, trigger_json, time_zone, overlap, missed, retries,
+                               status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'SKIP', ?11, ?12, 'DRAFT', ?13)",
+        params![
+            id,
+            version,
+            workspace.to_string(),
+            fields.name,
+            fields.agent_id,
+            fields.agent_version,
+            fields.goal,
+            fields.task.to_string(),
+            fields.trigger.to_string(),
+            fields.time_zone,
+            fields.missed,
+            fields.retries,
+            now.unix_millis()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Adds a routine as version 1, a draft, with the event `routine.added`.
+pub fn add_routine(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: RoutineId,
+    fields: RoutineFields,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<RoutineRecord, LedgerError> {
+    check_fields(&fields)?;
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM routines WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if taken {
+            return Err(invalid(format!("a routine `{id}` exists")));
+        }
+        insert(tx, workspace, &id, 1, &fields, now)?;
+        let record = latest_in(tx, workspace, &id)?.ok_or_else(|| unknown(&id))?;
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(
+            tx,
+            event_id,
+            stream,
+            "routine.added",
+            &payload(&record),
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+/// Writes the next version of a routine, a draft, with the event `routine.updated`. The version
+/// running goes on until the new one is enabled.
+pub fn update_routine(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    fields: RoutineFields,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<RoutineRecord, LedgerError> {
+    check_fields(&fields)?;
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let current = latest_in(tx, workspace, &id)?.ok_or_else(|| unknown(&id))?;
+        insert(tx, workspace, &id, current.version + 1, &fields, now)?;
+        let record = latest_in(tx, workspace, &id)?.ok_or_else(|| unknown(&id))?;
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(
+            tx,
+            event_id,
+            stream,
+            "routine.updated",
+            &payload(&record),
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+/// Enables the latest version of a routine for `by`, with the event `routine.enabled`; every
+/// other version is superseded. The scheduler considers instants after `from` (its clock now):
+/// nothing before is caught up.
+#[allow(clippy::too_many_arguments)]
+pub fn enable_routine(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+    by: &str,
+    from: i64,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<RoutineRecord, LedgerError> {
+    let id = id.to_string();
+    let by = by.to_string();
+    database.writer().transact(move |tx| {
+        let latest = latest_in(tx, workspace, &id)?.ok_or_else(|| unknown(&id))?;
+        if latest.version != version {
+            return Err(invalid(format!(
+                "only the latest version of a routine can be enabled: version {}",
+                latest.version
+            )));
+        }
+        tx.execute(
+            "UPDATE routines SET status = 'SUPERSEDED'
+             WHERE id = ?1 AND version <> ?2 AND status <> 'SUPERSEDED'",
+            params![id, version],
+        )?;
+        tx.execute(
+            "UPDATE routines SET status = 'ENABLED', status_reason = NULL, enabled_by = ?3,
+                                 enabled_at = ?4, considered_until = ?5
+             WHERE id = ?1 AND version = ?2",
+            params![id, version, by, now.unix_millis(), from],
+        )?;
+        let record = version_in(tx, workspace, &id, version)?.ok_or_else(|| unknown(&id))?;
+        let mut body = payload(&record);
+        body["by"] = json!(by);
+        body["considered_from"] = json!(from);
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "routine.enabled", &body, now)?;
+        Ok(record)
+    })
+}
+
+/// Pauses the routine's enabled version (or the one that needs review), with the event
+/// `routine.disabled`. Narrowing: any client may.
+pub fn disable_routine(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<RoutineRecord, LedgerError> {
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let running: Option<u32> = tx
+            .query_row(
+                "SELECT version FROM routines
+                 WHERE id = ?1 AND workspace_id = ?2 AND status IN ('ENABLED', 'NEEDS_REVIEW')",
+                params![id, workspace.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let version = running.ok_or_else(|| invalid(format!("routine `{id}` is not enabled")))?;
+        tx.execute(
+            "UPDATE routines SET status = 'PAUSED' WHERE id = ?1 AND version = ?2",
+            params![id, version],
+        )?;
+        let record = version_in(tx, workspace, &id, version)?.ok_or_else(|| unknown(&id))?;
+        let body = json!({"routine_id": id, "version": version});
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "routine.disabled", &body, now)?;
+        Ok(record)
+    })
+}
+
+/// Stops an enabled version until the person enables the routine again, with the event
+/// `routine.held` and its reason: its agent changed since the person saw it.
+pub fn hold_routine(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+    reason: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let id = id.to_string();
+    let reason = reason.to_string();
+    database.writer().transact(move |tx| {
+        let held = tx.execute(
+            "UPDATE routines SET status = 'NEEDS_REVIEW', status_reason = ?4
+             WHERE id = ?1 AND version = ?2 AND workspace_id = ?3 AND status = 'ENABLED'",
+            params![id, version, workspace.to_string(), reason],
+        )?;
+        if held == 0 {
+            return Err(invalid(format!(
+                "routine `{id}` version {version} is not enabled"
+            )));
+        }
+        let body = json!({"routine_id": id, "version": version, "reason": reason});
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "routine.held", &body, now)?;
+        Ok(())
+    })
+}
+
+/// Moves the scheduler's mark of an enabled version to `until`, never back.
+pub fn advance_routine(
+    database: &Database,
+    id: &str,
+    version: u32,
+    until: i64,
+) -> Result<(), LedgerError> {
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        tx.execute(
+            "UPDATE routines SET considered_until = MAX(considered_until, ?3)
+             WHERE id = ?1 AND version = ?2 AND status = 'ENABLED'",
+            params![id, version, until],
+        )?;
+        Ok(())
+    })
+}
+
+/// Every version of one routine of the workspace, oldest first; none for an unknown id.
+pub fn routine_versions(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+) -> Result<Vec<RoutineRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM routines WHERE id = ?1 AND workspace_id = ?2 ORDER BY version"
+    ))?;
+    let rows = statement.query_map(params![id, workspace.to_string()], read_routine)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Every version of every routine of the workspace, by routine and version.
+pub fn routines(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<RoutineRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM routines WHERE workspace_id = ?1 ORDER BY id, version"
+    ))?;
+    let rows = statement.query_map(params![workspace.to_string()], read_routine)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The enabled version of every routine of the workspace.
+pub fn enabled_routines(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<RoutineRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM routines WHERE workspace_id = ?1 AND status = 'ENABLED'
+         ORDER BY id"
+    ))?;
+    let rows = statement.query_map(params![workspace.to_string()], read_routine)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Records the decision about one scheduled instant, with the event `routine.fired`. A firing
+/// that creates a task creates `run` (its task and first run) in the same transaction, and
+/// drops any retry of an earlier firing still due. Returns `false`, writing nothing, when this
+/// instant of this version was decided before.
+pub fn record_firing(
+    database: &Database,
+    workspace: WorkspaceId,
+    firing: Firing,
+    run: Option<NewRun>,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    if firing.outcome.creates_task() != run.is_some() {
+        return Err(invalid(format!(
+            "a firing {} {} a task",
+            firing.outcome.as_str(),
+            if firing.outcome.creates_task() {
+                "creates"
+            } else {
+                "creates no"
+            }
+        )));
+    }
+    if run.as_ref().is_some_and(|run| run.workspace != workspace) {
+        return Err(invalid(
+            "a firing creates its task in its routine's workspace",
+        ));
+    }
+    let [run_event, fired_event] = events;
+    database.writer().transact(move |tx| {
+        let enabled: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM routines WHERE id = ?1 AND version = ?2
+                            AND workspace_id = ?3 AND status = 'ENABLED')",
+            params![firing.routine_id, firing.version, workspace.to_string()],
+            |row| row.get(0),
+        )?;
+        if !enabled {
+            return Err(invalid(format!(
+                "routine `{}` version {} is not enabled",
+                firing.routine_id, firing.version
+            )));
+        }
+        let decided: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM routine_firings
+                            WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3)",
+            params![firing.routine_id, firing.version, firing.scheduled_at],
+            |row| row.get(0),
+        )?;
+        if decided {
+            return Ok(false);
+        }
+        let (task, attempts) = match &run {
+            Some(run) => {
+                tx.execute(
+                    "UPDATE routine_firings SET retry_at = NULL
+                     WHERE routine_id = ?1 AND retry_at IS NOT NULL",
+                    params![firing.routine_id],
+                )?;
+                insert_run(tx, run, run_event, now)?;
+                (Some(run.task.to_string()), 1)
+            }
+            None => (None, 0),
+        };
+        tx.execute(
+            "INSERT INTO routine_firings (routine_id, version, scheduled_at, local_time, outcome,
+                                          reason, task_id, attempts, decided_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                firing.routine_id,
+                firing.version,
+                firing.scheduled_at,
+                firing.local_time,
+                firing.outcome.as_str(),
+                firing.reason,
+                task,
+                attempts,
+                firing.decided_at
+            ],
+        )?;
+        let body = json!({
+            "routine_id": firing.routine_id,
+            "version": firing.version,
+            "scheduled_at": firing.scheduled_at,
+            "local_time": firing.local_time,
+            "outcome": firing.outcome.as_str(),
+            "reason": firing.reason,
+            "task_id": task,
+            "run_id": run.as_ref().map(|run| run.run.to_string()),
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, fired_event, stream, "routine.fired", &body, now)?;
+        Ok(true)
+    })
+}
+
+fn runs_of(connection: &Connection, task: &str) -> Result<Vec<(String, String)>, LedgerError> {
+    let mut statement =
+        connection.prepare("SELECT id, status FROM runs WHERE task_id = ?1 ORDER BY rowid")?;
+    let rows = statement.query_map(params![task], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The latest firings of a routine of the workspace (every version), newest first, at most
+/// `limit` (and [`FIRINGS_LISTED_MAX`]).
+pub fn firings(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+    limit: u32,
+) -> Result<Vec<FiringRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT f.routine_id, f.version, f.scheduled_at, f.local_time, f.outcome, f.reason,
+                f.decided_at, f.task_id, f.attempts, f.retry_at
+         FROM routine_firings f JOIN routines r ON r.id = f.routine_id AND r.version = f.version
+         WHERE f.routine_id = ?1 AND r.workspace_id = ?2
+         ORDER BY f.scheduled_at DESC, f.version DESC LIMIT ?3",
+    )?;
+    let rows = statement.query_map(
+        params![id, workspace.to_string(), limit.min(FIRINGS_LISTED_MAX)],
+        |row| {
+            let outcome: String = row.get(4)?;
+            Ok((
+                Firing {
+                    routine_id: row.get(0)?,
+                    version: row.get(1)?,
+                    scheduled_at: row.get(2)?,
+                    local_time: row.get(3)?,
+                    outcome: FiringOutcome::parse(&outcome).ok_or_else(|| bad("outcome"))?,
+                    reason: row.get(5)?,
+                    decided_at: row.get(6)?,
+                },
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, u32>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+            ))
+        },
+    )?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (firing, task_id, attempts, retry_at) = row?;
+        let runs = match &task_id {
+            Some(task) => runs_of(connection, task)?,
+            None => Vec::new(),
+        };
+        found.push(FiringRecord {
+            firing,
+            latest_run_status: runs.last().map(|(_, status)| status.clone()),
+            runs: runs.into_iter().map(|(id, _)| id).collect(),
+            task_id,
+            attempts,
+            retry_at,
+        });
+    }
+    Ok(found)
+}
+
+/// Whether a task a firing of this routine (any version) created has a run not finished: a new
+/// firing then does not overlap it.
+pub fn routine_busy(connection: &Connection, id: &str) -> Result<bool, LedgerError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM routine_firings f JOIN runs r ON r.task_id = f.task_id
+                        WHERE f.routine_id = ?1 AND r.status IN ('QUEUED', 'ACTIVE', 'WAITING'))",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Sets when a firing's task is tried again: only after its latest run FAILED, after exactly
+/// `attempts` runs, when no retry is due yet and no later firing of the routine created a task.
+/// Returns whether it was set.
+pub fn schedule_retry(
+    database: &Database,
+    id: &str,
+    version: u32,
+    scheduled_at: i64,
+    attempts: u32,
+    retry_at: i64,
+) -> Result<bool, LedgerError> {
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let set = tx.execute(
+            "UPDATE routine_firings SET retry_at = ?5
+             WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3 AND attempts = ?4
+               AND retry_at IS NULL AND task_id IS NOT NULL
+               AND (SELECT status FROM runs WHERE task_id = routine_firings.task_id
+                    ORDER BY rowid DESC LIMIT 1) = 'FAILED'
+               AND NOT EXISTS (SELECT 1 FROM routine_firings later
+                               WHERE later.routine_id = ?1 AND later.task_id IS NOT NULL
+                                 AND later.scheduled_at > ?3)",
+            params![id, version, scheduled_at, attempts, retry_at],
+        )?;
+        Ok(set == 1)
+    })
+}
+
+/// Tries a firing's task again: `run`, a new run of the same task with the same pinned
+/// configuration as its last, with the events `run.created` and `routine.retried`. Only when
+/// the retry is due by `due_by`, after exactly `attempts` runs, the last FAILED, the version
+/// still enabled and no later firing of the routine created a task. Returns whether it was
+/// made.
+#[allow(clippy::too_many_arguments)]
+pub fn retry_firing(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+    scheduled_at: i64,
+    attempts: u32,
+    due_by: i64,
+    run: RunId,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let id = id.to_string();
+    let [run_event, retried_event] = events;
+    database.writer().transact(move |tx| {
+        let found: Option<(Option<String>, u32, Option<i64>)> = tx
+            .query_row(
+                "SELECT f.task_id, f.attempts, f.retry_at FROM routine_firings f
+                 JOIN routines r ON r.id = f.routine_id AND r.version = f.version
+                 WHERE f.routine_id = ?1 AND f.version = ?2 AND f.scheduled_at = ?3
+                   AND r.workspace_id = ?4 AND r.status = 'ENABLED'",
+                params![id, version, scheduled_at, workspace.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((Some(task), stored_attempts, Some(retry_at))) = found else {
+            return Ok(false);
+        };
+        if stored_attempts != attempts || retry_at > due_by {
+            return Ok(false);
+        }
+        let later: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM routine_firings WHERE routine_id = ?1
+                            AND task_id IS NOT NULL AND scheduled_at > ?2)",
+            params![id, scheduled_at],
+            |row| row.get(0),
+        )?;
+        let last: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT id, status, pinned_config_json FROM runs WHERE task_id = ?1
+                 ORDER BY rowid DESC LIMIT 1",
+                params![task],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((previous, status, pinned)) = last else {
+            return Ok(false);
+        };
+        if later || status != "FAILED" {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at)
+             VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4)",
+            params![run.to_string(), task, pinned, now.unix_millis()],
+        )?;
+        let created = json!({
+            "task_id": task,
+            "workspace_id": workspace.to_string(),
+            "retry_of": previous,
+        });
+        append_with_payload(
+            tx,
+            run_event,
+            StreamId::Run(run),
+            "run.created",
+            &created,
+            now,
+        )?;
+        tx.execute(
+            "UPDATE routine_firings SET attempts = attempts + 1, retry_at = NULL
+             WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3",
+            params![id, version, scheduled_at],
+        )?;
+        let body = json!({
+            "routine_id": id,
+            "version": version,
+            "scheduled_at": scheduled_at,
+            "task_id": task,
+            "run_id": run.to_string(),
+            "attempt": attempts + 1,
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, retried_event, stream, "routine.retried", &body, now)?;
+        Ok(true)
+    })
+}

@@ -23,6 +23,10 @@ use crate::message::{
     ToolServerListing, ToolServerRefresh, ToolServerRefreshed, ToolServerRemove, ToolServerRemoved,
     WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
+use crate::message::{
+    RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled,
+    RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated,
+};
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
 use serde_json::Value;
@@ -280,6 +284,30 @@ enum Kind {
     MemoryCorrect,
     #[serde(rename = "memory.corrected")]
     MemoryCorrected,
+    #[serde(rename = "routine.add")]
+    RoutineAdd,
+    #[serde(rename = "routine.added")]
+    RoutineAdded,
+    #[serde(rename = "routine.update")]
+    RoutineUpdate,
+    #[serde(rename = "routine.updated")]
+    RoutineUpdated,
+    #[serde(rename = "routine.enable")]
+    RoutineEnable,
+    #[serde(rename = "routine.enabled")]
+    RoutineEnabled,
+    #[serde(rename = "routine.disable")]
+    RoutineDisable,
+    #[serde(rename = "routine.disabled")]
+    RoutineDisabled,
+    #[serde(rename = "routine.list")]
+    RoutineList,
+    #[serde(rename = "routine.listing")]
+    RoutineListing,
+    #[serde(rename = "routine.get")]
+    RoutineGet,
+    #[serde(rename = "routine.shown")]
+    RoutineShown,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -432,5 +460,17 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("memory.rejected.json", value(schema_for!(MemoryRejected))),
         ("memory.correct.json", value(schema_for!(MemoryCorrect))),
         ("memory.corrected.json", value(schema_for!(MemoryCorrected))),
+        ("routine.add.json", value(schema_for!(RoutineAdd))),
+        ("routine.added.json", value(schema_for!(RoutineAdded))),
+        ("routine.update.json", value(schema_for!(RoutineUpdate))),
+        ("routine.updated.json", value(schema_for!(RoutineUpdated))),
+        ("routine.enable.json", value(schema_for!(RoutineEnable))),
+        ("routine.enabled.json", value(schema_for!(RoutineEnabled))),
+        ("routine.disable.json", value(schema_for!(RoutineDisable))),
+        ("routine.disabled.json", value(schema_for!(RoutineDisabled))),
+        ("routine.list.json", value(schema_for!(RoutineList))),
+        ("routine.listing.json", value(schema_for!(RoutineListing))),
+        ("routine.get.json", value(schema_for!(RoutineGet))),
+        ("routine.shown.json", value(schema_for!(RoutineShown))),
     ]
 }
