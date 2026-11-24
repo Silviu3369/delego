@@ -456,9 +456,29 @@ function argumentsText(tool: ToolView): string {
 export function ToolsCatalogue({ only }: { only?: string | null }) {
   const listing = usePolled<{ tools: ToolView[] }>("tool_list");
   const tools = (listing.value?.tools ?? []).filter((tool) => !only || tool.requested_by.includes(only));
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  // M5 T5.13: disabling narrows at once; enabling again opens the native confirmation.
+  const change = (tool: ToolView) => {
+    setBusy(true);
+    setOutcome(null);
+    const command = tool.disabled ? "tool_enable" : "tool_disable";
+    call(command, { tool_id: tool.tool_id })
+      .then(() => {
+        setOutcome(tool.disabled ? `Enabled: tasks may call ${tool.tool_id} again.` : `Disabled: no task calls ${tool.tool_id} from now on.`);
+        listing.reload();
+      })
+      .catch((error: unknown) => setOutcome(`Not changed: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
   return (
     <div className="stack">
       {listing.problem && <p role="alert">{`The tools could not be read: ${listing.problem}`}</p>}
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
       <table className="tbl">
         <thead>
           <tr>
@@ -468,6 +488,7 @@ export function ToolsCatalogue({ only }: { only?: string | null }) {
             <th scope="col">Origin</th>
             <th scope="col">Requested by</th>
             <th scope="col">Use: calls · allowed · asked · refused</th>
+            <th scope="col">In use</th>
           </tr>
         </thead>
         <tbody>
@@ -483,12 +504,24 @@ export function ToolsCatalogue({ only }: { only?: string | null }) {
               <td>{tool.origin === "built-in" ? "Built in" : tool.origin === "tool server" ? "Tool server (reviewed)" : "Development build only"}</td>
               <td>{tool.requested_by.length ? tool.requested_by.join(", ") : "no skill"}</td>
               <td>{`${tool.calls} · ${tool.allowed} · ${tool.asked} · ${tool.refused}`}</td>
+              <td>
+                {tool.disabled && <span className="small block">Disabled: no call runs</span>}
+                <button
+                  type="button"
+                  className={tool.disabled ? "btn" : "btn btn-quiet"}
+                  disabled={busy}
+                  onClick={() => change(tool)}
+                  aria-label={tool.disabled ? `Enable ${tool.tool_id}…` : `Disable ${tool.tool_id}`}
+                >
+                  {tool.disabled ? "Enable…" : "Disable"}
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
       {listing.value && tools.length === 0 && <p className="muted">No tool.</p>}
-      <p className="small muted">Read-only: a tool is offered to an agent only through a skill that requests it, and every call is decided again by the policy. Turning a tool off arrives with M5.</p>
+      <p className="small muted">A tool is offered to an agent only through a skill that requests it, and every call is decided again by the policy. A disabled tool runs for no call, in any task, until you enable it again; enabling opens a Windows confirmation outside this window.</p>
     </div>
   );
 }

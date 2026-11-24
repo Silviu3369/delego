@@ -131,6 +131,12 @@ pub enum ToolCommand {
     /// The tools of this build: what each may do, its origin, the skills that request it and
     /// its use from the record (T3.7).
     List,
+    /// Disables a tool: no call of it runs from now on, in any task (M5 T5.13).
+    Disable { id: String },
+    /// Enables a disabled tool again. Development builds only: release builds do it in the
+    /// desktop's native confirmation.
+    #[cfg(feature = "dev-approvals")]
+    Enable { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -921,6 +927,18 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         // Paths go to Core whole: Core does not share this process's working directory.
         CtlCommand::Document(DocumentCommand::List) => Message::DocumentList(DocumentList {}),
         CtlCommand::Tool(ToolCommand::List) => Message::ToolList(ToolList {}),
+        CtlCommand::Tool(ToolCommand::Disable { id }) => {
+            Message::ToolDisable(delego_protocol::ToolDisable {
+                tool_id: id.clone(),
+            })
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Tool(ToolCommand::Enable { id }) => {
+            Message::ToolEnable(delego_protocol::ToolEnable {
+                tool_id: id.clone(),
+                confirmed: None,
+            })
+        }
         CtlCommand::Document(DocumentCommand::Add { path, class }) => {
             Message::DocumentAdd(DocumentAdd {
                 path: absolute(path)?,

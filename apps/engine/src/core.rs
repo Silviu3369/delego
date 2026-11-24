@@ -532,6 +532,8 @@ impl CoreState {
                 | Message::RoutineUpdate(_)
                 | Message::RoutineEnable(_)
                 | Message::RoutineDisable(_)
+                | Message::ToolDisable(_)
+                | Message::ToolEnable(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -605,7 +607,12 @@ impl CoreState {
                 crate::library::list_documents(&self.database, self.workspace)
             }
             Message::ToolList(_) => self.database.reader().map_err(internal).and_then(|reader| {
-                crate::catalogue::tools(&reader, &self.tools_now(), &self.builtin_tools)
+                crate::catalogue::tools(
+                    &reader,
+                    self.workspace,
+                    &self.tools_now(),
+                    &self.builtin_tools,
+                )
             }),
             Message::WatchlistSet(set) => self.set_watchlist(set),
             Message::DataPolicySet(set) => self.widening(&request.message, client).and_then(|()| {
@@ -750,6 +757,29 @@ impl CoreState {
                 self.routine_now(),
                 self.now(),
             ),
+            // M5 T5.13: disabling narrows; enabling again is checked, then completed only in
+            // the native confirmation (or ctl in development builds).
+            Message::ToolDisable(disable) => crate::catalogue::disable(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                disable,
+                client,
+                self.now(),
+            ),
+            Message::ToolEnable(enable) => {
+                crate::catalogue::check_enable(&self.database, self.workspace, enable)
+                    .and_then(|()| self.widening(&request.message, client))
+                    .and_then(|()| {
+                        crate::catalogue::enable(
+                            &self.database,
+                            self.workspace,
+                            enable,
+                            client,
+                            self.now(),
+                        )
+                    })
+            }
             Message::RoutineList(_) => {
                 crate::routines::list(&self.database, self.workspace, self.routine_now())
             }
@@ -908,6 +938,7 @@ impl CoreState {
             Message::MemoryKeep(keep) => keep.confirmed.as_ref(),
             Message::MemoryCorrect(correct) => correct.confirmed.as_ref(),
             Message::RoutineEnable(enable) => enable.confirmed.as_ref(),
+            Message::ToolEnable(enable) => enable.confirmed.as_ref(),
             Message::DataPolicySet(set) => {
                 let reader = self.database.reader().map_err(internal)?;
                 let policy = ledger::data_policy(&reader, self.workspace)

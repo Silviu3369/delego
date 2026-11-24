@@ -189,7 +189,7 @@ To give an agent a new capability, the person chooses or imports a skill that re
 
 ### 5.4 Where tools appear
 
-- **Connections → Tools:** the catalogue, filterable by kind and effect; each tool has a page (§5.2) and can be disabled, which Core enforces for every skill and agent.
+- **Connections → Tools:** the catalogue, filterable by kind and effect; each tool has a page (§5.2) and can be disabled, which Core enforces for every skill and agent. As built (M5 T5.13): each row's last column, "In use", has "Disable" (no confirmation: no task calls it from then on, also in a task already running) or, for a disabled tool, "Disabled: no call runs" and "Enable…", which opens the native confirmation "Let agents use … again?" ("Use it again") with the tool as Core lists it: what it may do, whether the request leaves, what the model is told and the skills that request it. A refused call shows "you disabled this tool in the catalogue" on its task page. Window test: `t513_a_tool_is_disabled_and_enabled_again_in_the_catalogue`.
 - **Agent page → Tools:** the tools this agent may use, with the effect of each and how often it was allowed, asked about or refused.
 - **Agent Studio → Tools:** the narrowing switches and the authority they produce.
 - **Task page:** each step names its tool and why it was allowed.
@@ -237,7 +237,7 @@ MCP is a connector mechanism, not an authority system (ADR-014, `security.md` §
 | --- | --- | --- |
 | Brief verdict (data rules, may / asks / never) | `task.brief`: Core resolves the task as `task.submit` would and asks the data policy and the policy decision, creating nothing | Exists (T3.6b) |
 | Agent authority | Derived by Core from the skill's tools, workspace rules, grants and agent envelope | Skill envelope exists (T2.16); agent envelope M5 |
-| Tool catalogue and tool pages | Tool descriptors (class, egress, schema) and the ledger's `operation.proposed` events and policy decisions | `tool.list` (T3.7): read-only catalogue with usage counts; disabling a tool M5 |
+| Tool catalogue and tool pages | Tool descriptors (class, egress, schema) and the ledger's `operation.proposed` events and policy decisions | `tool.list` (T3.7): catalogue with usage counts; disabling a tool (`tool.disable`, `tool.enable`) since M5 T5.13 |
 | Steps and reasons | Run events (`operation.proposed`, policy decisions), rendered in plain words | Exists (T3.3, T3.6) |
 | Evidence line | `run check` result and the report's citations | Exists (T2.15, T3.6) |
 | Tasks of one conversation or hand-over | A link between tasks (`follows`, `follow_ups`) | Follow-up exists (T3.6b); hand-over M4 |

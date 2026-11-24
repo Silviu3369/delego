@@ -240,11 +240,15 @@ pub enum Message {
     RoutineListing(RoutineListing),
     RoutineGet(RoutineGet),
     RoutineShown(RoutineShown),
+    ToolDisable(ToolDisable),
+    ToolDisabled(ToolDisabled),
+    ToolEnable(ToolEnable),
+    ToolEnabled(ToolEnabled),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 125] = [
+    pub const KINDS: [&'static str; 129] = [
         "error",
         "health.get",
         "health.status",
@@ -370,6 +374,10 @@ impl Message {
         "routine.listing",
         "routine.get",
         "routine.shown",
+        "tool.disable",
+        "tool.disabled",
+        "tool.enable",
+        "tool.enabled",
     ];
 
     /// The `kind` field for this message.
@@ -500,6 +508,10 @@ impl Message {
             Message::RoutineListing(_) => "routine.listing",
             Message::RoutineGet(_) => "routine.get",
             Message::RoutineShown(_) => "routine.shown",
+            Message::ToolDisable(_) => "tool.disable",
+            Message::ToolDisabled(_) => "tool.disabled",
+            Message::ToolEnable(_) => "tool.enable",
+            Message::ToolEnabled(_) => "tool.enabled",
         }
     }
 
@@ -631,6 +643,10 @@ impl Message {
             Message::RoutineListing(body) => serde_json::to_value(body),
             Message::RoutineGet(body) => serde_json::to_value(body),
             Message::RoutineShown(body) => serde_json::to_value(body),
+            Message::ToolDisable(body) => serde_json::to_value(body),
+            Message::ToolDisabled(body) => serde_json::to_value(body),
+            Message::ToolEnable(body) => serde_json::to_value(body),
+            Message::ToolEnabled(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -790,6 +806,10 @@ impl Message {
             "routine.listing" => parse("routine.listing", body).map(Message::RoutineListing),
             "routine.get" => parse("routine.get", body).map(Message::RoutineGet),
             "routine.shown" => parse("routine.shown", body).map(Message::RoutineShown),
+            "tool.disable" => parse("tool.disable", body).map(Message::ToolDisable),
+            "tool.disabled" => parse("tool.disabled", body).map(Message::ToolDisabled),
+            "tool.enable" => parse("tool.enable", body).map(Message::ToolEnable),
+            "tool.enabled" => parse("tool.enabled", body).map(Message::ToolEnabled),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1597,6 +1617,40 @@ pub struct RoutineShown {
     pub firings: Vec<FiringView>,
 }
 
+/// Body of `tool.disable`: the person disables a tool in the catalogue (M5 T5.13). It narrows, so
+/// any client may send it: no call of the tool runs from then on, in any task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolDisable {
+    pub tool_id: String,
+}
+
+/// Body of `tool.disabled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolDisabled {
+    pub tool_id: String,
+}
+
+/// Body of `tool.enable`: a disabled tool may be called again. It widens what agents may do, so
+/// the desktop's native confirmation completes it (Silviu, 23 Nov 2026); `ctl` enables one only
+/// in development builds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolEnable {
+    pub tool_id: String,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `tool.enabled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolEnabled {
+    pub tool_id: String,
+}
+
 /// Body of `events.verify`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2384,6 +2438,9 @@ pub struct ToolView {
     pub schema: Value,
     /// The skills (`<namespace>/<name>`) of the validated packages that request it.
     pub requested_by: Vec<String>,
+    /// The person disabled it in the catalogue: no call of it runs (M5 T5.13).
+    #[serde(default)]
+    pub disabled: bool,
     /// Its use, from the record: every proposed call, the calls the policy let run (directly
     /// or after an approval), the calls that waited for the person, and the calls it refused.
     pub calls: u32,
@@ -2624,6 +2681,11 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "change": "routine.enable",
             "routine_id": enable.routine_id,
             "version": enable.version,
+        })),
+        // M5 T5.13: a disabled tool callable again.
+        Message::ToolEnable(enable) => Some(serde_json::json!({
+            "change": "tool.enable",
+            "tool_id": enable.tool_id,
         })),
         _ => None,
     }

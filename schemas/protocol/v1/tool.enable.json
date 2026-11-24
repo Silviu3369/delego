@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool.enable`: a disabled tool may be called again. It widens what agents may do, so\nthe desktop's native confirmation completes it (Silviu, 23 Nov 2026); `ctl` enables one only\nin development builds.",
+  "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
+    "tool_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool_id"
+  ],
+  "title": "ToolEnable",
+  "type": "object"
+}

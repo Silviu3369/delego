@@ -127,7 +127,11 @@
         "routine.list",
         "routine.listing",
         "routine.get",
-        "routine.shown"
+        "routine.shown",
+        "tool.disable",
+        "tool.disabled",
+        "tool.enable",
+        "tool.enabled"
       ],
       "type": "string"
     }

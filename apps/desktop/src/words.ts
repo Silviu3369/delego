@@ -235,6 +235,7 @@ const DENY_WORDS: Record<string, string> = {
   SECRET_DATA: "secret data never leaves this computer",
   REVOKED: "a permission was revoked",
   USER_DENIED: "you said no",
+  TOOL_DISABLED: "you disabled this tool in the catalogue",
 };
 
 /** Why the policy refuses, in words; Core's reason stays beside it. */

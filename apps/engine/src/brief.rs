@@ -71,6 +71,8 @@ pub fn compose(
     let policy = ledger::data_policy(reader, workspace).map_err(internal)?;
     let model = model_line(reader, config, &policy, data_class)?;
     let grants = ledger::grants_of(reader, workspace).map_err(internal)?;
+    // M5 T5.13: a tool disabled in the catalogue is shown as the policy decides it: refused.
+    let disabled = ledger::disabled_tools(reader, workspace).map_err(internal)?;
     let envelope = Envelope {
         tools: config.tools.clone(),
         max_class,
@@ -91,6 +93,7 @@ pub fn compose(
                         action: action(workspace, descriptor, config, data_class),
                         grants: grants.clone(),
                         approvals: Vec::new(),
+                        tool_disabled: disabled.contains(id),
                     };
                     ledger::decision_json(&decide(&input))
                 })

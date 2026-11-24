@@ -2663,3 +2663,65 @@ fn t510_a_weekly_routine_is_made_and_enabled_in_the_window_and_runs_on_the_inbox
     });
     window.wait_for(&["Paused".to_string()]);
 }
+
+/// Whether `tool` is disabled, as `ctl tool list` shows it.
+fn tool_off(dir: &Path, tool: &str) -> bool {
+    answered(dir, &["tool", "list"])["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|listed| listed["tool_id"] == tool)
+        .map(|listed| listed["disabled"] == true)
+        .expect("listed")
+}
+
+/// M5 T5.13 in the real window: a tool is disabled in Connections → Tools with no confirmation
+/// (it narrows) and shown so; enabled again only in the native confirmation ("Not now" leaves it
+/// off), recorded as the desktop's.
+#[test]
+fn t513_a_tool_is_disabled_and_enabled_again_in_the_catalogue() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "tool-off");
+    let _core = Core::start(&dir);
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Connections");
+    window.when_shown("the Tools tab", || window.select_tab("Tools"));
+    window.press_when_shown(MAIN_WINDOW, "Disable fake.read");
+    until_ctl(&dir, &["tool", "list"], |_| {
+        tool_off(&dir, "fake.read").then_some(())
+    });
+    // The row's button says so (a table cell's own text reaches UI Automation joined to it).
+    window.wait_for(&[
+        "Disabled: no task calls fake.read from now on.".to_string(),
+        "Enable fake.read\u{2026}".to_string(),
+    ]);
+
+    let enable = "Enable fake.read\u{2026}";
+    window.press_when_shown(MAIN_WINDOW, enable);
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not changed: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    assert!(tool_off(&dir, "fake.read"), "still off");
+    window.press_when_shown(MAIN_WINDOW, enable);
+    window.confirm_change("Use it again");
+    until_ctl(&dir, &["tool", "list"], |_| {
+        (!tool_off(&dir, "fake.read")).then_some(())
+    });
+    window.wait_for(&["Enabled: tasks may call fake.read again.".to_string()]);
+    let db = delego_storage::rusqlite::Connection::open(dir.join("delego.db")).expect("db");
+    let by: String = db
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'tool.enabled' ORDER BY e.gseq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("event");
+    assert!(by.contains("desktop (native confirmation)"), "{by}");
+}

@@ -28,6 +28,11 @@
           "description": "What the model is told it does (M5 T5.18): the tool's description, exactly as sent.",
           "type": "string"
         },
+        "disabled": {
+          "default": false,
+          "description": "The person disabled it in the catalogue: no call of it runs (M5 T5.13).",
+          "type": "boolean"
+        },
         "egress": {
           "description": "The request itself leaves the machine.",
           "type": "boolean"

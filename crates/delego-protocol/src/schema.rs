@@ -26,6 +26,7 @@ use crate::message::{
 use crate::message::{
     RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled,
     RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated,
+    ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -308,6 +309,14 @@ enum Kind {
     RoutineGet,
     #[serde(rename = "routine.shown")]
     RoutineShown,
+    #[serde(rename = "tool.disable")]
+    ToolDisable,
+    #[serde(rename = "tool.disabled")]
+    ToolDisabled,
+    #[serde(rename = "tool.enable")]
+    ToolEnable,
+    #[serde(rename = "tool.enabled")]
+    ToolEnabled,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -472,5 +481,9 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("routine.listing.json", value(schema_for!(RoutineListing))),
         ("routine.get.json", value(schema_for!(RoutineGet))),
         ("routine.shown.json", value(schema_for!(RoutineShown))),
+        ("tool.disable.json", value(schema_for!(ToolDisable))),
+        ("tool.disabled.json", value(schema_for!(ToolDisabled))),
+        ("tool.enable.json", value(schema_for!(ToolEnable))),
+        ("tool.enabled.json", value(schema_for!(ToolEnabled))),
     ]
 }

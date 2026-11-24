@@ -2,9 +2,14 @@
 //! it comes from, the skills that request it and its use as the record shows it. Read-only:
 //! what may call a tool is decided by skills, a run's envelope and the policy, never here.
 
-use delego_protocol::{ErrorCode, Message, ToolListing, ToolView};
+use crate::approvals::Client;
+use delego_domain::{EventId, SystemIds, Timestamp, WorkspaceId};
+use delego_protocol::{
+    ErrorCode, Message, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, ToolListing, ToolView,
+};
 use delego_skills::store;
 use delego_skills::validate;
+use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
 use delego_tools::ToolDescriptor;
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,11 +100,14 @@ fn requested_by(reader: &Connection) -> Result<BTreeMap<String, BTreeSet<String>
 /// The catalogue: this build's tools by id.
 pub fn tools(
     reader: &Connection,
+    workspace: WorkspaceId,
     descriptors: &BTreeMap<String, ToolDescriptor>,
     builtin: &BTreeSet<String>,
 ) -> Result<Message, Refusal> {
     let used = usage(reader)?;
     let requested = requested_by(reader)?;
+    let disabled = delego_ledger::disabled_tools(reader, workspace)
+        .map_err(|error| (ErrorCode::Internal, error.to_string()))?;
     let tools = descriptors
         .values()
         .map(|descriptor| {
@@ -128,8 +136,87 @@ pub fn tools(
                 allowed: usage.map_or(0, |u| u.allowed),
                 asked: usage.map_or(0, |u| u.asked),
                 refused: usage.map_or(0, |u| u.refused),
+                disabled: disabled.contains(&descriptor.id),
             }
         })
         .collect();
     Ok(Message::ToolListing(ToolListing { tools }))
+}
+
+fn event() -> EventId {
+    EventId::new(&mut SystemIds)
+}
+
+/// `tool.disable` (M5 T5.13): a tool of this build, or a tool server's approved tool, runs for no
+/// call from now on (the policy's rule 2b), in every task. It narrows: any client may.
+pub fn disable(
+    database: &Database,
+    workspace: WorkspaceId,
+    descriptors: &BTreeMap<String, ToolDescriptor>,
+    disable: &ToolDisable,
+    client: Client,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    if !descriptors.contains_key(&disable.tool_id) {
+        return Err((
+            ErrorCode::NotFound,
+            format!("no tool `{}` in the catalogue", disable.tool_id),
+        ));
+    }
+    let by = match client {
+        Client::Desktop => "desktop",
+        Client::Engine => "ctl",
+    };
+    let changed =
+        delego_ledger::disable_tool(database, workspace, &disable.tool_id, by, event(), now)
+            .map_err(|error| (ErrorCode::Internal, error.to_string()))?;
+    if !changed {
+        return Err((
+            ErrorCode::Conflict,
+            format!("`{}` is disabled already", disable.tool_id),
+        ));
+    }
+    Ok(Message::ToolDisabled(ToolDisabled {
+        tool_id: disable.tool_id.clone(),
+    }))
+}
+
+/// Whether `tool.enable` may go on: the tool is disabled now. Checked before the native
+/// confirmation is asked for.
+pub fn check_enable(
+    database: &Database,
+    workspace: WorkspaceId,
+    enable: &ToolEnable,
+) -> Result<(), Refusal> {
+    let reader = database
+        .reader()
+        .map_err(|error| (ErrorCode::Internal, error.to_string()))?;
+    let disabled = delego_ledger::tool_disabled(&reader, workspace, &enable.tool_id)
+        .map_err(|error| (ErrorCode::Internal, error.to_string()))?;
+    if !disabled {
+        return Err((
+            ErrorCode::Conflict,
+            format!("`{}` is not disabled", enable.tool_id),
+        ));
+    }
+    Ok(())
+}
+
+/// `tool.enable`, after [`check_enable`] and Core's `widening`: the tool may be called again.
+pub fn enable(
+    database: &Database,
+    workspace: WorkspaceId,
+    enable: &ToolEnable,
+    client: Client,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let by = match client {
+        Client::Desktop => "desktop (native confirmation)",
+        Client::Engine => "ctl (dev-approvals)",
+    };
+    delego_ledger::enable_tool(database, workspace, &enable.tool_id, by, event(), now)
+        .map_err(|error| (ErrorCode::Internal, error.to_string()))?;
+    Ok(Message::ToolEnabled(ToolEnabled {
+        tool_id: enable.tool_id.clone(),
+    }))
 }

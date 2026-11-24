@@ -258,6 +258,7 @@ fn deny_reason(reason: DenyReason) -> &'static str {
         DenyReason::SecretData => "secret_data",
         DenyReason::Revoked => "revoked",
         DenyReason::UserDenied => "user_denied",
+        DenyReason::ToolDisabled => "tool_disabled",
     }
 }
 
@@ -473,6 +474,9 @@ impl Dispatcher {
             action,
             grants: ledger::grants_of(&reader, run.workspace)?,
             approvals: ledger::approvals_of(&reader, operation)?,
+            // M5 T5.13: the person disabled the tool in the catalogue; read now, at each
+            // decision, so a call after the change is refused in a run already going.
+            tool_disabled: ledger::tool_disabled(&reader, run.workspace, &descriptor.id)?,
         }))
     }
 

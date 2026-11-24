@@ -53,6 +53,8 @@ pub struct PolicyInput {
     pub grants: Vec<Grant>,
     /// Approval records of this operation.
     pub approvals: Vec<ApprovalRecord>,
+    /// The person disabled the action's tool in the catalogue (M5 T5.13): no call of it runs.
+    pub tool_disabled: bool,
 }
 
 /// The run's envelope.
@@ -186,6 +188,8 @@ pub enum DenyReason {
     /// recorded before still read.
     Revoked,
     UserDenied,
+    /// The person disabled the tool in the catalogue (M5 T5.13).
+    ToolDisabled,
 }
 
 fn allow(basis: Basis) -> Decision {
@@ -220,6 +224,10 @@ pub fn decide(input: &PolicyInput) -> Decision {
     // 2. Scope: the action's workspace comes from Core, but a forged id must still fail here.
     if action.workspace != input.run_workspace {
         return deny(DenyReason::OutsideWorkspace);
+    }
+    // 2b. The person disabled the tool (M5 T5.13): no grant or approval lifts it.
+    if input.tool_disabled {
+        return deny(DenyReason::ToolDisabled);
     }
     // 3. Envelope: an approval cannot widen it.
     if !input.envelope.tools.contains(&action.tool_id) || action.class > input.envelope.max_class {

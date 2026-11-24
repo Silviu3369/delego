@@ -27,8 +27,8 @@ use delego_protocol::{
     DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope, HealthStatus, InboxAdded,
     MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected, Message,
     ProviderAdded, ProviderView, RoutineEnabled, RoutineShown, RoutineView, ServerToolView,
-    SkillImported, SkillView, ToolDecision, ToolReviewed, ToolServerAdded, ToolServerListing,
-    ToolServerView, change_subject,
+    SkillImported, SkillView, ToolDecision, ToolEnabled, ToolListing, ToolReviewed,
+    ToolServerAdded, ToolServerListing, ToolServerView, ToolView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -147,6 +147,27 @@ fn listed_routine() -> RoutineView {
         next_firing_ms: None,
         next_firing_local: None,
         created_at_ms: 1,
+    }
+}
+
+/// The tool the fake Core lists as disabled (M5 T5.13).
+fn listed_tool() -> ToolView {
+    ToolView {
+        tool_id: "inbox.read".to_string(),
+        version: "1".to_string(),
+        operation: "read".to_string(),
+        description: "Reads a text file that the person added to the inbox.".to_string(),
+        class: "R1".to_string(),
+        egress: false,
+        idempotent: true,
+        origin: "built-in".to_string(),
+        schema: json!({"type": "object"}),
+        requested_by: vec!["delego/evidence-report".to_string()],
+        calls: 0,
+        allowed: 0,
+        asked: 0,
+        refused: 0,
+        disabled: true,
     }
 }
 
@@ -521,6 +542,17 @@ impl FakeCore {
                                         Message::AgentGet(_) => {
                                             Message::AgentState(listed_agent())
                                         }
+                                        Message::ToolEnable(enable) if enable.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::ToolEnable(enable) => {
+                                            Message::ToolEnabled(ToolEnabled {
+                                                tool_id: enable.tool_id.clone(),
+                                            })
+                                        }
+                                        Message::ToolList(_) => Message::ToolListing(ToolListing {
+                                            tools: vec![listed_tool()],
+                                        }),
                                         Message::DataPolicySet(_) | Message::DataPolicyGet(_) => {
                                             Message::DataPolicyState(DataPolicyState {
                                                 workspace_id: "w".to_string(),
@@ -823,6 +855,9 @@ fn valid(command: &str) -> (Value, &'static str) {
             "routine.enable",
         ),
         "routine_disable" => (json!({"routine_id": ROUTINE}), "routine.disable"),
+        // M5 T5.13: enabling a tool again goes to Core as asked first.
+        "tool_disable" => (json!({"tool_id": "inbox.read"}), "tool.disable"),
+        "tool_enable" => (json!({"tool_id": "inbox.read"}), "tool.enable"),
         "memory_correct" => (
             json!({"memory_item_id": MEMORY_ITEM, "statement": "Revenue grew 12% in Q3 2026."}),
             "memory.correct",
@@ -1265,6 +1300,13 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "routine.enable",
             "routine.enabled",
             "Let it run",
+        ),
+        (
+            "tool_enable",
+            json!({"tool_id": "inbox.read"}),
+            "tool.enable",
+            "tool.enabled",
+            "Use it again",
         ),
     ];
     for (command, args, kind, answer_kind, label) in changes {

@@ -48,6 +48,8 @@ export type Command =
   | "tool_server_refresh"
   | "tool_server_remove"
   | "tool_review"
+  | "tool_disable"
+  | "tool_enable"
   | "memory_list"
   | "memory_keep"
   | "memory_reject"
@@ -394,6 +396,8 @@ export type ToolView = {
   allowed: number;
   asked: number;
   refused: number;
+  /** M5 T5.13: the person disabled it; no call of it runs. */
+  disabled: boolean;
 };
 
 /** One tool of a tool server, as listed and as reviewed (M5 T5.12). Its description, schema and

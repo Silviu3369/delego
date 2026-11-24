@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `tool.disable`: the person disables a tool in the catalogue (M5 T5.13). It narrows, so\nany client may send it: no call of the tool runs from then on, in any task.",
+  "properties": {
+    "tool_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool_id"
+  ],
+  "title": "ToolDisable",
+  "type": "object"
+}

@@ -77,6 +77,7 @@ fn send_input(w: &World) -> PolicyInput {
         },
         grants: Vec::new(),
         approvals: Vec::new(),
+        tool_disabled: false,
     }
 }
 
@@ -188,6 +189,33 @@ fn an_action_in_another_workspace_is_denied() {
         deny_reason(&decide(&input)),
         Some(DenyReason::OutsideWorkspace)
     );
+}
+
+/// M5 T5.13: a tool the person disabled in the catalogue runs for no call: no grant, no
+/// approval of the exact action and no class lifts it.
+#[test]
+fn a_disabled_tool_is_denied_whatever_grant_or_approval_says() {
+    let w = world();
+    for class in [
+        SideEffectClass::R1,
+        SideEffectClass::R2,
+        SideEffectClass::R3,
+    ] {
+        let mut input = with_class(send_input(&w), class, true);
+        input.grants = vec![exact_grant(&w)];
+        input.approvals = vec![approval(Some(ApprovalDecision::Approved), DIGEST)];
+        input.tool_disabled = true;
+        assert_eq!(
+            deny_reason(&decide(&input)),
+            Some(DenyReason::ToolDisabled),
+            "{class:?}"
+        );
+        input.tool_disabled = false;
+        assert!(
+            is_allow(&decide(&input)),
+            "{class:?}: enabled again, it runs"
+        );
+    }
 }
 
 #[test]

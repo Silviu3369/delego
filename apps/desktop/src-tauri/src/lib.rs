@@ -534,6 +534,23 @@ async fn routine_disable(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "routine_disable", args).await
 }
 
+// M5 T5.13: a tool disabled in the catalogue; enabling it again only in the native
+// confirmation.
+#[tauri::command]
+async fn tool_disable(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "tool_disable", args).await
+}
+
+#[tauri::command]
+async fn tool_enable<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "tool_enable", args).await
+}
+
 #[tauri::command]
 async fn routine_enable<R: Runtime>(
     app: AppHandle<R>,
@@ -773,6 +790,8 @@ pub fn build<R: Runtime>(
             routine_update,
             routine_enable,
             routine_disable,
+            tool_disable,
+            tool_enable,
         ])
         .build(tauri::generate_context!())
 }

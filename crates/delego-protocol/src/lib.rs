@@ -41,8 +41,9 @@ pub use message::{
     RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList, RunListing, RunState,
     RunSummary, RunWatch, ServerToolView, SkillEnable, SkillEnabled, SkillImport, SkillImported,
     SkillList, SkillListing, SkillView, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted,
-    ToolDecision, ToolList, ToolListing, ToolReview, ToolReviewed, ToolServerAdd, ToolServerAdded,
-    ToolServerList, ToolServerListing, ToolServerRefresh, ToolServerRefreshed, ToolServerRemove,
-    ToolServerRemoved, ToolServerView, ToolView, WatchedItem, WatchlistGet, WatchlistSet,
-    WatchlistState, WorkerHello, WorkerWake, change_subject, widens,
+    ToolDecision, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, ToolList, ToolListing,
+    ToolReview, ToolReviewed, ToolServerAdd, ToolServerAdded, ToolServerList, ToolServerListing,
+    ToolServerRefresh, ToolServerRefreshed, ToolServerRemove, ToolServerRemoved, ToolServerView,
+    ToolView, WatchedItem, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    change_subject, widens,
 };

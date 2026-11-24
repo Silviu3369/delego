@@ -7,7 +7,8 @@
 # standing permission made and revoked (T5.17), a tool server added, its tool reviewed and the
 # server removed (T5.12), a fact kept, corrected and rejected in Library → Memory (T5.8), and a
 # weekly routine made and enabled in Workflows that fires on the inbox's new file with Core's test
-# clock (T5.10) with the real desktop window (tests/integration/main.rs), one window at a time. Builds what it needs
+# clock (T5.10), and a tool disabled and enabled again in the catalogue (T5.13) with the real
+# desktop window (tests/integration/main.rs), one window at a time. Builds what it needs
 # first:
 # the frontend (apps/desktop/dist), the development desktop and the development engine.
 # Usage: bash ci/ui-suite.sh [runs]

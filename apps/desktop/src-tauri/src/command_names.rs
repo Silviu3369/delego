@@ -62,4 +62,6 @@ pub const COMMANDS: &[&str] = &[
     "routine_update",
     "routine_enable",
     "routine_disable",
+    "tool_disable",
+    "tool_enable",
 ];

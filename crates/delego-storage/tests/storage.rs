@@ -99,6 +99,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "artifacts",
             "attempts",
             "data_policies",
+            // Tools disabled in the catalogue (M5 T5.13).
+            "disabled_tools",
             "events",
             "grants",
             // Curated memory (M5 T5.7).

@@ -60,6 +60,8 @@
     "allow-routine-update",
     "allow-routine-enable",
     "allow-routine-disable",
+    "allow-tool-disable",
+    "allow-tool-enable",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

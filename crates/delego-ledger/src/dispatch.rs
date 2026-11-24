@@ -125,6 +125,7 @@ fn deny_reason_name(reason: DenyReason) -> &'static str {
         DenyReason::SecretData => "SECRET_DATA",
         DenyReason::Revoked => "REVOKED",
         DenyReason::UserDenied => "USER_DENIED",
+        DenyReason::ToolDisabled => "TOOL_DISABLED",
     }
 }
 

@@ -394,6 +394,7 @@ fn round_trip_of_every_message_kind() {
                 allowed: 3,
                 asked: 0,
                 refused: 0,
+                disabled: true,
             }],
         }),
         Message::ProviderModels(ProviderModels {
@@ -856,6 +857,19 @@ fn round_trip_of_every_message_kind() {
                 retry_at_ms: None,
                 decided_at_ms: 1_796_025_601_000,
             }],
+        }),
+        Message::ToolDisable(ToolDisable {
+            tool_id: "inbox.read".to_string(),
+        }),
+        Message::ToolDisabled(ToolDisabled {
+            tool_id: "inbox.read".to_string(),
+        }),
+        Message::ToolEnable(ToolEnable {
+            tool_id: "inbox.read".to_string(),
+            confirmed: Some(serde_json::json!({"change": "tool.enable"})),
+        }),
+        Message::ToolEnabled(ToolEnabled {
+            tool_id: "inbox.read".to_string(),
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();

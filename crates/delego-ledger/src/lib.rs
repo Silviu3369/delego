@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod agents;
+pub mod catalogue;
 pub mod digest;
 pub mod dispatch;
 pub mod events;
@@ -22,6 +23,7 @@ pub use agents::{
     AgentFields, AgentModel, AgentRecord, add_agent, agent, agent_version, agents, retire_agent,
     update_agent,
 };
+pub use catalogue::{disable_tool, disabled_tools, enable_tool, tool_disabled};
 pub use dispatch::{
     AttemptRecord, AttemptResult, GrantRecord, NewApproval, PendingApproval, Settlement,
     account_ready, approvals_of, attempts_of, begin_attempt, close_unapproved, decide_approval,

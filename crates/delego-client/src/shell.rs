@@ -107,6 +107,8 @@ pub const COMMANDS: &[&str] = &[
     "routine_update",
     "routine_enable",
     "routine_disable",
+    "tool_disable",
+    "tool_enable",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -538,6 +540,18 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             check_identifier("routine_id", &disable.routine_id)?;
             (Message::RoutineDisable(disable), "routine.disabled")
         }
+        // M5 T5.13: disabling a tool narrows; enabling it again goes through [`change`].
+        "tool_disable" => {
+            let disable: delego_protocol::ToolDisable = parse(args)?;
+            check_identifier("tool_id", &disable.tool_id)?;
+            (Message::ToolDisable(disable), "tool.disabled")
+        }
+        "tool_enable" => {
+            let enable: delego_protocol::ToolEnable = parse(args)?;
+            refuse_confirmed(enable.confirmed.is_some())?;
+            check_identifier("tool_id", &enable.tool_id)?;
+            (Message::ToolEnable(enable), "tool.enabled")
+        }
         // M5 T5.6: the place is chosen in the shell's save dialog, and the shell writes the
         // copy ([`save_table_csv`]); the WebView names only the table's artifact.
         "table_save_csv" => {
@@ -645,6 +659,7 @@ pub async fn change(
             | "memory_keep"
             | "memory_correct"
             | "routine_enable"
+            | "tool_enable"
     ) {
         return Err(Rejection::new(
             "internal",
@@ -679,6 +694,9 @@ pub async fn change(
             now_ms: now_ms(),
         },
         Message::RoutineEnable(enable) => current_routine(link, enable).await?,
+        Message::ToolEnable(enable) => {
+            Current::Tool(Box::new(current_tool(link, &enable.tool_id).await?))
+        }
         _ => Current::Nothing,
     };
     let text = render_change(&prepared.message, &current)?;
@@ -700,6 +718,7 @@ pub async fn change(
         Message::MemoryKeep(keep) => keep.confirmed = subject,
         Message::MemoryCorrect(correct) => correct.confirmed = subject,
         Message::RoutineEnable(enable) => enable.confirmed = subject,
+        Message::ToolEnable(enable) => enable.confirmed = subject,
         _ => {}
     }
     let confirmed_change = Prepared {
@@ -865,6 +884,41 @@ async fn current_routine(
     })
 }
 
+/// A tool as Core's catalogue lists it now (M5 T5.13): enabling it again is confirmed with Core's
+/// record of what it may do, never the WebView's.
+async fn current_tool(
+    link: &CoreLink,
+    tool_id: &str,
+) -> Result<delego_protocol::ToolView, Rejection> {
+    let Message::ToolListing(listing) = ask(
+        link,
+        Message::ToolList(delego_protocol::ToolList {}),
+        "tool.listing",
+    )
+    .await?
+    else {
+        return Err(Rejection::new("unexpected_answer", "not a tool listing"));
+    };
+    listing
+        .tools
+        .into_iter()
+        .find(|tool| tool.tool_id == tool_id)
+        .ok_or_else(|| Rejection::new("not_found", "this tool is no longer in the catalogue"))
+}
+
+/// What a side-effect class lets a tool do, in words (ux.md §2.11).
+fn effect_words(class: &str) -> String {
+    let words = match class {
+        "R0" => "no effect",
+        "R1" => "reads only",
+        "R2" => "writes inside Delego",
+        "R3" => "acts outside Delego",
+        "R4" => "destructive or bulk",
+        _ => "unknown",
+    };
+    format!("{words} ({})", shown(class))
+}
+
 /// The model a routine's tasks use, and where it runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoutineModel {
@@ -920,6 +974,8 @@ pub enum Current {
         item: delego_protocol::MemoryItemView,
         now_ms: i64,
     },
+    /// The tool to enable again, as Core's catalogue lists it (M5 T5.13).
+    Tool(Box<delego_protocol::ToolView>),
     /// The routine version to enable, its agent and its model, as Core records them (M5 T5.10).
     Routine {
         routine: Box<delego_protocol::RoutineView>,
@@ -1083,6 +1139,53 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 ),
                 format!("Add {name}"),
                 "I have checked this address".to_string(),
+            )
+        }
+        // M5 T5.13: a disabled tool callable again, from Core's catalogue.
+        Message::ToolEnable(enable) => {
+            let Current::Tool(tool) = current else {
+                return Err(Rejection::new(
+                    "internal",
+                    "enabling a tool is confirmed with the tool as Core lists it",
+                ));
+            };
+            if tool.tool_id != enable.tool_id {
+                return Err(Rejection::new(
+                    "internal",
+                    "the tool shown is not the tool to enable",
+                ));
+            }
+            let id = shown(&tool.tool_id);
+            let requested = if tool.requested_by.is_empty() {
+                "no enabled skill".to_string()
+            } else {
+                tool.requested_by
+                    .iter()
+                    .map(|skill| shown(skill))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            (
+                format!("Let agents use {id} again?"),
+                format!(
+                    "Tool: {id}, version {version}\n\
+                     What it may do: {effect}\n\
+                     Off this computer: {egress}\n\
+                     The model is told: {description}\n\
+                     Requested by: {requested}\n\
+                     What it means: every task whose agent and skill name it may call it again; \
+                     each call is still decided by your rules and the policy.",
+                    version = shown(&tool.version),
+                    effect = effect_words(&tool.class),
+                    egress = if tool.egress {
+                        "yes: the request leaves"
+                    } else {
+                        "no"
+                    },
+                    description = shown_up_to(&tool.description, 300),
+                ),
+                "Use it again".to_string(),
+                "I have checked this tool".to_string(),
             )
         }
         // M5 T5.10: what runs with no one watching, from Core's record.
