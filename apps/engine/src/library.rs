@@ -65,7 +65,7 @@ fn event() -> EventId {
 
 /// A stored package as clients see it; a validated one also says what a review needs (T3.7):
 /// what it is for, the tools it requests, the capabilities it needs and its limits.
-fn view(reader: &Connection, record: SkillRecord) -> SkillView {
+pub fn view(reader: &Connection, record: SkillRecord) -> SkillView {
     let validated = record
         .skill_id
         .as_ref()
@@ -89,6 +89,18 @@ fn view(reader: &Connection, record: SkillRecord) -> SkillView {
         ),
         None => (None, Vec::new(), Vec::new(), Value::Null),
     };
+    // M5 T5.13: a skill written in Agent Studio, and its latest trial task.
+    let written = record
+        .skill_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with(crate::studio::LOCAL_NAMESPACE));
+    let trial_run = if written {
+        crate::studio::trial_runs(reader, &record.digest)
+            .ok()
+            .and_then(|runs| runs.into_iter().next().map(|(run, _)| run))
+    } else {
+        None
+    };
     SkillView {
         digest: record.digest,
         name: record.name,
@@ -101,6 +113,8 @@ fn view(reader: &Connection, record: SkillRecord) -> SkillView {
         tools,
         requires,
         limits,
+        written,
+        trial_run,
     }
 }
 
@@ -325,6 +339,13 @@ pub fn import_skill(
 ) -> Result<Message, Refusal> {
     let package =
         read_package(Path::new(&import.path)).map_err(|error| invalid(error.to_string()))?;
+    // M5 T5.13: `local/` is the namespace of skills written in Agent Studio; a folder never
+    // brings one, so a written skill's trial rule cannot be skipped by importing it.
+    if validate(&package).is_ok_and(|skill| skill.id.starts_with(crate::studio::LOCAL_NAMESPACE)) {
+        return Err(invalid(
+            "the namespace `local/` is for skills written in Agent Studio; a folder cannot use it",
+        ));
+    }
     let stored = store::import(database, &package, Trust::Imported, now).map_err(skill_refusal)?;
     // A package that does not validate is still stored: its problems are kept in the record
     // and shown in the answer, and it cannot be enabled.
@@ -453,6 +474,18 @@ pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refu
         return Ok(());
     };
     let (skill, digest) = enabled_skill(database, &requested.id)?;
+    pin_package(database, skill, digest, config)
+}
+
+/// Pins `skill` (the stored package `digest`) on a run being created: its tools as the envelope
+/// (a task may narrow them, never widen them), its limits, its required capabilities when the
+/// run uses a provider model, its readable files and its rubric.
+pub fn pin_package(
+    database: &Database,
+    skill: delego_skills::Skill,
+    digest: String,
+    config: &mut RunConfig,
+) -> Result<(), Refusal> {
     if config.tools.is_empty() {
         config.tools = skill.tools.clone();
     } else if let Some(extra) = config.tools.iter().find(|tool| !skill.tools.contains(tool)) {
@@ -490,12 +523,14 @@ pub fn pin_skill(database: &Database, config: &mut RunConfig) -> Result<(), Refu
     if !files.is_empty() && !config.tools.iter().any(|tool| tool == SKILL_READ_TOOL) {
         config.tools.push(SKILL_READ_TOOL.to_string());
     }
+    let rubric = crate::studio::rubric_of(&skill);
     config.skill = Some(SkillPin {
         id: skill.id,
         version: skill.version,
         digest,
         procedure: skill.procedure,
         files,
+        rubric,
     });
     Ok(())
 }

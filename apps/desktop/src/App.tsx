@@ -167,7 +167,7 @@ function App() {
               />
             )}
             {place.name === "run" && <RunView key={place.runId} runId={place.runId} onBack={back} backLabel={backLabel} onOpenRun={openRun} />}
-            {place.name === "agents" && <AgentsPlace onOpenAgent={openAgent} onAssign={(agentId) => assign(agentId)} />}
+            {place.name === "agents" && <AgentsPlace onOpenAgent={openAgent} onAssign={(agentId) => assign(agentId)} onOpenRun={openRun} />}
             {place.name === "agent" && (
               <AgentPage key={place.agentId} agentId={place.agentId} onBack={back} onOpenRun={openRun} onTalk={(agentId, message) => assign(agentId, message)} />
             )}

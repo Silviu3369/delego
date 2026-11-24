@@ -62,6 +62,9 @@
     "allow-routine-disable",
     "allow-tool-disable",
     "allow-tool-enable",
+    "allow-skill-write",
+    "allow-skill-trial",
+    "allow-agent-add",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

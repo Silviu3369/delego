@@ -871,6 +871,26 @@ fn round_trip_of_every_message_kind() {
         Message::ToolEnabled(ToolEnabled {
             tool_id: "inbox.read".to_string(),
         }),
+        Message::SkillWrite(SkillWrite {
+            template: "delego/evidence-report".to_string(),
+            name: "supplier-notes".to_string(),
+            description: "Reports what suppliers' notes say.".to_string(),
+            procedure: "# Supplier notes\n\n1. Search.".to_string(),
+            tools: vec!["workspace.search".to_string(), "artifact.write".to_string()],
+        }),
+        Message::SkillWritten(SkillWritten {
+            skill: skill_view(),
+        }),
+        Message::SkillTrial(SkillTrial {
+            digest: "ab".repeat(32),
+            goal: "What did the suppliers write?".to_string(),
+            data_class: "INTERNAL".to_string(),
+            model: Some(SkillTrialModel {
+                provider: "local".to_string(),
+                model: "small".to_string(),
+            }),
+            model_script: None,
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1192,6 +1212,8 @@ fn skill_view() -> SkillView {
         tools: vec!["workspace.search".to_string()],
         requires: vec!["tool_calling".to_string()],
         limits: serde_json::json!({"model_calls": 16}),
+        written: false,
+        trial_run: None,
     }
 }
 

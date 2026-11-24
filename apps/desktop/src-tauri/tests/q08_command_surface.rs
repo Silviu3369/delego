@@ -372,6 +372,8 @@ impl FakeCore {
                                                 tools: Vec::new(),
                                                 requires: Vec::new(),
                                                 limits: Value::Null,
+                                                written: false,
+                                                trial_run: None,
                                             },
                                         })
                                     }
@@ -858,6 +860,19 @@ fn valid(command: &str) -> (Value, &'static str) {
         // M5 T5.13: enabling a tool again goes to Core as asked first.
         "tool_disable" => (json!({"tool_id": "inbox.read"}), "tool.disable"),
         "tool_enable" => (json!({"tool_id": "inbox.read"}), "tool.enable"),
+        // M5 T5.13, Agent Studio.
+        "skill_write" => (
+            json!({"template": "delego/evidence-report", "name": "supplier-notes", "description": "Reports what suppliers' notes say.", "procedure": "# Supplier notes\n\n1. Search.", "tools": ["workspace.search", "artifact.write"]}),
+            "skill.write",
+        ),
+        "skill_trial" => (
+            json!({"digest": "sha256:0123456789abcdef", "goal": "What did the suppliers write?", "data_class": "INTERNAL", "model": {"provider": "local", "model": "small"}}),
+            "skill.trial",
+        ),
+        "agent_add" => (
+            json!({"name": "Supplier notes", "role": "Supplier reports", "purpose": "Reports what suppliers wrote.", "skill_id": "local/supplier-notes"}),
+            "agent.add",
+        ),
         "memory_correct" => (
             json!({"memory_item_id": MEMORY_ITEM, "statement": "Revenue grew 12% in Q3 2026."}),
             "memory.correct",

@@ -2725,3 +2725,206 @@ fn t513_a_tool_is_disabled_and_enabled_again_in_the_catalogue() {
         .expect("event");
     assert!(by.contains("desktop (native confirmation)"), "{by}");
 }
+
+/// The turns of a model following an evidence-report procedure: it searches, reads the inbox
+/// file, writes its report at `path` and answers. Each run writes its own path: the same bytes
+/// at the same path make no new artifact version.
+fn report_turns(family: &str, source: &str, path: &str) -> Vec<FakeReply> {
+    let names = ToolNames::new([
+        "workspace.search",
+        "source.read",
+        "inbox.read",
+        "artifact.write",
+    ])
+    .expect("names");
+    let call = |id: &str, tool: &str, arguments: Value| Script::ToolCall {
+        call_id: id.to_string(),
+        wire_name: names.to_wire(tool),
+        arguments,
+    };
+    let report = json!({
+        "title": "Q3 revenue",
+        "question": "How did revenue develop in Q3?",
+        "summary": "Revenue grew 12% in the third quarter; the analyst note adds that churn rose.",
+        "findings": [{"claim": "Revenue grew 12% in the third quarter.",
+                      "citations": [{"source_id": source, "passage": 1}]}],
+        "gaps": []
+    });
+    [
+        call(
+            "call_1",
+            "workspace.search",
+            json!({"query": "revenue third quarter"}),
+        ),
+        call("call_2", "inbox.read", json!({"name": "analyst-note.md"})),
+        call(
+            "call_3",
+            "artifact.write",
+            json!({"path": path, "media_type": "application/json", "content": report.to_string()}),
+        ),
+        Script::Text(format!("The report is at {path}.")),
+    ]
+    .iter()
+    .map(|script| render(family, script, true).expect("rendered"))
+    .collect()
+}
+
+/// M5 T5.13 in the real window: Agent Studio. A skill is written from the evidence-report
+/// template and saved as a version not enabled; a trial task of it, with the qualified model,
+/// runs and passes its check by code; only then the version is enabled; an agent is made with
+/// it, and work is assigned to that agent from Assign work: its task follows the written skill
+/// and passes its check. Only the model and a document are set up through `ctl`.
+#[test]
+fn t513_a_skill_written_in_agent_studio_is_tried_enabled_and_its_agent_runs() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "studio");
+    let _core = Core::start(&dir);
+    let q3 = dir.join("q3.md");
+    std::fs::write(
+        &q3,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n\nCosts rose 4%.",
+    )
+    .expect("document");
+    let source = answered(&dir, &["document", "add", q3.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("source")
+        .to_string();
+    std::fs::write(
+        dir.join("inbox").join("analyst-note.md"),
+        "# Analyst note\n\nChurn rose to 4% in Q3.",
+    )
+    .expect("inbox file");
+    let family = FAMILIES[0];
+    let mut replies = qualification(family);
+    replies.extend(report_turns(family, &source, "reports/trial.json"));
+    replies.extend(report_turns(family, &source, "reports/agent.json"));
+    let provider = fake_provider(replies);
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+
+    // Written from the template, saved as a version not enabled.
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Agents");
+    window.when_shown("Agent Studio", || window.select_tab("Agent Studio"));
+    window.when_shown("the skill's name", || {
+        window.fill("Skill name (a-z, 0-9 and hyphens)", "supplier-notes")
+    });
+    window.when_shown("what it is for", || {
+        window.fill(
+            "What it is for and when to use it",
+            "Reports what the documents and the inbox say about revenue, with citations.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Save the skill");
+    window.wait_for(&[
+        "Saved: local/supplier-notes version 1.0.0, not enabled yet: try it first.".to_string(),
+    ]);
+    let written = until_ctl(&dir, &["skill", "list"], |body| {
+        body["skills"]
+            .as_array()?
+            .iter()
+            .find(|skill| skill["skill_id"] == "local/supplier-notes")
+            .cloned()
+    });
+    assert_eq!(written["status"], "VALIDATED", "{written}");
+    assert_eq!(
+        written["tools"],
+        json!([
+            "workspace.search",
+            "source.read",
+            "inbox.read",
+            "artifact.write"
+        ])
+    );
+
+    // A trial task with the qualified model; its check passes; then the version is enabled.
+    window.when_shown("the trial goal", || {
+        window.fill(
+            "Trial goal",
+            "How did revenue develop in Q3? Write an evidence report. Read the inbox file analyst-note.md.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Start a trial task");
+    let trial = until_ctl(&dir, &["skill", "list"], |body| {
+        body["skills"]
+            .as_array()?
+            .iter()
+            .find(|skill| skill["skill_id"] == "local/supplier-notes")?["trial_run"]
+            .as_str()
+            .map(str::to_string)
+    });
+    let done = wait_for_run(&dir, &trial, |body| {
+        !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    assert_eq!(done["pinned"]["skill"]["id"], "local/supplier-notes");
+    window.press_when_shown(MAIN_WINDOW, "Check the trial");
+    window.wait_for(&["Check passed: the trial's output and its citations hold.".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Enable this version");
+    window.wait_for(&["Enabled: local/supplier-notes version 1.0.0.".to_string()]);
+    until_ctl(&dir, &["skill", "list"], |body| {
+        body["skills"]
+            .as_array()?
+            .iter()
+            .any(|skill| {
+                skill["skill_id"] == "local/supplier-notes" && skill["status"] == "ENABLED"
+            })
+            .then_some(())
+    });
+
+    // An agent made with it; work assigned to it from Assign work.
+    window.when_shown("the agent's name", || {
+        window.fill("Agent name", "Supplier notes")
+    });
+    window.when_shown("what it does", || {
+        window.fill("What it does, in a few words", "Revenue reports")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Make the agent");
+    window.wait_for(&[
+        "Agent made: Supplier notes. Assign it work like any other agent.".to_string(),
+    ]);
+    window.press_when_shown(MAIN_WINDOW, "Assign work to Supplier notes");
+    window.when_shown("the objective", || {
+        window.fill(
+            "Objective",
+            "How did revenue develop in Q3? Write an evidence report. Read the inbox file analyst-note.md.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Prepare the brief");
+    window.press_when_shown(MAIN_WINDOW, "Start");
+    let run = until_ctl(&dir, &["run", "list"], |body| {
+        body["runs"]
+            .as_array()?
+            .iter()
+            .find(|run| run["run_id"] != trial.as_str())?["run_id"]
+            .as_str()
+            .map(str::to_string)
+    });
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    assert_eq!(done["pinned"]["skill"]["id"], "local/supplier-notes");
+    assert_eq!(done["pinned"]["agent"]["name"], "Supplier notes");
+    assert_eq!(done["pinned"]["max_class"], "R2");
+    let checked = answered(&dir, &["run", "check", &run]);
+    assert_eq!(checked["passed"], true, "{checked}");
+}

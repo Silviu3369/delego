@@ -119,11 +119,17 @@ pub fn check_run(
     }
 
     problems.extend(manifest_problems(connection, run)?);
+    // A skill written in Agent Studio is judged by its template's rubric (M5 T5.13), which Core
+    // pinned; any other by its own.
+    let rubric = pinned["skill"]["rubric"]
+        .as_str()
+        .or_else(|| pinned["skill"]["id"].as_str())
+        .unwrap_or("");
     problems.extend(output_problems(
         connection,
         data_dir,
         run,
-        pinned["skill"]["id"].as_str().unwrap_or(""),
+        rubric,
         &used,
         &skill_tools,
     )?);

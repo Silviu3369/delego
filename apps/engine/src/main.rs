@@ -20,6 +20,7 @@ mod reports;
 mod routines;
 mod schedule;
 mod sealer;
+mod studio;
 mod tools;
 mod toolservers;
 mod verify;

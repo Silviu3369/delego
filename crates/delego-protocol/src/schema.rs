@@ -26,7 +26,7 @@ use crate::message::{
 use crate::message::{
     RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled,
     RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated,
-    ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
+    SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -317,6 +317,12 @@ enum Kind {
     ToolEnable,
     #[serde(rename = "tool.enabled")]
     ToolEnabled,
+    #[serde(rename = "skill.write")]
+    SkillWrite,
+    #[serde(rename = "skill.written")]
+    SkillWritten,
+    #[serde(rename = "skill.trial")]
+    SkillTrial,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -485,5 +491,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("tool.disabled.json", value(schema_for!(ToolDisabled))),
         ("tool.enable.json", value(schema_for!(ToolEnable))),
         ("tool.enabled.json", value(schema_for!(ToolEnabled))),
+        ("skill.write.json", value(schema_for!(SkillWrite))),
+        ("skill.written.json", value(schema_for!(SkillWritten))),
+        ("skill.trial.json", value(schema_for!(SkillTrial))),
     ]
 }

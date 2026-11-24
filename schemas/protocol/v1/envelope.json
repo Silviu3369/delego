@@ -131,7 +131,10 @@
         "tool.disable",
         "tool.disabled",
         "tool.enable",
-        "tool.enabled"
+        "tool.enabled",
+        "skill.write",
+        "skill.written",
+        "skill.trial"
       ],
       "type": "string"
     }

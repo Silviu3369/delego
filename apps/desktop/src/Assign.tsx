@@ -1,6 +1,6 @@
 import { ArrowLeft, Inbox, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
-import { AGENTS, HANDOVER_NOTE, agentById, coreAgentText, presetConfig, useCoreAgents, type AgentPreset } from "./presets";
+import { AGENTS, HANDOVER_NOTE, agentById, coreAgentText, presetConfig, useCoreAgents, useYourAgents, type AgentPreset } from "./presets";
 import { BriefCard } from "./Brief";
 import { call, type DocumentView, type ProviderView, type Task, type TaskBriefed } from "./core";
 import { INBOX_NOTE, useInboxAdd } from "./Library";
@@ -78,10 +78,10 @@ export function useBriefFlow(onStarted: (runId: string) => void) {
 
 const CLASSES = ["PUBLIC", "INTERNAL", "CONFIDENTIAL"];
 
-function AgentPicker({ value, onPick }: { value: AgentPreset; onPick: (agent: AgentPreset) => void }) {
+function AgentPicker({ value, onPick, yours }: { value: AgentPreset; onPick: (agent: AgentPreset) => void; yours: AgentPreset[] }) {
   return (
     <div className="agent-pick" role="radiogroup" aria-label="Agent">
-      {AGENTS.map((agent) => (
+      {[...AGENTS, ...yours].map((agent) => (
         <button
           key={agent.id}
           type="button"
@@ -117,8 +117,19 @@ export function AssignWork({
   onOpenRun: (runId: string) => void;
   onBack: () => void;
 }) {
+  const yours = useYourAgents();
   const first = agentById(agentId) ?? AGENTS[0];
   const [agent, setAgent] = useState<AgentPreset>(first.planned || first.handover ? AGENTS[0] : first);
+  // M5 T5.13: an agent the person made is known once Core's list is read.
+  const [picked, setPicked] = useState(false);
+  useEffect(() => {
+    const mine = agentId ? yours.agents.find((candidate) => candidate.id === agentId) : undefined;
+    if (!picked && mine) {
+      setPicked(true);
+      setAgent(mine);
+      setBudgets(mine.budgets);
+    }
+  }, [agentId, yours.agents, picked]);
   const [goal, setGoal] = useState(message ?? "");
   const [modelKey, setModelKey] = useState("");
   const [dataClass, setDataClass] = useState("INTERNAL");
@@ -205,6 +216,7 @@ export function AssignWork({
             <legend className="block-title">Agent</legend>
             <AgentPicker
               value={agent}
+              yours={yours.agents}
               onPick={(next) => {
                 setAgent(next);
                 setBudgets(next.budgets);

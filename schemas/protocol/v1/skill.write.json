@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `skill.write` (M5 T5.13, Agent Studio): a skill the person writes from a template. Core\nmakes it a package like an imported one: `local/<name>`, the template's output shape, check by\ncode, requirements and limits, the person's name, description and procedure, and the tools\nchosen among the template's (and the tool servers' read-only tools the person approved). It\nis stored, pinned by digest and validated; it is enabled only after a trial task of that\nversion passed its check by code. Tools never come from the procedure's text.",
+  "properties": {
+    "description": {
+      "description": "What it is for and when to use it, one line.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The skill's name: 1-64 of a-z, 0-9 and single hyphens; its id is `local/<name>`.",
+      "type": "string"
+    },
+    "procedure": {
+      "description": "The procedure the model follows (the body of its `SKILL.md`).",
+      "type": "string"
+    },
+    "template": {
+      "description": "The first-party skill it starts from: `delego/evidence-report` or `delego/extract-table`.",
+      "type": "string"
+    },
+    "tools": {
+      "description": "The tools it requests.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "template",
+    "name",
+    "description",
+    "procedure",
+    "tools"
+  ],
+  "title": "SkillWrite",
+  "type": "object"
+}

@@ -532,6 +532,7 @@ pub fn pin_agent(
         digest: String::new(),
         procedure: String::new(),
         files: Vec::new(),
+        rubric: None,
     });
     if let Some(agent_tools) = &record.fields.tools {
         if config.tools.is_empty() {

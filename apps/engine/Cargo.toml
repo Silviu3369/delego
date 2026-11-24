@@ -64,6 +64,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "memory"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# Skills written in Agent Studio through ctl (M5 T5.13): trials with a scripted model.
+[[test]]
+name = "studio"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Tools disabled in the catalogue through ctl (M5 T5.13): enabling again needs a development build.
 [[test]]
 name = "catalogue"

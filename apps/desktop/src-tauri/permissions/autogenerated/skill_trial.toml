@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skill-trial"
+description = "Enables the skill_trial command without any pre-configured scope."
+commands.allow = ["skill_trial"]
+
+[[permission]]
+identifier = "deny-skill-trial"
+description = "Denies the skill_trial command without any pre-configured scope."
+commands.deny = ["skill_trial"]

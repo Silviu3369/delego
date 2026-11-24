@@ -50,6 +50,9 @@ export type Command =
   | "tool_review"
   | "tool_disable"
   | "tool_enable"
+  | "skill_write"
+  | "skill_trial"
+  | "agent_add"
   | "memory_list"
   | "memory_keep"
   | "memory_reject"
@@ -377,6 +380,10 @@ export type SkillView = {
   tools: string[];
   requires: string[];
   limits: Record<string, number | null> | null;
+  /** M5 T5.13: written in Agent Studio (`local/<name>`); enabled only after a trial passed. */
+  written: boolean;
+  /** The latest trial task of this version. */
+  trial_run: string | null;
 };
 
 /** One tool of this build, as the catalogue shows it (T3.7). */

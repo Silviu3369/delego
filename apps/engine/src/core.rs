@@ -534,6 +534,8 @@ impl CoreState {
                 | Message::RoutineDisable(_)
                 | Message::ToolDisable(_)
                 | Message::ToolEnable(_)
+                | Message::SkillWrite(_)
+                | Message::SkillTrial(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -591,13 +593,24 @@ impl CoreState {
                 crate::library::import_skill(&self.database, self.workspace, import, self.now())
             }
             Message::SkillList(_) => crate::library::list_skills(&self.database),
-            Message::SkillEnable(enable) => crate::library::enable_skill(
+            Message::SkillEnable(enable) => self.written_tried(&enable.digest).and_then(|()| {
+                crate::library::enable_skill(
+                    &self.database,
+                    self.workspace,
+                    &self.tools_now(),
+                    enable,
+                    self.now(),
+                )
+            }),
+            // M5 T5.13: Agent Studio.
+            Message::SkillWrite(write) => crate::studio::write_skill(
                 &self.database,
                 self.workspace,
                 &self.tools_now(),
-                enable,
+                write,
                 self.now(),
             ),
+            Message::SkillTrial(trial) => self.trial(request.id, trial),
             Message::RunCheck(check) => self.check_run(&check.run_id),
             Message::DataPolicyGet(_) => {
                 crate::library::data_policy(&self.database, self.workspace)
@@ -920,6 +933,132 @@ impl CoreState {
         Ok(Message::TaskSubmitted(TaskSubmitted {
             run_id: run.to_string(),
         }))
+    }
+
+    /// A trial task of a skill written in Agent Studio (M5 T5.13), at a version not yet enabled:
+    /// made from the skill alone, as an agent's task would be (its tools, limits, requirements
+    /// and readable files, its highest class from its tools); the person chose only the goal,
+    /// the data and the model. The envelope id is the run id, as for `task.submit`.
+    fn trial(
+        &self,
+        request: Uuid,
+        trial: &delego_protocol::SkillTrial,
+    ) -> Result<Message, Refusal> {
+        let run = RunId::try_from_uuid(request).map_err(|_| {
+            (
+                ErrorCode::InvalidBody,
+                "the id of skill.trial must be a UUIDv7".to_string(),
+            )
+        })?;
+        if trial.goal.trim().is_empty() {
+            return Err(invalid("the goal is empty"));
+        }
+        match delego_domain::DataClass::parse(&trial.data_class) {
+            Some(delego_domain::DataClass::Secret) | None => {
+                return Err(invalid(format!(
+                    "a trial reads PUBLIC, INTERNAL or CONFIDENTIAL data, not `{}`",
+                    trial.data_class
+                )));
+            }
+            Some(_) => {}
+        }
+        let (skill, digest) = crate::studio::trial_skill(&self.database, &trial.digest)?;
+        let limits = &skill.limits;
+        let mut config: RunConfig = serde_json::from_value(serde_json::json!({
+            "system": [],
+            "tools": [],
+            "max_class": "",
+            "data_class": trial.data_class,
+            "budgets": {
+                "model_calls": limits.model_calls.unwrap_or(16),
+                "tool_calls": limits.tool_calls.unwrap_or(24),
+                "total_tokens": limits.total_tokens.unwrap_or(400_000),
+                "max_output_tokens": limits.max_output_tokens.unwrap_or(8_000),
+                "model_attempts": 2
+            },
+            "ask_user": false,
+            "model": trial.model.as_ref().map(|model| serde_json::json!({
+                "provider": model.provider, "model": model.model
+            })),
+            "model_script": trial.model_script,
+        }))
+        .map_err(|error| invalid(format!("trial: {error}")))?;
+        if config.model.is_none() && config.model_script.is_none() {
+            return Err(invalid("a trial names the model it uses"));
+        }
+        crate::library::pin_package(&self.database, skill, digest, &mut config)?;
+        config.max_class = crate::studio::highest_class(&self.tools_now(), &config.tools)?;
+        if let Some(choice) = &config.model {
+            config.model = Some(self.pin(choice, &config.requires)?);
+        }
+        let servers = crate::toolservers::server_bindings(&self.database, &config)?;
+        crate::accounts::pin_connections(&self.database, self.workspace, &mut config)?;
+        config.connections.extend(servers);
+        crate::memory::pin_memory(&self.database, self.workspace, self.now(), &mut config)?;
+        let reader = self.database.reader().map_err(internal)?;
+        if ledger::run(&reader, run).map_err(ledger_refusal)?.is_none() {
+            ledger::create_run(
+                &self.database,
+                NewRun {
+                    workspace: self.workspace,
+                    task: TaskId::new(&mut SystemIds),
+                    run,
+                    owner: crate::studio::TRIAL_OWNER.to_string(),
+                    goal: trial.goal.clone(),
+                    acceptance: serde_json::json!({}),
+                    pinned_config: serde_json::to_value(&config).map_err(internal)?,
+                    deadline_at: None,
+                    follows: None,
+                },
+                event(),
+                self.now(),
+            )
+            .map_err(ledger_refusal)?;
+            self.wake.notify_one();
+        }
+        Ok(Message::TaskSubmitted(TaskSubmitted {
+            run_id: run.to_string(),
+        }))
+    }
+
+    /// A skill written in Agent Studio is enabled only after a trial task of that version
+    /// succeeded and passed its check by code (Silviu, 23 Nov 2026); any other needs none.
+    fn written_tried(&self, digest: &str) -> Result<(), Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let written = delego_skills::store::skill(&reader, digest)
+            .map_err(internal)?
+            .and_then(|record| record.skill_id)
+            .is_some_and(|id| id.starts_with(crate::studio::LOCAL_NAMESPACE));
+        if !written {
+            return Ok(());
+        }
+        let trials = crate::studio::trial_runs(&reader, digest)?;
+        drop(reader);
+        let Some((latest, status)) = trials.first() else {
+            return Err((
+                ErrorCode::Conflict,
+                "a skill written in Agent Studio is enabled only after a trial task of this \
+                 version passed its check by code: start a trial first"
+                    .to_string(),
+            ));
+        };
+        for (run, status) in &trials {
+            if status != "SUCCEEDED" {
+                continue;
+            }
+            if let Ok(Message::RunChecked(checked)) = self.check_run(run)
+                && checked.passed
+            {
+                return Ok(());
+            }
+        }
+        Err((
+            ErrorCode::Conflict,
+            format!(
+                "no trial task of this version passed its check by code yet (the latest, {latest}, \
+                 is {status}): look at it, correct the skill or try again"
+            ),
+        ))
     }
 
     /// Whether a change that widens where workspace data may go may be applied (ADR-012

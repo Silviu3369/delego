@@ -1,4 +1,4 @@
-import { FileSearch, PackageCheck, Table2, type LucideIcon } from "lucide-react";
+import { Bot, FileSearch, PackageCheck, Table2, type LucideIcon } from "lucide-react";
 import type { CoreAgent, Pinned, RunSummary } from "./core";
 import { usePolled } from "./poll";
 import { TERMINAL } from "./words";
@@ -95,8 +95,37 @@ export const AGENTS: AgentPreset[] = [
 /** How to give work to an agent started only by a hand-over. */
 export const HANDOVER_NOTE = 'Courier starts from a report: open the report\'s task page and use "Publish this version…".';
 
-export function agentById(id: string | undefined): AgentPreset | undefined {
-  return AGENTS.find((agent) => agent.id === id);
+export function agentById(id: string | undefined, yours: AgentPreset[] = []): AgentPreset | undefined {
+  return AGENTS.find((agent) => agent.id === id) ?? yours.find((agent) => agent.id === id);
+}
+
+/** An agent the person made (M5 T5.13, Agent Studio), shown like the app's own: everything
+ * from its definition in Core; its authority stays Core's to derive. */
+export function presetOfCore(agent: CoreAgent): AgentPreset {
+  return {
+    id: agent.agent_id,
+    coreId: agent.agent_id,
+    name: agent.name,
+    role: agent.role,
+    purpose: agent.purpose,
+    icon: Bot,
+    skill: agent.skill_id,
+    planned: null,
+    output: "What its skill writes, checked by code when it finishes.",
+    reads: "What its skill's tools read, within your data rules.",
+    starters: [],
+    maxClass: agent.max_class,
+    budgets: agent.limits,
+    handover: false,
+  };
+}
+
+/** The agents the person made: those Core defines beyond the app's own. */
+export function useYourAgents(): { agents: AgentPreset[]; loaded: boolean } {
+  const core = useCoreAgents();
+  const own = new Set(AGENTS.map((agent) => agent.coreId));
+  const agents = [...core.byId.values()].filter((agent) => !own.has(agent.agent_id)).map(presetOfCore);
+  return { agents, loaded: core.loaded };
 }
 
 /** The agent a run belongs to: the preset whose skill the run pinned. */

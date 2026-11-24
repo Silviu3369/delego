@@ -317,6 +317,7 @@ Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings 
 | Ledger edited after the fact | Hash-chained events (tamper-evident, not tamper-proof) | Q21 |
 | Unqualified model drives a tool workflow | Qualification gate | Q18 |
 | Runaway agent | Budgets, cancellation, at most four runs worked on at once (M5 T5.19; reconciliations and closings of cancelled runs in a lane of their own, never behind them) | Q11; `apps/engine/tests/concurrency.rs` |
+| A compromised WebView writes a skill to give an agent more authority | A written skill requests only tools among its template's and the tool servers' approved read-only tools, chosen in the manifest Core writes; tools never come from the procedure's text; `local/` is Agent Studio's namespace only; a version is enabled only after its trial task passed its check by code, judged with the template's rubric; every call is still decided by the policy (M5 T5.13) | `apps/engine/tests/studio.rs`, window test t513 (Agent Studio) |
 | Path traversal or reparse point | File ids, canonical checks; tool file names (`inbox.read`, `artifact.write`) through the path rules; `skill.read` answers only a file its run pinned, by SHA-256, from the stored package (M5 T5.13) | Q4, `apps/engine/tests/library.rs` |
 | A model reads another workspace or a higher data class through a tool | The dispatcher gives tools the run's workspace and data class; retrieval puts the scope inside the query | T2.13, T2.14 tests |
 | Malicious dependency | Lockfiles, cargo-deny, cargo-audit, review | CI |

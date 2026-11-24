@@ -244,11 +244,14 @@ pub enum Message {
     ToolDisabled(ToolDisabled),
     ToolEnable(ToolEnable),
     ToolEnabled(ToolEnabled),
+    SkillWrite(SkillWrite),
+    SkillWritten(SkillWritten),
+    SkillTrial(SkillTrial),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 129] = [
+    pub const KINDS: [&'static str; 132] = [
         "error",
         "health.get",
         "health.status",
@@ -378,6 +381,9 @@ impl Message {
         "tool.disabled",
         "tool.enable",
         "tool.enabled",
+        "skill.write",
+        "skill.written",
+        "skill.trial",
     ];
 
     /// The `kind` field for this message.
@@ -512,6 +518,9 @@ impl Message {
             Message::ToolDisabled(_) => "tool.disabled",
             Message::ToolEnable(_) => "tool.enable",
             Message::ToolEnabled(_) => "tool.enabled",
+            Message::SkillWrite(_) => "skill.write",
+            Message::SkillWritten(_) => "skill.written",
+            Message::SkillTrial(_) => "skill.trial",
         }
     }
 
@@ -647,6 +656,9 @@ impl Message {
             Message::ToolDisabled(body) => serde_json::to_value(body),
             Message::ToolEnable(body) => serde_json::to_value(body),
             Message::ToolEnabled(body) => serde_json::to_value(body),
+            Message::SkillWrite(body) => serde_json::to_value(body),
+            Message::SkillWritten(body) => serde_json::to_value(body),
+            Message::SkillTrial(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -810,6 +822,9 @@ impl Message {
             "tool.disabled" => parse("tool.disabled", body).map(Message::ToolDisabled),
             "tool.enable" => parse("tool.enable", body).map(Message::ToolEnable),
             "tool.enabled" => parse("tool.enabled", body).map(Message::ToolEnabled),
+            "skill.write" => parse("skill.write", body).map(Message::SkillWrite),
+            "skill.written" => parse("skill.written", body).map(Message::SkillWritten),
+            "skill.trial" => parse("skill.trial", body).map(Message::SkillTrial),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1651,6 +1666,59 @@ pub struct ToolEnabled {
     pub tool_id: String,
 }
 
+/// Body of `skill.write` (M5 T5.13, Agent Studio): a skill the person writes from a template. Core
+/// makes it a package like an imported one: `local/<name>`, the template's output shape, check by
+/// code, requirements and limits, the person's name, description and procedure, and the tools
+/// chosen among the template's (and the tool servers' read-only tools the person approved). It
+/// is stored, pinned by digest and validated; it is enabled only after a trial task of that
+/// version passed its check by code. Tools never come from the procedure's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillWrite {
+    /// The first-party skill it starts from: `delego/evidence-report` or `delego/extract-table`.
+    pub template: String,
+    /// The skill's name: 1-64 of a-z, 0-9 and single hyphens; its id is `local/<name>`.
+    pub name: String,
+    /// What it is for and when to use it, one line.
+    pub description: String,
+    /// The procedure the model follows (the body of its `SKILL.md`).
+    pub procedure: String,
+    /// The tools it requests.
+    pub tools: Vec<String>,
+}
+
+/// Body of `skill.written`: the new version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillWritten {
+    pub skill: SkillView,
+}
+
+/// The model a trial task uses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillTrialModel {
+    pub provider: String,
+    pub model: String,
+}
+
+/// Body of `skill.trial`: a trial task of a skill written in Agent Studio, at a version not yet
+/// enabled (by its digest). Core makes the task from the skill alone, as an agent's task would
+/// be made: its tools, limits and requirements; the person chooses only the goal, the data and
+/// the model. Answered `task.submitted`; the envelope id is the run id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillTrial {
+    pub digest: String,
+    pub goal: String,
+    pub data_class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<SkillTrialModel>,
+    /// Development builds only: a scripted model instead of a provider's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_script: Option<Value>,
+}
+
 /// Body of `events.verify`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2288,6 +2356,12 @@ pub struct SkillView {
     /// `max_output_tokens`); `null` before validation.
     #[serde(default)]
     pub limits: Value,
+    /// Written in Agent Studio (`local/<name>`, M5 T5.13): enabled only after a trial passed.
+    #[serde(default)]
+    pub written: bool,
+    /// The latest trial task of this version, if any (M5 T5.13).
+    #[serde(default)]
+    pub trial_run: Option<String>,
 }
 
 /// Body of `skill.imported`.

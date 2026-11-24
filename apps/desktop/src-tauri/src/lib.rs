@@ -534,6 +534,22 @@ async fn routine_disable(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "routine_disable", args).await
 }
 
+// M5 T5.13, Agent Studio: a skill written from a template, its trial task, an agent made with it.
+#[tauri::command]
+async fn skill_write(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "skill_write", args).await
+}
+
+#[tauri::command]
+async fn skill_trial(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "skill_trial", args).await
+}
+
+#[tauri::command]
+async fn agent_add(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "agent_add", args).await
+}
+
 // M5 T5.13: a tool disabled in the catalogue; enabling it again only in the native
 // confirmation.
 #[tauri::command]
@@ -792,6 +808,9 @@ pub fn build<R: Runtime>(
             routine_disable,
             tool_disable,
             tool_enable,
+            skill_write,
+            skill_trial,
+            agent_add,
         ])
         .build(tauri::generate_context!())
 }

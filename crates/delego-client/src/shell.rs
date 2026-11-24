@@ -109,6 +109,9 @@ pub const COMMANDS: &[&str] = &[
     "routine_disable",
     "tool_disable",
     "tool_enable",
+    "skill_write",
+    "skill_trial",
+    "agent_add",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -404,6 +407,54 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let get: AgentGet = parse(args)?;
             check_identifier("agent_id", &get.agent_id)?;
             (Message::AgentGet(get), "agent.state")
+        }
+        // M5 T5.13, Agent Studio: a skill written from a template, its trial task, and an agent
+        // made with it. Each grants nothing Core does not derive: a skill requests tools among
+        // its template's, a trial's task is made from the skill, an agent only narrows.
+        "skill_write" => {
+            let write: delego_protocol::SkillWrite = parse(args)?;
+            check_identifier("template", &write.template)?;
+            check_identifier("name", &write.name)?;
+            check_free_text("description", &write.description, 1024)?;
+            check_free_text("procedure", &write.procedure, 20_000)?;
+            if write.tools.len() > 64 {
+                return Err(Rejection::invalid("tools: at most 64"));
+            }
+            for tool in &write.tools {
+                check_identifier("tools", tool)?;
+            }
+            (Message::SkillWrite(write), "skill.written")
+        }
+        "skill_trial" => {
+            let trial: delego_protocol::SkillTrial = parse(args)?;
+            check_identifier("digest", &trial.digest)?;
+            check_free_text("goal", &trial.goal, MAX_GOAL_CHARS)?;
+            check_identifier("data_class", &trial.data_class)?;
+            if trial.model_script.is_some() {
+                return Err(Rejection::invalid(
+                    "model_script: a trial from the window names a model",
+                ));
+            }
+            if let Some(model) = &trial.model {
+                check_identifier("model.provider", &model.provider)?;
+                check_identifier("model.model", &model.model)?;
+            }
+            (Message::SkillTrial(trial), "task.submitted")
+        }
+        "agent_add" => {
+            let add: delego_protocol::AgentAdd = parse(args)?;
+            check_free_text("name", &add.name, 64)?;
+            check_free_text("role", &add.role, 120)?;
+            check_free_text("purpose", &add.purpose, 1000)?;
+            check_identifier("skill_id", &add.skill_id)?;
+            for tool in add.tools.iter().flatten() {
+                check_identifier("tools", tool)?;
+            }
+            if let Some(model) = &add.model {
+                check_identifier("model.provider_id", &model.provider_id)?;
+                check_identifier("model.model_id", &model.model_id)?;
+            }
+            (Message::AgentAdd(add), "agent.added")
         }
         // The file or folder is chosen by the person in the shell's native dialog
         // ([`add_document`], [`import_skill`]); the WebView's arguments never name a path, and

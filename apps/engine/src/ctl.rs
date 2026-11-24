@@ -147,6 +147,12 @@ pub enum SkillCommand {
     List,
     /// Enables a validated package by its digest; the skill's previous version is deprecated.
     Enable { digest: String },
+    /// Writes a skill from a template, as Agent Studio does, from a JSON file (`template`,
+    /// `name`, `description`, `procedure`, `tools`) (M5 T5.13).
+    Write { file: PathBuf },
+    /// Starts a trial task of a written skill's version, from a JSON file (`digest`, `goal`,
+    /// `data_class`, `model` or, in development builds, `model_script`) (M5 T5.13).
+    Trial { file: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -987,6 +993,20 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Skill(SkillCommand::Enable { digest }) => Message::SkillEnable(SkillEnable {
             digest: digest.clone(),
         }),
+        CtlCommand::Skill(SkillCommand::Write { file }) => {
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            Message::SkillWrite(
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?,
+            )
+        }
+        CtlCommand::Skill(SkillCommand::Trial { file }) => {
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            Message::SkillTrial(
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?,
+            )
+        }
     };
     let watching = matches!(message, Message::RunWatch(_));
     let mut pipe = connect(&paths).await?;

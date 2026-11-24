@@ -1729,6 +1729,7 @@ async fn a_pinned_skill_enters_every_model_call_after_the_agent_text() {
 "
         .to_string(),
         files: Vec::new(),
+        rubric: None,
     };
     let pinned = pin.clone();
     let w = world(

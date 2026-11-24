@@ -57,6 +57,14 @@
           },
           "type": "array"
         },
+        "trial_run": {
+          "default": null,
+          "description": "The latest trial task of this version, if any (M5 T5.13).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "trust": {
           "description": "`FIRST_PARTY` or `IMPORTED`.",
           "type": "string"
@@ -66,6 +74,11 @@
             "string",
             "null"
           ]
+        },
+        "written": {
+          "default": false,
+          "description": "Written in Agent Studio (`local/<name>`, M5 T5.13): enabled only after a trial passed.",
+          "type": "boolean"
         }
       },
       "required": [

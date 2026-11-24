@@ -64,4 +64,7 @@ pub const COMMANDS: &[&str] = &[
     "routine_disable",
     "tool_disable",
     "tool_enable",
+    "skill_write",
+    "skill_trial",
+    "agent_add",
 ];

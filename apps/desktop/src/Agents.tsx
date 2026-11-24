@@ -1,12 +1,13 @@
 import { ArrowLeft, MessageSquare, Pin, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AGENTS, HANDOVER_NOTE, agentById, agentState, presetConfig, useCoreAgents, type AgentPreset } from "./presets";
+import { AGENTS, HANDOVER_NOTE, agentById, agentState, presetConfig, useCoreAgents, useYourAgents, type AgentPreset } from "./presets";
+import { AgentStudio } from "./Studio";
 import { Authority } from "./Brief";
 import { ToolsCatalogue } from "./Connections";
 import { SkillsList } from "./Skills";
 import { call, type RunSummary, type TaskBriefed } from "./core";
 import { usePolled } from "./poll";
-import { Facts, Glyph, PageHead, Pill, Planned } from "./ui";
+import { Facts, Glyph, PageHead, Pill } from "./ui";
 import { useWatchlist } from "./Watchlist";
 import { lastLine, stepsLine } from "./Work";
 import { TERMINAL, describe, effectText, plural, stateWords } from "./words";
@@ -56,9 +57,18 @@ export function AgentTile({
   );
 }
 
-export function AgentsPlace({ onOpenAgent, onAssign }: { onOpenAgent: (id: string) => void; onAssign: (agentId?: string) => void }) {
+export function AgentsPlace({
+  onOpenAgent,
+  onAssign,
+  onOpenRun,
+}: {
+  onOpenAgent: (id: string) => void;
+  onAssign: (agentId?: string) => void;
+  onOpenRun: (runId: string) => void;
+}) {
   const listed = usePolled<{ runs: RunSummary[] }>("run_list");
   const runs = listed.value?.runs ?? [];
+  const yours = useYourAgents();
   const [tab, setTab] = useState<"agents" | "skills" | "studio">("agents");
   return (
     <section className="page" aria-labelledby="agents-title">
@@ -81,17 +91,11 @@ export function AgentsPlace({ onOpenAgent, onAssign }: { onOpenAgent: (id: strin
         ))}
       </div>
       {tab === "skills" && <SkillsList />}
-      {tab === "studio" && (
-        <div className="later-box">
-          <p>
-            Building an agent in seven steps: identity, skill, tools, model, knowledge, limits and triggers, with the authority Core derives. <Planned when="M5" />
-          </p>
-        </div>
-      )}
+      {tab === "studio" && <AgentStudio onOpenRun={onOpenRun} onAssign={(agentId) => onAssign(agentId)} />}
       {tab === "agents" && listed.problem && <p role="alert">{`The tasks could not be read: ${listed.problem}`}</p>}
       {tab === "agents" && (
       <div className="agent-grid">
-        {AGENTS.map((agent) => (
+        {[...AGENTS, ...yours.agents].map((agent) => (
           <AgentTile key={agent.id} agent={agent} runs={runs} onOpen={() => onOpenAgent(agent.id)} onAssign={() => onAssign(agent.id)} />
         ))}
         <article className="agent-tile agent-new" aria-label="Build a new agent">
@@ -101,14 +105,16 @@ export function AgentsPlace({ onOpenAgent, onAssign }: { onOpenAgent: (id: strin
             </span>
             <span className="grow">
               <h4>Build a new agent</h4>
-              <span className="small muted">Agent Studio: skill, tools, model, knowledge, limits, triggers</span>
+              <span className="small muted">Agent Studio: write a skill, try it, enable it, then make an agent with it</span>
             </span>
-            <Planned when="M5" />
+            <button type="button" className="btn" onClick={() => setTab("studio")}>
+              Open Agent Studio
+            </button>
           </div>
         </article>
       </div>
       )}
-      {tab === "agents" && <p className="small muted">Each agent is defined in Core, versioned like a skill; its authority is derived from its skill's tools, never typed in. Changing one arrives with Agent Studio.</p>}
+      {tab === "agents" && <p className="small muted">Each agent is defined in Core, versioned like a skill; its authority is derived from its skill's tools, never typed in.</p>}
     </section>
   );
 }
@@ -149,7 +155,8 @@ export function AgentPage({
   onOpenRun: (runId: string) => void;
   onTalk: (agentId: string, message: string) => void;
 }) {
-  const agent = agentById(agentId) ?? AGENTS[0];
+  const yours = useYourAgents();
+  const agent = agentById(agentId, yours.agents) ?? AGENTS[0];
   const core = useCoreAgents();
   const defined = agent.coreId ? (core.byId.get(agent.coreId) ?? null) : null;
   const listed = usePolled<{ runs: RunSummary[] }>("run_list");

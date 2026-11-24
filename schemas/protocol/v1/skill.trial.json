@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "SkillTrialModel": {
+      "additionalProperties": false,
+      "description": "The model a trial task uses.",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `skill.trial`: a trial task of a skill written in Agent Studio, at a version not yet\nenabled (by its digest). Core makes the task from the skill alone, as an agent's task would\nbe made: its tools, limits and requirements; the person chooses only the goal, the data and\nthe model. Answered `task.submitted`; the envelope id is the run id.",
+  "properties": {
+    "data_class": {
+      "type": "string"
+    },
+    "digest": {
+      "type": "string"
+    },
+    "goal": {
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SkillTrialModel"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "model_script": {
+      "description": "Development builds only: a scripted model instead of a provider's."
+    }
+  },
+  "required": [
+    "digest",
+    "goal",
+    "data_class"
+  ],
+  "title": "SkillTrial",
+  "type": "object"
+}

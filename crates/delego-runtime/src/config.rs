@@ -123,6 +123,10 @@ pub struct SkillPin {
     /// `references/` and `assets/` text files, each with its SHA-256. Core fills them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SkillFilePin>,
+    /// The skill whose check by code judges the run's output, when it is not this one: a skill
+    /// written in Agent Studio is judged by its template's rubric (M5 T5.13). Core fills it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rubric: Option<String>,
 }
 
 /// A file of the pinned skill a run may read on demand (M5 T5.13).

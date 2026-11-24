@@ -1,0 +1,107 @@
+{
+  "$defs": {
+    "SkillView": {
+      "additionalProperties": false,
+      "description": "One stored skill package.",
+      "properties": {
+        "description": {
+          "default": null,
+          "description": "What the skill is for, from its `SKILL.md`; once validated (T3.7).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "digest": {
+          "description": "Hex SHA-256 of the package.",
+          "type": "string"
+        },
+        "limits": {
+          "default": null,
+          "description": "The limits it caps a run at (`model_calls`, `tool_calls`, `total_tokens`,\n`max_output_tokens`); `null` before validation."
+        },
+        "name": {
+          "type": "string"
+        },
+        "problems": {
+          "description": "What the last validation found, if it failed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "requires": {
+          "default": [],
+          "description": "The capabilities its model must have qualified (`tool_calling`, ...).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skill_id": {
+          "description": "`<namespace>/<name>`, once validated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "`IMPORTED`, `VALIDATED`, `ENABLED`, `DEPRECATED` or `REVOKED`.",
+          "type": "string"
+        },
+        "tools": {
+          "default": [],
+          "description": "The tools it requests; it grants nothing (T3.7).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trial_run": {
+          "default": null,
+          "description": "The latest trial task of this version, if any (M5 T5.13).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trust": {
+          "description": "`FIRST_PARTY` or `IMPORTED`.",
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "written": {
+          "default": false,
+          "description": "Written in Agent Studio (`local/<name>`, M5 T5.13): enabled only after a trial passed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "digest",
+        "name",
+        "trust",
+        "status",
+        "problems"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `skill.written`: the new version.",
+  "properties": {
+    "skill": {
+      "$ref": "#/$defs/SkillView"
+    }
+  },
+  "required": [
+    "skill"
+  ],
+  "title": "SkillWritten",
+  "type": "object"
+}
