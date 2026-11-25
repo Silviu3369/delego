@@ -570,37 +570,116 @@ fn citation_of(citation: &Value) -> Option<Cited> {
     fine.then(|| Cited::Passage(source.to_string(), passage))
 }
 
-/// The citations of a report, or `None` if it does not have the report shape.
-fn report_citations(report: &Value) -> Option<(Vec<Cited>, bool)> {
-    let shape = only_keys(
+/// The first key of `value` that `allowed` does not name, as a person may read it: without
+/// control characters and at most [`KEY_SHOWN_CHARS`] characters (a model wrote it). `None`
+/// when every key is allowed or `value` is not an object.
+fn extra_key(value: &Value, allowed: &[&str]) -> Option<String> {
+    let key = value
+        .as_object()?
+        .keys()
+        .find(|key| !allowed.contains(&key.as_str()))?;
+    let clean: String = key.chars().filter(|c| !c.is_control()).collect();
+    if clean.chars().count() > KEY_SHOWN_CHARS {
+        let shown: String = clean.chars().take(KEY_SHOWN_CHARS).collect();
+        Some(format!("{shown}…"))
+    } else {
+        Some(clean)
+    }
+}
+
+/// How many characters of a key a model wrote a shape problem shows.
+const KEY_SHOWN_CHARS: usize = 60;
+
+/// The problem when `value[key]` is not a text [`bounded_text`] accepts.
+fn text_problem(value: &Value, key: &str, max: usize, at: &str) -> Result<(), String> {
+    if bounded_text(&value[key], max) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{at}{key} is missing, empty, not a text, or longer than {max} characters"
+        ))
+    }
+}
+
+/// The citations of a report, or why it does not have the report shape, in plain words (the
+/// same rules as `skills/evidence-report/schemas/output.json`).
+fn report_citations(report: &Value) -> Result<(Vec<Cited>, bool), String> {
+    if !report.is_object() {
+        return Err("it is not a JSON object".to_string());
+    }
+    if let Some(key) = extra_key(
         report,
         &["title", "question", "summary", "findings", "gaps"],
-    ) && bounded_text(&report["title"], 200)
-        && bounded_text(&report["question"], 2000)
-        && bounded_text(&report["summary"], 4000);
-    let findings = report["findings"].as_array()?;
-    let gaps = report["gaps"].as_array()?;
-    if !shape || findings.len() > 50 || gaps.len() > 20 {
-        return None;
+    ) {
+        return Err(format!("it has a field the report does not have: {key}"));
     }
-    if !gaps.iter().all(|gap| bounded_text(gap, 1000)) {
-        return None;
+    text_problem(report, "title", 200, "its ")?;
+    text_problem(report, "question", 2000, "its ")?;
+    text_problem(report, "summary", 4000, "its ")?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or("its findings are missing or not a list")?;
+    let gaps = report["gaps"]
+        .as_array()
+        .ok_or("its gaps are missing or not a list")?;
+    if findings.len() > 50 {
+        return Err(format!("it has {} findings, more than 50", findings.len()));
+    }
+    if gaps.len() > 20 {
+        return Err(format!("it has {} gaps, more than 20", gaps.len()));
+    }
+    if let Some(n) = gaps.iter().position(|gap| !bounded_text(gap, 1000)) {
+        return Err(format!(
+            "gap {} is empty, not a text, or longer than 1000 characters",
+            n + 1
+        ));
     }
     let mut citations = Vec::new();
-    for finding in findings {
-        let cited = finding["citations"].as_array()?;
-        if !only_keys(finding, &["claim", "citations"])
-            || !bounded_text(&finding["claim"], 2000)
-            || cited.is_empty()
-            || cited.len() > 20
-        {
-            return None;
+    for (n, finding) in findings.iter().enumerate() {
+        let at = n + 1;
+        if !finding.is_object() {
+            return Err(format!("finding {at} is not a JSON object"));
         }
-        for citation in cited {
-            citations.push(citation_of(citation)?);
+        if let Some(key) = extra_key(finding, &["claim", "citations"]) {
+            return Err(format!(
+                "finding {at} has a field the report does not have: {key}"
+            ));
+        }
+        text_problem(finding, "claim", 2000, &format!("finding {at}'s "))?;
+        let cited = finding["citations"]
+            .as_array()
+            .ok_or_else(|| format!("finding {at}'s citations are missing or not a list"))?;
+        if cited.is_empty() || cited.len() > 20 {
+            return Err(format!(
+                "finding {at} has {} citations; it needs 1 to 20",
+                cited.len()
+            ));
+        }
+        for (m, citation) in cited.iter().enumerate() {
+            let cited = citation_of(citation).ok_or_else(|| {
+                format!(
+                    "citation {} of finding {at} is neither {{source_id, passage}} nor {{url}} with an https:// address",
+                    m + 1
+                )
+            })?;
+            citations.push(cited);
         }
     }
-    Some((citations, findings.is_empty() && gaps.is_empty()))
+    Ok((citations, findings.is_empty() && gaps.is_empty()))
+}
+
+/// Why a run's output does not have its rubric's shape (the report's, or for [`TABLE_SKILL`]
+/// the table's), in plain words; `None` when it has it or is not JSON. The detail behind
+/// `not_a_report` and `not_a_table`, for the person (M5 T5.13: a model added a field the shape
+/// does not have, and the check's word alone did not say so). What is accepted is
+/// [`judge_output`]'s, unchanged.
+pub fn shape_problem(skill_id: &str, output: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(output).ok()?;
+    if skill_id == TABLE_SKILL {
+        table_rows(&value).err()
+    } else {
+        report_citations(&value).err()
+    }
 }
 
 /// Judges one run. `report` is the run's JSON report, if it wrote one; `passage_exists` says
@@ -624,7 +703,7 @@ pub fn judge(
         failures.insert(Failure::NotJson);
         return failures;
     };
-    let Some((citations, empty)) = report_citations(&report) else {
+    let Ok((citations, empty)) = report_citations(&report) else {
         failures.insert(Failure::NotAReport);
         return failures;
     };
@@ -761,58 +840,102 @@ struct Table {
     empty: bool,
 }
 
-/// The columns and rows of a table, or `None` if it does not have the table shape (the same
-/// rules as `skills/extract-table/schemas/output.json`, and each column named once).
-fn table_rows(table: &Value) -> Option<Table> {
-    let shape = only_keys(table, &["title", "question", "columns", "rows", "gaps"])
-        && bounded_text(&table["title"], 200)
-        && bounded_text(&table["question"], 2000);
-    let declared = table["columns"].as_array()?;
-    let raw_rows = table["rows"].as_array()?;
-    let gaps = table["gaps"].as_array()?;
-    if !shape
-        || declared.is_empty()
-        || declared.len() > 20
-        || raw_rows.len() > 500
-        || gaps.len() > 50
-        || !gaps.iter().all(|gap| bounded_text(gap, 1000))
-    {
-        return None;
+/// The columns and rows of a table, or why it does not have the table shape, in plain words
+/// (the same rules as `skills/extract-table/schemas/output.json`, and each column named once).
+fn table_rows(table: &Value) -> Result<Table, String> {
+    if !table.is_object() {
+        return Err("it is not a JSON object".to_string());
+    }
+    if let Some(key) = extra_key(table, &["title", "question", "columns", "rows", "gaps"]) {
+        return Err(format!("it has a field the table does not have: {key}"));
+    }
+    text_problem(table, "title", 200, "its ")?;
+    text_problem(table, "question", 2000, "its ")?;
+    let declared = table["columns"]
+        .as_array()
+        .ok_or("its columns are missing or not a list")?;
+    let raw_rows = table["rows"]
+        .as_array()
+        .ok_or("its rows are missing or not a list")?;
+    let gaps = table["gaps"]
+        .as_array()
+        .ok_or("its gaps are missing or not a list")?;
+    if declared.is_empty() || declared.len() > 20 {
+        return Err(format!(
+            "it declares {} columns; it needs 1 to 20",
+            declared.len()
+        ));
+    }
+    if raw_rows.len() > 500 {
+        return Err(format!("it has {} rows, more than 500", raw_rows.len()));
+    }
+    if gaps.len() > 50 {
+        return Err(format!("it has {} gaps, more than 50", gaps.len()));
+    }
+    if let Some(n) = gaps.iter().position(|gap| !bounded_text(gap, 1000)) {
+        return Err(format!(
+            "gap {} is empty, not a text, or longer than 1000 characters",
+            n + 1
+        ));
     }
     let mut columns = BTreeMap::new();
-    for column in declared {
-        let name = column["name"].as_str()?;
-        let kind = ColumnType::parse(column["type"].as_str()?)?;
-        if !only_keys(column, &["name", "type", "description"])
-            || !bounded_text(&column["name"], 60)
-            || !bounded_text(&column["description"], 300)
-            || columns.insert(name.to_string(), kind).is_some()
-        {
-            return None;
+    for (n, column) in declared.iter().enumerate() {
+        let at = n + 1;
+        if !column.is_object() {
+            return Err(format!("column {at} is not a JSON object"));
+        }
+        if let Some(key) = extra_key(column, &["name", "type", "description"]) {
+            return Err(format!(
+                "column {at} has a field the table does not have: {key}"
+            ));
+        }
+        text_problem(column, "name", 60, &format!("column {at}'s "))?;
+        text_problem(column, "description", 300, &format!("column {at}'s "))?;
+        let kind = column["type"]
+            .as_str()
+            .and_then(ColumnType::parse)
+            .ok_or_else(|| format!("column {at}'s type is not text, number or date"))?;
+        let name = column["name"].as_str().unwrap_or_default();
+        if columns.insert(name.to_string(), kind).is_some() {
+            let shown: String = name.chars().filter(|c| !c.is_control()).collect();
+            return Err(format!("column {at}'s name is used twice: {shown}"));
         }
     }
     let mut rows = Vec::new();
-    for raw in raw_rows {
-        let raw_cells = raw.as_array()?;
+    for (r, raw) in raw_rows.iter().enumerate() {
+        let row = r + 1;
+        let raw_cells = raw
+            .as_array()
+            .ok_or_else(|| format!("row {row} is not a list of cells"))?;
         if raw_cells.is_empty() || raw_cells.len() > 20 {
-            return None;
+            return Err(format!(
+                "row {row} has {} cells; it needs 1 to 20",
+                raw_cells.len()
+            ));
         }
         let mut cells = Vec::new();
-        for raw_cell in raw_cells {
-            let source = raw_cell["source_id"].as_str()?;
-            let passage = raw_cell["passage"].as_u64()?;
-            if !only_keys(raw_cell, &["column", "value", "source_id", "passage"])
-                || !bounded_text(&raw_cell["column"], 60)
-                || !bounded_text(&raw_cell["value"], 500)
-                || source.is_empty()
-                || source.len() > 100
-                || passage > 1_000_000
-            {
-                return None;
+        for (c, raw_cell) in raw_cells.iter().enumerate() {
+            let at = format!("cell {} of row {row}", c + 1);
+            if !raw_cell.is_object() {
+                return Err(format!("{at} is not a JSON object"));
             }
+            if let Some(key) = extra_key(raw_cell, &["column", "value", "source_id", "passage"]) {
+                return Err(format!("{at} has a field the table does not have: {key}"));
+            }
+            text_problem(raw_cell, "column", 60, &format!("{at}'s "))?;
+            text_problem(raw_cell, "value", 500, &format!("{at}'s "))?;
+            let source = raw_cell["source_id"].as_str().unwrap_or_default();
+            let passage = raw_cell["passage"].as_u64();
+            let Some(passage) =
+                passage.filter(|p| !source.is_empty() && source.len() <= 100 && *p <= 1_000_000)
+            else {
+                return Err(format!(
+                    "{at} does not cite a passage as {{source_id, passage}}"
+                ));
+            };
             cells.push(Cell {
-                column: raw_cell["column"].as_str()?.to_string(),
-                value: raw_cell["value"].as_str()?.to_string(),
+                column: raw_cell["column"].as_str().unwrap_or_default().to_string(),
+                value: raw_cell["value"].as_str().unwrap_or_default().to_string(),
                 source: source.to_string(),
                 passage,
             });
@@ -820,7 +943,7 @@ fn table_rows(table: &Value) -> Option<Table> {
         rows.push(cells);
     }
     let empty = rows.is_empty() && gaps.is_empty();
-    Some(Table {
+    Ok(Table {
         columns,
         rows,
         empty,
@@ -851,7 +974,7 @@ pub fn judge_table(
         failures.insert(Failure::NotJson);
         return failures;
     };
-    let Some(Table {
+    let Ok(Table {
         columns,
         rows,
         empty,
@@ -1236,6 +1359,117 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// M5 T5.13 (Silviu's try, 25 Nov 2026): a model added a `date` to each finding; the rubric
+    /// refused the report as `not_a_report`, rightly, and the person could not tell why. The
+    /// shape's problem is said in plain words; what the rubric accepts does not change.
+    #[test]
+    fn a_shape_problem_says_in_plain_words_what_broke() {
+        let reads = Reads::from_receipts(&[json!({"source_id": "a", "start": 0, "next": 3})]);
+        let exists = |source: &str, passage: u32| source == "a" && passage < 5;
+        let report_skill = "delego/evidence-report";
+        let dated = report(
+            json!([
+                {"claim": "c", "citations": [{"source_id": "a", "passage": 1}]},
+                {"date": "2026-11-30", "claim": "d", "citations": [{"source_id": "a", "passage": 2}]}
+            ]),
+            json!([]),
+        );
+        assert_eq!(
+            judge(Some(&dated), &reads, &exists, &[], &[]),
+            BTreeSet::from([Failure::NotAReport])
+        );
+        assert_eq!(
+            shape_problem(report_skill, &dated).as_deref(),
+            Some("finding 2 has a field the report does not have: date")
+        );
+        let good = report(cite("a", 1), json!([]));
+        assert!(judge(Some(&good), &reads, &exists, &[], &[]).is_empty());
+        assert_eq!(shape_problem(report_skill, &good), None);
+        let cases = [
+            (
+                json!({"title": "T", "question": "Q?", "summary": "S.", "findings": [], "gaps": [], "notes": "n"}),
+                "it has a field the report does not have: notes",
+            ),
+            (
+                json!({"title": "T", "question": "Q?", "findings": [], "gaps": []}),
+                "its summary is missing, empty, not a text, or longer than 4000 characters",
+            ),
+            (
+                json!({"title": "T", "question": "Q?", "summary": "S.", "findings": {}, "gaps": []}),
+                "its findings are missing or not a list",
+            ),
+            (
+                json!({"title": "T", "question": "Q?", "summary": "S.", "findings": [{"claim": "c", "citations": []}], "gaps": []}),
+                "finding 1 has 0 citations; it needs 1 to 20",
+            ),
+            (
+                json!({"title": "T", "question": "Q?", "summary": "S.", "findings": [{"claim": "c", "citations": ["a#1"]}], "gaps": []}),
+                "citation 1 of finding 1 is neither {source_id, passage} nor {url} with an https:// address",
+            ),
+            (json!([1, 2]), "it is not a JSON object"),
+        ];
+        for (bad, why) in cases {
+            let bytes = bad.to_string().into_bytes();
+            assert_eq!(
+                judge(Some(&bytes), &reads, &exists, &[], &[]),
+                BTreeSet::from([Failure::NotAReport]),
+                "{bad}"
+            );
+            assert_eq!(
+                shape_problem(report_skill, &bytes).as_deref(),
+                Some(why),
+                "{bad}"
+            );
+        }
+        // A key a model wrote is named shortened and without control characters.
+        let long_key = format!("x\u{7}{}", "k".repeat(100));
+        let odd = json!({"title": "T", "question": "Q?", "summary": "S.", "findings": [], "gaps": [], long_key: 1});
+        assert_eq!(
+            shape_problem(report_skill, odd.to_string().as_bytes()).as_deref(),
+            Some(
+                format!(
+                    "it has a field the report does not have: x{}…",
+                    "k".repeat(59)
+                )
+                .as_str()
+            )
+        );
+
+        // The table: the same, with its own shape.
+        let row = json!([
+            {"column": "supplier", "value": "Acme Parts", "source_id": "a", "passage": 1, "unit": "EUR"}
+        ]);
+        let extra = table(json!([row]), json!([]));
+        assert_eq!(
+            judge_table(Some(&extra), &reads, &exists, &[], &[]),
+            BTreeSet::from([Failure::NotATable])
+        );
+        assert_eq!(
+            shape_problem(TABLE_SKILL, &extra).as_deref(),
+            Some("cell 1 of row 1 has a field the table does not have: unit")
+        );
+        let good = table(json!([[cell("supplier", "Acme Parts", "a", 1)]]), json!([]));
+        assert!(judge_table(Some(&good), &reads, &exists, &[], &[]).is_empty());
+        assert_eq!(shape_problem(TABLE_SKILL, &good), None);
+        let twice = json!({"title": "Offers", "question": "Compare.", "columns": [
+            {"name": "supplier", "type": "text", "description": "Who."},
+            {"name": "supplier", "type": "text", "description": "Who again."}
+        ], "rows": [], "gaps": ["none"]});
+        assert_eq!(
+            shape_problem(TABLE_SKILL, twice.to_string().as_bytes()).as_deref(),
+            Some("column 2's name is used twice: supplier")
+        );
+        let money = json!({"title": "Offers", "question": "Compare.", "columns": [
+            {"name": "price", "type": "money", "description": "Price."}
+        ], "rows": [], "gaps": ["none"]});
+        assert_eq!(
+            shape_problem(TABLE_SKILL, money.to_string().as_bytes()).as_deref(),
+            Some("column 1's type is not text, number or date")
+        );
+        // Not JSON, or no output: no shape to speak of (`not_json`, `no_report` say it).
+        assert_eq!(shape_problem(report_skill, b"not json"), None);
     }
 
     #[test]

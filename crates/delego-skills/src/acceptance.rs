@@ -11,7 +11,7 @@
 //! run, or (M5 T5.12) an address a tool's answer in this run held, as written there. The event
 //! chain is checked by the ledger, next to this (`ctl run check`).
 
-use crate::evals::{Reads, TABLE_SKILL, judge_output};
+use crate::evals::{Failure, Reads, TABLE_SKILL, judge_output, shape_problem};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -224,15 +224,31 @@ fn output_problems(
             )
             .unwrap_or(false)
     };
-    for failure in judge_output(
+    let failures = judge_output(
         skill_id,
         report.as_deref(),
         &reads,
         &exists,
         used,
         skill_tools,
-    ) {
+    );
+    for failure in &failures {
         problems.push(format!("rubric: {}", failure.as_str()));
+    }
+    // M5 T5.13: what broke the shape, in plain words, next to the rubric's word for it.
+    let shape_refused =
+        failures.contains(&Failure::NotAReport) || failures.contains(&Failure::NotATable);
+    if shape_refused
+        && let Some(why) = report
+            .as_deref()
+            .and_then(|bytes| shape_problem(skill_id, bytes))
+    {
+        let what = if skill_id == TABLE_SKILL {
+            "table"
+        } else {
+            "report"
+        };
+        problems.push(format!("the {what}'s shape: {why}"));
     }
     Ok(problems)
 }

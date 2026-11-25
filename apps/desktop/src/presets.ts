@@ -121,21 +121,22 @@ export function presetOfCore(agent: CoreAgent): AgentPreset {
 }
 
 /** The agents the person made: those Core defines beyond the app's own. */
-export function useYourAgents(): { agents: AgentPreset[]; loaded: boolean } {
+export function useYourAgents(): { agents: AgentPreset[]; loaded: boolean; reload: () => void } {
   const core = useCoreAgents();
   const own = new Set(AGENTS.map((agent) => agent.coreId));
   const agents = [...core.byId.values()].filter((agent) => !own.has(agent.agent_id)).map(presetOfCore);
-  return { agents, loaded: core.loaded };
+  return { agents, loaded: core.loaded, reload: core.reload };
 }
 
-/** The agent a run belongs to: the preset whose skill the run pinned. */
-export function agentOfSkill(skill: string | null | undefined): AgentPreset | undefined {
-  return skill ? AGENTS.find((agent) => agent.skill === skill) : undefined;
+/** The agent a run belongs to: the preset whose skill the run pinned, the app's own first,
+ * then the person's (`yours`, M5 T5.13). */
+export function agentOfSkill(skill: string | null | undefined, yours: AgentPreset[] = []): AgentPreset | undefined {
+  return skill ? (AGENTS.find((agent) => agent.skill === skill) ?? yours.find((agent) => agent.skill === skill)) : undefined;
 }
 
 /** The name a run's agent goes by in the conversation; "the agent" for a run of no preset. */
-export function agentName(skill: string | null | undefined): string {
-  return agentOfSkill(skill)?.name ?? "the agent";
+export function agentName(skill: string | null | undefined, yours: AgentPreset[] = []): string {
+  return agentOfSkill(skill, yours)?.name ?? "the agent";
 }
 
 /** The text with its first letter in capitals, to start a sentence or a label. */
@@ -169,10 +170,10 @@ export function presetConfig(
 }
 
 /** The agents Core defines, by id (M5 T5.3). */
-export function useCoreAgents(): { byId: Map<string, CoreAgent>; problem: string | null; loaded: boolean } {
+export function useCoreAgents(): { byId: Map<string, CoreAgent>; problem: string | null; loaded: boolean; reload: () => void } {
   const listed = usePolled<{ agents: CoreAgent[] }>("agent_list");
   const byId = new Map((listed.value?.agents ?? []).map((agent) => [agent.agent_id, agent]));
-  return { byId, problem: listed.problem, loaded: listed.value !== null };
+  return { byId, problem: listed.problem, loaded: listed.value !== null, reload: listed.reload };
 }
 
 /** An agent's Core definition in plain words: its version, its tools and their effect. */

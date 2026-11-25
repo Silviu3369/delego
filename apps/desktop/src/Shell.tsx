@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AGENTS } from "./presets";
+import { AGENTS, useYourAgents } from "./presets";
 import { call, type RunSummary } from "./core";
 import { Glyph } from "./ui";
 import { WatchlistRail } from "./Watchlist";
@@ -242,6 +242,7 @@ export function Palette({ go, onClose }: { go: (place: Place) => void; onClose: 
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [runs, setRuns] = useState<RunSummary[]>([]);
+  const yours = useYourAgents().agents;
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -257,7 +258,7 @@ export function Palette({ go, onClose }: { go: (place: Place) => void; onClose: 
         items.map((item) => ({ label: `Go to ${item.label}`, hint: group, run: () => go({ name: item.place } as Place) })),
       ),
       { label: "Go to Settings", hint: "Settings", run: () => go({ name: "settings" }) },
-      ...AGENTS.filter((agent) => !agent.planned).flatMap((agent) => [
+      ...[...AGENTS.filter((agent) => !agent.planned), ...yours].flatMap((agent) => [
         { label: `Assign work to ${agent.name}`, hint: "Assign work", run: () => go({ name: "assign", agentId: agent.id }) },
         { label: `Open ${agent.name}`, hint: "Agent", run: () => go({ name: "agent", agentId: agent.id }) },
       ]),
@@ -265,7 +266,7 @@ export function Palette({ go, onClose }: { go: (place: Place) => void; onClose: 
     ];
     const words = query.trim().toLowerCase();
     return words ? all.filter((c) => `${c.label} ${c.hint}`.toLowerCase().includes(words)) : all;
-  }, [query, runs, go]);
+  }, [query, runs, go, yours]);
 
   const pick = (command: Command | undefined) => {
     if (command) {

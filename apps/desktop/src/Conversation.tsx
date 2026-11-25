@@ -244,7 +244,7 @@ function FollowUp({ state, agent, onOpenRun }: { state: RunState; agent: string;
 
 export function Conversation({ run, onOpenRun }: { run: RunData; onOpenRun: (runId: string) => void }) {
   const state = run.state;
-  const agent = agentName(state?.pinned.skill?.id);
+  const agent = state?.pinned.agent?.name ?? agentName(state?.pinned.skill?.id);
   const lines = linesOf(state, run.events);
   const question = openQuestion(state);
   const finished = state ? TERMINAL.includes(state.status) : false;

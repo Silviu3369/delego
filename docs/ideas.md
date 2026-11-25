@@ -22,6 +22,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-12 | Agent plans: agents coordinated by a plan Core runs, with an optional reviewer | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams (`milestones/M6-agent-teams.md`), with I-13 and I-14 |
 | I-13 | The shared state of one piece of work, known to each of its agents | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams |
 | I-14 | Agents that work together without overlapping: who does what, how they talk, what they share | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams; its phases A to D are M6's tasks |
+| I-15 | Organizational knowledge: a governed intelligence layer for a team or a company | Kept as an idea (Silviu, 25 Nov 2026). Decide when the M7 gate has passed and an organizational use case gives a workload; its first step is a W5 prototype and an ADR for an entity layer |
 
 ---
 
@@ -219,3 +220,51 @@ Silviu's question (21 Nov 2026): two or more agents working on things that belon
   - D. Notes proposed as curated memory. Needs T5.7.
 - **Tested by.** Ownership: a plan with two concurrent steps owning one output is refused, and a write outside a step's outputs is refused. Claiming: each step's task is created once, across crashes (recovery suite). Notes: a hostile note (an instruction to send data elsewhere, to skip a check) changes no authority, starts no step and appears only as data. The coordinator: a move outside the closed list, or outside the plan's bounds (a third rework when two are allowed, a step it may not add), is refused; a hostile output that tells it to approve something gains nothing. The board lists only recorded facts, filtered by data class. A fan-out over N items creates N runs within the plan's limits, never more. Cost: the plan's limits hold across all its steps.
 - **Open for Silviu.** The first workload (for example several Investigators on separate documents merged into one report, then W2); how many parallel steps a plan may have (the sources start at 3 to 5); whether notes are kept after their plan ends.
+
+---
+
+## I-15 — Organizational knowledge: a governed intelligence layer for a team or a company
+
+Silviu's idea (25 Nov 2026), discussed and kept as an idea, to develop if the occasion arises; the current plan (M5, then M6 and M7) does not change. The question: can Delego evolve into the governed intelligence layer through which an organization understands its own knowledge, operations, relationships and processes, independent of any AI model? The answer recorded: yes, in steps, as long as Delego stays a system of verified evidence and relations in which the model reads and proposes, never an oracle that "knows" the company. The proven risks are not the model but source-level permissions, the accuracy and freshness of what is kept, and the move from one user to many.
+
+- **The vision.** A company connects its sources step by step (Microsoft 365 and email, ERP, CRM and ticketing, documents and contracts, IT inventory and monitoring, the organization chart, customers and suppliers, past decisions and incidents). Delego builds a structured understanding (who is responsible for a process, which systems support it, who depends on them, which contracts and policies apply, what a change in one place affects elsewhere) and answers questions such as "which processes depend on this server?" with cited evidence, reasoning across dependencies and stated uncertainty. Specialised agents (IT, security, HR, finance, logistics, operations, management) share that foundation only within their own authority.
+- **Already in Delego** (established decisions):
+  - knowledge independent of the model: ADR-027 and the product contract's promise 8 (the data stays readable and exportable without Delego);
+  - provenance: a context manifest per model call, the hash-chained event record, receipts, citations checked by code;
+  - curated memory (ADR-017, M5 T5.7): a model only proposes, the person keeps, corrects or rejects; supersession, expiry, review when a source changes. This is the split between authoritative facts and AI interpretations the vision asks for;
+  - versioned sources with a data class each, and retrieval whose scope is part of the query (§13.4);
+  - relations as a projection over relational records, model-proposed relations labelled `INFERRED`, no graph database unless measured traversals fail (ADR-020, §17);
+  - procedures as versioned skills and routines (Agent Studio, M5 T5.13); scheduled reads (routines, M5 T5.9);
+  - governance: data classes and localities (ADR-016), the policy, approvals, native confirmations, disabled tools, agents that only narrow their skill's tools, prompt-injection defences; agent teams with a work board and typed notes planned in M6.
+- **The gaps, hardest first:**
+  1. **Identity and many users.** Delego is one user on one PC (§2); multi-user and cloud-hosted operation are non-goals (§1.3), and the trust boundary is the Windows user (ADR-024). A department needs people's identities, groups, roles and departmental isolation: new ADRs touching ADR-001, ADR-002 and ADR-024. This is a fork in the architecture, not an increment.
+  2. **Source-level permissions.** Every indexed passage must carry its source's permissions and follow their changes, or Delego becomes an oracle that leaks documents. Today a scope is a workspace and a data class.
+  3. **Read connectors with incremental sync** (delta changes, rate limits, OAuth, ADR-022), and the choice per source between a synced copy and a federated query at question time.
+  4. **An entity layer:** people, systems, processes, suppliers and contracts, relations with provenance and a validity interval, and entity resolution (two spellings of one supplier).
+  5. **Validity in time in the world** (valid from, valid until), beyond today's versions and supersession.
+  6. **Contradictions and staleness across sources:** research-grade; only ever proposals.
+  7. **Scale:** SQLite and FTS5 suit one PC; a company may need a server and another search engine, to be measured, not assumed; embeddings only when a labelled evaluation shows misses (§13.4).
+  8. **Evaluation:** labelled question sets and a ground truth; today only shape and citations are checked.
+- **Challenged:**
+  - a complete "digital twin" of a company is not attainable: data is incomplete and much knowledge is tacit. "What if our main supplier stopped delivering for two weeks?" needs stock, lead times and consumption from the ERP: a deterministic calculation Delego can feed with cited inputs, not a model's prediction;
+  - unattended continuous extraction accumulates errors, and nobody approves tens of thousands of facts. Three tiers instead of one: *SOURCE* (structured data from the system of record, its row cited), *INFERRED* (a model's proposal, a hint only, marked so), *CONFIRMED* (kept by a person);
+  - the seven kinds of memory are a useful taxonomy but not seven stores: in Delego's terms they are sources, entities and relations, curated statements (strategic ones are memory with a scope), procedures, and the event record;
+  - GraphRAG's model-written community summaries are costly, go stale and carry weak provenance: only if an evaluation shows multi-hop questions failing;
+  - model independence holds for what is stored; the quality of future extraction still depends on the model, which the manifests already record;
+  - permission-aware enterprise search exists in large office suites; Delego's difference is governed action, verifiable provenance, any model including a local one, and proof of where data went (I-8).
+- **Steps** (proposals):
+  | Step | What | Needs |
+  | --- | --- | --- |
+  | 0 | Personal, one user (M5 to M7) | What is being built |
+  | 1 | Organizational knowledge for one person, still local: entities and relations with SOURCE, INFERRED and CONFIRMED, extraction as a skill that only proposes, one or two read connectors, the bounded relationship view (M7) | A workload (W5) and an ADR for the entity layer; no new database |
+  | 2 | A team or a department: first each person's own Delego exchanging signed packages of curated knowledge, verified locally; only then, if needed, a shared Core on a department server | ADRs for identity, source permissions and the trust model |
+  | 3 | A company: a server, source permissions propagated, roles, retention and deletion (GDPR), central audit | Practically another edition, with its own threat review |
+- **Smallest useful prototype:** an IT dependency map of a synthetic company (30 to 50 documents: an inventory of servers and applications as CSV, process descriptions, supplier contracts, incident tickets, an organization chart). Delego builds entities (server, application, process, department, supplier, contract, person) and relations (`RUNS_ON`, `SUPPORTS`, `OWNED_BY`, `DEPENDS_ON`, `SUPPLIED_BY`), each with its citation and tier, and answers "if server X fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?" from confirmed relations, cited evidence and stated gaps. In today's patterns: a `relation.propose` tool (like `memory.propose`), approval in batches or by source for SOURCE relations, a bounded, permission-filtered `graph.neighbours` tool (R1), and an impact-analysis skill checked by code.
+- **Tested by** (measurable criteria):
+  - knowledge accuracy: precision and recall of entities and relations against the synthetic company's ground truth (CONFIRMED precision at least 0.95; INFERRED measured apart), entity-resolution F1;
+  - answers: at least 50 labelled questions, multi-hop included; recall@k of the passages needed; for impact questions, the overlap (Jaccard) of the affected set with the truth, judged by code;
+  - provenance: every claim's citations resolve to passages read in the run (today's rubric); no CONFIRMED relation without a source;
+  - freshness: time from a source's change to an update or a review flag; the share of stale facts caught after a controlled set of changes; injected contradictions detected;
+  - security: no passage of a forbidden source in any context manifest; a hostile document that tries to add a relation or to escalate gains nothing; data-residency tests;
+  - usefulness: time to an answer against doing it by hand; answers the person rates correct and actionable; decisions asked per 100 facts, kept low;
+  - model independence: the same questions on two models, one local; the knowledge store unchanged, accuracy reported per model (I-4).

@@ -1,5 +1,5 @@
 import { CircleCheck, CircleQuestionMark, FileText, KeyRound, Wrench } from "lucide-react";
-import { AGENTS, agentName, cap } from "./presets";
+import { AGENTS, agentName, cap, useYourAgents, type AgentPreset } from "./presets";
 import { AgentTile } from "./Agents";
 import type { ApprovalView, ArtifactSummary, RunSummary, ToolServerView } from "./core";
 import { changedTools } from "./ToolServers";
@@ -17,7 +17,7 @@ import { TERMINAL, eventWithKind, localTime, stateWords, statusText, waitingText
 // with what each did last, what finished recently, the latest outputs and the engine. All read
 // from Core, nothing kept between openings.
 
-function RunCard({ summary, onOpen }: { summary: RunSummary; onOpen: () => void }) {
+function RunCard({ summary, yours, onOpen }: { summary: RunSummary; yours: AgentPreset[]; onOpen: () => void }) {
   const run = useRun(summary.run_id);
   const status = run.state ?? summary;
   const waiting = waitingText(status.waiting_reason);
@@ -39,7 +39,7 @@ function RunCard({ summary, onOpen }: { summary: RunSummary; onOpen: () => void 
         <p>{`Pending approvals: ${run.approvals.length}`}</p>
         <p>{`Live updates: ${connectionText(run.connection)}`}</p>
       </div>
-      <p className="small muted">{`${cap(agentName(summary.skill_id))} · ${stepsLine(summary)} · ${lastLine(summary)}`}</p>
+      <p className="small muted">{`${cap(agentName(summary.skill_id, yours))} · ${stepsLine(summary)} · ${lastLine(summary)}`}</p>
       <button type="button" className="btn" onClick={onOpen} aria-label={`Open run ${summary.goal}`}>
         Open
       </button>
@@ -63,6 +63,7 @@ export function Home({
   onOpenToolServers: () => void;
 }) {
   const runs = usePolled<{ runs: RunSummary[] }>("run_list");
+  const yours = useYourAgents();
   const approvals = usePolled<{ approvals: ApprovalView[] }>("approval_list");
   const reports = usePolled<{ artifacts: ArtifactSummary[] }>("artifact_list");
   const servers = usePolled<{ servers: ToolServerView[] }>("tool_server_list");
@@ -119,7 +120,7 @@ export function Home({
               key={run.run_id}
               runId={run.run_id}
               goal={run.goal}
-              agent={agentName(run.skill_id)}
+              agent={agentName(run.skill_id, yours.agents)}
               onOpenRun={onOpenRun}
               onAnswered={runs.reload}
             />
@@ -165,7 +166,7 @@ export function Home({
           Agents
         </h3>
         <div className="agent-grid">
-          {AGENTS.map((agent) => (
+          {[...AGENTS, ...yours.agents].map((agent) => (
             <AgentTile key={agent.id} agent={agent} runs={all} onOpen={() => onOpenAgent(agent.id)} onAssign={() => onAssign(agent.id)} />
           ))}
         </div>
@@ -181,7 +182,7 @@ export function Home({
         {runs.value !== null && live.length === 0 && <p className="muted">No run is working now.</p>}
         <div className="run-grid">
           {live.map((run) => (
-            <RunCard key={run.run_id} summary={run} onOpen={() => onOpenRun(run.run_id)} />
+            <RunCard key={run.run_id} summary={run} yours={yours.agents} onOpen={() => onOpenRun(run.run_id)} />
           ))}
         </div>
       </section>
@@ -193,7 +194,7 @@ export function Home({
           </h3>
           <div className="run-grid">
             {finished.map((run) => (
-              <RunCard key={run.run_id} summary={run} onOpen={() => onOpenRun(run.run_id)} />
+              <RunCard key={run.run_id} summary={run} yours={yours.agents} onOpen={() => onOpenRun(run.run_id)} />
             ))}
           </div>
         </section>

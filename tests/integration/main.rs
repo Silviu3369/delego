@@ -2900,6 +2900,7 @@ fn t513_a_skill_written_in_agent_studio_is_tried_enabled_and_its_agent_runs() {
     window.press_when_shown(MAIN_WINDOW, "Make the agent");
     window.wait_for(&[
         "Agent made: Supplier notes. Assign it work like any other agent.".to_string(),
+        "Agents with this skill: Supplier notes.".to_string(),
     ]);
     window.press_when_shown(MAIN_WINDOW, "Assign work to Supplier notes");
     window.when_shown("the objective", || {
@@ -2927,4 +2928,8 @@ fn t513_a_skill_written_in_agent_studio_is_tried_enabled_and_its_agent_runs() {
     assert_eq!(done["pinned"]["max_class"], "R2");
     let checked = answered(&dir, &["run", "check", &run]);
     assert_eq!(checked["passed"], true, "{checked}");
+
+    // The person's agent has its tile in the Control room, like the app's own.
+    window.press_when_shown(MAIN_WINDOW, "Control room");
+    window.wait_for(&["Supplier notes".to_string(), "Revenue reports".to_string()]);
 }

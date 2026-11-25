@@ -2,7 +2,7 @@ import { FileInput, FilePlus, FileText } from "lucide-react";
 import { useState } from "react";
 import { call, type ArtifactSummary, type DocumentView, type RunSummary } from "./core";
 import { usePolled } from "./poll";
-import { agentName, cap } from "./presets";
+import { agentName, cap, useYourAgents } from "./presets";
 import { OutputView } from "./RunView";
 import { MemoryPlace } from "./Memory";
 import { Glyph, PageHead, Untrusted } from "./ui";
@@ -22,6 +22,7 @@ type Tab = "reports" | "documents" | "memory";
 function Reports({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const artifacts = usePolled<{ artifacts: ArtifactSummary[] }>("artifact_list");
   const runs = usePolled<{ runs: RunSummary[] }>("run_list");
+  const yours = useYourAgents().agents;
   const [open, setOpen] = useState<string | null>(null);
   const runOf = (id: string | null) => (id ? (runs.value?.runs ?? []).find((run) => run.run_id === id) : undefined);
   const list = artifacts.value?.artifacts ?? [];
@@ -38,7 +39,7 @@ function Reports({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
               <span className="grow">
                 {`${artifact.path}, version ${artifact.version}`}
                 <span className="small muted block">
-                  {`${localTime(artifact.created_at_ms)}${run ? ` · ${cap(agentName(run.skill_id))} · "${run.goal}"` : ""}`}
+                  {`${localTime(artifact.created_at_ms)}${run ? ` · ${cap(agentName(run.skill_id, yours))} · "${run.goal}"` : ""}`}
                 </span>
               </span>
               <button type="button" className="btn btn-quiet" onClick={() => setOpen(open === artifact.artifact_id ? null : artifact.artifact_id)} aria-expanded={open === artifact.artifact_id}>

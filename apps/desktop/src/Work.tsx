@@ -1,6 +1,6 @@
 import { CornerDownRight, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
-import { AGENTS, agentName, agentOfSkill, cap } from "./presets";
+import { AGENTS, agentName, agentOfSkill, cap, useYourAgents, type AgentPreset } from "./presets";
 import type { RunSummary } from "./core";
 import { usePolled } from "./poll";
 import { Glyph, PageHead, Pill } from "./ui";
@@ -37,7 +37,7 @@ export function lastLine(run: RunSummary): string {
   return run.last_event_kind ? `Last: ${eventWithKind(run.last_event_kind)}, ${ago(run.last_activity_at_ms)}` : "Last: nothing yet";
 }
 
-function TaskTile({ run, runs, onOpen }: { run: RunSummary; runs: RunSummary[]; onOpen: () => void }) {
+function TaskTile({ run, runs, yours, onOpen }: { run: RunSummary; runs: RunSummary[]; yours: AgentPreset[]; onOpen: () => void }) {
   const plain = stateWords(run.status, run.waiting_reason);
   const waiting = waitingText(run.waiting_reason);
   const followed = run.follows ? runs.find((other) => other.run_id === run.follows) : undefined;
@@ -45,7 +45,7 @@ function TaskTile({ run, runs, onOpen }: { run: RunSummary; runs: RunSummary[]; 
     <li className={`tile tone-${plain.tone}`}>
       <button type="button" className="tile-open" onClick={onOpen} aria-label={`Open the task ${run.goal}`}>
         <span className="tile-top">
-          <span className="tile-agent">{cap(agentName(run.skill_id))}</span>
+          <span className="tile-agent">{cap(agentName(run.skill_id, yours))}</span>
           <Pill tone={plain.tone}>{plain.words}</Pill>
         </span>
         <span className="tile-goal">{run.goal}</span>
@@ -69,14 +69,15 @@ export function WorkBoard({ onOpenRun, onAssign }: { onOpenRun: (runId: string) 
   const listed = usePolled<{ runs: RunSummary[] }>("run_list");
   const [agent, setAgent] = useState<string>("all");
   const [query, setQuery] = useState("");
+  const yours = useYourAgents().agents;
   const runs = useMemo(() => listed.value?.runs ?? [], [listed.value]);
   const shown = useMemo(() => {
     const words = query.trim().toLowerCase();
     return runs.filter((run) => {
-      const ofAgent = agent === "all" || agentOfSkill(run.skill_id)?.id === agent || (agent === "none" && !agentOfSkill(run.skill_id));
+      const ofAgent = agent === "all" || agentOfSkill(run.skill_id, yours)?.id === agent || (agent === "none" && !agentOfSkill(run.skill_id, yours));
       return ofAgent && (!words || run.goal.toLowerCase().includes(words) || run.run_id.includes(words));
     });
-  }, [runs, agent, query]);
+  }, [runs, agent, query, yours]);
 
   return (
     <section className="page page-wide" aria-labelledby="work-title">
@@ -88,7 +89,7 @@ export function WorkBoard({ onOpenRun, onAssign }: { onOpenRun: (runId: string) 
       </PageHead>
       <div className="board-tools">
         <div className="chips" role="group" aria-label="Filter by agent">
-          {[{ id: "all", name: "All agents" }, ...AGENTS.filter((a) => !a.planned), { id: "none", name: "No agent" }].map((option) => (
+          {[{ id: "all", name: "All agents" }, ...AGENTS.filter((a) => !a.planned), ...yours, { id: "none", name: "No agent" }].map((option) => (
             <button key={option.id} type="button" className="chip" aria-pressed={agent === option.id} onClick={() => setAgent(option.id)}>
               {option.name}
             </button>
@@ -115,7 +116,7 @@ export function WorkBoard({ onOpenRun, onAssign }: { onOpenRun: (runId: string) 
               ) : (
                 <ul className="tiles">
                   {items.map((run) => (
-                    <TaskTile key={run.run_id} run={run} runs={runs} onOpen={() => onOpenRun(run.run_id)} />
+                    <TaskTile yours={yours} key={run.run_id} run={run} runs={runs} onOpen={() => onOpenRun(run.run_id)} />
                   ))}
                 </ul>
               )}

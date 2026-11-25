@@ -202,6 +202,51 @@ fn a_written_skill_is_enabled_only_after_its_trial_passed_and_an_agent_uses_it()
         "{lines:?}"
     );
 
+    // A trial whose report has a field the report's shape does not have (a model added a
+    // `date` to its finding in Silviu's try, 25 Nov 2026): the check says so in plain words,
+    // and the version is still not enabled.
+    let dated = json!({
+        "title": "Q3 revenue",
+        "question": "What do the documents say about Q3 revenue?",
+        "summary": "Revenue grew 12% in the third quarter.",
+        "findings": [{"date": "2026-09-30", "claim": "Revenue grew 12% in the third quarter.",
+                      "citations": [{"source_id": source, "passage": 1}]}],
+        "gaps": []
+    });
+    let (_, started) = with_file(
+        &dir,
+        &["skill", "trial"],
+        "trial-dated",
+        &trial_body(
+            &digest,
+            json!([
+                {"tool_calls": [{"name": "workspace.search", "arguments": {"query": "revenue third quarter"}}]},
+                {"tool_calls": [{"name": "artifact.write", "arguments": {"path": "reports/dated.json", "media_type": "application/json", "content": dated.to_string()}}]},
+                {"text": "The report is written."}
+            ]),
+        ),
+    );
+    let dated_run = started["run_id"].as_str().expect("run").to_string();
+    assert_eq!(finished(&dir, &dated_run)["status"], "SUCCEEDED");
+    let (code, lines, _) = ctl(&dir, &["run", "check", &dated_run]);
+    assert_eq!(code, Some(1), "{lines:?}");
+    let checked = &lines[0]["body"];
+    assert_eq!(checked["passed"], false, "{checked}");
+    assert_eq!(
+        checked["problems"],
+        json!([
+            "rubric: not_a_report",
+            "the report's shape: finding 1 has a field the report does not have: date"
+        ]),
+        "{checked}"
+    );
+    let (code, _, _) = ctl(&dir, &["skill", "enable", &digest]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a trial that failed its check enables nothing"
+    );
+
     // A trial that passes its check: then it is enabled.
     let (_, started) = with_file(
         &dir,

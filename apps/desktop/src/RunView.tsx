@@ -554,7 +554,7 @@ export function RunView({
       </button>
       <header className="task-head">
         <div className="grow">
-          <p className="eyebrow">{`Task for ${agentName(pinned?.skill?.id)}`}</p>
+          <p className="eyebrow">{`Task for ${pinned?.agent?.name ?? agentName(pinned?.skill?.id)}`}</p>
           <h2 id="run-title" className="page-title">
             {state?.goal ?? "Run"}
           </h2>
