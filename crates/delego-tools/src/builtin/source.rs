@@ -1,6 +1,8 @@
 //! `source.read`: one source of the run's scope, a bounded part at a time (R1, local).
 
-use super::{Builtins, READ_MAX_BYTES, descriptor, off_thread, scope_of, text_argument};
+use super::{
+    Builtins, READ_MAX_BYTES, descriptor, off_thread, origin_for_model, scope_of, text_argument,
+};
 use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
@@ -25,7 +27,7 @@ impl SourceRead {
 pub(super) fn source_receipt(text: SourceText, start: u32) -> Value {
     json!({
         "source_id": text.source_id,
-        "origin": text.origin,
+        "origin": origin_for_model(&text.origin),
         "version": text.version,
         "data_class": text.data_class.as_str(),
         "start": start,

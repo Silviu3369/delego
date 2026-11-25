@@ -239,6 +239,8 @@ Local model servers on loopback usually have no authentication; any local proces
 
 Switching provider never widens authority. There is no automatic fallback to another provider.
 
+No local path reaches a model (Silviu, 25 Nov 2026). A tool's answer names a document by its file name only: `workspace.search`, `source.read` and `inbox.read` give a `file:<path>` origin as `file:<its file name>`, as the WebView gets it (§7), so neither the folders nor the Windows user name in them leave the computer with a model call. The full path stays in the local record of the source, and the person sees only the name too. Found in Silviu's try of M5 T5.13, where a remote model was told `file:C:\Users\…` paths. Test: `a_model_is_told_a_files_name_never_its_local_path` (`crates/delego-tools/tests/builtin.rs`).
+
 ---
 
 ## 10. MCP
@@ -318,6 +320,7 @@ Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings 
 | Unqualified model drives a tool workflow | Qualification gate | Q18 |
 | Runaway agent | Budgets, cancellation, at most four runs worked on at once (M5 T5.19; reconciliations and closings of cancelled runs in a lane of their own, never behind them) | Q11; `apps/engine/tests/concurrency.rs` |
 | A compromised WebView writes a skill to give an agent more authority | A written skill requests only tools among its template's and the tool servers' approved read-only tools, chosen in the manifest Core writes; tools never come from the procedure's text; `local/` is Agent Studio's namespace only; a version is enabled only after its trial task passed its check by code, judged with the template's rubric; every call is still decided by the policy (M5 T5.13) | `apps/engine/tests/studio.rs`, window test t513 (Agent Studio) |
+| A remote model learns the person's folders or Windows user name from a document's path | Tools name a document by its file name only (`file:<name>`); the full path stays in the local record (§9, 25 Nov 2026) | `a_model_is_told_a_files_name_never_its_local_path` |
 | Path traversal or reparse point | File ids, canonical checks; tool file names (`inbox.read`, `artifact.write`) through the path rules; `skill.read` answers only a file its run pinned, by SHA-256, from the stored package (M5 T5.13) | Q4, `apps/engine/tests/library.rs` |
 | A model reads another workspace or a higher data class through a tool | The dispatcher gives tools the run's workspace and data class; retrieval puts the scope inside the query | T2.13, T2.14 tests |
 | Malicious dependency | Lockfiles, cargo-deny, cargo-audit, review | CI |

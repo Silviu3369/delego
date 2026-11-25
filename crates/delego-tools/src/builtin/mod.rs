@@ -116,6 +116,21 @@ fn scope_of(run: ToolRun) -> Scope {
     }
 }
 
+/// A source's origin as a tool's answer gives it, and so as a model is told it. Invariant: no
+/// local path reaches a model. A document's `file:<path>` becomes `file:<its file name>`, as the
+/// WebView gets it (`shell::for_webview`), so neither the folders nor the Windows user name in
+/// them leave the computer with a model call; the full path stays in the local record of the
+/// source (Silviu, 25 Nov 2026). Any other origin (`web:…`) is given as it is.
+fn origin_for_model(origin: &str) -> String {
+    match origin.strip_prefix("file:") {
+        Some(path) => {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+            format!("file:{name}")
+        }
+        None => origin.to_string(),
+    }
+}
+
 /// Runs `work` on a blocking thread. If the thread dies, the call ends with `crashed`: a read
 /// had no effect (`Definite`), a write may have had one (`Ambiguous`).
 fn off_thread<F>(

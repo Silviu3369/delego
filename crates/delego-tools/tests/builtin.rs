@@ -686,3 +686,86 @@ async fn an_inbox_read_past_the_time_limit_is_reconciled_by_reading_again() {
         "ingested once"
     );
 }
+
+/// No local path reaches a model (Silviu, 25 Nov 2026): a document's `file:` origin is given in
+/// a tool's answer by its file name only, as the WebView gets it, so neither the folders nor the
+/// Windows user name in them leave the computer with a model call. Other origins are unchanged.
+/// The full path stays in the local record of the source.
+#[tokio::test]
+async fn a_model_is_told_a_files_name_never_its_local_path() {
+    let world = world("names", Limits::default(), false);
+    let mine = world.run.workspace;
+    let windows = world.document(
+        mine,
+        "file:C:\\Users\\someone\\Documents\\Board\\q3 results.md",
+        DataClass::Internal,
+        "Revenue grew 12%.",
+    );
+    let slashes = world.document(
+        mine,
+        "file:/home/someone/notes/costs.md",
+        DataClass::Internal,
+        "Revenue costs rose 4%.",
+    );
+    let web = world.document(
+        mine,
+        "web:https://docs.example.test/revenue",
+        DataClass::Internal,
+        "Revenue guidance.",
+    );
+
+    let found = receipt(
+        world
+            .dispatch("n1", WorkspaceSearch::ID, &json!({"query": "revenue"}))
+            .await,
+    );
+    let origins: BTreeMap<String, String> = found["passages"]
+        .as_array()
+        .expect("passages")
+        .iter()
+        .map(|p| {
+            (
+                p["source_id"].as_str().expect("id").to_string(),
+                p["origin"].as_str().expect("origin").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(origins[&windows], "file:q3 results.md", "{found}");
+    assert_eq!(origins[&slashes], "file:costs.md", "{found}");
+    assert_eq!(
+        origins[&web], "web:https://docs.example.test/revenue",
+        "{found}"
+    );
+
+    let read = receipt(
+        world
+            .dispatch("n2", SourceRead::ID, &json!({"source_id": windows}))
+            .await,
+    );
+    assert_eq!(read["origin"], "file:q3 results.md", "{read}");
+
+    // A file of the inbox: its name, never the data folder's path.
+    std::fs::write(world.dir.join("inbox").join("note.md"), "Churn rose.").expect("file");
+    let inbox = receipt(
+        world
+            .dispatch("n3", InboxRead::ID, &json!({"name": "note.md"}))
+            .await,
+    );
+    assert_eq!(inbox["origin"], "file:note.md", "{inbox}");
+
+    // Nothing the model was told holds a folder; the local record keeps the full path.
+    for told in [&found, &read, &inbox] {
+        let text = told.to_string();
+        assert!(!text.contains("someone"), "{text}");
+        assert!(
+            !text.contains("inbox\\\\") && !text.contains("inbox/"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        world.count(&format!(
+            "SELECT COUNT(*) FROM sources WHERE id = '{windows}' AND origin = 'file:C:\\Users\\someone\\Documents\\Board\\q3 results.md'"
+        )),
+        1
+    );
+}

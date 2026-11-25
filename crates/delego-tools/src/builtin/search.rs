@@ -1,6 +1,6 @@
 //! `workspace.search`: scoped full-text search (R1, local).
 
-use super::{Builtins, descriptor, off_thread, scope_of, text_argument};
+use super::{Builtins, descriptor, off_thread, origin_for_model, scope_of, text_argument};
 use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
@@ -79,7 +79,7 @@ impl Tool for WorkspaceSearch {
                     .map(|passage| {
                         json!({
                             "source_id": passage.source_id,
-                            "origin": passage.origin,
+                            "origin": origin_for_model(&passage.origin),
                             "version": passage.version,
                             "passage": passage.ordinal,
                             "data_class": passage.data_class.as_str(),
