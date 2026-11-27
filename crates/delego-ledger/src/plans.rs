@@ -76,6 +76,9 @@ pub struct PlanStep {
     pub inputs: Vec<StepInput>,
     /// The artifact paths it owns: the only ones its run may write (M6 T6.2).
     pub outputs: Vec<String>,
+    /// The steps it checks, as their coordinator (M6 T6.4): each one it waits for directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordinates: Vec<String>,
 }
 
 /// An output a step takes from an earlier step.
@@ -166,6 +169,11 @@ pub enum StepStatus {
     Succeeded,
     Failed,
     Stopped,
+    /// Sent back by its coordinator: its next run has not started (M6 T6.4).
+    Rework,
+    /// A coordinator whose run ended after sending work back: it runs again once that work
+    /// succeeded (M6 T6.4).
+    Again,
 }
 
 impl StepStatus {
@@ -176,6 +184,8 @@ impl StepStatus {
             StepStatus::Succeeded => "SUCCEEDED",
             StepStatus::Failed => "FAILED",
             StepStatus::Stopped => "STOPPED",
+            StepStatus::Rework => "REWORK",
+            StepStatus::Again => "AGAIN",
         }
     }
 
@@ -186,6 +196,8 @@ impl StepStatus {
             StepStatus::Succeeded,
             StepStatus::Failed,
             StepStatus::Stopped,
+            StepStatus::Rework,
+            StepStatus::Again,
         ]
         .into_iter()
         .find(|status| status.as_str() == text)
@@ -243,6 +255,8 @@ pub struct PlanRunRecord {
     pub started_at: i64,
     pub deadline_at: i64,
     pub ended_at: Option<i64>,
+    /// The ready step its coordinator chose to start next, until it starts (M6 T6.4).
+    pub next_step: Option<String>,
     pub steps: Vec<StepRecord>,
 }
 
@@ -429,6 +443,7 @@ pub fn check_plan(fields: &PlanFields) -> Result<(), LedgerError> {
         waits.insert(step.key.as_str(), named.into_iter().collect());
     }
     check_no_cycle(&waits)?;
+    check_coordinators(&fields.steps, &by_key)?;
     let before: BTreeMap<&str, BTreeSet<&str>> = waits
         .keys()
         .map(|key| (*key, ancestors(key, &waits)))
@@ -437,6 +452,51 @@ pub fn check_plan(fields: &PlanFields) -> Result<(), LedgerError> {
         check_inputs(step, &by_key, &before[step.key.as_str()])?;
     }
     check_owners(&fields.steps, &before)
+}
+
+/// A coordinator checks only steps it waits for directly, never itself nor another
+/// coordinator, and each step has at most one coordinator (M6 T6.4).
+fn check_coordinators(
+    steps: &[PlanStep],
+    by_key: &BTreeMap<&str, &PlanStep>,
+) -> Result<(), LedgerError> {
+    let coordinators: BTreeSet<&str> = steps
+        .iter()
+        .filter(|step| !step.coordinates.is_empty())
+        .map(|step| step.key.as_str())
+        .collect();
+    let mut coordinated_by: BTreeMap<&str, &str> = BTreeMap::new();
+    for step in steps.iter().filter(|step| !step.coordinates.is_empty()) {
+        for target in &step.coordinates {
+            if target == &step.key {
+                return Err(invalid(format!("step `{}` coordinates itself", step.key)));
+            }
+            if !by_key.contains_key(target.as_str()) {
+                return Err(invalid(format!(
+                    "step `{}` coordinates no step `{target}`",
+                    step.key
+                )));
+            }
+            if !step.waits_for.contains(target) {
+                return Err(invalid(format!(
+                    "step `{}` coordinates only steps it waits for: `{target}` is not one",
+                    step.key
+                )));
+            }
+            if coordinators.contains(target.as_str()) {
+                return Err(invalid(format!(
+                    "a coordinator is not coordinated: `{target}` coordinates other steps"
+                )));
+            }
+            if let Some(other) = coordinated_by.insert(target.as_str(), step.key.as_str()) {
+                return Err(invalid(format!(
+                    "`{target}` has two coordinators: `{other}` and `{}`",
+                    step.key
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_inputs(
@@ -721,12 +781,13 @@ fn read_run_row(row: &Row<'_>) -> Result<PlanRunRecord, delego_storage::rusqlite
         started_at: row.get(7)?,
         deadline_at: row.get(8)?,
         ended_at: row.get(9)?,
+        next_step: row.get(10)?,
         steps: Vec::new(),
     })
 }
 
 const RUN_COLUMNS: &str = "id, workspace_id, plan_id, version, status, status_reason, \
-                           approved_by, started_at, deadline_at, ended_at";
+                           approved_by, started_at, deadline_at, ended_at, next_step";
 
 fn runs_of(connection: &Connection, task: &str) -> Result<Vec<(String, String)>, LedgerError> {
     let mut statement =
@@ -1003,6 +1064,10 @@ pub fn start_step(
                 now.unix_millis()
             ],
         )?;
+        tx.execute(
+            "UPDATE plan_runs SET next_step = NULL WHERE id = ?1 AND next_step = ?2",
+            params![run_text, key],
+        )?;
         let body = json!({
             "step": key,
             "task_id": new_run.task.to_string(),
@@ -1070,20 +1135,30 @@ pub fn close_step(
             StepStatus::Running => {}
             StepStatus::Pending => return Err(invalid(format!("step `{key}` is not running"))),
             // Closed before: a second close writes nothing.
-            StepStatus::Succeeded | StepStatus::Failed | StepStatus::Stopped => return Ok(false),
+            StepStatus::Succeeded
+            | StepStatus::Failed
+            | StepStatus::Stopped
+            | StepStatus::Rework
+            | StepStatus::Again => return Ok(false),
         }
         let body = match &close {
             StepClose::Succeeded(outputs) => {
                 check_outputs(&step, outputs)?;
                 let recorded = serde_json::to_string(outputs)
                     .map_err(|error| invalid(format!("a step's outputs: {error}")))?;
+                // M6 T6.4: a coordinator that sent a step back runs again after it.
+                let mut sent_back = false;
+                for target in &step.coordinates {
+                    sent_back |= step_status(tx, &run_text, target)? == StepStatus::Rework;
+                }
+                let outcome = if sent_back { "AGAIN" } else { "SUCCEEDED" };
                 tx.execute(
-                    "UPDATE plan_run_steps SET status = 'SUCCEEDED', reason = NULL,
+                    "UPDATE plan_run_steps SET status = ?5, reason = NULL,
                                                outputs_json = ?3, ended_at = ?4
                      WHERE plan_run_id = ?1 AND step_key = ?2",
-                    params![run_text, key, recorded, now.unix_millis()],
+                    params![run_text, key, recorded, now.unix_millis(), outcome],
                 )?;
-                json!({"step": key, "outcome": "SUCCEEDED", "outputs": outputs})
+                json!({"step": key, "outcome": outcome, "outputs": outputs})
             }
             StepClose::Failed(reason) => {
                 let reason = short(reason);
@@ -1535,5 +1610,624 @@ pub fn plan_notes(
          WHERE n.plan_run_id = ?1 AND p.workspace_id = ?2 ORDER BY n.seq"
     ))?;
     let rows = statement.query_map(params![run.to_string(), workspace.to_string()], read_note)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+// ---- The coordinator's moves (M6 T6.4; ADR-034 §8) ----------------------------------------
+
+/// The most issues one rework names, and the longest issue, in characters.
+pub const REWORK_ISSUES_MAX: usize = 10;
+pub const ISSUE_MAX_CHARS: usize = 500;
+
+/// A move from the coordinator's closed list (those built in M6 T6.4; proposing a plan change
+/// comes with T6.7, adding a fan-out item with T6.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// Send a step it coordinates back, with the issues it found.
+    Rework { step: String, issues: Vec<String> },
+    /// Mark one of the issues it found resolved, or open again.
+    Mark { issue: String, resolved: bool },
+    /// Recommend stopping: the plan run stops at once.
+    Stop { reason: String },
+    /// Choose which ready step starts next.
+    Next { step: String },
+}
+
+impl Move {
+    fn kind(&self) -> &'static str {
+        match self {
+            Move::Rework { .. } => "REWORK",
+            Move::Mark { .. } => "MARK",
+            Move::Stop { .. } => "STOP",
+            Move::Next { .. } => "NEXT",
+        }
+    }
+}
+
+/// A move a coordinator's run makes. `run` comes from the dispatcher's run context, never the
+/// model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewMove {
+    pub run: RunId,
+    pub action: Move,
+    /// The move's operation's: the same call re-sent is the same move.
+    pub idempotency_key: String,
+}
+
+/// A move as recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoveRecord {
+    pub plan_run_id: String,
+    pub seq: i64,
+    pub by_step: String,
+    pub kind: String,
+    pub target: Option<String>,
+    pub detail: Value,
+    /// For a stop: the runs of the plan's steps that had not ended, for Core to cancel.
+    pub to_cancel: Vec<String>,
+}
+
+/// An issue a coordinator found, as recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueRecord {
+    /// `<step>-<round>-<n>`.
+    pub id: String,
+    pub step_key: String,
+    pub round: i64,
+    pub text: String,
+    pub resolved: bool,
+}
+
+fn plain_text(what: &str, text: &str, max: usize) -> Result<(), LedgerError> {
+    let controls = text.chars().any(|c| c.is_control() && c != '\n');
+    if text.trim().is_empty() || text.chars().count() > max || controls {
+        return Err(invalid(format!(
+            "{what} is 1 to {max} characters of text, no control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn check_move(action: &Move) -> Result<(), LedgerError> {
+    match action {
+        Move::Rework { issues, .. } => {
+            if issues.is_empty() || issues.len() > REWORK_ISSUES_MAX {
+                return Err(invalid(format!(
+                    "a rework names 1 to {REWORK_ISSUES_MAX} issues"
+                )));
+            }
+            for issue in issues {
+                plain_text("an issue", issue, ISSUE_MAX_CHARS)?;
+            }
+            Ok(())
+        }
+        Move::Stop { reason } => plain_text("a reason to stop", reason, REASON_MAX_CHARS),
+        Move::Mark { issue, .. } => plain_text("an issue's id", issue, 128),
+        Move::Next { step } => plain_text("a step's key", step, 40),
+    }
+}
+
+fn move_with_key(tx: &Transaction<'_>, key: &str) -> Result<Option<MoveRecord>, LedgerError> {
+    let found: Option<(String, i64, String, String, Option<String>, String)> = tx
+        .query_row(
+            "SELECT plan_run_id, seq, by_step, kind, target, detail_json FROM plan_moves
+             WHERE idempotency_key = ?1",
+            params![key],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((plan_run_id, seq, by_step, kind, target, detail)) = found else {
+        return Ok(None);
+    };
+    Ok(Some(MoveRecord {
+        plan_run_id,
+        seq,
+        by_step,
+        kind,
+        target,
+        detail: serde_json::from_str(&detail).map_err(|_| invalid("a stored move"))?,
+        to_cancel: Vec::new(),
+    }))
+}
+
+/// The coordinator step a run is the latest run of, in a running plan run of the workspace:
+/// (plan run, its step). Invariant: found from the run's task, never from a model's words.
+fn moving_step(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+) -> Result<(String, PlanStep), LedgerError> {
+    let found: Option<(String, String, String, String)> = tx
+        .query_row(
+            "SELECT s.plan_run_id, s.step_key, s.status, p.status
+             FROM runs r JOIN plan_run_steps s ON s.task_id = r.task_id
+             JOIN plan_runs p ON p.id = s.plan_run_id
+             WHERE r.id = ?1 AND p.workspace_id = ?2",
+            params![run, workspace.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let not_a_coordinator = || invalid("only a coordinator step moves");
+    let Some((plan_run, key, step_status, plan_status)) = found else {
+        return Err(not_a_coordinator());
+    };
+    let step = version_step(tx, workspace, &plan_run, &key)?;
+    if step.coordinates.is_empty() {
+        return Err(not_a_coordinator());
+    }
+    let latest: String = tx.query_row(
+        "SELECT id FROM runs WHERE task_id = (SELECT task_id FROM runs WHERE id = ?1)
+         ORDER BY rowid DESC LIMIT 1",
+        params![run],
+        |row| row.get(0),
+    )?;
+    if step_status != "RUNNING" || plan_status != "RUNNING" || latest != run {
+        return Err(invalid(format!(
+            "step `{key}` is not running: it moves nothing"
+        )));
+    }
+    Ok((plan_run, step))
+}
+
+fn plan_limits_of(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+) -> Result<PlanLimits, LedgerError> {
+    let (plan_id, version): (String, u32) = tx.query_row(
+        "SELECT plan_id, version FROM plan_runs WHERE id = ?1",
+        params![run],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let plan =
+        plan_version_in(tx, workspace, &plan_id, version)?.ok_or_else(|| no_plan(&plan_id))?;
+    Ok(plan.fields.limits)
+}
+
+/// Applies a rework: the step goes back (REWORK) with its issues recorded. Returns the issues'
+/// ids.
+fn apply_rework(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    coordinator: &PlanStep,
+    step: &str,
+    issues: &[String],
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    if !coordinator.coordinates.iter().any(|key| key == step) {
+        return Err(invalid(format!(
+            "step `{}` does not coordinate `{step}`",
+            coordinator.key
+        )));
+    }
+    if step_status(tx, run, step)? != StepStatus::Succeeded {
+        return Err(invalid(format!(
+            "step `{step}` has not succeeded: there is nothing to send back"
+        )));
+    }
+    let rounds: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM plan_moves WHERE plan_run_id = ?1 AND kind = 'REWORK' AND target = ?2",
+        params![run, step],
+        |row| row.get(0),
+    )?;
+    let allowed = i64::from(plan_limits_of(tx, workspace, run)?.rework_rounds);
+    if rounds >= allowed {
+        return Err(invalid(format!(
+            "no rework round left for `{step}`: the plan allows {allowed}"
+        )));
+    }
+    let round = rounds + 1;
+    let mut ids = Vec::new();
+    for (index, issue) in issues.iter().enumerate() {
+        let id = format!("{step}-{round}-{}", index + 1);
+        tx.execute(
+            "INSERT INTO plan_issues (plan_run_id, id, step_key, round, text, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![run, id, step, round, issue, now.unix_millis()],
+        )?;
+        ids.push(id);
+    }
+    tx.execute(
+        "UPDATE plan_run_steps SET status = 'REWORK' WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, step],
+    )?;
+    Ok(ids)
+}
+
+fn apply_mark(
+    tx: &Transaction<'_>,
+    run: &str,
+    coordinator: &PlanStep,
+    issue: &str,
+    resolved: bool,
+) -> Result<(), LedgerError> {
+    let step: Option<String> = tx
+        .query_row(
+            "SELECT step_key FROM plan_issues WHERE plan_run_id = ?1 AND id = ?2",
+            params![run, issue],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let step = step.ok_or_else(|| invalid(format!("no issue `{issue}` in this plan run")))?;
+    if !coordinator.coordinates.contains(&step) {
+        return Err(invalid(format!(
+            "step `{}` does not coordinate `{step}`",
+            coordinator.key
+        )));
+    }
+    tx.execute(
+        "UPDATE plan_issues SET resolved = ?3 WHERE plan_run_id = ?1 AND id = ?2",
+        params![run, issue, i64::from(resolved)],
+    )?;
+    Ok(())
+}
+
+fn apply_next(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    step: &str,
+) -> Result<(), LedgerError> {
+    let not_ready = || invalid(format!("`{step}` is not ready: it starts in its turn"));
+    let definition = version_step(tx, workspace, run, step).map_err(|_| not_ready())?;
+    if step_status(tx, run, step)? != StepStatus::Pending {
+        return Err(not_ready());
+    }
+    for waited in &definition.waits_for {
+        if step_status(tx, run, waited)? != StepStatus::Succeeded {
+            return Err(not_ready());
+        }
+    }
+    tx.execute(
+        "UPDATE plan_runs SET next_step = ?2 WHERE id = ?1",
+        params![run, step],
+    )?;
+    Ok(())
+}
+
+/// Stops the plan run in `tx`: its running steps STOPPED, the run STOPPED with `reason` (Core's
+/// words). Returns the runs of its steps that had not ended.
+fn stop_in(
+    tx: &Transaction<'_>,
+    run: &str,
+    reason: &str,
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    let to_cancel = unfinished_runs(tx, run)?;
+    tx.execute(
+        "UPDATE plan_run_steps SET status = 'STOPPED', ended_at = ?2
+         WHERE plan_run_id = ?1 AND status = 'RUNNING'",
+        params![run, now.unix_millis()],
+    )?;
+    tx.execute(
+        "UPDATE plan_runs SET status = 'STOPPED', status_reason = ?2, ended_at = ?3 WHERE id = ?1",
+        params![run, reason, now.unix_millis()],
+    )?;
+    Ok(to_cancel)
+}
+
+/// Records a coordinator's move after checking it against the plan, and applies it, in one
+/// transaction, with `plan.moved` on the plan run's stream. Invariant: only the latest run of a
+/// running coordinator step of a running plan run of this workspace moves; a rework only sends
+/// back a step it coordinates that succeeded, within the plan's rework rounds; a mark only
+/// concerns its own steps' issues; a next only names a ready step; a stop stops at once, with
+/// Core's words as the plan run's reason (the model's are kept in the move). A move with an
+/// idempotency key already recorded is that move: nothing is written.
+pub fn record_move(
+    database: &Database,
+    workspace: WorkspaceId,
+    new: NewMove,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<MoveRecord, LedgerError> {
+    check_move(&new.action)?;
+    let run_text = new.run.to_string();
+    database.writer().transact(move |tx| {
+        if let Some(existing) = move_with_key(tx, &new.idempotency_key)? {
+            return Ok(existing);
+        }
+        let (plan_run, coordinator) = moving_step(tx, workspace, &run_text)?;
+        let mut to_cancel = Vec::new();
+        let (target, detail) = match &new.action {
+            Move::Rework { step, issues } => {
+                let ids = apply_rework(tx, workspace, &plan_run, &coordinator, step, issues, now)?;
+                (Some(step.clone()), json!({"issues": ids}))
+            }
+            Move::Mark { issue, resolved } => {
+                apply_mark(tx, &plan_run, &coordinator, issue, *resolved)?;
+                (Some(issue.clone()), json!({"resolved": resolved}))
+            }
+            Move::Stop { reason } => {
+                let core_reason = format!(
+                    "the coordinator step `{}` recommended stopping",
+                    coordinator.key
+                );
+                to_cancel = stop_in(tx, &plan_run, &core_reason, now)?;
+                (None, json!({"reason": reason, "runs_to_cancel": to_cancel}))
+            }
+            Move::Next { step } => {
+                apply_next(tx, workspace, &plan_run, step)?;
+                (Some(step.clone()), json!({}))
+            }
+        };
+        let last: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM plan_moves WHERE plan_run_id = ?1",
+            params![plan_run],
+            |row| row.get(0),
+        )?;
+        let record = MoveRecord {
+            plan_run_id: plan_run.clone(),
+            seq: last + 1,
+            by_step: coordinator.key.clone(),
+            kind: new.action.kind().to_string(),
+            target,
+            detail,
+            to_cancel,
+        };
+        tx.execute(
+            "INSERT INTO plan_moves (plan_run_id, seq, by_step, run_id, kind, target, detail_json,
+                                     idempotency_key, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                record.plan_run_id,
+                record.seq,
+                record.by_step,
+                run_text,
+                record.kind,
+                record.target,
+                record.detail.to_string(),
+                new.idempotency_key,
+                now.unix_millis()
+            ],
+        )?;
+        let body = json!({
+            "seq": record.seq,
+            "by_step": record.by_step,
+            "run_id": run_text,
+            "kind": record.kind,
+            "target": record.target,
+            "detail": record.detail,
+        });
+        let stream: PlanRunId = plan_run
+            .parse()
+            .map_err(|_| invalid("a stored plan run id"))?;
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Plan(stream),
+            "plan.moved",
+            &body,
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+/// A new run `again` of the task of `step` with `pinned_config`, after its latest run ended, with
+/// `run.created`. Returns `false`, writing nothing, when its latest run has not ended.
+#[allow(clippy::too_many_arguments)]
+fn new_run_of_step(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    step: &str,
+    again: RunId,
+    pinned_config: &Value,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let task: String = tx.query_row(
+        "SELECT task_id FROM plan_run_steps WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, step],
+        |row| row.get(0),
+    )?;
+    let latest: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, status FROM runs WHERE task_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            params![task],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((previous, status)) = latest else {
+        return Ok(false);
+    };
+    if ["QUEUED", "ACTIVE", "WAITING"].contains(&status.as_str()) {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at)
+         VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4)",
+        params![
+            again.to_string(),
+            task,
+            pinned_config.to_string(),
+            now.unix_millis()
+        ],
+    )?;
+    let created = json!({
+        "task_id": task,
+        "workspace_id": workspace.to_string(),
+        "retry_of": previous,
+    });
+    append_with_payload(
+        tx,
+        event_id,
+        StreamId::Run(again),
+        "run.created",
+        &created,
+        now,
+    )?;
+    tx.execute(
+        "UPDATE plan_run_steps SET status = 'RUNNING', reason = NULL, ended_at = NULL
+         WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, step],
+    )?;
+    Ok(true)
+}
+
+/// The coordinator of `step` in the plan run's version, if it has one.
+fn coordinator_of(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    step: &str,
+) -> Result<Option<PlanStep>, LedgerError> {
+    let (plan_id, version): (String, u32) = tx.query_row(
+        "SELECT plan_id, version FROM plan_runs WHERE id = ?1",
+        params![run],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let plan =
+        plan_version_in(tx, workspace, &plan_id, version)?.ok_or_else(|| no_plan(&plan_id))?;
+    Ok(plan
+        .fields
+        .steps
+        .into_iter()
+        .find(|candidate| candidate.coordinates.iter().any(|key| key == step)))
+}
+
+/// Starts the new run of a step its coordinator sent back (REWORK → RUNNING), a new run of its
+/// own task with `pinned_config`, with `plan.step_reworked`. Only once the coordinator's run
+/// ended (its step is AGAIN) and the step's last run ended; `false` when the latter has not.
+#[allow(clippy::too_many_arguments)]
+pub fn rework_step(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    step: &str,
+    again: RunId,
+    pinned_config: Value,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let step = step.to_string();
+    let run_text = run.to_string();
+    let [run_event, reworked_event] = events;
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Running {
+            return Err(invalid(format!("plan run `{run_text}` is not running")));
+        }
+        if step_status(tx, &run_text, &step)? != StepStatus::Rework {
+            return Err(invalid(format!("step `{step}` was not sent back")));
+        }
+        let coordinator = coordinator_of(tx, workspace, &run_text, &step)?
+            .ok_or_else(|| invalid(format!("step `{step}` has no coordinator")))?;
+        if step_status(tx, &run_text, &coordinator.key)? != StepStatus::Again {
+            return Err(invalid(format!(
+                "step `{step}` waits: its coordinator still runs"
+            )));
+        }
+        check_room(tx, &run_text, false)?;
+        if !new_run_of_step(
+            tx,
+            workspace,
+            &run_text,
+            &step,
+            again,
+            &pinned_config,
+            run_event,
+            now,
+        )? {
+            return Ok(false);
+        }
+        let body = json!({"step": step, "run_id": again.to_string()});
+        append_with_payload(
+            tx,
+            reworked_event,
+            StreamId::Plan(run),
+            "plan.step_reworked",
+            &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// Starts a coordinator again (AGAIN → RUNNING), a new run of its own task with
+/// `pinned_config`, with `plan.coordinator_again`: only once every step it coordinates
+/// succeeded.
+#[allow(clippy::too_many_arguments)]
+pub fn run_coordinator_again(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    step: &str,
+    again: RunId,
+    pinned_config: Value,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let step = step.to_string();
+    let run_text = run.to_string();
+    let [run_event, again_event] = events;
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Running {
+            return Err(invalid(format!("plan run `{run_text}` is not running")));
+        }
+        if step_status(tx, &run_text, &step)? != StepStatus::Again {
+            return Err(invalid(format!("step `{step}` does not wait to run again")));
+        }
+        let coordinator = version_step(tx, workspace, &run_text, &step)?;
+        for target in &coordinator.coordinates {
+            if step_status(tx, &run_text, target)? != StepStatus::Succeeded {
+                return Err(invalid(format!("step `{step}` waits for `{target}`")));
+            }
+        }
+        check_room(tx, &run_text, false)?;
+        if !new_run_of_step(
+            tx,
+            workspace,
+            &run_text,
+            &step,
+            again,
+            &pinned_config,
+            run_event,
+            now,
+        )? {
+            return Ok(false);
+        }
+        let body = json!({"step": step, "run_id": again.to_string()});
+        append_with_payload(
+            tx,
+            again_event,
+            StreamId::Plan(run),
+            "plan.coordinator_again",
+            &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// Every issue of a plan run of the workspace, in the order they were found.
+pub fn plan_issues(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+) -> Result<Vec<IssueRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT i.id, i.step_key, i.round, i.text, i.resolved
+         FROM plan_issues i JOIN plan_runs p ON p.id = i.plan_run_id
+         WHERE i.plan_run_id = ?1 AND p.workspace_id = ?2 ORDER BY i.rowid",
+    )?;
+    let rows = statement.query_map(params![run.to_string(), workspace.to_string()], |row| {
+        Ok(IssueRecord {
+            id: row.get(0)?,
+            step_key: row.get(1)?,
+            round: row.get(2)?,
+            text: row.get(3)?,
+            resolved: row.get::<_, i64>(4)? == 1,
+        })
+    })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

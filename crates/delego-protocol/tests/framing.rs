@@ -1272,6 +1272,7 @@ fn plan_definition() -> PlanDefinition {
             waits_for: vec![],
             inputs: vec![],
             outputs: vec!["notes/read.md".to_string()],
+            coordinates: vec![],
         }],
         limits: PlanLimitsView {
             model_calls: 20,
@@ -1300,6 +1301,7 @@ fn plan_view() -> PlanView {
                 path: "notes/read.md".to_string(),
             }],
             outputs: vec!["notes/merged.md".to_string()],
+            coordinates: vec!["read".to_string()],
         }],
         limits: plan_definition().limits,
         created_at_ms: 1_796_025_600_000,

@@ -10,10 +10,11 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    LedgerError, NewNote, NewRun, NoteKind, PlanFields, PlanLimits, PlanRunStatus, PlanStep,
-    StepClose, StepInput, StepOutput, StepStatus, StreamId, add_plan, close_step, hold_plan_run,
-    plan_notes, plan_run, plan_runs, plan_versions, post_note, retry_step, start_plan_run,
-    start_step, stop_plan_run, update_plan, verify_chain,
+    LedgerError, Move, NewMove, NewNote, NewRun, NoteKind, PlanFields, PlanLimits, PlanRunStatus,
+    PlanStep, StepClose, StepInput, StepOutput, StepStatus, StreamId, add_plan, close_step,
+    hold_plan_run, plan_issues, plan_notes, plan_run, plan_runs, plan_versions, post_note,
+    record_move, retry_step, rework_step, run_coordinator_again, start_plan_run, start_step,
+    stop_plan_run, update_plan, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -66,6 +67,7 @@ fn step(key: &str, waits_for: &[&str], outputs: &[&str]) -> PlanStep {
         waits_for: waits_for.iter().map(|key| key.to_string()).collect(),
         inputs: Vec::new(),
         outputs: outputs.iter().map(|path| path.to_string()).collect(),
+        coordinates: Vec::new(),
     }
 }
 
@@ -1151,5 +1153,518 @@ fn a_step_posts_at_most_twenty_notes() {
             NOW,
         ),
         "at most 20 notes",
+    );
+}
+
+// ---- The coordinator's moves (M6 T6.4; ADR-034 §8) ----
+
+/// `read`, then `check` coordinating it, then `merge` after both.
+fn coordinated(rework_rounds: u32) -> PlanFields {
+    let mut check = step("check", &["read"], &[]);
+    check.coordinates = vec!["read".to_string()];
+    let mut merge = step("merge", &["read", "check"], &["notes/merged.md"]);
+    merge.inputs = vec![input("read", "notes/read.md")];
+    let mut limits = limits();
+    limits.rework_rounds = rework_rounds;
+    PlanFields {
+        name: "Read, check, merge".to_string(),
+        steps: vec![step("read", &[], &["notes/read.md"]), check, merge],
+        limits,
+    }
+}
+
+fn a_move(run: RunId, action: Move) -> NewMove {
+    NewMove {
+        run,
+        action,
+        idempotency_key: format!("delego-op-{}", EventId::new(&mut SystemIds)),
+    }
+}
+
+fn status_of(database: &Database, workspace: WorkspaceId, run: PlanRunId, key: &str) -> StepStatus {
+    let reader = database.reader().expect("reader");
+    plan_run(&reader, workspace, run)
+        .expect("read")
+        .expect("found")
+        .steps
+        .into_iter()
+        .find(|step| step.key == key)
+        .expect("step")
+        .status
+}
+
+/// The run read succeeded and the coordinator's run started: their runs.
+fn read_done_check_started(
+    database: &Database,
+    path: &Path,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+) -> (RunId, RunId) {
+    let read = new_run(workspace);
+    let read_run = read.run;
+    start_step(database, workspace, run, "read", false, read, events(), NOW).expect("read");
+    end_runs(path, "SUCCEEDED");
+    close_step(
+        database,
+        workspace,
+        run,
+        "read",
+        StepClose::Succeeded(vec![output("notes/read.md")]),
+        events(),
+        NOW,
+    )
+    .expect("close");
+    let check = new_run(workspace);
+    let check_run = check.run;
+    start_step(
+        database,
+        workspace,
+        run,
+        "check",
+        false,
+        check,
+        events(),
+        NOW,
+    )
+    .expect("check");
+    (read_run, check_run)
+}
+
+#[test]
+fn a_coordinator_checks_only_steps_it_waits_for_and_a_step_has_one_coordinator() {
+    let (database, _path, workspace) = workspace("coordinates");
+    let with = |change: &dyn Fn(&mut PlanFields)| {
+        let mut fields = coordinated(1);
+        change(&mut fields);
+        add_plan(
+            &database,
+            workspace,
+            PlanId::new(&mut SystemIds),
+            fields,
+            event(),
+            NOW,
+        )
+    };
+    refused(
+        with(&|f| f.steps[1].coordinates = vec!["nobody".to_string()]),
+        "no step `nobody`",
+    );
+    refused(
+        with(&|f| f.steps[1].coordinates = vec!["check".to_string()]),
+        "coordinates itself",
+    );
+    refused(
+        with(&|f| f.steps[1].coordinates = vec!["merge".to_string()]),
+        "coordinates only steps it waits for",
+    );
+    refused(
+        with(&|f| {
+            f.steps[2].coordinates = vec!["read".to_string()];
+        }),
+        "`read` has two coordinators",
+    );
+    refused(
+        with(&|f| {
+            f.steps[2].coordinates = vec!["check".to_string()];
+        }),
+        "a coordinator is not coordinated",
+    );
+    with(&|_| {}).expect("a good one");
+}
+
+#[test]
+fn q24_a_move_outside_the_coordinators_list_or_the_plans_bounds_is_refused() {
+    let (database, path, workspace) = workspace("moves-refused");
+    let (_, run) = running(&database, workspace, coordinated(1));
+    let (read_run, check_run) = read_done_check_started(&database, &path, workspace, run);
+    let rework = |step: &str, issues: &[&str]| Move::Rework {
+        step: step.to_string(),
+        issues: issues.iter().map(|issue| issue.to_string()).collect(),
+    };
+
+    // Only a coordinator's own running run moves.
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(read_run, rework("read", &["x"])),
+            event(),
+            NOW,
+        ),
+        "only a coordinator step moves",
+    );
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                RunId::new(&mut SystemIds),
+                Move::Stop {
+                    reason: "x".to_string(),
+                },
+            ),
+            event(),
+            NOW,
+        ),
+        "only a coordinator step moves",
+    );
+    // Within its own steps and the plan's bounds.
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(check_run, rework("merge", &["x"])),
+            event(),
+            NOW,
+        ),
+        "does not coordinate `merge`",
+    );
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(check_run, rework("read", &[])),
+            event(),
+            NOW,
+        ),
+        "1 to 10 issues",
+    );
+    let long = "x".repeat(501);
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(check_run, rework("read", &[long.as_str()])),
+            event(),
+            NOW,
+        ),
+        "an issue is 1 to 500 characters",
+    );
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_run,
+                Move::Mark {
+                    issue: "read-9-9".to_string(),
+                    resolved: true,
+                },
+            ),
+            event(),
+            NOW,
+        ),
+        "no issue `read-9-9`",
+    );
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_run,
+                Move::Next {
+                    step: "merge".to_string(),
+                },
+            ),
+            event(),
+            NOW,
+        ),
+        "`merge` is not ready",
+    );
+    // One rework round is allowed: the first is recorded, a second is refused.
+    record_move(
+        &database,
+        workspace,
+        a_move(check_run, rework("read", &["The total is wrong."])),
+        event(),
+        NOW,
+    )
+    .expect("first rework");
+    assert_eq!(
+        status_of(&database, workspace, run, "read"),
+        StepStatus::Rework
+    );
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(check_run, rework("read", &["Again."])),
+            event(),
+            NOW,
+        ),
+        "has not succeeded",
+    );
+    let reader = database.reader().expect("reader");
+    let issues = plan_issues(&reader, workspace, run).expect("issues");
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].id, "read-1-1");
+    assert!(!issues[0].resolved);
+}
+
+#[test]
+fn a_rework_sends_the_step_back_and_its_coordinator_runs_again_after_it() {
+    let (database, path, workspace) = workspace("rework");
+    let (_, run) = running(&database, workspace, coordinated(1));
+    let (read_run, check_run) = read_done_check_started(&database, &path, workspace, run);
+    let moved = record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Rework {
+                step: "read".to_string(),
+                issues: vec![
+                    "The total is wrong.".to_string(),
+                    "Cite the table.".to_string(),
+                ],
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("rework");
+    assert_eq!(
+        (moved.kind.as_str(), moved.target.as_deref()),
+        ("REWORK", Some("read"))
+    );
+
+    // While the coordinator still runs, the step is not started again.
+    refused(
+        rework_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW,
+        ),
+        "its coordinator still runs",
+    );
+    // The coordinator's run ends: it waits to run again, it has not succeeded.
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close check");
+    assert_eq!(
+        status_of(&database, workspace, run, "check"),
+        StepStatus::Again
+    );
+    refused(
+        run_coordinator_again(
+            &database,
+            workspace,
+            run,
+            "check",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW,
+        ),
+        "waits for `read`",
+    );
+
+    // The reworked step: a new run of its own task.
+    let again = RunId::new(&mut SystemIds);
+    assert!(
+        rework_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            again,
+            json!({"rework": 1}),
+            events(),
+            NOW
+        )
+        .expect("rework run")
+    );
+    let reader = database.reader().expect("reader");
+    let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+    assert_eq!(record.steps[0].status, StepStatus::Running);
+    assert_eq!(
+        record.steps[0].runs,
+        vec![read_run.to_string(), again.to_string()]
+    );
+    assert_eq!(count(&path, "SELECT COUNT(*) FROM tasks"), 2, "no new task");
+
+    // It succeeds again: the coordinator runs again, and resolves the issue.
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        StepClose::Succeeded(vec![output("notes/read.md")]),
+        events(),
+        NOW,
+    )
+    .expect("close");
+    let check_again = RunId::new(&mut SystemIds);
+    assert!(
+        run_coordinator_again(
+            &database,
+            workspace,
+            run,
+            "check",
+            check_again,
+            json!({}),
+            events(),
+            NOW
+        )
+        .expect("again")
+    );
+    assert_eq!(
+        status_of(&database, workspace, run, "check"),
+        StepStatus::Running
+    );
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_again,
+            Move::Mark {
+                issue: "read-1-1".to_string(),
+                resolved: true,
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("mark");
+    // The rounds are spent: no third run of `read`.
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_again,
+                Move::Rework {
+                    step: "read".to_string(),
+                    issues: vec!["More.".to_string()],
+                },
+            ),
+            event(),
+            NOW,
+        ),
+        "no rework round left",
+    );
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close check");
+    assert_eq!(
+        status_of(&database, workspace, run, "check"),
+        StepStatus::Succeeded
+    );
+    let issues = plan_issues(&reader, workspace, run).expect("issues");
+    assert_eq!(
+        issues
+            .iter()
+            .map(|i| (i.id.as_str(), i.resolved))
+            .collect::<Vec<_>>(),
+        [("read-1-1", true), ("read-1-2", false)]
+    );
+    assert_eq!(
+        kinds(&path, &run.to_string(), "plan.move"),
+        ["plan.moved", "plan.moved"]
+    );
+}
+
+#[test]
+fn a_coordinator_recommends_stopping_and_the_plan_stops_at_once() {
+    let (database, path, workspace) = workspace("move-stop");
+    let (_, run) = running(&database, workspace, coordinated(1));
+    let (_, check_run) = read_done_check_started(&database, &path, workspace, run);
+    let moved = record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Stop {
+                reason: "The source contradicts itself.".to_string(),
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("stop");
+    assert_eq!(moved.to_cancel, vec![check_run.to_string()]);
+    let reader = database.reader().expect("reader");
+    let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+    assert_eq!(record.status, PlanRunStatus::Stopped);
+    let reason = record.status_reason.expect("reason");
+    assert!(reason.contains("coordinator step `check`"), "{reason}");
+    assert!(
+        !reason.contains("contradicts"),
+        "a model's words are not Core's reason: {reason}"
+    );
+}
+
+#[test]
+fn the_step_the_coordinator_chooses_starts_first() {
+    let (database, path, workspace) = workspace("move-next");
+    let mut fields = coordinated(1);
+    // Two steps ready after `read`: `check` and `side`.
+    fields
+        .steps
+        .push(step("side", &["read"], &["notes/side.md"]));
+    let (_, run) = running(&database, workspace, fields);
+    let (_, check_run) = read_done_check_started(&database, &path, workspace, run);
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Next {
+                step: "side".to_string(),
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("next");
+    let reader = database.reader().expect("reader");
+    assert_eq!(
+        plan_run(&reader, workspace, run)
+            .unwrap()
+            .unwrap()
+            .next_step
+            .as_deref(),
+        Some("side")
+    );
+    start_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        false,
+        new_run(workspace),
+        events(),
+        NOW,
+    )
+    .expect("side");
+    assert_eq!(
+        plan_run(&reader, workspace, run)
+            .unwrap()
+            .unwrap()
+            .next_step,
+        None,
+        "used once"
     );
 }

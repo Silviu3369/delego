@@ -115,6 +115,7 @@ pub fn view(record: &PlanRecord) -> PlanView {
                     })
                     .collect(),
                 outputs: step.outputs.clone(),
+                coordinates: step.coordinates.clone(),
             })
             .collect(),
         limits: limits_view(&record.fields.limits),
@@ -202,6 +203,7 @@ fn step_of(definition: &delego_protocol::PlanStepDefinition, agent: (String, u32
             })
             .collect(),
         outputs: definition.outputs.clone(),
+        coordinates: definition.coordinates.clone(),
     }
 }
 
@@ -1159,6 +1161,7 @@ mod tests {
             waits_for: waits_for.iter().map(|key| key.to_string()).collect(),
             inputs: Vec::new(),
             outputs: outputs.iter().map(|path| path.to_string()).collect(),
+            coordinates: Vec::new(),
         }
     }
 
@@ -1224,6 +1227,7 @@ mod tests {
             started_at: 1,
             deadline_at: 2,
             ended_at: None,
+            next_step: None,
             steps: vec![
                 stored(
                     "read",

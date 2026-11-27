@@ -1726,6 +1726,9 @@ pub struct PlanStepDefinition {
     /// The artifact paths it owns.
     #[serde(default)]
     pub outputs: Vec<String>,
+    /// The steps it checks, as their coordinator (M6 T6.4): each one it waits for directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordinates: Vec<String>,
 }
 
 /// An output a step takes from an earlier step.
@@ -1770,6 +1773,9 @@ pub struct PlanStepView {
     pub waits_for: Vec<String>,
     pub inputs: Vec<PlanInput>,
     pub outputs: Vec<String>,
+    /// The steps it checks, as their coordinator (M6 T6.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordinates: Vec<String>,
 }
 
 /// One version of a plan as clients see it.

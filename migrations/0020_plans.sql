@@ -15,6 +15,11 @@
 -- once), then RUNNING, SUCCEEDED (with the exact versions of what it owns, `outputs_json`),
 -- FAILED or STOPPED. `acts_outside` says the step's run may act outside Delego: such a step runs
 -- alone. Written by Core only; every change of a plan run is an event on its own stream.
+--
+-- Changed on 27 Nov 2026 (M6 T6.4), before any data folder outside the tests had it: a step a
+-- coordinator sent back is REWORK until its next run starts; a coordinator whose run ended
+-- after sending work back is AGAIN, and runs again once that work succeeded; `next_step` is the
+-- ready step the coordinator chose to start next.
 
 CREATE TABLE plans (
     id            TEXT NOT NULL,                  -- a PlanId, across its versions
@@ -40,6 +45,7 @@ CREATE TABLE plan_runs (
     started_at     INTEGER NOT NULL,
     deadline_at    INTEGER NOT NULL,
     ended_at       INTEGER,
+    next_step      TEXT,
     FOREIGN KEY (plan_id, version) REFERENCES plans (id, version),
     CHECK ((status IN ('STOPPED', 'SUCCEEDED')) = (ended_at IS NOT NULL))
 ) STRICT;
@@ -51,7 +57,7 @@ CREATE TABLE plan_run_steps (
     step_key      TEXT NOT NULL,
     position      INTEGER NOT NULL CHECK (position >= 0),  -- the step's place in the version
     status        TEXT NOT NULL CHECK (status IN
-                      ('PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'STOPPED')),
+                      ('PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'STOPPED', 'REWORK', 'AGAIN')),
     reason        TEXT,
     task_id       TEXT UNIQUE REFERENCES tasks (id),
     acts_outside  INTEGER NOT NULL DEFAULT 0 CHECK (acts_outside IN (0, 1)),

@@ -47,13 +47,14 @@ pub use operations::{
     propose, transition,
 };
 pub use plans::{
-    NOTE_MAX_CHARS, NOTES_PER_STEP_MAX, NewNote, NoteKind, NoteRecord, PLAN_DEADLINE_MAX_MS,
-    PLAN_MODEL_CALLS_MAX, PLAN_NAME_MAX_CHARS, PLAN_PARALLEL_MAX, PLAN_REWORK_ROUNDS_MAX,
-    PLAN_STEPS_MAX, PLAN_TOKENS_MAX, PlanFields, PlanLimits, PlanRecord, PlanRunRecord,
-    PlanRunStatus, PlanStep, STEP_GOAL_MAX_CHARS, STEP_INPUTS_MAX, STEP_OUTPUTS_MAX, StepClose,
-    StepInput, StepOutput, StepRecord, StepStatus, add_plan, check_plan, close_step, hold_plan_run,
-    plan_notes, plan_run, plan_runs, plan_versions, plans, post_note, retry_step, start_plan_run,
-    start_step, stop_plan_run, update_plan,
+    ISSUE_MAX_CHARS, IssueRecord, Move, MoveRecord, NOTE_MAX_CHARS, NOTES_PER_STEP_MAX, NewMove,
+    NewNote, NoteKind, NoteRecord, PLAN_DEADLINE_MAX_MS, PLAN_MODEL_CALLS_MAX, PLAN_NAME_MAX_CHARS,
+    PLAN_PARALLEL_MAX, PLAN_REWORK_ROUNDS_MAX, PLAN_STEPS_MAX, PLAN_TOKENS_MAX, PlanFields,
+    PlanLimits, PlanRecord, PlanRunRecord, PlanRunStatus, PlanStep, REWORK_ISSUES_MAX,
+    STEP_GOAL_MAX_CHARS, STEP_INPUTS_MAX, STEP_OUTPUTS_MAX, StepClose, StepInput, StepOutput,
+    StepRecord, StepStatus, add_plan, check_plan, close_step, hold_plan_run, plan_issues,
+    plan_notes, plan_run, plan_runs, plan_versions, plans, post_note, record_move, retry_step,
+    rework_step, run_coordinator_again, start_plan_run, start_step, stop_plan_run, update_plan,
 };
 pub use preferences::{
     WATCH_KINDS, WATCHLIST_MAX, WatchItem, check_watchlist, set_watchlist, watchlist,

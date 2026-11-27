@@ -214,6 +214,48 @@ Done when: the tests pass.
 
 Done when: the tests and evals pass.
 
+**Decided (Silviu, 27 Nov 2026, each as recommended).**
+- **The coordinator is an explicit step of the plan.** The person writes it, with the steps it checks (`coordinates`). It waits for them, and the person sees and approves it with the plan. Core never adds a coordinator run by itself.
+- **Four moves are built in T6.4:** rework a step with the issues found, mark an issue resolved or open, recommend stopping, and choose the next ready step.
+  - Asking the person a question uses the existing ask-the-person path (`ask_user`).
+  - Proposing a plan change is built in T6.7, with plan changes proposed by steps.
+  - Adding a fan-out item is built in T6.6, with fan-out.
+  - The list of seven stays closed (ADR-034 §8).
+
+**Design (27 Nov 2026), in three parts like T6.1.**
+1. **The ledger.**
+   - A step may name the steps it `coordinates`. Each must be one it waits for directly, never itself a coordinator, and coordinated by no other step.
+   - A coordinated step that is sent back is `REWORK` until its next run starts. A coordinator whose run ended after sending work back is `AGAIN`, and it runs again once that work succeeded.
+   - Each move is one transaction, checked against the plan, and recorded with an event (`plan_moves`). The ledger finds the step that moves from the run's task, never from the arguments: only the latest run of a running coordinator step moves.
+   - Issues (`plan_issues`) are recorded with their step and round. The board lists them by id and status only, because their text is a model's.
+2. **The tools and the executor.**
+   - The moves are built-in tools (R2, inside Delego): `plan.rework`, `plan.mark`, `plan.stop`, `plan.next`.
+   - When a coordinator's run ends, the executor starts each reworked step's new run, a new run of its own task. The issues are given to it as data under Delego's sentence ("revise your output to address these issues"). The coordinator runs again after that work succeeded.
+   - A chosen next step is started first when it is ready.
+   - Tests through `ctl` use a scripted coordinator: each refusal, a hostile output that tells the coordinator to approve something, and a rework round.
+3. **The first-party coordination skill and its agent**, with their check by code and evals with negative cases.
+
+**Status (27 Nov 2026).** Part 1 is built: the ledger. The tests were written first. It waits for Silviu's review (`delego-ledger`).
+- **A step's `coordinates`.** `check_plan` refuses:
+  - a coordinator of itself or of an unknown step;
+  - a coordinated step it does not wait for directly;
+  - a coordinator coordinated by another;
+  - a step with two coordinators.
+- **New statuses.** `REWORK` is a step sent back whose next run has not started. `AGAIN` is a coordinator whose run ended after sending work back. `plan_runs.next_step` is the chosen next step. Migration 0020 was changed before any data folder outside the tests had it.
+- **Migration 0022:** `plan_moves` and `plan_issues`.
+- **`record_move`.** It finds the moving step from the run's task, so only the latest run of a running coordinator step moves. It checks and applies the move in one transaction, with a `plan.moved` event. A move sent again with its idempotency key is the same move.
+  - A rework sends back only a step it coordinates that succeeded. It takes 1 to 10 issues of at most 500 characters, within the plan's rework rounds, and records the issues as `<step>-<round>-<n>`.
+  - A mark concerns only its own steps' issues.
+  - A next names only a ready step, used once.
+  - A stop stops the plan at once. The plan run's reason is Core's words ("the coordinator step `…` recommended stopping"); the model's reason stays in the move.
+- **After the move.** `close_step` makes a coordinator that sent work back `AGAIN`, not `SUCCEEDED`. `rework_step` starts a reworked step's new run, a new run of its own task, only once its coordinator's run ended. `run_coordinator_again` starts the coordinator again only once every step it coordinates succeeded.
+- **Tests:** `crates/delego-ledger/tests/plans.rs`:
+  - the coordinators' rules;
+  - `q24_a_move_outside_the_coordinators_list_or_the_plans_bounds_is_refused`;
+  - a whole rework round;
+  - a recommended stop;
+  - the chosen next step.
+
 ## T6.10 — Fast tests for the desktop (external audit F8)
 
 - Vitest with Testing Library and jsdom, development dependencies only, each in `docs/dependencies.md`. `npm audit` checks them, and nothing of them is in the release bundle (checked).

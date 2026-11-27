@@ -87,6 +87,13 @@
         "config": {
           "default": null
         },
+        "coordinates": {
+          "description": "The steps it checks, as their coordinator (M6 T6.4): each one it waits for directly.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "goal": {
           "type": "string"
         },
