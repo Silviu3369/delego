@@ -28,6 +28,9 @@ pub enum Slot {
     Agent,
     Skills,
     Memory,
+    /// The work board of the run's plan (M6 T6.3, ADR-034 §6): written by Delego from the
+    /// plan's record when the step started; names, versions and statuses only.
+    Board,
     /// What the run's tools retrieved and the person authorised for it.
     Retrieved,
     Tools,
@@ -46,6 +49,7 @@ impl Slot {
             Slot::Agent => "agent",
             Slot::Skills => "skills",
             Slot::Memory => "memory",
+            Slot::Board => "board",
             Slot::Retrieved => "retrieved",
             Slot::Tools => "tools",
             Slot::History => "history",

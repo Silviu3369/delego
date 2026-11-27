@@ -115,7 +115,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "passages_fts_docsize",
             "passages_fts_idx",
             "payloads",
-            // Plans, their runs and their runs' steps (M6 T6.1).
+            // Plans, their runs and their runs' steps (M6 T6.1), and their notes (T6.3).
+            "plan_notes",
             "plan_run_steps",
             "plan_runs",
             "plans",

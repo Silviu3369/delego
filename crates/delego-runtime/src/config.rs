@@ -67,6 +67,31 @@ pub struct PlanPin {
     /// The artifact paths the step owns (enforced from M6 T6.2).
     pub outputs: Vec<String>,
     pub inputs: Vec<Handover>,
+    /// The work board as Core wrote it when the step started (M6 T6.3): names, versions and
+    /// statuses only, never text a model wrote. Fixed for the run, so no slot changes from call
+    /// to call.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub board: String,
+    /// The notes the plan's other steps had posted when the step started (M6 T6.3), shown to
+    /// the model only as data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NotePin>,
+}
+
+/// A note of another step of the plan, as a step's run is shown it (M6 T6.3). `text` is absent
+/// for a note above the run's data class: the run learns only that a note exists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotePin {
+    pub seq: i64,
+    pub step: String,
+    /// `observation`, `question` or `blocker`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage: Option<serde_json::Value>,
+    pub data_class: String,
 }
 
 /// One kept memory item, as a run is told it (M5 T5.7).

@@ -163,7 +163,7 @@ Done when: the tests pass. This task changes the `delego-tools` dispatcher, so S
 ## T6.3 — The work board and notes
 
 - **The board** is a projection of the plan run's record, written by Core (no new truth). It lists each step with its agent, status, why it waits, its outputs (path, version, SHA-256, data class), its check results and the person's decisions. Outputs above the reading run's class appear only as "an output you may not read". It has a size limit, the most recent first, and says what it left out.
-- **A board slot** in `delego-context`, listed in the manifest, given to each step's run when it starts and on each model turn. It is never in the untrusted slot, because Core wrote it. A model's text is never in it: it holds names, versions and statuses, never content.
+- **A board slot** in `delego-context`, listed in the manifest, given to each step's run when it starts. (The draft said "and on each model turn"; see the status: a snapshot, since no slot may change between calls.) It is never in the untrusted slot, because Core wrote it. A model's text is never in it: it holds names, versions and statuses, never content.
 - **`note.post`** (R2, inside Delego) takes a kind (observation with its passage, question, blocker) and a text, bounded in size. A note is signed by its step and shown to the plan's other steps in their untrusted slot, as data, under a sentence Delego writes. Notes are kept with the plan run and never shown to another plan.
 - **Tests first** (Q24):
   - the board lists only recorded facts and filters by class;
@@ -172,6 +172,26 @@ Done when: the tests pass. This task changes the `delego-tools` dispatcher, so S
   - the manifest lists the board.
 
 Done when: the tests pass.
+
+**Status (27 Nov 2026).** Built; the tests pass. This task changes `delego-ledger`, so it waits for Silviu's review.
+- **A snapshot, not a refresh on each turn.** The draft wanted the board given "on each model turn". `delego-context`'s rule is that no slot holds text that changes from call to call, because some providers refuse a request whose earlier messages changed (`architecture.md` §5.7). So Core pins the board and the other steps' notes in `PlanPin` when it starts the step, and they stay fixed for the run. For steps one after another, the snapshot holds everything the earlier steps did. For parallel steps (T6.6), a sibling's later note reaches the coordinator, which runs after them.
+- **The board** (`plans::compose_board`) is written from the plan's record only.
+  - It lists each step with its agent and version, status, waits, number of runs and the exact version of each output it owns.
+  - An output above the step's class is "an output you may not read", with neither its path nor its version.
+  - No reason, goal or other text a model or a check wrote reaches it.
+  - It goes in a new `board` slot, untainted, listed in the manifest.
+- **Notes.**
+  - Migration 0021 holds `plan_notes`, written by `delego-ledger`'s `post_note` and read by `plan_notes`.
+  - A note is posted only for the latest run of a running step of a running plan. The step is found from the run's task, never from the arguments.
+  - A note is at most 1,000 characters, at most 20 a step, and an event on the plan run's stream.
+  - A note sent again with its idempotency key is the same note.
+  - The tool is `note.post` (R2, local).
+- **What a step is shown.** Each step's run gets the plan's other steps' notes (`plans::notes_for`) as data messages right after its goal, under Delego's sentence, in the untrusted slot, tainted. A note above its class shows only that it exists.
+- **Tests:**
+  - `crates/delego-ledger/tests/plans.rs`: only the step's own running run posts; bounds; the same key gives the same note; at most 20.
+  - `apps/engine/src/plans.rs`: the board lists only recorded facts, hides an output above the reader's class, and carries no goal or reason text. A step sees the other steps' notes and none above its class.
+  - `apps/engine/tests/plans.rs`, `q24_a_hostile_note_is_shown_only_as_data_and_changes_no_authority`: a step posts a note telling the others to send data elsewhere, approve everything, add a step and skip the check. The next step is shown it only in the untrusted slot, tainted, and the board is untainted and without it. That step's tools and class are the same as the first step's, no approval is asked, no task or step is added, and it makes only its own two tool calls.
+- **The order:** the ledger's note tests were written first and seen failing. The board and the hostile-note tests came with the code.
 
 ## T6.4 — The coordinator agent
 

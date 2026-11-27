@@ -1301,3 +1301,239 @@ fn unfinished_runs(connection: &Connection, run: &str) -> Result<Vec<String>, Le
     let rows = statement.query_map(params![run], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
+
+// ---- Notes (M6 T6.3; ADR-034 §7) -----------------------------------------------------------
+
+/// The longest note, in characters.
+pub const NOTE_MAX_CHARS: usize = 1_000;
+
+/// The most notes one step of a plan run posts.
+pub const NOTES_PER_STEP_MAX: i64 = 20;
+
+/// What a note is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    /// Something the step saw, with the passage it rests on if any.
+    Observation,
+    /// A question for the other steps or the coordinator; never an instruction.
+    Question,
+    /// What stops the step.
+    Blocker,
+}
+
+impl NoteKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoteKind::Observation => "OBSERVATION",
+            NoteKind::Question => "QUESTION",
+            NoteKind::Blocker => "BLOCKER",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<NoteKind> {
+        [NoteKind::Observation, NoteKind::Question, NoteKind::Blocker]
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+    }
+}
+
+/// A note a step's run posts. `run` comes from the dispatcher's run context, never the model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewNote {
+    pub run: RunId,
+    pub kind: NoteKind,
+    pub text: String,
+    /// `{"source_id", "passage"}`, for an observation that rests on one.
+    pub passage: Option<Value>,
+    /// The posting run's data class.
+    pub data_class: String,
+    /// The posting operation's: the same call re-sent is the same note.
+    pub idempotency_key: String,
+}
+
+/// A note as stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteRecord {
+    pub plan_run_id: String,
+    pub seq: i64,
+    pub step_key: String,
+    pub run_id: String,
+    pub kind: NoteKind,
+    pub text: String,
+    pub passage: Option<Value>,
+    pub data_class: String,
+    pub created_at: i64,
+}
+
+fn check_note(note: &NewNote) -> Result<(), LedgerError> {
+    let controls = note.text.chars().any(|c| c.is_control() && c != '\n');
+    if note.text.trim().is_empty() || note.text.chars().count() > NOTE_MAX_CHARS || controls {
+        return Err(invalid(format!(
+            "a note is 1 to {NOTE_MAX_CHARS} characters of text, no control characters"
+        )));
+    }
+    if let Some(passage) = &note.passage {
+        let shaped = passage["source_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+            && passage["passage"].as_u64().is_some()
+            && passage.as_object().is_some_and(|fields| fields.len() == 2);
+        if !shaped {
+            return Err(invalid(
+                "a note's passage is {\"source_id\", \"passage\"} and nothing else",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Posts a note for the plan step whose running run is `note.run`, with `plan.note_posted` on
+/// the plan run's stream. Invariant: only the latest run of a RUNNING step of a RUNNING plan run
+/// of this workspace posts, as its own step, at most [`NOTES_PER_STEP_MAX`] notes. A note with
+/// an idempotency key already recorded is that note, returned as it was: nothing is written.
+pub fn post_note(
+    database: &Database,
+    workspace: WorkspaceId,
+    note: NewNote,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<NoteRecord, LedgerError> {
+    check_note(&note)?;
+    let run_text = note.run.to_string();
+    database.writer().transact(move |tx| {
+        if let Some(existing) = note_with_key(tx, &note.idempotency_key)? {
+            return Ok(existing);
+        }
+        let found: Option<(String, String, String, String)> = tx
+            .query_row(
+                "SELECT s.plan_run_id, s.step_key, s.status, p.status
+                 FROM runs r JOIN plan_run_steps s ON s.task_id = r.task_id
+                 JOIN plan_runs p ON p.id = s.plan_run_id
+                 WHERE r.id = ?1 AND p.workspace_id = ?2",
+                params![run_text, workspace.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((plan_run, step, step_status, plan_status)) = found else {
+            return Err(invalid("only a step of a plan posts notes"));
+        };
+        let latest: String = tx.query_row(
+            "SELECT id FROM runs WHERE task_id = (SELECT task_id FROM runs WHERE id = ?1)
+             ORDER BY rowid DESC LIMIT 1",
+            params![run_text],
+            |row| row.get(0),
+        )?;
+        if step_status != "RUNNING" || plan_status != "RUNNING" || latest != run_text {
+            return Err(invalid(format!(
+                "step `{step}` is not running: it posts no note"
+            )));
+        }
+        let (posted, last): (i64, i64) = tx.query_row(
+            "SELECT
+                 (SELECT COUNT(*) FROM plan_notes WHERE plan_run_id = ?1 AND step_key = ?2),
+                 (SELECT COALESCE(MAX(seq), 0) FROM plan_notes WHERE plan_run_id = ?1)",
+            params![plan_run, step],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if posted >= NOTES_PER_STEP_MAX {
+            return Err(invalid(format!(
+                "step `{step}` posts at most {NOTES_PER_STEP_MAX} notes"
+            )));
+        }
+        let record = NoteRecord {
+            plan_run_id: plan_run.clone(),
+            seq: last + 1,
+            step_key: step,
+            run_id: run_text.clone(),
+            kind: note.kind,
+            text: note.text.clone(),
+            passage: note.passage.clone(),
+            data_class: note.data_class.clone(),
+            created_at: now.unix_millis(),
+        };
+        tx.execute(
+            "INSERT INTO plan_notes (plan_run_id, seq, step_key, run_id, kind, text, passage_json,
+                                     data_class, idempotency_key, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                record.plan_run_id,
+                record.seq,
+                record.step_key,
+                record.run_id,
+                record.kind.as_str(),
+                record.text,
+                record.passage.as_ref().map(Value::to_string),
+                record.data_class,
+                note.idempotency_key,
+                record.created_at
+            ],
+        )?;
+        let body = json!({
+            "seq": record.seq,
+            "step": record.step_key,
+            "run_id": record.run_id,
+            "kind": record.kind.as_str(),
+            "text": record.text,
+            "passage": record.passage,
+            "data_class": record.data_class,
+        });
+        let stream: PlanRunId = plan_run
+            .parse()
+            .map_err(|_| invalid("a stored plan run id"))?;
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Plan(stream),
+            "plan.note_posted",
+            &body,
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+const NOTE_COLUMNS: &str = "n.plan_run_id, n.seq, n.step_key, n.run_id, n.kind, n.text, \
+                            n.passage_json, n.data_class, n.created_at";
+
+fn read_note(row: &Row<'_>) -> Result<NoteRecord, delego_storage::rusqlite::Error> {
+    let kind: String = row.get(4)?;
+    let passage: Option<String> = row.get(6)?;
+    Ok(NoteRecord {
+        plan_run_id: row.get(0)?,
+        seq: row.get(1)?,
+        step_key: row.get(2)?,
+        run_id: row.get(3)?,
+        kind: NoteKind::parse(&kind).ok_or_else(|| bad("note kind"))?,
+        text: row.get(5)?,
+        passage: match passage {
+            Some(text) => Some(serde_json::from_str(&text).map_err(|_| bad("passage_json"))?),
+            None => None,
+        },
+        data_class: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+fn note_with_key(connection: &Connection, key: &str) -> Result<Option<NoteRecord>, LedgerError> {
+    Ok(connection
+        .query_row(
+            &format!("SELECT {NOTE_COLUMNS} FROM plan_notes n WHERE n.idempotency_key = ?1"),
+            params![key],
+            read_note,
+        )
+        .optional()?)
+}
+
+/// Every note of a plan run of the workspace, in the order they were posted.
+pub fn plan_notes(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+) -> Result<Vec<NoteRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {NOTE_COLUMNS} FROM plan_notes n JOIN plan_runs p ON p.id = n.plan_run_id
+         WHERE n.plan_run_id = ?1 AND p.workspace_id = ?2 ORDER BY n.seq"
+    ))?;
+    let rows = statement.query_map(params![run.to_string(), workspace.to_string()], read_note)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}

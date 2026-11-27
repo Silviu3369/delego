@@ -9,8 +9,8 @@ mod conversation;
 mod engine;
 
 pub use config::{
-    Acceptance, AgentPin, Budgets, ConnectionConfig, Handover, MemoryPin, ModelPin, PlanPin,
-    RunConfig, SkillFilePin, SkillPin,
+    Acceptance, AgentPin, Budgets, ConnectionConfig, Handover, MemoryPin, ModelPin, NotePin,
+    PlanPin, RunConfig, SkillFilePin, SkillPin,
 };
 pub use engine::{
     ASK_USER, Drive, Effect, Engine, EngineError, RunSpec, Summary, answer_approval, failpoints,

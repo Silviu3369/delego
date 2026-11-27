@@ -10,10 +10,10 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    LedgerError, NewRun, PlanFields, PlanLimits, PlanRunStatus, PlanStep, StepClose, StepInput,
-    StepOutput, StepStatus, StreamId, add_plan, close_step, hold_plan_run, plan_run, plan_runs,
-    plan_versions, retry_step, start_plan_run, start_step, stop_plan_run, update_plan,
-    verify_chain,
+    LedgerError, NewNote, NewRun, NoteKind, PlanFields, PlanLimits, PlanRunStatus, PlanStep,
+    StepClose, StepInput, StepOutput, StepStatus, StreamId, add_plan, close_step, hold_plan_run,
+    plan_notes, plan_run, plan_runs, plan_versions, post_note, retry_step, start_plan_run,
+    start_step, stop_plan_run, update_plan, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -955,5 +955,201 @@ fn q24_two_steps_that_may_run_at_once_never_own_one_output() {
         delego_ledger::plans(&reader, workspace)
             .expect("plans")
             .is_empty()
+    );
+}
+
+// ---- Notes (M6 T6.3; ADR-034 §7) ----
+
+fn note(run: RunId, kind: NoteKind, text: &str) -> NewNote {
+    NewNote {
+        run,
+        kind,
+        text: text.to_string(),
+        passage: None,
+        data_class: "INTERNAL".to_string(),
+        idempotency_key: format!("delego-op-{}", EventId::new(&mut SystemIds)),
+    }
+}
+
+#[test]
+fn a_note_is_posted_only_by_a_running_steps_own_run_bounded_and_kept_in_order() {
+    let (database, path, workspace) = workspace("notes");
+    let (_, run) = running(&database, workspace, two_steps());
+    let first = new_run(workspace);
+    let step_run = first.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        false,
+        first,
+        events(),
+        NOW,
+    )
+    .expect("start");
+
+    let posted = post_note(
+        &database,
+        workspace,
+        note(step_run, NoteKind::Observation, "Revenue grew 12%."),
+        event(),
+        NOW,
+    )
+    .expect("post");
+    assert_eq!((posted.seq, posted.step_key.as_str()), (1, "read"));
+    let mut question = note(step_run, NoteKind::Question, "Which quarter?");
+    question.passage = Some(json!({"source_id": "s", "passage": 1}));
+    post_note(&database, workspace, question, event(), NOW).expect("post");
+
+    // A run that is no plan step's, an unknown run, another workspace: refused.
+    let other = WorkspaceId::new(&mut SystemIds);
+    delego_ledger::create_workspace(&database, other, "o", event(), NOW).expect("workspace");
+    refused(
+        post_note(
+            &database,
+            workspace,
+            note(RunId::new(&mut SystemIds), NoteKind::Blocker, "x"),
+            event(),
+            NOW,
+        ),
+        "only a step of a plan",
+    );
+    refused(
+        post_note(
+            &database,
+            other,
+            note(step_run, NoteKind::Blocker, "x"),
+            event(),
+            NOW,
+        ),
+        "only a step of a plan",
+    );
+    // Bounded: empty, too long, control characters.
+    for text in ["", &"x".repeat(1_001), "a\u{0007}b"] {
+        refused(
+            post_note(
+                &database,
+                workspace,
+                note(step_run, NoteKind::Blocker, text),
+                event(),
+                NOW,
+            ),
+            "a note",
+        );
+    }
+
+    let reader = database.reader().expect("reader");
+    let notes = plan_notes(&reader, workspace, run).expect("notes");
+    let listed: Vec<_> = notes
+        .iter()
+        .map(|n| (n.seq, n.kind, n.text.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (1, NoteKind::Observation, "Revenue grew 12%."),
+            (2, NoteKind::Question, "Which quarter?")
+        ]
+    );
+    assert_eq!(
+        notes[1].passage,
+        Some(json!({"source_id": "s", "passage": 1}))
+    );
+    assert_eq!(notes[0].run_id, step_run.to_string());
+    assert_eq!(
+        kinds(&path, &run.to_string(), "plan.note"),
+        ["plan.note_posted", "plan.note_posted"]
+    );
+
+    // Once the step closed, its run posts nothing more; a stopped plan neither.
+    close_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        StepClose::Succeeded(vec![output("notes/read.md")]),
+        events(),
+        NOW,
+    )
+    .expect("close");
+    refused(
+        post_note(
+            &database,
+            workspace,
+            note(step_run, NoteKind::Blocker, "late"),
+            event(),
+            NOW,
+        ),
+        "not running",
+    );
+    assert_eq!(plan_notes(&reader, workspace, run).expect("notes").len(), 2);
+}
+
+#[test]
+fn a_note_sent_again_with_its_key_is_the_same_note() {
+    let (database, path, workspace) = workspace("note-again");
+    let (_, run) = running(&database, workspace, two_steps());
+    let first = new_run(workspace);
+    let step_run = first.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        false,
+        first,
+        events(),
+        NOW,
+    )
+    .expect("start");
+    let posted = note(step_run, NoteKind::Blocker, "The file is missing.");
+    let once = post_note(&database, workspace, posted.clone(), event(), NOW).expect("post");
+    let again = post_note(&database, workspace, posted, event(), NOW).expect("again");
+    assert_eq!(once, again);
+    let reader = database.reader().expect("reader");
+    assert_eq!(plan_notes(&reader, workspace, run).expect("notes").len(), 1);
+    assert_eq!(
+        kinds(&path, &run.to_string(), "plan.note"),
+        ["plan.note_posted"]
+    );
+}
+
+#[test]
+fn a_step_posts_at_most_twenty_notes() {
+    let (database, _path, workspace) = workspace("note-limit");
+    let (_, run) = running(&database, workspace, two_steps());
+    let first = new_run(workspace);
+    let step_run = first.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        false,
+        first,
+        events(),
+        NOW,
+    )
+    .expect("start");
+    for n in 0..20 {
+        post_note(
+            &database,
+            workspace,
+            note(step_run, NoteKind::Observation, &format!("n{n}")),
+            event(),
+            NOW,
+        )
+        .expect("post");
+    }
+    refused(
+        post_note(
+            &database,
+            workspace,
+            note(step_run, NoteKind::Observation, "one more"),
+            event(),
+            NOW,
+        ),
+        "at most 20 notes",
     );
 }

@@ -227,6 +227,8 @@ mod tests {
             "inbox.read",
             // M5 T5.7: a model proposes; the person keeps.
             "memory.propose",
+            // M6 T6.3: a note to the run's plan, shown to its other steps as data.
+            "note.post",
             "repository.publish",
             // M5 T5.13: a skill's own files, read on demand.
             "skill.read",
