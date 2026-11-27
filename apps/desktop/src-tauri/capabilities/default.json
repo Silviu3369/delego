@@ -65,6 +65,13 @@
     "allow-skill-write",
     "allow-skill-trial",
     "allow-agent-add",
+    "allow-plan-list",
+    "allow-plan-get",
+    "allow-plan-add",
+    "allow-plan-update",
+    "allow-plan-start",
+    "allow-plan-stop",
+    "allow-plan-retry",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

@@ -378,6 +378,19 @@ Done when: the tests run in `check-all` and fail on a deliberate violation of ea
 
 Done when: the tests pass in the UI suite.
 
+**Status (27 Nov 2026).** Part 1 is built: the shell and the desktop's commands. The window comes next.
+- **The shell** (`delego-client` `shell`) takes `plan_list`, `plan_get`, `plan_add`, `plan_update`, `plan_start`, `plan_stop` and `plan_retry`, and checks each definition's sizes and shapes (`check_plan`). Core checks the rest.
+- **`plan_start`** is a change the shell confirms (`change`). It goes to Core as asked. Only Core's `confirmation_required` opens the native confirmation, rendered from Core's record of that exact version (`current_plan`, `render_change`).
+  - It shows each step in order, with its agent and version, the tools it may use and their classes, its model and where its data goes, its data class, the steps it checks, and whether it may act outside Delego ("each such action still asks you").
+  - It shows the limits across the steps.
+  - It says that it approves no action.
+  - Its button is "Run the plan", behind the box "I have checked its steps, their models and its limits".
+  - No goal is shown, since a planning agent may write goals (T6.7).
+- **The desktop** gains the seven commands and their permissions.
+- **Tests:**
+  - the shell's `running_a_plan_shows_from_core_each_step_what_it_may_do_and_the_limits`;
+  - Q8 (`q08_command_surface.rs`): every plan command rejects hostile input and reaches Core as one message of its kind, and running a plan completes only in the native confirmation (cancelled, nothing; confirmed, the digest of what was shown).
+
 ## T6.6 — Fan-out and merge (phase B)
 
 - **A fan-out step:** the same brief over each item of a list (one per document, one per question), each its own run.

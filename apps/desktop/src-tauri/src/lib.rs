@@ -534,6 +534,48 @@ async fn routine_disable(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "routine_disable", args).await
 }
 
+// M6 T6.5 (ADR-034): plans. Starting a run of one lets its steps run with no one watching in
+// between, so it completes only in the native confirmation; the rest is sent as asked.
+#[tauri::command]
+async fn plan_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_list", args).await
+}
+
+#[tauri::command]
+async fn plan_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_get", args).await
+}
+
+#[tauri::command]
+async fn plan_add(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_add", args).await
+}
+
+#[tauri::command]
+async fn plan_update(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_update", args).await
+}
+
+#[tauri::command]
+async fn plan_start<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "plan_start", args).await
+}
+
+#[tauri::command]
+async fn plan_stop(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_stop", args).await
+}
+
+#[tauri::command]
+async fn plan_retry(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_retry", args).await
+}
+
 // M5 T5.13, Agent Studio: a skill written from a template, its trial task, an agent made with it.
 #[tauri::command]
 async fn skill_write(link: Link<'_>, args: Value) -> Answer {
@@ -811,6 +853,13 @@ pub fn build<R: Runtime>(
             skill_write,
             skill_trial,
             agent_add,
+            plan_list,
+            plan_get,
+            plan_add,
+            plan_update,
+            plan_start,
+            plan_stop,
+            plan_retry,
         ])
         .build(tauri::generate_context!())
 }

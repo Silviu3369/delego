@@ -67,4 +67,12 @@ pub const COMMANDS: &[&str] = &[
     "skill_write",
     "skill_trial",
     "agent_add",
+    // M6 T6.5 (ADR-034): plans; starting a run of one completes in the native confirmation.
+    "plan_list",
+    "plan_get",
+    "plan_add",
+    "plan_update",
+    "plan_start",
+    "plan_stop",
+    "plan_retry",
 ];

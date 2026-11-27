@@ -26,9 +26,10 @@ use delego_protocol::{
     ApprovalDecided, ApprovalPending, ApprovalView, ArtifactContent, DataPolicyState,
     DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope, HealthStatus, InboxAdded,
     MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected, Message,
-    ProviderAdded, ProviderView, RoutineEnabled, RoutineShown, RoutineView, ServerToolView,
-    SkillImported, SkillView, ToolDecision, ToolEnabled, ToolListing, ToolReviewed,
-    ToolServerAdded, ToolServerListing, ToolServerView, ToolView, change_subject,
+    PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView, PlanView, ProviderAdded,
+    ProviderView, RoutineEnabled, RoutineShown, RoutineView, ServerToolView, SkillImported,
+    SkillView, ToolDecision, ToolEnabled, ToolListing, ToolReviewed, ToolServerAdded,
+    ToolServerListing, ToolServerView, ToolView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -123,6 +124,8 @@ fn listed_server() -> ToolServerView {
 
 /// The routine the fake Core lists (M5 T5.10): a draft of the Investigator, weekly.
 const ROUTINE: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40dd";
+const PLAN: &str = "01a21e00-c5ac-7564-9384-2673fef3cfbf";
+const PLAN_RUN: &str = "01a21e00-c606-727e-a82c-3756a5502344";
 
 fn listed_routine() -> RoutineView {
     RoutineView {
@@ -168,6 +171,51 @@ fn listed_tool() -> ToolView {
         asked: 0,
         refused: 0,
         disabled: true,
+    }
+}
+
+/// A plan as the fake Core lists it (M6 T6.5): two steps of the Investigator.
+fn listed_plan() -> PlanView {
+    let step = |key: &str, waits: &[&str]| PlanStepView {
+        key: key.to_string(),
+        agent_id: "delego/investigator".to_string(),
+        agent_version: 1,
+        goal: "What changed?".to_string(),
+        config: json!({"data_class": "INTERNAL"}),
+        acceptance: json!({}),
+        waits_for: waits.iter().map(|key| key.to_string()).collect(),
+        inputs: Vec::new(),
+        outputs: vec![format!("reports/{key}.json")],
+        coordinates: Vec::new(),
+    };
+    PlanView {
+        plan_id: PLAN.to_string(),
+        version: 1,
+        name: "Read then merge".to_string(),
+        steps: vec![step("read", &[]), step("merge", &["read"])],
+        limits: PlanLimitsView {
+            model_calls: 40,
+            total_tokens: 800_000,
+            rework_rounds: 1,
+            deadline_ms: 3_600_000,
+        },
+        created_at_ms: 1,
+    }
+}
+
+/// A run of the plan as the fake Core answers it.
+fn started_plan() -> PlanRunView {
+    PlanRunView {
+        plan_run_id: PLAN_RUN.to_string(),
+        plan_id: PLAN.to_string(),
+        version: 1,
+        status: "RUNNING".to_string(),
+        status_reason: None,
+        approved_by: "desktop (native confirmation)".to_string(),
+        started_at_ms: 1,
+        deadline_at_ms: 3_600_001,
+        ended_at_ms: None,
+        steps: Vec::new(),
     }
 }
 
@@ -544,6 +592,19 @@ impl FakeCore {
                                         Message::AgentGet(_) => {
                                             Message::AgentState(listed_agent())
                                         }
+                                        // M6 T6.5: running a plan is confirmed natively.
+                                        Message::PlanStart(start) if start.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::PlanStart(_) => {
+                                            Message::PlanStarted(PlanStarted {
+                                                run: started_plan(),
+                                            })
+                                        }
+                                        Message::PlanGet(_) => Message::PlanShown(PlanShown {
+                                            versions: vec![listed_plan()],
+                                            runs: Vec::new(),
+                                        }),
                                         Message::ToolEnable(enable) if enable.confirmed.is_none() => {
                                             confirmation()
                                         }
@@ -890,6 +951,23 @@ fn valid(command: &str) -> (Value, &'static str) {
         "watchlist_set" => (
             json!({"items": [{"kind": "run", "id": run}, {"kind": "agent", "id": "investigator"}]}),
             "watchlist.set",
+        ),
+        // M6 T6.5: plans; starting a run of one goes to Core as asked first.
+        "plan_list" => (json!({}), "plan.list"),
+        "plan_get" => (json!({"plan_id": PLAN}), "plan.get"),
+        "plan_add" => (
+            json!({"plan": {"name": "Read then merge", "steps": [{"key": "read", "agent_id": "delego/investigator", "goal": "What changed?", "config": {"data_class": "INTERNAL"}, "acceptance": {}, "waits_for": [], "inputs": [], "outputs": ["reports/read.json"]}], "limits": {"model_calls": 40, "total_tokens": 800000, "rework_rounds": 1, "deadline_ms": 3600000}}}),
+            "plan.add",
+        ),
+        "plan_update" => (
+            json!({"plan_id": PLAN, "plan": {"name": "Read then merge", "steps": [{"key": "read", "agent_id": "delego/investigator", "goal": "What changed?", "config": {}, "acceptance": {}, "waits_for": [], "inputs": [], "outputs": ["reports/read.json"]}], "limits": {"model_calls": 40, "total_tokens": 800000, "rework_rounds": 0, "deadline_ms": 3600000}}}),
+            "plan.update",
+        ),
+        "plan_start" => (json!({"plan_id": PLAN, "version": 1}), "plan.start"),
+        "plan_stop" => (json!({"plan_run_id": PLAN_RUN}), "plan.stop"),
+        "plan_retry" => (
+            json!({"plan_run_id": PLAN_RUN, "step": "read"}),
+            "plan.retry",
         ),
         other => panic!("no valid arguments written for `{other}`: add them here"),
     }
@@ -1322,6 +1400,14 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "tool.enable",
             "tool.enabled",
             "Use it again",
+        ),
+        // M6 T6.5 (ADR-034 §3).
+        (
+            "plan_start",
+            json!({"plan_id": PLAN, "version": 1}),
+            "plan.start",
+            "plan.started",
+            "Run the plan",
         ),
     ];
     for (command, args, kind, answer_kind, label) in changes {
