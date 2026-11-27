@@ -661,6 +661,17 @@ Done when: the tests pass; a skill written in Agent Studio runs; Silviu tries it
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
+**Status (27 Nov 2026).** Being done. Silviu said yes on 26 Nov 2026.
+- **Gate tests by id:** Q14's eight tests are in `tests/recovery/main.rs`, from line 839. Gate Q22, the architecture test of T5.5, is `q22_no_workload_words_in_the_core_crates` on the real code and `q22_rule_workload_words_in_core_code_are_refused` on a deliberate violation. All are named `qNN_`, so `ci/check-gate-tests.sh` protects them.
+- **The recovery suite passed 20 consecutive runs** (`bash ci/recovery-suite.sh 20`, 27 Nov 2026), with two runs in flight and Q14.
+  - A first attempt, on 26 Nov 2026, failed in run 8. `q01_killed_just_after_dispatch_before_receipt_commit` stopped because Windows could not start the test's `ctl run show` helper: exit `0xC0000142`, a process that failed to initialize before any of Delego's code ran, so it sent nothing.
+  - No system event was logged at that moment. The suite had passed 20 runs on 21 and 23 Nov 2026.
+  - Silviu chose to run it again from scratch (27 Nov 2026), and it passed. If such a failure comes back, the test's helper may retry exactly that exit code.
+- **The network suite passed 20 consecutive runs** (`bash ci/network-suite.sh 20`, 27 Nov 2026).
+- **The UI suite passed 20 consecutive runs** (`bash ci/ui-suite.sh 20`, 27 Nov 2026: the 18 window tests in each run, with the real window), and `ci/check-all.sh` passed after it.
+- **The walkthrough is written:** `docs/review/M5-generality.md`. Silviu reads it, and reviews `covers_public_read` (`delego-policy`, T5.11) and `origin_for_model` (`delego-tools`, 25 Nov 2026).
+- **Windows CI** runs with the push to `main` on 1 December.
+
 ---
 
 ## M5 exit gate
