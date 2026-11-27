@@ -63,6 +63,10 @@ pub struct ToolDescriptor {
     /// resolves each in the run's workspace; their SHA-256 enters the action digest and the
     /// approval subject, so an approval binds the exact bytes (M2 lesson 7).
     pub artifact_arguments: Vec<String>,
+    /// The argument that holds the path of the Delego artifact the tool writes, if it writes
+    /// one (M6 T6.2, ADR-034 §5). A run that is a plan step may write only the paths its step
+    /// owns: the dispatcher refuses any other before an operation exists.
+    pub artifact_path_argument: Option<String>,
 }
 
 /// The run a call belongs to, from the dispatcher's run context, never from the model. A

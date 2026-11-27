@@ -923,3 +923,37 @@ fn a_plan_runs_events_are_a_chain_of_their_own_that_verifies() {
     // Started, a step started, it failed (the plan waits), the plan stopped.
     assert_eq!(check.events, 4);
 }
+
+/// Gate Q24 (M6 T6.2): no output is owned by two steps that may run at once, however the plan
+/// says it (the same path, or one that differs only in case, as Windows compares file names).
+#[test]
+fn q24_two_steps_that_may_run_at_once_never_own_one_output() {
+    let (database, _path, workspace) = workspace("q24-owners");
+    for other in ["notes/read.md", "Notes/Read.md"] {
+        let fields = PlanFields {
+            name: "Two at once".to_string(),
+            steps: vec![
+                step("read", &[], &["notes/read.md"]),
+                step("again", &[], &[other]),
+            ],
+            limits: limits(),
+        };
+        refused(
+            add_plan(
+                &database,
+                workspace,
+                PlanId::new(&mut SystemIds),
+                fields,
+                event(),
+                NOW,
+            ),
+            "may run at once and both own",
+        );
+    }
+    let reader = database.reader().expect("reader");
+    assert!(
+        delego_ledger::plans(&reader, workspace)
+            .expect("plans")
+            .is_empty()
+    );
+}

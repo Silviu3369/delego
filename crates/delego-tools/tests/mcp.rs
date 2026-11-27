@@ -222,6 +222,7 @@ async fn world(name: &str, data_class: DataClass) -> World {
             .into_iter()
             .map(|tool| (tool.to_string(), binding.clone()))
             .collect::<BTreeMap<_, _>>(),
+        owned_outputs: None,
     };
     World {
         database,

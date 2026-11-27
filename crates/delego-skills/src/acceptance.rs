@@ -62,6 +62,47 @@ fn tool_receipts(connection: &Connection, run: &str) -> Result<Vec<Value>, Strin
         .collect())
 }
 
+/// The SHA-256 of each JSON artifact version the run's `artifact.write` calls recorded, each
+/// once, from their receipts. A write that found the same bytes already stored keeps that
+/// version, written by another run (M6 T6.2: a plan run again writes what the last one wrote),
+/// so the artifacts' own `run_id` would miss it; the run's receipts never do.
+fn json_written(connection: &Connection, run: &str) -> Result<Vec<Vec<u8>>, String> {
+    let mut writes = std::collections::BTreeSet::new();
+    for proposed in payloads(connection, run, "operation.proposed")? {
+        if proposed["kind"] == "TOOL"
+            && proposed["tool"]["id"] == "artifact.write"
+            && let Some(operation) = proposed["operation_id"].as_str()
+        {
+            writes.insert(operation.to_string());
+        }
+    }
+    let mut ids = Vec::new();
+    for payload in payloads(connection, run, "operation.succeeded")? {
+        let of_a_write = payload["operation_id"]
+            .as_str()
+            .is_some_and(|operation| writes.contains(operation));
+        let receipt = payload.get("receipt").unwrap_or(&payload);
+        if let (true, Some(id)) = (of_a_write, receipt["artifact_id"].as_str())
+            && !ids.iter().any(|known: &String| known == id)
+        {
+            ids.push(id.to_string());
+        }
+    }
+    let mut hashes = Vec::new();
+    for id in ids {
+        let found: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT sha256 FROM artifacts WHERE id = ?1 AND media_type = 'application/json'",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        hashes.extend(found);
+    }
+    Ok(hashes)
+}
+
 /// Every way the run falls short of its skill's acceptance; empty when it passes. `data_dir`
 /// holds the content store (`artifacts/<aa>/<hash>`).
 pub fn check_run(
@@ -187,16 +228,7 @@ fn output_problems(
     skill_tools: &[String],
 ) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
-    let mut statement = connection
-        .prepare(
-            "SELECT sha256 FROM artifacts WHERE run_id = ?1 AND media_type = 'application/json'",
-        )
-        .map_err(|error| error.to_string())?;
-    let hashes: Vec<Vec<u8>> = statement
-        .query_map(params![run], |row| row.get(0))
-        .map_err(|error| error.to_string())?
-        .collect::<Result<_, _>>()
-        .map_err(|error| error.to_string())?;
+    let hashes = json_written(connection, run)?;
     if hashes.len() != 1 {
         let what = if skill_id == TABLE_SKILL {
             "tables"

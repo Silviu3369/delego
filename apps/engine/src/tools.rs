@@ -221,6 +221,8 @@ mod tests {
         // Every tool is there: one the registry refused would be missing, not silent.
         #[allow(unused_mut)]
         let mut expected = vec![
+            // M6 T6.2: an exact version of an earlier step's output, within the run's class.
+            "artifact.read",
             "artifact.write",
             "inbox.read",
             // M5 T5.7: a model proposes; the person keeps.

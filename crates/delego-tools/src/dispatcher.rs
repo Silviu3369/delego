@@ -43,6 +43,7 @@ use delego_policy::{
 };
 use delego_secrets::{CredentialRef, CredentialStore, Secret};
 use delego_storage::Database;
+use delego_storage::paths::check_logical_path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -115,6 +116,9 @@ pub struct RunContext {
     pub data_class: DataClass,
     /// Tool id → the account it uses.
     pub connections: BTreeMap<String, ConnectionBinding>,
+    /// For a run that is a plan step (M6 T6.2, ADR-034 §5): the artifact paths its step owns,
+    /// the only ones it may write. `None` for any other run.
+    pub owned_outputs: Option<Vec<String>>,
 }
 
 /// One tool call as the model proposed it, for one step of the run.
@@ -163,6 +167,9 @@ pub enum CallError {
     UnsafeNumber(String),
     /// An argument names an artifact that does not exist in the run's workspace.
     UnknownArtifact(String),
+    /// A plan step's run writes an artifact at a path its step does not own (M6 T6.2): the
+    /// sentence says which paths it may write. Recorded as `tool.refused` on the run's stream.
+    NotOwned(String),
 }
 
 /// Where the step's operation stands after this call.
@@ -247,6 +254,37 @@ struct Checked<'r> {
 
 fn event_id() -> EventId {
     EventId::new(&mut SystemIds)
+}
+
+/// Invariant (M6 T6.2, ADR-034 §5): a run that is a plan step writes a Delego artifact only at a
+/// path its step owns. The path is compared as the content store will name it (`/` between its
+/// parts); a path the store would refuse anyway is left to the tool. Any other run, and any tool
+/// that writes no artifact, is not concerned.
+fn check_owned(
+    run: &RunContext,
+    descriptor: &crate::tool::ToolDescriptor,
+    arguments: &Value,
+) -> Result<(), CallError> {
+    let (Some(owned), Some(argument)) = (&run.owned_outputs, &descriptor.artifact_path_argument)
+    else {
+        return Ok(());
+    };
+    let Some(path) = arguments.get(argument).and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let Ok(named) = check_logical_path(path) else {
+        return Ok(());
+    };
+    if owned.iter().any(|own| own == named.as_str()) {
+        return Ok(());
+    }
+    let allowed: Vec<String> = owned.iter().map(|own| format!("`{own}`")).collect();
+    Err(CallError::NotOwned(format!(
+        "this run is a step of a plan and writes only the outputs its step owns ({}); `{}` is \
+         not one of them",
+        allowed.join(", "),
+        named.as_str()
+    )))
 }
 
 fn deny_reason(reason: DenyReason) -> &'static str {
@@ -394,6 +432,7 @@ impl Dispatcher {
             .map_err(CallError::InvalidArguments)?;
         let arguments = CanonicalArgs::new(value)
             .map_err(|error| CallError::UnsafeNumber(error.to_string()))?;
+        check_owned(run, &entry.descriptor, arguments.value())?;
         let connection = run.connections.get(call.tool).cloned();
         // Artifacts are resolved in the run's own workspace only; their hashes bind the
         // digest, so an approval covers these exact bytes (M2 lesson 7).
@@ -488,6 +527,19 @@ impl Dispatcher {
     ) -> Result<Outcome, DispatchError> {
         let checked = match self.check(run, call) {
             Ok(checked) => checked,
+            Err(CallError::NotOwned(reason)) => {
+                // M6 T6.2: a write outside the step's own outputs is refused before any
+                // operation exists, and the refusal is in the run's record.
+                ledger::record_run_event(
+                    &self.database,
+                    run.fence,
+                    "tool.refused",
+                    json!({"tool": call.tool, "step_key": call.step_key, "reason": reason}),
+                    event_id(),
+                    self.now(),
+                )?;
+                return Ok(Outcome::Rejected(CallError::NotOwned(reason)));
+            }
             Err(error) => return Ok(Outcome::Rejected(error)),
         };
         let (operation, record) = self.intent(run, call, &checked)?;

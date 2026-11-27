@@ -6,6 +6,7 @@
 //! | `source.read` | R1, local | reads one source of the run's scope, a bounded part at a time |
 //! | `inbox.read` | R1, local | ingests a file the user added to the inbox folder (untrusted) and reads it |
 //! | `artifact.write` | R2, local | creates a version of a Delego-managed artifact |
+//! | `artifact.read` | R1, local | reads one exact version of an artifact of the run's workspace, within its data class (M6 T6.2) |
 //! | `memory.propose` | R2, local | proposes a fact for the person to keep (M5 T5.7); never memory by itself |
 //! | `skill.read` | R1, local | reads a file the run pinned of its skill's `references/` or `assets/` (M5 T5.13) |
 //!
@@ -21,6 +22,7 @@
 //!   re-sending, because `artifact.write` records no new version for unchanged bytes.
 
 mod artifact;
+mod artifact_read;
 mod inbox;
 mod memory;
 mod search;
@@ -28,6 +30,7 @@ mod skill;
 mod source;
 
 pub use artifact::ArtifactWrite;
+pub use artifact_read::ArtifactRead;
 pub use inbox::{INBOX_MAX_BYTES, InboxRead};
 pub use memory::MemoryPropose;
 pub use search::WorkspaceSearch;
@@ -57,13 +60,14 @@ pub struct Builtins {
 }
 
 impl Builtins {
-    /// The six tools, ready to register.
+    /// The seven tools, ready to register.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         vec![
             Arc::new(WorkspaceSearch::new(self.clone())),
             Arc::new(SourceRead::new(self.clone())),
             Arc::new(InboxRead::new(self.clone())),
             Arc::new(ArtifactWrite::new(self.clone())),
+            Arc::new(ArtifactRead::new(self.clone())),
             Arc::new(MemoryPropose::new(self.clone())),
             Arc::new(SkillRead::new(self.clone())),
         ]
@@ -91,6 +95,7 @@ fn descriptor(
         idempotent: true,
         queryable: false,
         artifact_arguments: Vec::new(),
+        artifact_path_argument: None,
     }
 }
 

@@ -84,6 +84,7 @@ pub fn descriptor(
         idempotent: approval.class == SideEffectClass::R1,
         queryable: false,
         artifact_arguments: Vec::new(),
+        artifact_path_argument: None,
     })
 }
 

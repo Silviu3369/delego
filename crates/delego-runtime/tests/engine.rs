@@ -75,6 +75,7 @@ impl Tool for CancelDuringCall {
             idempotent: true,
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 
@@ -131,6 +132,7 @@ impl Tool for LongCall {
             idempotent: true,
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 

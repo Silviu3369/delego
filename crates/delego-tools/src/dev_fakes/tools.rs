@@ -124,6 +124,7 @@ fn descriptor(
         idempotent: true,
         queryable: false,
         artifact_arguments: Vec::new(),
+        artifact_path_argument: None,
     }
 }
 

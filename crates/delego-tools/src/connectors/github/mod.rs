@@ -479,6 +479,7 @@ impl Tool for RepositoryPublish {
             idempotent: true,
             queryable: true,
             artifact_arguments: vec!["artifact".to_string()],
+            artifact_path_argument: None,
         }
     }
 

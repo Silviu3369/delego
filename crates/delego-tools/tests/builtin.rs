@@ -13,7 +13,7 @@ use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
 use delego_testkit::MemoryCredentials;
 use delego_tools::builtin::{
-    ArtifactWrite, Builtins, InboxRead, READ_MAX_BYTES, SourceRead, WorkspaceSearch,
+    ArtifactRead, ArtifactWrite, Builtins, InboxRead, READ_MAX_BYTES, SourceRead, WorkspaceSearch,
 };
 use delego_tools::{CallError, Dispatcher, Limits, Outcome, ProposedCall, Registry, RunContext};
 use serde_json::{Value, json};
@@ -158,6 +158,7 @@ fn world(name: &str, limits: Limits, hold_first_write: bool) -> World {
         tool_calls_remaining: 100,
         data_class: DataClass::Internal,
         connections: BTreeMap::new(),
+        owned_outputs: None,
     };
     World {
         dir,
@@ -768,4 +769,177 @@ async fn a_model_is_told_a_files_name_never_its_local_path() {
         )),
         1
     );
+}
+
+// ---- M6 T6.2 (ADR-034 §5): a plan step's owned outputs, and `artifact.read` (gate Q24) ----
+
+fn write_of(path: &str, content: &str) -> Value {
+    json!({"path": path, "media_type": "text/markdown", "content": content})
+}
+
+#[tokio::test]
+async fn q24_a_plan_steps_write_outside_its_outputs_is_refused_recorded_and_stores_nothing() {
+    let mut world = world("owned", Limits::default(), false);
+    world.run.owned_outputs = Some(vec!["notes/a.md".to_string()]);
+    for (step, path) in [
+        ("s1", "notes/b.md"),
+        ("s2", "Notes/A.md"),
+        ("s3", "notes/a.md.bak"),
+    ] {
+        let outcome = world
+            .dispatch(step, ArtifactWrite::ID, &write_of(path, "x"))
+            .await;
+        match &outcome {
+            Outcome::Rejected(CallError::NotOwned(reason)) => {
+                assert!(reason.contains("`notes/a.md`"), "{reason}");
+                assert!(reason.contains(&format!("`{path}`")), "{reason}");
+            }
+            other => panic!("{path}: expected a refusal, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        world.count("SELECT count(*) FROM artifacts"),
+        0,
+        "nothing stored"
+    );
+    assert_eq!(
+        world.count("SELECT count(*) FROM operations"),
+        0,
+        "refused before any operation exists"
+    );
+    assert_eq!(
+        world.count("SELECT count(*) FROM events WHERE kind = 'tool.refused'"),
+        3,
+        "each refusal is in the run's record"
+    );
+
+    // Its own output, also written with `\`: as the store names it.
+    let written = receipt(
+        world
+            .dispatch("s4", ArtifactWrite::ID, &write_of(r"notes\a.md", "x"))
+            .await,
+    );
+    assert_eq!(written["path"], "notes/a.md");
+
+    // A run that is not a plan step writes as before.
+    world.run.owned_outputs = None;
+    receipt(
+        world
+            .dispatch("s5", ArtifactWrite::ID, &write_of("notes/b.md", "y"))
+            .await,
+    );
+}
+
+/// A run of `class` in the world's workspace that wrote an artifact at `path`; its id.
+fn artifact_by_run_of_class(
+    world: &World,
+    workspace: WorkspaceId,
+    class: &str,
+    path: &str,
+) -> String {
+    let (task, run) = (TaskId::new(&mut SystemIds), RunId::new(&mut SystemIds));
+    let raw = Connection::open(world.dir.join("delego.db")).expect("raw");
+    raw.execute(
+        "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at)
+         VALUES (?1, ?2, 'silviu', 'g', '{}', 1)",
+        params![task.to_string(), workspace.to_string()],
+    )
+    .expect("task");
+    raw.execute(
+        "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at)
+         VALUES (?1, ?2, 'SUCCEEDED', 'FINALISING', ?3, 0, 1)",
+        params![
+            run.to_string(),
+            task.to_string(),
+            json!({"data_class": class}).to_string()
+        ],
+    )
+    .expect("run");
+    let store = ContentStore::new(&world.dir);
+    delego_artifacts::store::create_artifact(
+        &store,
+        &world.database,
+        delego_artifacts::store::NewArtifact {
+            id: delego_domain::ArtifactId::new(&mut SystemIds),
+            workspace,
+            run: Some(run),
+            path_id: path.to_string(),
+            media_type: "text/markdown".to_string(),
+            taint: false,
+        },
+        b"Board minutes.",
+        NOW,
+    )
+    .expect("artifact")
+    .id
+}
+
+#[tokio::test]
+async fn q24_artifact_read_reads_an_exact_version_only_in_the_runs_workspace_and_class() {
+    let world = world("artifact-read", Limits::default(), false);
+    let written = receipt(
+        world
+            .dispatch(
+                "w",
+                ArtifactWrite::ID,
+                &write_of("notes/read.md", "Revenue grew 12%."),
+            )
+            .await,
+    );
+    let id = written["artifact_id"].as_str().expect("id").to_string();
+    // The world's own run wrote it: set its class, as Core pins it.
+    Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .execute(
+            "UPDATE runs SET pinned_config_json = ?1",
+            params![json!({"data_class": "INTERNAL"}).to_string()],
+        )
+        .expect("class");
+
+    let read = receipt(
+        world
+            .dispatch("r1", ArtifactRead::ID, &json!({"artifact_id": id}))
+            .await,
+    );
+    assert_eq!(read["text"], "Revenue grew 12%.");
+    assert_eq!(read["path"], "notes/read.md");
+    assert_eq!(read["version"], 1);
+    assert_eq!(read["sha256"], written["sha256"]);
+    assert_eq!(read["data_class"], "INTERNAL");
+    assert_eq!(read["next"], Value::Null);
+
+    // Unknown, or of another workspace: refused before any operation, as any artifact argument.
+    let other = artifact_by_run_of_class(&world, world.other, "INTERNAL", "notes/theirs.md");
+    for (step, artifact) in [("r2", "nope".to_string()), ("r3", other)] {
+        let outcome = world
+            .dispatch(step, ArtifactRead::ID, &json!({"artifact_id": artifact}))
+            .await;
+        assert!(
+            matches!(outcome, Outcome::Rejected(CallError::UnknownArtifact(_))),
+            "{outcome:?}"
+        );
+    }
+
+    // Above the run's class: an output it may not read, with nothing of its content.
+    let board = artifact_by_run_of_class(
+        &world,
+        world.run.workspace,
+        "CONFIDENTIAL",
+        "notes/board.md",
+    );
+    let outcome = world
+        .dispatch("r4", ArtifactRead::ID, &json!({"artifact_id": board}))
+        .await;
+    assert!(failed_definitely(&outcome), "{outcome:?}");
+    let text: String = Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .query_row(
+            "SELECT group_concat(CAST(p.body AS TEXT), ' ') FROM events e
+             JOIN payloads p ON p.id = e.payload_ref WHERE e.kind LIKE 'operation.%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("payloads");
+    assert!(text.contains("an output you may not read"), "{text}");
+    assert!(!text.contains("Board minutes"), "nothing of its content");
 }

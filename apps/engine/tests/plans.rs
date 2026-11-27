@@ -299,9 +299,12 @@ fn a_spent_limit_makes_the_plan_wait_and_a_failed_step_can_be_tried_again_or_the
         "{held}"
     );
 
-    // A step that does not write the output it owns fails, and the plan waits for the person.
-    let mut definition = two_steps(&source, 20);
-    definition["steps"][0]["config"] = step_config(&source, "reports/elsewhere.json", 5);
+    // A step that does not write an output it owns fails, and the plan waits for the person:
+    // `read` owns two outputs and writes one. (It writes what the first plan's `read` wrote, so
+    // the store keeps that version, written by another run; its check by code still finds it,
+    // from the run's own receipts: M6 T6.2.)
+    let mut definition = two_steps(&source, 40);
+    definition["steps"][0]["outputs"] = json!(["reports/read.json", "reports/extra.json"]);
     let plan = add_plan(&dir, &definition);
     let id = plan["plan_id"].as_str().expect("plan id").to_string();
     let plan_run = ctl_ok(&dir, &["plan", "run", &id, "1"])["run"]["plan_run_id"]
@@ -311,7 +314,7 @@ fn a_spent_limit_makes_the_plan_wait_and_a_failed_step_can_be_tried_again_or_the
     let failed = wait_for_plan(&dir, &id, |run| run["status"] == "WAITING");
     assert_eq!(failed["steps"][0]["status"], "FAILED");
     let reason = failed["steps"][0]["reason"].as_str().unwrap_or("");
-    assert!(reason.contains("reports/read.json"), "{reason}");
+    assert!(reason.contains("reports/extra.json"), "{reason}");
     let task = failed["steps"][0]["task_id"].clone();
 
     // Trying it again is a new run of the same task; it fails the same way.
@@ -330,4 +333,38 @@ fn a_spent_limit_makes_the_plan_wait_and_a_failed_step_can_be_tried_again_or_the
     assert!(message.contains("has ended"), "{message}");
     let message = refused(&dir, &["plan", "retry", &plan_run, "read"]);
     assert!(message.contains("has not failed"), "{message}");
+
+    // A step that writes where it does not own (M6 T6.2): the dispatcher refuses the write before
+    // any operation, the run's record says so, nothing is stored there, and the step fails.
+    let mut definition = two_steps(&source, 40);
+    definition["steps"][0]["config"] = step_config(&source, "reports/elsewhere.json", 5);
+    let plan = add_plan(&dir, &definition);
+    let id = plan["plan_id"].as_str().expect("plan id").to_string();
+    ctl_ok(&dir, &["plan", "run", &id, "1"]);
+    let failed = wait_for_plan(&dir, &id, |run| run["status"] == "WAITING");
+    assert_eq!(failed["steps"][0]["status"], "FAILED", "{failed}");
+    let run = failed["steps"][0]["runs"][0]
+        .as_str()
+        .expect("run")
+        .to_string();
+    let refusal: String = database(&dir)
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND e.kind = 'tool.refused'",
+            params![run],
+            |row| row.get(0),
+        )
+        .expect("the refusal is in the run's record");
+    assert!(
+        refusal.contains("reports/elsewhere.json") && refusal.contains("reports/read.json"),
+        "{refusal}"
+    );
+    assert_eq!(
+        count(
+            &dir,
+            "SELECT count(*) FROM artifacts WHERE path_id = 'reports/elsewhere.json'"
+        ),
+        0,
+        "nothing written where the step does not own"
+    );
 }

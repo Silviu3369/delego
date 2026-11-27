@@ -74,6 +74,7 @@ impl Tool for Echo {
             idempotent: true,
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 
@@ -118,6 +119,7 @@ impl Tool for Attach {
             idempotent: true,
             queryable: false,
             artifact_arguments: vec!["attachment".to_string()],
+            artifact_path_argument: None,
         }
     }
 
@@ -152,6 +154,7 @@ impl Tool for Hang {
             idempotent: false,
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 
@@ -189,6 +192,7 @@ impl Tool for RevokedMidway {
             idempotent: true,
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 
@@ -338,6 +342,7 @@ fn world(name: &str, limits: Limits) -> World {
         tool_calls_remaining: 10,
         data_class: DataClass::Internal,
         connections,
+        owned_outputs: None,
     };
     World {
         database,
@@ -1322,6 +1327,7 @@ impl Tool for PublishToAccount {
             idempotent: false,
             queryable: true,
             artifact_arguments: vec!["artifact".to_string()],
+            artifact_path_argument: None,
         }
     }
 
@@ -1542,6 +1548,7 @@ impl Tool for RefusesOldTokens {
             idempotent: true,
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 
@@ -1597,6 +1604,7 @@ impl Tool for LostThenRefused {
             idempotent: true,
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 

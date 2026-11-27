@@ -149,6 +149,17 @@ Done when: the tests pass and the recovery suite passes 20 consecutive runs with
 
 Done when: the tests pass. This task changes the `delego-tools` dispatcher, so Silviu reviews it.
 
+**Status (27 Nov 2026).** Built; the tests pass. The dispatcher change waits for Silviu's review.
+- **Owned outputs.** `ToolDescriptor.artifact_path_argument` names the argument that holds the path of the artifact a tool writes (`artifact.write`: `path`). `RunContext.owned_outputs` comes from the run's `PlanPin`. The dispatcher's `check_owned` refuses a plan step's write at any other path, compared as the content store names it (`\` becomes `/`; case is kept), before an operation exists.
+- **The refusal** goes back to the model as `NotOwned`, naming the paths it may write, and is recorded as a `tool.refused` event on the run's stream. A run that is not a plan step writes as before.
+- **`artifact.read`** (R1, local) reads one exact version by its id. The dispatcher resolves the id in the run's workspace, so an unknown id or one of another workspace is refused before any operation, and its SHA-256 is in the digest. It reads within the run's class: the class of the run that wrote the artifact. An artifact above it, or one whose class Delego cannot tell, is refused as "an output you may not read", with nothing of its content. It reads at most 16 KiB a call, with `next`.
+- **What the plan said:** its "untrusted slot" means a tool result here. Every tool result is a tainted history item of the context, as `source.read`'s is; no new rule.
+- **Tests** (gate Q24, `q24_*`):
+  - `crates/delego-tools/tests/builtin.rs`: a write outside the owned outputs is refused, recorded and stores nothing, also at `Notes/A.md` and `notes/a.md.bak`; its own output written with `\` is accepted; a run that is not a step writes anywhere. `artifact.read`: an exact version in the run's workspace; an unknown id, or one of another workspace, refused; one above the run's class refused, with nothing of its content in the record.
+  - `crates/delego-ledger/tests/plans.rs`: two steps that may run at once never own one output, also differing only in case.
+- **Found and fixed (27 Nov 2026): a run that writes bytes already stored failed its check.** A plan run again with the same output wrote a report identical to the last run's. The store kept that version, which was written by the other run, and the check by code (`delego_skills::acceptance`) looked for the run's reports by the artifacts' `run_id`, so it found none (`no_report`). This would also have failed a W1 run that wrote an earlier run's report again. The check now takes the run's reports from its own `artifact.write` receipts, as the plan executor does. `apps/engine/tests/plans.rs` failed on it, and passes now: its second plan writes what its first one wrote.
+- **The order:** the code was written before these tests, against this task's rule. To make up for it, each rule was removed again, both tests failed, and they passed once it was restored (27 Nov 2026).
+
 ## T6.3 — The work board and notes
 
 - **The board** is a projection of the plan run's record, written by Core (no new truth). It lists each step with its agent, status, why it waits, its outputs (path, version, SHA-256, data class), its check results and the person's decisions. Outputs above the reading run's class appear only as "an output you may not read". It has a size limit, the most recent first, and says what it left out.

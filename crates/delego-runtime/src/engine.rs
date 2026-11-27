@@ -725,6 +725,8 @@ impl<G: ModelGateway> Engine<G> {
             tool_calls_remaining: config.budgets.tool_calls.saturating_sub(used),
             data_class: data_class(&config.data_class).ok_or_else(|| bad("data_class"))?,
             connections,
+            // M6 T6.2: a plan step writes only the outputs its step owns.
+            owned_outputs: config.plan.as_ref().map(|plan| plan.outputs.clone()),
         })
     }
 

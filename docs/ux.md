@@ -170,7 +170,7 @@ A tool is what lets an agent do something: search, read, write, send. Every exte
 
 | Kind | Examples | When |
 | --- | --- | --- |
-| Built-in | `workspace.search`, `source.read`, `inbox.read`, `artifact.write` | Now (M2) |
+| Built-in | `workspace.search`, `source.read`, `inbox.read`, `artifact.write`; `artifact.read` (M6 T6.2) | Now (M2) |
 | Connector tools, acting on an account | publish or send one exact artifact version | M4 (W2) |
 | MCP tools, from a tool server | whatever a reviewed server exposes | M5 (§5.6) |
 | Sandboxed code | running code in an isolated sandbox | M7+ only; no host code execution in the pilot (ADR-018) |

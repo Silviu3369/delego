@@ -211,6 +211,7 @@ async fn bench_with(name: &str, limits: EgressLimits, api: Option<&str>) -> Benc
         connections: [(REPOSITORY_PUBLISH.to_string(), account)]
             .into_iter()
             .collect(),
+        owned_outputs: None,
     };
     Bench {
         path,

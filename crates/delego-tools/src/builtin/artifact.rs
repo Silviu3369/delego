@@ -42,7 +42,7 @@ fn failed(error: StoreError) -> ToolFailure {
 
 impl Tool for ArtifactWrite {
     fn descriptor(&self) -> ToolDescriptor {
-        descriptor(
+        let mut descriptor = descriptor(
             Self::ID,
             "write",
             "Writes a new version of an artifact that Delego keeps: a document or data this run \
@@ -65,7 +65,10 @@ impl Tool for ArtifactWrite {
                 "required": ["path", "media_type", "content"],
                 "additionalProperties": false
             }),
-        )
+        );
+        // M6 T6.2: a plan step writes only the paths it owns.
+        descriptor.artifact_path_argument = Some("path".to_string());
+        descriptor
     }
 
     fn invoke<'a>(

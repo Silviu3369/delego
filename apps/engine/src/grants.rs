@@ -351,6 +351,7 @@ mod tests {
             schema: json!({"type": "object"}),
             queryable: false,
             artifact_arguments: Vec::new(),
+            artifact_path_argument: None,
         }
     }
 
