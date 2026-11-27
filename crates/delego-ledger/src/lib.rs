@@ -9,6 +9,7 @@ pub mod events;
 pub mod leases;
 pub mod memory;
 pub mod operations;
+pub mod plans;
 pub mod preferences;
 pub mod providers;
 pub mod routines;
@@ -44,6 +45,14 @@ pub use memory::{
 pub use operations::{
     Fence, NewOperation, OperationKind, OperationRecord, Proposal, ToolIdentity, idempotency_key,
     propose, transition,
+};
+pub use plans::{
+    PLAN_DEADLINE_MAX_MS, PLAN_MODEL_CALLS_MAX, PLAN_NAME_MAX_CHARS, PLAN_PARALLEL_MAX,
+    PLAN_REWORK_ROUNDS_MAX, PLAN_STEPS_MAX, PLAN_TOKENS_MAX, PlanFields, PlanLimits, PlanRecord,
+    PlanRunRecord, PlanRunStatus, PlanStep, STEP_GOAL_MAX_CHARS, STEP_INPUTS_MAX, STEP_OUTPUTS_MAX,
+    StepClose, StepInput, StepOutput, StepRecord, StepStatus, add_plan, check_plan, close_step,
+    hold_plan_run, plan_run, plan_runs, plan_versions, plans, retry_step, start_plan_run,
+    start_step, stop_plan_run, update_plan,
 };
 pub use preferences::{
     WATCH_KINDS, WATCHLIST_MAX, WatchItem, check_watchlist, set_watchlist, watchlist,

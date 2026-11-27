@@ -525,6 +525,7 @@ Column lists are indicative; the migration files are authoritative once written.
 | `server_tools` | server_id, name, description, input_schema_json, annotations_json (the server's text, kept as data), digest, listed, listed_at, decision (UNREVIEWED, APPROVED, REFUSED), approved_digest, class, egress, approved_schema_json, approved_description, reviewed_at — M5 T5.11; CHANGED and GONE are derived when read, never stored |
 | `skills` | id, version, digest, state (imported/validated/enabled/deprecated/revoked), provenance_json |
 | `routines`, `routine_firings` | routine version, trigger, timezone, envelope; firings unique (routine_version, scheduled_instant) (M5 T5.9, §14) |
+| `plans`, `plan_runs`, `plan_run_steps` | plan id, version, name, steps_json (key, agent and version, task, waits_for, inputs, owned outputs), limits_json; a plan run of one version (RUNNING, WAITING, STOPPED, SUCCEEDED), who approved it, its deadline; each step's status, its task (once), whether it may act outside Delego, the exact versions of what it owns — M6 T6.1, ADR-034; a plan run's events are on its own stream |
 | `context_manifests` | id, operation_id, items_json, truncation_json |
 
 There is no separate outbox table. The events table lives in the same database as the state it describes and is written in the same transaction, so it already is the outbox. Clients read it by `gseq`.

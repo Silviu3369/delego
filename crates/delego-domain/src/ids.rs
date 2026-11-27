@@ -158,6 +158,14 @@ define_id!(
     /// A routine, across its versions (M5 T5.9).
     RoutineId
 );
+define_id!(
+    /// A plan, across its versions (M6 T6.1, ADR-034).
+    PlanId
+);
+define_id!(
+    /// One run of a plan version: its steps' tasks and its own event stream (M6 T6.1).
+    PlanRunId
+);
 
 #[cfg(test)]
 mod tests {

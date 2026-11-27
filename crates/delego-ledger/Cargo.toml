@@ -9,6 +9,7 @@ publish.workspace = true
 delego-domain = { path = "../delego-domain" }
 delego-policy = { path = "../delego-policy" }
 delego-storage = { path = "../delego-storage" }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 

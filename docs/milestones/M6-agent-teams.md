@@ -96,6 +96,22 @@ Gates Q23 (plan recovery) and Q24 (team containment) are added to `quality-gates
 
 Done when: the tests pass and the recovery suite passes 20 consecutive runs with a plan in flight.
 
+**Status (27 Nov 2026).** Being built, in three parts: the ledger, then the executor with the protocol and `ctl`, then Q23.
+
+**Part 1 is built: the ledger.** The tests were written first, and they failed until the code existed.
+- **Migration 0020:** tables `plans`, `plan_runs` and `plan_run_steps`.
+- **Ids:** `PlanId` and `PlanRunId`.
+- **A stream for each plan run:** `StreamId::Plan`, a new kind of event stream in `delego-ledger`'s events. It is hashed and verified like the others.
+- **`delego-ledger` `plans`:** `check_plan`, plus `add_plan`, `update_plan`, `start_plan_run`, `start_step`, `close_step`, `retry_step`, `hold_plan_run`, `stop_plan_run` and the readers. Each one is a single transaction with its event.
+- **What the ledger enforces itself:**
+  - each step's task is created once, only after the steps it waits for have succeeded;
+  - at most 3 steps run at once;
+  - a step that may act outside Delego runs alone;
+  - a step succeeds only with one exact version of each output it owns;
+  - a held, stopped or ended plan run starts no step.
+- **Tests:** `crates/delego-ledger/tests/plans.rs`. The storage test's list of tables names the three new ones.
+- **Review:** this part changes `delego-ledger`, so it waits for Silviu's review.
+
 ## T6.2 — Owned outputs and `artifact.read`
 
 - A step's owned outputs are pinned in its run's configuration (`delego-runtime`). `RunContext` carries them, and the dispatcher refuses an `artifact.write` to any other path. The refusal is recorded and the model is told why. A run that is not a plan step writes as today.

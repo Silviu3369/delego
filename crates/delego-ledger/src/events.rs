@@ -8,7 +8,7 @@
 //! whole (ADR-024).
 
 use delego_domain::canonical::canonical_string_literal;
-use delego_domain::{EventId, RunId, Timestamp, WorkspaceId};
+use delego_domain::{EventId, PlanRunId, RunId, Timestamp, WorkspaceId};
 use delego_storage::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
 use delego_storage::{Database, StorageError};
 use sha2::{Digest, Sha256};
@@ -18,19 +18,25 @@ use std::fmt;
 pub const EVENT_HASH_TAG: &str = "delego.event.v1";
 pub const GENESIS_HASH_TAG: &str = "delego.event.genesis.v1";
 
-/// The stream an event belongs to: a run, or a workspace for events not tied to a run.
+/// The stream an event belongs to: a run, a plan run, or a workspace for events not tied to
+/// either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamId {
     Run(RunId),
     Workspace(WorkspaceId),
+    /// One run of a plan (M6 T6.1, ADR-034): its start, each step started and closed, and how it
+    /// ended. A step's own work is on its run's stream.
+    Plan(PlanRunId),
 }
 
 impl StreamId {
-    /// The stored form: the UUID of the run or workspace (both are UUIDv7, so they never clash).
+    /// The stored form: the UUID of the run, plan run or workspace (all are UUIDv7, so they never
+    /// clash).
     pub fn as_text(&self) -> String {
         match self {
             StreamId::Run(id) => id.to_string(),
             StreamId::Workspace(id) => id.to_string(),
+            StreamId::Plan(id) => id.to_string(),
         }
     }
 }

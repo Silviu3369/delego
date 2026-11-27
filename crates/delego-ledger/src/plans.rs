@@ -1,0 +1,1303 @@
+//! Plans and their runs (M6 T6.1; ADR-034).
+//!
+//! Invariants protected here:
+//! - A version never changes: a change is a new version. Only the latest version runs.
+//! - A version whose steps cannot work together is refused when it is written ([`check_plan`]):
+//!   unique step keys, waits only for steps it names, no cycle, an input only from a step it
+//!   waits for (directly or through others) and only an output that step owns, and no output
+//!   owned by two steps that may run at once.
+//! - A step's task is created once: in the transaction that records the step's start, only while
+//!   the plan run is RUNNING, the step PENDING and every step it waits for SUCCEEDED. A second
+//!   start of the same step writes nothing.
+//! - At most [`PLAN_PARALLEL_MAX`] steps of a plan run are RUNNING at once, and a step that may
+//!   act outside Delego (`acts_outside`) runs only when no other step of its plan runs, and no
+//!   other step starts while it runs.
+//! - A step succeeds only with an exact version of each output it owns, and nothing else.
+//! - A failed step makes the plan run wait for the person; trying it again is a new run of the
+//!   step's own task. A held, stopped or ended plan run starts no step.
+//! - Every change of a plan is an event on the workspace stream, and every change of a plan run
+//!   is an event on the plan run's own stream, in the same transaction.
+//!
+//! Core decides the rest before it writes: the agents exist at the versions named, their tools
+//! and classes allow the inputs, a step's run budget fits what the plan has left.
+
+use crate::dispatch::append_with_payload;
+use crate::events::{LedgerError, StreamId};
+use crate::runs::{NewRun, insert_run};
+use delego_domain::{EventId, PlanId, PlanRunId, RunId, Timestamp, WorkspaceId};
+use delego_storage::Database;
+use delego_storage::paths::check_logical_path;
+use delego_storage::rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The most steps one plan version may have.
+pub const PLAN_STEPS_MAX: usize = 12;
+
+/// The most steps of one plan run that run at once (Silviu, 27 Nov 2026, ADR-034).
+pub const PLAN_PARALLEL_MAX: usize = 3;
+
+/// The longest plan name, in characters.
+pub const PLAN_NAME_MAX_CHARS: usize = 80;
+
+/// The longest goal a step's task may have, in characters.
+pub const STEP_GOAL_MAX_CHARS: usize = 4000;
+
+/// The most outputs one step may own, and the most inputs it may take.
+pub const STEP_OUTPUTS_MAX: usize = 8;
+pub const STEP_INPUTS_MAX: usize = 16;
+
+/// The highest limits a plan may set across its steps.
+pub const PLAN_MODEL_CALLS_MAX: u32 = 1_000;
+pub const PLAN_TOKENS_MAX: u64 = 10_000_000;
+pub const PLAN_REWORK_ROUNDS_MAX: u32 = 3;
+pub const PLAN_DEADLINE_MAX_MS: i64 = 7 * 24 * 3_600_000;
+
+/// The longest reason a step or plan run records, in characters.
+const REASON_MAX_CHARS: usize = 1_000;
+
+/// One step of a plan version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStep {
+    /// Lower-case letters, digits and `-`, 1 to 40 characters, unique in the plan.
+    pub key: String,
+    pub agent_id: String,
+    /// The agent's version the person saw when this version was written.
+    pub agent_version: u32,
+    /// The goal of the step's task.
+    pub goal: String,
+    /// `{"config": {...}, "acceptance": ...}`: the person's choices for the step's task.
+    pub task: Value,
+    /// The steps that must succeed before this one starts.
+    pub waits_for: Vec<String>,
+    /// The outputs it takes from earlier steps, each as the exact version that step wrote.
+    pub inputs: Vec<StepInput>,
+    /// The artifact paths it owns: the only ones its run may write (M6 T6.2).
+    pub outputs: Vec<String>,
+}
+
+/// An output a step takes from an earlier step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepInput {
+    /// The step that owns it.
+    pub step: String,
+    /// The path that step owns.
+    pub path: String,
+}
+
+/// A plan's limits, across all its steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanLimits {
+    pub model_calls: u32,
+    pub total_tokens: u64,
+    /// How many times the coordinator may send a step back (M6 T6.4).
+    pub rework_rounds: u32,
+    /// How long a run of the plan may take, from its start.
+    pub deadline_ms: i64,
+}
+
+/// What one version of a plan says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanFields {
+    pub name: String,
+    pub steps: Vec<PlanStep>,
+    pub limits: PlanLimits,
+}
+
+/// One version of a plan, as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanRecord {
+    pub id: String,
+    pub version: u32,
+    pub workspace_id: String,
+    pub fields: PlanFields,
+    pub created_at: Timestamp,
+}
+
+/// A plan run's status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanRunStatus {
+    /// Core starts its steps.
+    Running,
+    /// A step failed or a limit was spent: the person decides (try the step again, or stop).
+    Waiting,
+    /// Stopped by the person or by Core.
+    Stopped,
+    /// Every step succeeded.
+    Succeeded,
+}
+
+impl PlanRunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlanRunStatus::Running => "RUNNING",
+            PlanRunStatus::Waiting => "WAITING",
+            PlanRunStatus::Stopped => "STOPPED",
+            PlanRunStatus::Succeeded => "SUCCEEDED",
+        }
+    }
+
+    fn parse(text: &str) -> Option<PlanRunStatus> {
+        [
+            PlanRunStatus::Running,
+            PlanRunStatus::Waiting,
+            PlanRunStatus::Stopped,
+            PlanRunStatus::Succeeded,
+        ]
+        .into_iter()
+        .find(|status| status.as_str() == text)
+    }
+
+    /// Whether the plan run has ended.
+    pub fn ended(self) -> bool {
+        matches!(self, PlanRunStatus::Stopped | PlanRunStatus::Succeeded)
+    }
+}
+
+/// A step's status in a plan run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Stopped,
+}
+
+impl StepStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepStatus::Pending => "PENDING",
+            StepStatus::Running => "RUNNING",
+            StepStatus::Succeeded => "SUCCEEDED",
+            StepStatus::Failed => "FAILED",
+            StepStatus::Stopped => "STOPPED",
+        }
+    }
+
+    fn parse(text: &str) -> Option<StepStatus> {
+        [
+            StepStatus::Pending,
+            StepStatus::Running,
+            StepStatus::Succeeded,
+            StepStatus::Failed,
+            StepStatus::Stopped,
+        ]
+        .into_iter()
+        .find(|status| status.as_str() == text)
+    }
+}
+
+/// The exact version of an output a step owns, recorded when it succeeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepOutput {
+    pub path: String,
+    pub artifact_id: String,
+    pub version: u32,
+    /// Hex SHA-256 of the artifact's bytes.
+    pub sha256: String,
+    pub data_class: String,
+}
+
+/// How a step ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepClose {
+    /// Its run succeeded and its checks passed, with the exact version of each output it owns.
+    Succeeded(Vec<StepOutput>),
+    /// Its run did not succeed, or its checks did not pass; the reason says which.
+    Failed(String),
+}
+
+/// A step of a plan run, as stored, with its task's runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepRecord {
+    pub key: String,
+    pub status: StepStatus,
+    pub reason: Option<String>,
+    pub task_id: Option<String>,
+    pub acts_outside: bool,
+    pub outputs: Vec<StepOutput>,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    /// Its task's runs, oldest first.
+    pub runs: Vec<String>,
+    /// The status of the latest of them.
+    pub latest_run_status: Option<String>,
+}
+
+/// A plan run, as stored, with its steps in the version's order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanRunRecord {
+    pub id: String,
+    pub workspace_id: String,
+    pub plan_id: String,
+    pub version: u32,
+    pub status: PlanRunStatus,
+    pub status_reason: Option<String>,
+    pub approved_by: String,
+    pub started_at: i64,
+    pub deadline_at: i64,
+    pub ended_at: Option<i64>,
+    pub steps: Vec<StepRecord>,
+}
+
+fn invalid(reason: impl Into<String>) -> LedgerError {
+    LedgerError::InvalidOperation(reason.into())
+}
+
+// ---- Checking a version -------------------------------------------------------------------
+
+fn text_field(what: &str, value: &str, max: usize, lines: bool) -> Result<(), LedgerError> {
+    if value.trim().is_empty() {
+        return Err(invalid(format!("a plan needs a {what}")));
+    }
+    let controls = value
+        .chars()
+        .any(|c| c.is_control() && !(lines && c == '\n'));
+    if value.chars().count() > max || controls {
+        return Err(invalid(format!(
+            "a plan's {what}: at most {max} characters, no control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn check_key(key: &str) -> Result<(), LedgerError> {
+    let shaped = (1..=40).contains(&key.len())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !shaped {
+        return Err(invalid(format!(
+            "a step's key is 1 to 40 lower-case letters, digits or `-`: `{key}`"
+        )));
+    }
+    Ok(())
+}
+
+fn check_output_path(step: &str, path: &str) -> Result<(), LedgerError> {
+    let checked = check_logical_path(path)
+        .map_err(|error| invalid(format!("step `{step}`'s output `{path}`: {error}")))?;
+    if checked.as_str() != path {
+        return Err(invalid(format!(
+            "step `{step}`'s output `{path}` is written with `/` between its parts"
+        )));
+    }
+    Ok(())
+}
+
+fn check_limits(limits: &PlanLimits) -> Result<(), LedgerError> {
+    if !(1..=PLAN_MODEL_CALLS_MAX).contains(&limits.model_calls) {
+        return Err(invalid(format!(
+            "a plan's model calls are 1 to {PLAN_MODEL_CALLS_MAX}"
+        )));
+    }
+    if !(1..=PLAN_TOKENS_MAX).contains(&limits.total_tokens) {
+        return Err(invalid(format!(
+            "a plan's total tokens are 1 to {PLAN_TOKENS_MAX}"
+        )));
+    }
+    if limits.rework_rounds > PLAN_REWORK_ROUNDS_MAX {
+        return Err(invalid(format!(
+            "a plan's rework rounds are 0 to {PLAN_REWORK_ROUNDS_MAX}"
+        )));
+    }
+    if !(60_000..=PLAN_DEADLINE_MAX_MS).contains(&limits.deadline_ms) {
+        return Err(invalid(
+            "a plan's deadline is one minute to seven days after its start",
+        ));
+    }
+    Ok(())
+}
+
+fn check_step_fields(step: &PlanStep) -> Result<(), LedgerError> {
+    check_key(&step.key)?;
+    text_field("step's agent", &step.agent_id, 128, false)?;
+    if step.agent_version == 0 {
+        return Err(invalid(format!(
+            "step `{}` names its agent's version, from 1",
+            step.key
+        )));
+    }
+    text_field("step's goal", &step.goal, STEP_GOAL_MAX_CHARS, true)?;
+    if !step.task.get("config").is_some_and(Value::is_object) {
+        return Err(invalid(format!(
+            "step `{}`'s task has a `config` object",
+            step.key
+        )));
+    }
+    if step.outputs.len() > STEP_OUTPUTS_MAX || step.inputs.len() > STEP_INPUTS_MAX {
+        return Err(invalid(format!(
+            "step `{}`: at most {STEP_OUTPUTS_MAX} outputs and {STEP_INPUTS_MAX} inputs",
+            step.key
+        )));
+    }
+    let mut owned = BTreeSet::new();
+    for path in &step.outputs {
+        check_output_path(&step.key, path)?;
+        if !owned.insert(path.to_lowercase()) {
+            return Err(invalid(format!("step `{}` owns `{path}` twice", step.key)));
+        }
+    }
+    Ok(())
+}
+
+/// Every step a step waits for, directly or through others. Assumes no cycle.
+fn ancestors<'a>(key: &str, waits: &BTreeMap<&'a str, Vec<&'a str>>) -> BTreeSet<&'a str> {
+    let mut found = BTreeSet::new();
+    let mut next: Vec<&str> = waits.get(key).cloned().unwrap_or_default();
+    while let Some(step) = next.pop() {
+        if found.insert(step) {
+            next.extend(waits.get(step).cloned().unwrap_or_default());
+        }
+    }
+    found
+}
+
+/// Refuses a cycle: Kahn's order must reach every step.
+fn check_no_cycle(waits: &BTreeMap<&str, Vec<&str>>) -> Result<(), LedgerError> {
+    let mut left: BTreeMap<&str, usize> = waits.iter().map(|(k, w)| (*k, w.len())).collect();
+    let mut ready: Vec<&str> = left
+        .iter()
+        .filter(|(_, n)| **n == 0)
+        .map(|(k, _)| *k)
+        .collect();
+    let mut ordered = 0;
+    while let Some(done) = ready.pop() {
+        ordered += 1;
+        for (key, waited) in waits {
+            if waited.contains(&done) {
+                let count = left.get_mut(key).expect("every key counted");
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(key);
+                }
+            }
+        }
+    }
+    if ordered != waits.len() {
+        return Err(invalid("the plan's steps wait for each other in a cycle"));
+    }
+    Ok(())
+}
+
+/// Checks that a version's steps can work together (ADR-034 §1). Pure: Core calls it too, to
+/// explain a refusal before it writes.
+pub fn check_plan(fields: &PlanFields) -> Result<(), LedgerError> {
+    text_field("name", &fields.name, PLAN_NAME_MAX_CHARS, false)?;
+    check_limits(&fields.limits)?;
+    if fields.steps.is_empty() {
+        return Err(invalid("a plan has at least one step"));
+    }
+    if fields.steps.len() > PLAN_STEPS_MAX {
+        return Err(invalid(format!(
+            "a plan has at most {PLAN_STEPS_MAX} steps"
+        )));
+    }
+    let mut by_key: BTreeMap<&str, &PlanStep> = BTreeMap::new();
+    for step in &fields.steps {
+        check_step_fields(step)?;
+        if by_key.insert(step.key.as_str(), step).is_some() {
+            return Err(invalid(format!("two steps named `{}`", step.key)));
+        }
+    }
+    let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for step in &fields.steps {
+        let mut named = BTreeSet::new();
+        for waited in &step.waits_for {
+            if waited == &step.key {
+                return Err(invalid(format!("step `{}` waits for itself", step.key)));
+            }
+            if !by_key.contains_key(waited.as_str()) {
+                return Err(invalid(format!(
+                    "step `{}` waits for no step `{waited}`",
+                    step.key
+                )));
+            }
+            if !named.insert(waited.as_str()) {
+                return Err(invalid(format!(
+                    "step `{}` names `{waited}` twice",
+                    step.key
+                )));
+            }
+        }
+        waits.insert(step.key.as_str(), named.into_iter().collect());
+    }
+    check_no_cycle(&waits)?;
+    let before: BTreeMap<&str, BTreeSet<&str>> = waits
+        .keys()
+        .map(|key| (*key, ancestors(key, &waits)))
+        .collect();
+    for step in &fields.steps {
+        check_inputs(step, &by_key, &before[step.key.as_str()])?;
+    }
+    check_owners(&fields.steps, &before)
+}
+
+fn check_inputs(
+    step: &PlanStep,
+    by_key: &BTreeMap<&str, &PlanStep>,
+    before: &BTreeSet<&str>,
+) -> Result<(), LedgerError> {
+    for input in &step.inputs {
+        let Some(owner) = by_key.get(input.step.as_str()) else {
+            return Err(invalid(format!(
+                "step `{}` takes an output of no step `{}`",
+                step.key, input.step
+            )));
+        };
+        if !before.contains(input.step.as_str()) {
+            return Err(invalid(format!(
+                "step `{}` takes an output of `{}`, which it does not wait for",
+                step.key, input.step
+            )));
+        }
+        if !owner.outputs.contains(&input.path) {
+            return Err(invalid(format!(
+                "step `{}` takes `{}` from `{}`, but `{}` does not own `{}`",
+                step.key, input.path, input.step, input.step, input.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Two steps may run at once when neither waits for the other, directly or through others; they
+/// never own the same output (compared without case, as Windows compares file names).
+fn check_owners(
+    steps: &[PlanStep],
+    before: &BTreeMap<&str, BTreeSet<&str>>,
+) -> Result<(), LedgerError> {
+    for (index, first) in steps.iter().enumerate() {
+        for second in &steps[index + 1..] {
+            let ordered = before[second.key.as_str()].contains(first.key.as_str())
+                || before[first.key.as_str()].contains(second.key.as_str());
+            if ordered {
+                continue;
+            }
+            for path in &first.outputs {
+                let shared = second
+                    .outputs
+                    .iter()
+                    .any(|other| other.to_lowercase() == path.to_lowercase());
+                if shared {
+                    return Err(invalid(format!(
+                        "steps `{}` and `{}` may run at once and both own `{path}`",
+                        first.key, second.key
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- Plans ---------------------------------------------------------------------------------
+
+const PLAN_COLUMNS: &str = "id, version, workspace_id, name, steps_json, limits_json, created_at";
+
+fn bad(what: &str) -> delego_storage::rusqlite::Error {
+    delego_storage::rusqlite::Error::InvalidColumnType(
+        0,
+        what.to_string(),
+        delego_storage::rusqlite::types::Type::Text,
+    )
+}
+
+fn read_plan(row: &Row<'_>) -> Result<PlanRecord, delego_storage::rusqlite::Error> {
+    let steps: String = row.get(4)?;
+    let limits: String = row.get(5)?;
+    Ok(PlanRecord {
+        id: row.get(0)?,
+        version: row.get(1)?,
+        workspace_id: row.get(2)?,
+        fields: PlanFields {
+            name: row.get(3)?,
+            steps: serde_json::from_str(&steps).map_err(|_| bad("steps_json"))?,
+            limits: serde_json::from_str(&limits).map_err(|_| bad("limits_json"))?,
+        },
+        created_at: Timestamp::from_unix_millis(row.get(6)?),
+    })
+}
+
+fn plan_version_in(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+) -> Result<Option<PlanRecord>, LedgerError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT {PLAN_COLUMNS} FROM plans
+                 WHERE id = ?1 AND version = ?2 AND workspace_id = ?3"
+            ),
+            params![id, version, workspace.to_string()],
+            read_plan,
+        )
+        .optional()?)
+}
+
+fn latest_plan_in(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+) -> Result<Option<PlanRecord>, LedgerError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT {PLAN_COLUMNS} FROM plans WHERE id = ?1 AND workspace_id = ?2
+                 ORDER BY version DESC LIMIT 1"
+            ),
+            params![id, workspace.to_string()],
+            read_plan,
+        )
+        .optional()?)
+}
+
+fn no_plan(id: &str) -> LedgerError {
+    invalid(format!("no plan `{id}`"))
+}
+
+fn steps_json(steps: &[PlanStep]) -> Result<String, LedgerError> {
+    serde_json::to_string(steps).map_err(|error| invalid(format!("a plan's steps: {error}")))
+}
+
+fn limits_json(limits: &PlanLimits) -> Result<String, LedgerError> {
+    serde_json::to_string(limits).map_err(|error| invalid(format!("a plan's limits: {error}")))
+}
+
+/// What the events of a version say.
+fn plan_payload(record: &PlanRecord) -> Value {
+    json!({
+        "plan_id": record.id,
+        "version": record.version,
+        "name": record.fields.name,
+        "steps": record.fields.steps,
+        "limits": record.fields.limits,
+    })
+}
+
+fn insert_plan(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+    fields: &PlanFields,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    tx.execute(
+        "INSERT INTO plans (id, version, workspace_id, name, steps_json, limits_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            version,
+            workspace.to_string(),
+            fields.name,
+            steps_json(&fields.steps)?,
+            limits_json(&fields.limits)?,
+            now.unix_millis()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Adds a plan as version 1, with the event `plan.added`.
+pub fn add_plan(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: PlanId,
+    fields: PlanFields,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<PlanRecord, LedgerError> {
+    check_plan(&fields)?;
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM plans WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if taken {
+            return Err(invalid(format!("a plan `{id}` exists")));
+        }
+        insert_plan(tx, workspace, &id, 1, &fields, now)?;
+        let record = latest_plan_in(tx, workspace, &id)?.ok_or_else(|| no_plan(&id))?;
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(
+            tx,
+            event_id,
+            stream,
+            "plan.added",
+            &plan_payload(&record),
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+/// Writes the next version of a plan, with the event `plan.updated`. A plan run of an earlier
+/// version goes on as it was approved.
+pub fn update_plan(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    fields: PlanFields,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<PlanRecord, LedgerError> {
+    check_plan(&fields)?;
+    let id = id.to_string();
+    database.writer().transact(move |tx| {
+        let current = latest_plan_in(tx, workspace, &id)?.ok_or_else(|| no_plan(&id))?;
+        insert_plan(tx, workspace, &id, current.version + 1, &fields, now)?;
+        let record = latest_plan_in(tx, workspace, &id)?.ok_or_else(|| no_plan(&id))?;
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(
+            tx,
+            event_id,
+            stream,
+            "plan.updated",
+            &plan_payload(&record),
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+/// Every version of one plan of the workspace, oldest first; none for an unknown id.
+pub fn plan_versions(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+) -> Result<Vec<PlanRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PLAN_COLUMNS} FROM plans WHERE id = ?1 AND workspace_id = ?2 ORDER BY version"
+    ))?;
+    let rows = statement.query_map(params![id, workspace.to_string()], read_plan)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The latest version of every plan of the workspace, by id.
+pub fn plans(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<PlanRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PLAN_COLUMNS} FROM plans p WHERE workspace_id = ?1
+           AND version = (SELECT MAX(version) FROM plans q WHERE q.id = p.id)
+         ORDER BY id"
+    ))?;
+    let rows = statement.query_map(params![workspace.to_string()], read_plan)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+// ---- Plan runs -----------------------------------------------------------------------------
+
+fn short(reason: &str) -> String {
+    reason
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(REASON_MAX_CHARS)
+        .collect()
+}
+
+fn read_run_row(row: &Row<'_>) -> Result<PlanRunRecord, delego_storage::rusqlite::Error> {
+    let status: String = row.get(4)?;
+    Ok(PlanRunRecord {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        plan_id: row.get(2)?,
+        version: row.get(3)?,
+        status: PlanRunStatus::parse(&status).ok_or_else(|| bad("status"))?,
+        status_reason: row.get(5)?,
+        approved_by: row.get(6)?,
+        started_at: row.get(7)?,
+        deadline_at: row.get(8)?,
+        ended_at: row.get(9)?,
+        steps: Vec::new(),
+    })
+}
+
+const RUN_COLUMNS: &str = "id, workspace_id, plan_id, version, status, status_reason, \
+                           approved_by, started_at, deadline_at, ended_at";
+
+fn runs_of(connection: &Connection, task: &str) -> Result<Vec<(String, String)>, LedgerError> {
+    let mut statement =
+        connection.prepare("SELECT id, status FROM runs WHERE task_id = ?1 ORDER BY rowid")?;
+    let rows = statement.query_map(params![task], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn steps_of(connection: &Connection, plan_run: &str) -> Result<Vec<StepRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT step_key, status, reason, task_id, acts_outside, outputs_json, started_at,
+                ended_at
+         FROM plan_run_steps WHERE plan_run_id = ?1 ORDER BY position",
+    )?;
+    let rows = statement.query_map(params![plan_run], |row| {
+        let status: String = row.get(1)?;
+        let outputs: String = row.get(5)?;
+        Ok(StepRecord {
+            key: row.get(0)?,
+            status: StepStatus::parse(&status).ok_or_else(|| bad("step status"))?,
+            reason: row.get(2)?,
+            task_id: row.get(3)?,
+            acts_outside: row.get::<_, i64>(4)? == 1,
+            outputs: serde_json::from_str(&outputs).map_err(|_| bad("outputs_json"))?,
+            started_at: row.get(6)?,
+            ended_at: row.get(7)?,
+            runs: Vec::new(),
+            latest_run_status: None,
+        })
+    })?;
+    let mut steps: Vec<StepRecord> = rows.collect::<Result<_, _>>()?;
+    for step in &mut steps {
+        if let Some(task) = &step.task_id {
+            let runs = runs_of(connection, task)?;
+            step.latest_run_status = runs.last().map(|(_, status)| status.clone());
+            step.runs = runs.into_iter().map(|(id, _)| id).collect();
+        }
+    }
+    Ok(steps)
+}
+
+fn plan_run_in(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: &str,
+) -> Result<Option<PlanRunRecord>, LedgerError> {
+    let found = connection
+        .query_row(
+            &format!("SELECT {RUN_COLUMNS} FROM plan_runs WHERE id = ?1 AND workspace_id = ?2"),
+            params![run, workspace.to_string()],
+            read_run_row,
+        )
+        .optional()?;
+    match found {
+        Some(mut record) => {
+            record.steps = steps_of(connection, run)?;
+            Ok(Some(record))
+        }
+        None => Ok(None),
+    }
+}
+
+fn no_plan_run(run: &str) -> LedgerError {
+    invalid(format!("no plan run `{run}`"))
+}
+
+/// One plan run of the workspace, with its steps; none for another workspace's.
+pub fn plan_run(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+) -> Result<Option<PlanRunRecord>, LedgerError> {
+    plan_run_in(connection, workspace, &run.to_string())
+}
+
+/// Every plan run of the workspace, newest first, with its steps.
+pub fn plan_runs(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<PlanRunRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {RUN_COLUMNS} FROM plan_runs WHERE workspace_id = ?1
+         ORDER BY started_at DESC, id DESC"
+    ))?;
+    let rows = statement.query_map(params![workspace.to_string()], read_run_row)?;
+    let mut found: Vec<PlanRunRecord> = rows.collect::<Result<_, _>>()?;
+    for record in &mut found {
+        record.steps = steps_of(connection, &record.id)?;
+    }
+    Ok(found)
+}
+
+/// Starts a run of the latest version of a plan, approved by `by`, with the event
+/// `plan.run_started` on the new plan run's stream. Every step starts PENDING; the deadline is
+/// the plan's, from now.
+#[allow(clippy::too_many_arguments)]
+pub fn start_plan_run(
+    database: &Database,
+    workspace: WorkspaceId,
+    plan_id: &str,
+    version: u32,
+    by: &str,
+    run: PlanRunId,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<PlanRunRecord, LedgerError> {
+    let plan_id = plan_id.to_string();
+    let by = by.to_string();
+    let run_text = run.to_string();
+    database.writer().transact(move |tx| {
+        let latest = latest_plan_in(tx, workspace, &plan_id)?.ok_or_else(|| no_plan(&plan_id))?;
+        if latest.version != version {
+            return Err(invalid(format!(
+                "only the latest version of a plan runs: version {}",
+                latest.version
+            )));
+        }
+        let deadline = now.unix_millis() + latest.fields.limits.deadline_ms;
+        tx.execute(
+            "INSERT INTO plan_runs (id, workspace_id, plan_id, version, status, approved_by,
+                                    started_at, deadline_at)
+             VALUES (?1, ?2, ?3, ?4, 'RUNNING', ?5, ?6, ?7)",
+            params![
+                run_text,
+                workspace.to_string(),
+                plan_id,
+                version,
+                by,
+                now.unix_millis(),
+                deadline
+            ],
+        )?;
+        for (position, step) in latest.fields.steps.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO plan_run_steps (plan_run_id, step_key, position, status)
+                 VALUES (?1, ?2, ?3, 'PENDING')",
+                params![run_text, step.key, position as i64],
+            )?;
+        }
+        let body = json!({
+            "plan_id": plan_id,
+            "version": version,
+            "by": by,
+            "deadline_at": deadline,
+        });
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Plan(run),
+            "plan.run_started",
+            &body,
+            now,
+        )?;
+        plan_run_in(tx, workspace, &run_text)?.ok_or_else(|| no_plan_run(&run_text))
+    })
+}
+
+/// The plan run's status, checked to be of `workspace`.
+fn run_status(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+) -> Result<PlanRunStatus, LedgerError> {
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM plan_runs WHERE id = ?1 AND workspace_id = ?2",
+            params![run, workspace.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let status = status.ok_or_else(|| no_plan_run(run))?;
+    PlanRunStatus::parse(&status).ok_or_else(|| invalid("a stored plan run status"))
+}
+
+/// The step of the plan run's version named `key`.
+fn version_step(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    key: &str,
+) -> Result<PlanStep, LedgerError> {
+    let (plan_id, version): (String, u32) = tx.query_row(
+        "SELECT plan_id, version FROM plan_runs WHERE id = ?1",
+        params![run],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let plan =
+        plan_version_in(tx, workspace, &plan_id, version)?.ok_or_else(|| no_plan(&plan_id))?;
+    plan.fields
+        .steps
+        .into_iter()
+        .find(|step| step.key == key)
+        .ok_or_else(|| invalid(format!("the plan has no step `{key}`")))
+}
+
+fn step_status(tx: &Transaction<'_>, run: &str, key: &str) -> Result<StepStatus, LedgerError> {
+    let status: String = tx.query_row(
+        "SELECT status FROM plan_run_steps WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, key],
+        |row| row.get(0),
+    )?;
+    StepStatus::parse(&status).ok_or_else(|| invalid("a stored step status"))
+}
+
+/// Refuses a start that would break the plan's parallel rules (ADR-034 §4).
+fn check_room(tx: &Transaction<'_>, run: &str, acts_outside: bool) -> Result<(), LedgerError> {
+    let (running, outside): (i64, i64) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(acts_outside), 0) FROM plan_run_steps
+         WHERE plan_run_id = ?1 AND status = 'RUNNING'",
+        params![run],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if outside > 0 || (acts_outside && running > 0) {
+        return Err(invalid(
+            "a step that may act outside Delego runs alone: another step of the plan is running",
+        ));
+    }
+    if running as usize >= PLAN_PARALLEL_MAX {
+        return Err(invalid(format!(
+            "at most {PLAN_PARALLEL_MAX} steps of a plan run at once"
+        )));
+    }
+    Ok(())
+}
+
+/// Starts a step: creates `new_run` (its task and first run) with the event `run.created` on the
+/// run's stream, and records the start with `plan.step_started` on the plan run's stream, in one
+/// transaction. Only while the plan run is RUNNING, the step PENDING and every step it waits for
+/// SUCCEEDED, within the plan's parallel rules. Returns `false`, writing nothing, when the step
+/// was started before.
+#[allow(clippy::too_many_arguments)]
+pub fn start_step(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    key: &str,
+    acts_outside: bool,
+    new_run: NewRun,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    if new_run.workspace != workspace {
+        return Err(invalid("a step's task is created in its plan's workspace"));
+    }
+    let key = key.to_string();
+    let run_text = run.to_string();
+    let [run_event, started_event] = events;
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Running {
+            return Err(invalid(format!("plan run `{run_text}` is not running")));
+        }
+        let step = version_step(tx, workspace, &run_text, &key)?;
+        if step_status(tx, &run_text, &key)? != StepStatus::Pending {
+            return Ok(false);
+        }
+        for waited in &step.waits_for {
+            if step_status(tx, &run_text, waited)? != StepStatus::Succeeded {
+                return Err(invalid(format!(
+                    "step `{key}` waits for `{waited}`, which has not succeeded"
+                )));
+            }
+        }
+        check_room(tx, &run_text, acts_outside)?;
+        insert_run(tx, &new_run, run_event, now)?;
+        tx.execute(
+            "UPDATE plan_run_steps SET status = 'RUNNING', task_id = ?3, acts_outside = ?4,
+                                       started_at = ?5
+             WHERE plan_run_id = ?1 AND step_key = ?2",
+            params![
+                run_text,
+                key,
+                new_run.task.to_string(),
+                i64::from(acts_outside),
+                now.unix_millis()
+            ],
+        )?;
+        let body = json!({
+            "step": key,
+            "task_id": new_run.task.to_string(),
+            "run_id": new_run.run.to_string(),
+            "acts_outside": acts_outside,
+        });
+        append_with_payload(
+            tx,
+            started_event,
+            StreamId::Plan(run),
+            "plan.step_started",
+            &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// Refuses outputs that are not exactly one version of each path the step owns.
+fn check_outputs(step: &PlanStep, outputs: &[StepOutput]) -> Result<(), LedgerError> {
+    for output in outputs {
+        if !step.outputs.contains(&output.path) {
+            return Err(invalid(format!(
+                "step `{}` does not own `{}`",
+                step.key, output.path
+            )));
+        }
+    }
+    for path in &step.outputs {
+        let versions = outputs.iter().filter(|output| &output.path == path).count();
+        if versions != 1 {
+            return Err(invalid(format!(
+                "step `{}` succeeds with one version of `{path}`, its own output",
+                step.key
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Closes a RUNNING step, with `plan.step_closed` on the plan run's stream. A success records the
+/// exact version of each output the step owns, and the plan run SUCCEEDS (`plan.succeeded`) when
+/// it was the last step; a failure makes the plan run wait for the person, with the reason.
+/// Returns `false`, writing nothing, when the step is not running or the plan run has ended.
+#[allow(clippy::too_many_arguments)]
+pub fn close_step(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    key: &str,
+    close: StepClose,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let key = key.to_string();
+    let run_text = run.to_string();
+    let [closed_event, succeeded_event] = events;
+    database.writer().transact(move |tx| {
+        let status = run_status(tx, workspace, &run_text)?;
+        let step = version_step(tx, workspace, &run_text, &key)?;
+        if status.ended() {
+            return Ok(false);
+        }
+        match step_status(tx, &run_text, &key)? {
+            StepStatus::Running => {}
+            StepStatus::Pending => return Err(invalid(format!("step `{key}` is not running"))),
+            // Closed before: a second close writes nothing.
+            StepStatus::Succeeded | StepStatus::Failed | StepStatus::Stopped => return Ok(false),
+        }
+        let body = match &close {
+            StepClose::Succeeded(outputs) => {
+                check_outputs(&step, outputs)?;
+                let recorded = serde_json::to_string(outputs)
+                    .map_err(|error| invalid(format!("a step's outputs: {error}")))?;
+                tx.execute(
+                    "UPDATE plan_run_steps SET status = 'SUCCEEDED', reason = NULL,
+                                               outputs_json = ?3, ended_at = ?4
+                     WHERE plan_run_id = ?1 AND step_key = ?2",
+                    params![run_text, key, recorded, now.unix_millis()],
+                )?;
+                json!({"step": key, "outcome": "SUCCEEDED", "outputs": outputs})
+            }
+            StepClose::Failed(reason) => {
+                let reason = short(reason);
+                tx.execute(
+                    "UPDATE plan_run_steps SET status = 'FAILED', reason = ?3, ended_at = ?4
+                     WHERE plan_run_id = ?1 AND step_key = ?2",
+                    params![run_text, key, reason, now.unix_millis()],
+                )?;
+                tx.execute(
+                    "UPDATE plan_runs SET status = 'WAITING', status_reason = ?2 WHERE id = ?1",
+                    params![run_text, short(&format!("step `{key}` failed: {reason}"))],
+                )?;
+                json!({"step": key, "outcome": "FAILED", "reason": reason})
+            }
+        };
+        append_with_payload(
+            tx,
+            closed_event,
+            StreamId::Plan(run),
+            "plan.step_closed",
+            &body,
+            now,
+        )?;
+        let unfinished: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM plan_run_steps
+             WHERE plan_run_id = ?1 AND status <> 'SUCCEEDED'",
+            params![run_text],
+            |row| row.get(0),
+        )?;
+        if unfinished == 0 {
+            tx.execute(
+                "UPDATE plan_runs SET status = 'SUCCEEDED', status_reason = NULL, ended_at = ?2
+                 WHERE id = ?1",
+                params![run_text, now.unix_millis()],
+            )?;
+            append_with_payload(
+                tx,
+                succeeded_event,
+                StreamId::Plan(run),
+                "plan.succeeded",
+                &json!({}),
+                now,
+            )?;
+        }
+        Ok(true)
+    })
+}
+
+/// Tries a FAILED step again while its plan run waits: `again`, a new run of the step's own task
+/// with `pinned_config` (Core's, from the step's last run and what the plan has left), with
+/// `run.created` and `plan.step_retried`. The step and the plan run are RUNNING again. Returns
+/// `false`, writing nothing, when the step's latest run has not ended.
+#[allow(clippy::too_many_arguments)]
+pub fn retry_step(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    key: &str,
+    again: RunId,
+    pinned_config: Value,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let key = key.to_string();
+    let run_text = run.to_string();
+    let [run_event, retried_event] = events;
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Waiting
+            || step_status(tx, &run_text, &key)? != StepStatus::Failed
+        {
+            return Err(invalid(format!(
+                "step `{key}` has not failed in a plan run that waits"
+            )));
+        }
+        let task: String = tx.query_row(
+            "SELECT task_id FROM plan_run_steps WHERE plan_run_id = ?1 AND step_key = ?2",
+            params![run_text, key],
+            |row| row.get(0),
+        )?;
+        let latest: Option<(String, String)> = tx
+            .query_row(
+                "SELECT id, status FROM runs WHERE task_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                params![task],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((previous, status)) = latest else {
+            return Ok(false);
+        };
+        if ["QUEUED", "ACTIVE", "WAITING"].contains(&status.as_str()) {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at)
+             VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4)",
+            params![
+                again.to_string(),
+                task,
+                pinned_config.to_string(),
+                now.unix_millis()
+            ],
+        )?;
+        let created = json!({
+            "task_id": task,
+            "workspace_id": workspace.to_string(),
+            "retry_of": previous,
+        });
+        append_with_payload(
+            tx,
+            run_event,
+            StreamId::Run(again),
+            "run.created",
+            &created,
+            now,
+        )?;
+        tx.execute(
+            "UPDATE plan_run_steps SET status = 'RUNNING', reason = NULL, ended_at = NULL
+             WHERE plan_run_id = ?1 AND step_key = ?2",
+            params![run_text, key],
+        )?;
+        tx.execute(
+            "UPDATE plan_runs SET status = 'RUNNING', status_reason = NULL WHERE id = ?1",
+            params![run_text],
+        )?;
+        let body = json!({"step": key, "task_id": task, "run_id": again.to_string()});
+        append_with_payload(
+            tx,
+            retried_event,
+            StreamId::Plan(run),
+            "plan.step_retried",
+            &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// Makes a RUNNING plan run wait for the person, with the reason (a limit spent), with
+/// `plan.held`. Returns `false` when it was not running.
+pub fn hold_plan_run(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    reason: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let reason = short(reason);
+    let run_text = run.to_string();
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Running {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE plan_runs SET status = 'WAITING', status_reason = ?2 WHERE id = ?1",
+            params![run_text, reason],
+        )?;
+        let body = json!({"reason": reason});
+        append_with_payload(tx, event_id, StreamId::Plan(run), "plan.held", &body, now)?;
+        Ok(true)
+    })
+}
+
+/// Stops a plan run that has not ended, for `by`, with the reason and `plan.stopped`: its running
+/// steps are STOPPED and its pending steps never start. Stopping is always allowed (ADR-034 §3).
+/// Returns the runs of its steps that have not ended, for Core to cancel.
+#[allow(clippy::too_many_arguments)]
+pub fn stop_plan_run(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    by: &str,
+    reason: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    let by = by.to_string();
+    let reason = short(reason);
+    let run_text = run.to_string();
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)?.ended() {
+            return Err(invalid(format!("plan run `{run_text}` has ended")));
+        }
+        let to_cancel = unfinished_runs(tx, &run_text)?;
+        tx.execute(
+            "UPDATE plan_run_steps SET status = 'STOPPED', ended_at = ?2
+             WHERE plan_run_id = ?1 AND status = 'RUNNING'",
+            params![run_text, now.unix_millis()],
+        )?;
+        tx.execute(
+            "UPDATE plan_runs SET status = 'STOPPED', status_reason = ?2, ended_at = ?3
+             WHERE id = ?1",
+            params![run_text, reason, now.unix_millis()],
+        )?;
+        let body = json!({"by": by, "reason": reason, "runs_to_cancel": to_cancel});
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Plan(run),
+            "plan.stopped",
+            &body,
+            now,
+        )?;
+        Ok(to_cancel)
+    })
+}
+
+/// The runs of a plan run's steps that have not ended.
+fn unfinished_runs(connection: &Connection, run: &str) -> Result<Vec<String>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT r.id FROM plan_run_steps s JOIN runs r ON r.task_id = s.task_id
+         WHERE s.plan_run_id = ?1 AND r.status IN ('QUEUED', 'ACTIVE', 'WAITING')
+         ORDER BY r.rowid",
+    )?;
+    let rows = statement.query_map(params![run], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}

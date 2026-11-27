@@ -792,6 +792,7 @@ dependencies = [
  "delego-policy",
  "delego-storage",
  "proptest",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
 ]
