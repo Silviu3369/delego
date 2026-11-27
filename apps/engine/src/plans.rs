@@ -31,7 +31,7 @@ use delego_protocol::{
     PlanListing, PlanOutputView, PlanRetried, PlanRetry, PlanRunStepView, PlanRunView, PlanShown,
     PlanStart, PlanStarted, PlanStepView, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, PlanView,
 };
-use delego_runtime::{Handover, NotePin, PlanPin};
+use delego_runtime::{Handover, IssuePin, NotePin, PlanPin};
 use delego_storage::Database;
 use delego_tools::ToolDescriptor;
 use serde_json::{Value, json};
@@ -767,13 +767,22 @@ fn next_ready<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<&'a Pl
     {
         return None;
     }
-    plan.fields.steps.iter().find(|step| {
+    let ready = |step: &&PlanStep| {
         status(&step.key) == Some(StepStatus::Pending)
             && step
                 .waits_for
                 .iter()
                 .all(|waited| status(waited) == Some(StepStatus::Succeeded))
-    })
+    };
+    // M6 T6.4: the ready step the coordinator chose comes first.
+    let chosen = record.next_step.as_deref().and_then(|key| {
+        plan.fields
+            .steps
+            .iter()
+            .find(|step| step.key == key)
+            .filter(ready)
+    });
+    chosen.or_else(|| plan.fields.steps.iter().find(ready))
 }
 
 /// The exact versions a step takes, from what its earlier steps recorded.
@@ -854,6 +863,7 @@ fn compose_board(
     record: &PlanRunRecord,
     this: &str,
     reader: DataClass,
+    issues: &[ledger::IssueRecord],
 ) -> String {
     let mut lines = vec![
         "The work board of this plan, written by Delego from its record when this step \
@@ -864,6 +874,26 @@ fn compose_board(
             plan.fields.name, record.version, record.id, record.approved_by
         ),
     ];
+    // M6 T6.4: a step its coordinator sent back is told so in Delego's words; the issues come
+    // as data.
+    if let Some(coordinator) = coordinator_of(plan, this)
+        && record
+            .steps
+            .iter()
+            .any(|stored| stored.key == this && stored.status == StepStatus::Rework)
+    {
+        let round = issues
+            .iter()
+            .filter(|issue| issue.step_key == this)
+            .map(|issue| issue.round)
+            .max()
+            .unwrap_or(1);
+        lines.push(format!(
+            "This step was sent back by its coordinator, step `{}` (round {round}): revise \
+             your output to address the issues given to you as data.",
+            coordinator.key
+        ));
+    }
     for step in &plan.fields.steps {
         let Some(stored) = record.steps.iter().find(|stored| stored.key == step.key) else {
             continue;
@@ -896,6 +926,28 @@ fn compose_board(
                 output_line(step, path, recorded, reader)
             ));
         }
+        if !step.coordinates.is_empty() {
+            let checks: Vec<String> = step
+                .coordinates
+                .iter()
+                .map(|key| format!("`{key}`"))
+                .collect();
+            line.push_str(&format!("; coordinates {}", checks.join(", ")));
+        }
+        let own: Vec<String> = issues
+            .iter()
+            .filter(|issue| issue.step_key == step.key)
+            .map(|issue| {
+                format!(
+                    "`{}` {}",
+                    issue.id,
+                    if issue.resolved { "resolved" } else { "open" }
+                )
+            })
+            .collect();
+        if !own.is_empty() {
+            line.push_str(&format!("; issues {}", own.join(", ")));
+        }
         lines.push(line);
     }
     let mut board = lines.join("\n");
@@ -926,6 +978,36 @@ fn notes_for(notes: &[ledger::NoteRecord], this: &str, reader: DataClass) -> Vec
         .collect()
 }
 
+/// The step that coordinates `key` in the plan, if any.
+fn coordinator_of<'a>(plan: &'a PlanRecord, key: &str) -> Option<&'a PlanStep> {
+    plan.fields
+        .steps
+        .iter()
+        .find(|step| step.coordinates.iter().any(|target| target == key))
+}
+
+/// The issues the step `this` is shown (M6 T6.4): a coordinated step its own, a coordinator
+/// those of the steps it checks.
+fn issues_for(plan: &PlanRecord, issues: &[ledger::IssueRecord], this: &str) -> Vec<IssuePin> {
+    let checks: Vec<&String> = plan
+        .fields
+        .steps
+        .iter()
+        .find(|step| step.key == this)
+        .map(|step| step.coordinates.iter().collect())
+        .unwrap_or_default();
+    issues
+        .iter()
+        .filter(|issue| issue.step_key == this || checks.contains(&&issue.step_key))
+        .map(|issue| IssuePin {
+            id: issue.id.clone(),
+            step: issue.step_key.clone(),
+            text: issue.text.clone(),
+            resolved: issue.resolved,
+        })
+        .collect()
+}
+
 /// Pins the plan step in a run's configuration, and names its inputs in its system texts.
 fn pin_step(
     pinned: &mut Value,
@@ -934,6 +1016,7 @@ fn pin_step(
     inputs: Vec<Handover>,
     board: String,
     notes: Vec<NotePin>,
+    issues: Vec<IssuePin>,
 ) -> Result<(), String> {
     let mut lines: Vec<Value> = pinned["system"].as_array().cloned().unwrap_or_default();
     for (input, handed) in step.inputs.iter().zip(&inputs) {
@@ -955,6 +1038,7 @@ fn pin_step(
         inputs,
         board,
         notes,
+        issues,
     };
     pinned["plan"] = serde_json::to_value(pin).map_err(|error| error.to_string())?;
     Ok(())
@@ -998,15 +1082,13 @@ fn start_next(
         Ok(class) => class,
         Err((_, reason)) => return hold(reason),
     };
-    let board = compose_board(plan, record, &step.key, reader);
-    let notes = {
-        let connection = database.reader().map_err(|error| error.to_string())?;
-        ledger::plan_notes(&connection, workspace, run_id).map_err(|error| error.to_string())?
-    };
+    let (notes, issues) = notes_and_issues(database, workspace, run_id)?;
+    let board = compose_board(plan, record, &step.key, reader, &issues);
     let notes = notes_for(&notes, &step.key, reader);
+    let issues = issues_for(plan, &issues, &step.key);
     let mut pinned = made.pinned_config;
     fit(&mut pinned, &left);
-    pin_step(&mut pinned, run_id, step, inputs, board, notes)?;
+    pin_step(&mut pinned, run_id, step, inputs, board, notes, issues)?;
     let acts_outside = matches!(made.max_class.as_str(), "R3" | "R4");
     let new_run = NewRun {
         workspace,
@@ -1033,6 +1115,145 @@ fn start_next(
     .map_err(|error| error.to_string())?;
     failpoint::hit(failpoints::AFTER_STEP);
     Ok(started)
+}
+
+/// The plan run's notes and issues, as recorded.
+fn notes_and_issues(
+    database: &Database,
+    workspace: WorkspaceId,
+    run_id: PlanRunId,
+) -> Result<(Vec<ledger::NoteRecord>, Vec<ledger::IssueRecord>), String> {
+    let connection = database.reader().map_err(|error| error.to_string())?;
+    let notes =
+        ledger::plan_notes(&connection, workspace, run_id).map_err(|error| error.to_string())?;
+    let issues =
+        ledger::plan_issues(&connection, workspace, run_id).map_err(|error| error.to_string())?;
+    Ok((notes, issues))
+}
+
+/// How a step that ran before runs again (M6 T6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    /// Its coordinator sent it back.
+    Rework,
+    /// A coordinator, after the work it sent back succeeded.
+    Coordinator,
+}
+
+/// Runs `step` again as a new run of its own task: the configuration of its last run, with the
+/// board, the notes and the issues as they are now and its budgets within what the plan has
+/// left. Holds the plan, with the reason, when nothing is left. Returns whether a run was made.
+#[allow(clippy::too_many_arguments)]
+fn run_again(
+    database: &Database,
+    workspace: WorkspaceId,
+    plan: &PlanRecord,
+    record: &PlanRunRecord,
+    run_id: PlanRunId,
+    step: &PlanStep,
+    how: Again,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let left = left(database, record, &plan.fields.limits)?;
+    if let Some(reason) = spent(&left, &plan.fields.limits) {
+        ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
+            .map_err(|error| error.to_string())?;
+        return Ok(false);
+    }
+    let last: RunId = record
+        .steps
+        .iter()
+        .find(|stored| stored.key == step.key)
+        .and_then(|stored| stored.runs.last())
+        .ok_or_else(|| format!("step `{}` has no run", step.key))?
+        .parse()
+        .map_err(|_| "a stored run id".to_string())?;
+    let mut pinned = {
+        let reader = database.reader().map_err(|error| error.to_string())?;
+        ledger::run(&reader, last)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("step `{}`'s last run", step.key))?
+            .pinned_config
+    };
+    let reader_class = pinned["data_class"]
+        .as_str()
+        .and_then(DataClass::parse)
+        .ok_or_else(|| "a pinned data class".to_string())?;
+    let (notes, issues) = notes_and_issues(database, workspace, run_id)?;
+    pinned["plan"]["board"] = json!(compose_board(
+        plan,
+        record,
+        &step.key,
+        reader_class,
+        &issues
+    ));
+    pinned["plan"]["notes"] = serde_json::to_value(notes_for(&notes, &step.key, reader_class))
+        .map_err(|e| e.to_string())?;
+    pinned["plan"]["issues"] =
+        serde_json::to_value(issues_for(plan, &issues, &step.key)).map_err(|e| e.to_string())?;
+    fit(&mut pinned, &left);
+    let again = RunId::new(&mut SystemIds);
+    let made = match how {
+        Again::Rework => ledger::rework_step(
+            database,
+            workspace,
+            run_id,
+            &step.key,
+            again,
+            pinned,
+            [event(), event()],
+            now,
+        ),
+        Again::Coordinator => ledger::run_coordinator_again(
+            database,
+            workspace,
+            run_id,
+            &step.key,
+            again,
+            pinned,
+            [event(), event()],
+            now,
+        ),
+    };
+    made.map_err(|error| error.to_string())
+}
+
+/// What runs again now, if anything (M6 T6.4), while no step runs: first a step sent back whose
+/// coordinator's run ended, then a coordinator whose steps all succeeded again.
+fn to_run_again<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<(&'a PlanStep, Again)> {
+    let status = |key: &str| {
+        record
+            .steps
+            .iter()
+            .find(|stored| stored.key == key)
+            .map(|stored| stored.status)
+    };
+    if record
+        .steps
+        .iter()
+        .any(|stored| stored.status == StepStatus::Running)
+    {
+        return None;
+    }
+    let reworked = plan.fields.steps.iter().find(|step| {
+        status(&step.key) == Some(StepStatus::Rework)
+            && coordinator_of(plan, &step.key)
+                .is_some_and(|coordinator| status(&coordinator.key) == Some(StepStatus::Again))
+    });
+    if let Some(step) = reworked {
+        return Some((step, Again::Rework));
+    }
+    plan.fields
+        .steps
+        .iter()
+        .find(|step| {
+            status(&step.key) == Some(StepStatus::Again)
+                && step
+                    .coordinates
+                    .iter()
+                    .all(|target| status(target) == Some(StepStatus::Succeeded))
+        })
+        .map(|step| (step, Again::Coordinator))
 }
 
 /// One look at one running plan run: close the steps whose run ended, then start the next ready
@@ -1077,6 +1298,9 @@ fn advance(
         )
         .map_err(|error| error.to_string())?;
         return Ok(false);
+    }
+    if let Some((step, how)) = to_run_again(plan, &record) {
+        return run_again(database, workspace, plan, &record, run_id, step, how, now);
     }
     match next_ready(plan, &record) {
         Some(step) => start_next(database, workspace, maker, plan, &record, run_id, step, now),
@@ -1248,7 +1472,7 @@ mod tests {
     #[test]
     fn the_board_lists_only_recorded_facts_and_hides_an_output_above_the_readers_class() {
         let (plan, record) = fixture();
-        let board = compose_board(&plan, &record, "merge", DataClass::Internal);
+        let board = compose_board(&plan, &record, "merge", DataClass::Internal, &[]);
         assert!(
             board.contains("- Step `read` (agent `delego/investigator`, version 1): SUCCEEDED")
         );
@@ -1264,7 +1488,7 @@ mod tests {
         assert!(board.contains("approved by desktop (native confirmation)"));
 
         // A reader of the higher class sees it.
-        let board = compose_board(&plan, &record, "merge", DataClass::Confidential);
+        let board = compose_board(&plan, &record, "merge", DataClass::Confidential, &[]);
         assert!(
             board.contains("`notes/board-minutes.md`: version 2"),
             "{board}"

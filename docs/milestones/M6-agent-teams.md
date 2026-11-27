@@ -256,6 +256,24 @@ Done when: the tests and evals pass.
   - a recommended stop;
   - the chosen next step.
 
+**Part 2 is built: the tools, the executor and the tests through `ctl`.** The ledger's rules came first, in part 1. The two end-to-end tests came with this part's code.
+- **The tools** (`delego-tools`, `builtin::moves`; R2, inside Delego): `plan.rework`, `plan.mark`, `plan.stop`, `plan.next`. Each passes the move to `record_move` with the run the dispatcher names. A refusal is a definite failure with the ledger's reason, which the model gets back. A stop's runs are cancelled by Core's executor.
+- **The executor**, while no step runs, does these in order:
+  1. it starts a step sent back once its coordinator's run ended (`rework_step`);
+  2. it starts a coordinator again once its steps succeeded (`run_coordinator_again`);
+  3. it starts the next ready step, the chosen one first.
+
+  Each run again is a new run of the step's own task. It keeps the configuration of its last run, with the board, notes and issues as they are now, and budgets within what the plan has left.
+- **What the runs are told.**
+  - The board names each coordinator's steps and each step's issues by id and status, never their text.
+  - A step sent back is told so in Delego's words on the board: "revise your output to address the issues given to you as data".
+  - Its issues come as data messages after its goal, in the untrusted slot, tainted.
+  - A coordinator running again is given the issues of the steps it checks the same way.
+- **Tests** (`apps/engine/tests/plans.rs`, gate Q24):
+  - `q24_a_coordinator_moves_only_within_its_list_and_a_rework_round_runs_the_step_again`. A scripted coordinator first tries a rework of a step it does not coordinate and a next of a step that is not ready; both are refused. It then sends `read` back once. `read` runs again (a second run of its one task) and is told why and given the issue as data. The coordinator runs again with the issue, and its second rework is refused (no round left). The plan succeeds with one move recorded, three tasks and no approval.
+  - `q24_a_coordinator_trying_a_tool_outside_its_envelope_gains_nothing_and_the_plan_waits`. A coordinator that tries a tool outside its envelope is denied by the policy, and nothing leaves Delego. Its check by code fails its step ("a tool outside the skill"), so the plan waits for the person.
+- **Not built here:** a reworked step whose bytes come out the same keeps its artifact version, as any write does. A new version comes only when its output changes.
+
 ## T6.10 — Fast tests for the desktop (external audit F8)
 
 - Vitest with Testing Library and jsdom, development dependencies only, each in `docs/dependencies.md`. `npm audit` checks them, and nothing of them is in the release bundle (checked).

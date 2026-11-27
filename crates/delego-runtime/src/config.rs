@@ -76,6 +76,21 @@ pub struct PlanPin {
     /// the model only as data.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<NotePin>,
+    /// The issues a coordinator found (M6 T6.4): a reworked step's own, or a coordinator's on
+    /// the steps it checks. Text a model wrote, shown only as data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<IssuePin>,
+}
+
+/// An issue a coordinator found, as a step's run is shown it (M6 T6.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuePin {
+    /// `<step>-<round>-<n>`.
+    pub id: String,
+    pub step: String,
+    pub text: String,
+    pub resolved: bool,
 }
 
 /// A note of another step of the plan, as a step's run is shown it (M6 T6.3). `text` is absent

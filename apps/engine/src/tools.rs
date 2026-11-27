@@ -229,6 +229,11 @@ mod tests {
             "memory.propose",
             // M6 T6.3: a note to the run's plan, shown to its other steps as data.
             "note.post",
+            // M6 T6.4: a plan coordinator's moves, each checked by the ledger.
+            "plan.mark",
+            "plan.next",
+            "plan.rework",
+            "plan.stop",
             "repository.publish",
             // M5 T5.13: a skill's own files, read on demand.
             "skill.read",

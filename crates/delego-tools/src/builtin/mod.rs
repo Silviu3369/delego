@@ -8,6 +8,7 @@
 //! | `artifact.write` | R2, local | creates a version of a Delego-managed artifact |
 //! | `artifact.read` | R1, local | reads one exact version of an artifact of the run's workspace, within its data class (M6 T6.2) |
 //! | `note.post` | R2, local | posts a note to the run's plan, shown to its other steps only as data (M6 T6.3) |
+//! | `plan.rework`, `plan.mark`, `plan.stop`, `plan.next` | R2, local | a plan coordinator's moves, each checked by the ledger against the plan (M6 T6.4) |
 //! | `memory.propose` | R2, local | proposes a fact for the person to keep (M5 T5.7); never memory by itself |
 //! | `skill.read` | R1, local | reads a file the run pinned of its skill's `references/` or `assets/` (M5 T5.13) |
 //!
@@ -26,6 +27,7 @@ mod artifact;
 mod artifact_read;
 mod inbox;
 mod memory;
+mod moves;
 mod note;
 mod search;
 mod skill;
@@ -35,6 +37,7 @@ pub use artifact::ArtifactWrite;
 pub use artifact_read::ArtifactRead;
 pub use inbox::{INBOX_MAX_BYTES, InboxRead};
 pub use memory::MemoryPropose;
+pub use moves::{PlanMark, PlanNext, PlanRework, PlanStop};
 pub use note::NotePost;
 pub use search::WorkspaceSearch;
 pub use skill::SkillRead;
@@ -63,7 +66,7 @@ pub struct Builtins {
 }
 
 impl Builtins {
-    /// The eight tools, ready to register.
+    /// The twelve tools, ready to register.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         vec![
             Arc::new(WorkspaceSearch::new(self.clone())),
@@ -73,6 +76,10 @@ impl Builtins {
             Arc::new(ArtifactRead::new(self.clone())),
             Arc::new(MemoryPropose::new(self.clone())),
             Arc::new(NotePost::new(self.clone())),
+            Arc::new(PlanRework::new(self.clone())),
+            Arc::new(PlanMark::new(self.clone())),
+            Arc::new(PlanStop::new(self.clone())),
+            Arc::new(PlanNext::new(self.clone())),
             Arc::new(SkillRead::new(self.clone())),
         ]
     }
