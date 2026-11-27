@@ -686,6 +686,6 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [ ] The recovery, network and UI suites each pass 20 consecutive local runs
 - [ ] `docs/review/M5-generality.md` written, and Silviu confirms he can follow it
 
-Then the M6 task list (Agent teams; its draft is `M6-agent-teams.md`) is written in full, using what M5 taught us.
+Then the M6 task list (Agent teams; its draft is `M6-agent-teams.md`) is written in full, using what M5 taught us. It was written on 27 Nov 2026, on branch `m6`, when Silviu chose to start M6 before this gate passed (ADR-034).
 
 **M5 tasks that M6 builds on** (Silviu, 21 Nov 2026): T5.19 (several runs at once: parallel steps), T5.9 (workflow definitions and the scheduler that creates tasks: a plan grows from it), T5.7 (curated memory: notes proposed as memory). They are built as written here, so that they can grow; nothing is added to M5.

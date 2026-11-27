@@ -43,6 +43,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 031 | Capability intake from public sources | Accepted |
 | 032 | Command Center as an agent platform; watchlist instead of a fixed layout | Accepted |
 | 033 | An operation that waits for its account | Accepted |
+| 034 | Plans: agents that work together under a plan Core runs | Accepted |
 
 ---
 
@@ -347,3 +348,82 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 - The repository connector classifies 401, 403 and 404 as account failures.
 - The task page says which account and what to do.
 - Tests: the domain table over every pair; ledger, dispatcher and engine tests; W2 through `ctl` with a refused token, then a new one; recovery with the worker killed around the new transitions.
+
+## ADR-034 — Plans: agents that work together under a plan Core runs
+
+**Status.** Accepted (Silviu, 27 Nov 2026, M6 T6.0; from `ideas.md` I-12, I-13 and I-14).
+**Problem.** Work that divides (several documents, several questions) is done today as separate tasks that the person starts and hands over one by one (M4: W1, then W2). Agents doing related work do not see what the others did, and nothing stops two of them from writing the same output. Other products solve this with patterns the prompt-injection research warns against: a lead model that decides at run time what runs, agents that message each other, and a shared memory agents write (`ideas.md` I-12 to I-14; `sources.md`, "Agents that work together").
+**Decision.**
+1. **A plan is a runtime primitive, versioned like an agent.** A plan version names its steps. Each step names:
+   - one agent at the version the person saw, and its brief;
+   - the outputs it takes from earlier steps, as exact artifact versions;
+   - the steps it waits for;
+   - the outputs it owns (artifact paths);
+   - its checks.
+
+   The plan has limits across its steps: model calls, tokens, rework rounds and a deadline. A change is a new version, a draft. A plan is written by the person (Workflows, or a file through `ctl`). A planning agent may also propose one from the goal, before it reads any untrusted data (M6 T6.7); a proposal is a draft. Core refuses a version in any of these cases:
+   - a step could not take its inputs (an input above the step's data class, or a tool its agent does not have);
+   - the steps wait for each other in a cycle;
+   - two steps that may run at once own the same output.
+2. **Core is the conductor.** A plan run creates ordinary tasks, one per step, as routines do (ADR-019). Each task is created with its first run, in the transaction that records the step's start, and only once, also across a crash.
+   - A step starts only when the steps it waits for succeeded and its inputs exist as exact artifact versions that passed their checks.
+   - No model decides at run time what runs, except the coordinator's choice among ready steps (8).
+   - A failed step stops the plan and asks the person.
+   - When one of the plan's limits is spent, no further step starts.
+3. **Approving a plan** (letting a version run) is completed in the desktop's native confirmation, as enabling a routine is (`security.md` §5.3). The confirmation shows, from Core's record:
+   - the steps, each with its agent, its tools and their classes;
+   - the model and where its data goes;
+   - the limits;
+   - which steps may act outside Delego.
+
+   Approving a plan approves no action. Every step's actions go through the policy, its approvals and its grants as today. ADR-012 is unchanged, and the plan approvals of `ideas.md` I-2 (b) stay deferred. Stopping a plan needs no confirmation.
+4. **Parallel steps.** At most 3 steps of one plan run at once. The worker drives at most four runs (M5 T5.19), so one is left for the person's other work. Only steps whose tools stay up to R2 may run at the same time. A step that may act outside Delego (R3) never runs while another step of its plan runs.
+5. **Owned outputs.** A step's owned outputs are pinned in its run, and the dispatcher refuses an `artifact.write` outside them. Other steps' outputs are read through `artifact.read` (R1, inside the run's workspace and data class), as untrusted data.
+6. **The work board** of a plan run is written by Core from the record, never by a model. It lists each step with:
+   - its agent and status, and why it waits;
+   - its outputs (path, version, SHA-256, data class);
+   - its check results;
+   - the person's decisions.
+
+   Each step's run gets the board in a context slot of its own, listed in its manifest, within a size limit. An output above the run's class appears only as "an output you may not read".
+7. **Notes.** A step may post a typed note through `note.post` (R2, inside Delego): an observation with its passage, a question, or a blocker.
+   - A note is bounded in size, signed by its step, and shown to the plan's other steps only as data, in their untrusted slot.
+   - A note starts no step, changes no plan and authorises nothing.
+   - Notes stay in the plan run's record after it ends, read-only, and are never shown to another plan. They reach later work only as a memory candidate the person keeps (M5 T5.7's rules).
+   - Their deletion follows the retention rules of M7.
+8. **The coordinator agent** is an ordinary agent with a first-party coordination skill, run as a step of the plan. Its directions are only the seven moves below. Each is a structured tool call that Core validates against the plan before applying it:
+   - send a step back for rework, with the issues it found, within the plan's rework rounds;
+   - mark an issue resolved or open;
+   - ask the person a question;
+   - propose a change to the plan, which the person approves;
+   - recommend stopping, which Core does at once;
+   - choose the next step among those the plan allows and whose inputs are ready;
+   - add an item to a fan-out, within its limit.
+
+   It cannot approve an action, add a tool, widen a data class, send anything off the machine or change the plan by itself. Its text reaches other steps only inside a move, as data, under a sentence Delego writes. A new move is an amendment of this ADR. The core crates name these moves in workload-free words (gate Q22).
+9. **No messages between agents.** A question for a person goes to the person. No agent writes to another agent, and no agent writes the board or curated memory.
+10. **Unchanged.** These stay as they are:
+    - the policy, approvals, grants, data classes and localities;
+    - taint: every step's run is tainted from its first model answer;
+    - the native confirmations of ADR-012;
+    - the routine scheduler. In M6 a routine does not start a plan.
+
+**Consequences.**
+- **Ledger.** Migrations and a `plans` module in `delego-ledger`: plans, plan versions, plan runs, their steps and notes. Their events go on a plan stream, with one transaction for each move.
+- **Engine.** An executor in `apps/engine`, beside the routine scheduler.
+- **Runtime and tools.**
+  - `delego-runtime` pins a step's owned outputs, and the dispatcher refuses a write outside them.
+  - New built-in tools: `artifact.read`, `note.post` and the coordinator's moves.
+  - A board slot in `delego-context`.
+- **Protocol and desktop.**
+  - The protocol gains plan messages.
+  - The shell renders the plan's native confirmation, and Q8 covers it.
+  - The Workflows place shows plans (`ux.md` §4.5).
+- **Fast tests** of the desktop's rendering rules (external audit F8), M6 T6.10.
+- **Gates Q23 and Q24** (`quality-gates.md`).
+  - Q23, plan recovery: a crash between steps creates each step's task once, and a plan resumes.
+  - Q24, team containment: ownership, a hostile note, the coordinator's moves, the board's data-class filter and the limits across steps.
+- **Unchanged tests.** The policy tests and Q4 to Q6 still pass unchanged.
+- **The gate's workload** is W4 (M6 T6.9).
+
+**History.** 27 Nov 2026: accepted by Silviu, each choice as recommended. M6 started on its own branch while M5's gate waited only for Windows CI and his confirmation of the walkthrough.

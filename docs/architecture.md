@@ -789,7 +789,7 @@ Every dependency is listed in `docs/dependencies.md` with purpose, licence, secu
 
 ## 21. Roadmap
 
-Each milestone ends with a gate. A milestone does not start until the previous gate passes.
+Each milestone ends with a gate. A milestone does not start until the previous gate passes. One exception, Silviu's (27 Nov 2026): M6 started on its own branch while M5's gate waited only for Windows CI and his confirmation of the walkthrough. Nothing of M6 reaches `main` before that gate passes.
 
 | Milestone | Objective | Exit gate |
 | --- | --- | --- |

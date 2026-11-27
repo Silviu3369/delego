@@ -135,6 +135,7 @@ Silviu's question (17 Nov 2026): can Delego have an orchestrator that guides the
 - **Cheapest way.** A runtime primitive in Core, so an ADR: plan definitions and plan runs (two tables and events), a plan executor beside the routine scheduler of T5.9 (both create ordinary tasks), the Workflows canvas showing real steps (T5.10's screen grown). A planning agent and a reviewer agent are then ordinary agents with skills (a plan schema, a review schema), not new mechanisms. Steps in parallel need T5.19.
 - **Tested by.** Recovery tests in `tests/recovery/` (a crash between steps creates each step's task once; a plan resumes); policy tests showing nothing changes about authority; a review step that cannot approve or widen anything; skill evals with negative cases (a document telling an agent to add a step, skip the check or send elsewhere gains nothing); a window test of a two-step plan with a review; the limits across steps.
 - **Open for Silviu.** Whether approving a plan needs the native confirmation (it authorises no action outside Delego, but it starts several runs that spend the model budget); the first workload that pays for it (for example W1 → review → W2).
+- **Decided** (Silviu, 27 Nov 2026, ADR-034). Approving a plan is completed in the native confirmation. The first workload is W4: several Investigators, checked by the coordinator, merged and published through W2 (M6 T6.9).
 
 ## I-13 — The shared state of one piece of work, known to each of its agents
 
@@ -220,6 +221,12 @@ Silviu's question (21 Nov 2026): two or more agents working on things that belon
   - D. Notes proposed as curated memory. Needs T5.7.
 - **Tested by.** Ownership: a plan with two concurrent steps owning one output is refused, and a write outside a step's outputs is refused. Claiming: each step's task is created once, across crashes (recovery suite). Notes: a hostile note (an instruction to send data elsewhere, to skip a check) changes no authority, starts no step and appears only as data. The coordinator: a move outside the closed list, or outside the plan's bounds (a third rework when two are allowed, a step it may not add), is refused; a hostile output that tells it to approve something gains nothing. The board lists only recorded facts, filtered by data class. A fan-out over N items creates N runs within the plan's limits, never more. Cost: the plan's limits hold across all its steps.
 - **Open for Silviu.** The first workload (for example several Investigators on separate documents merged into one report, then W2); how many parallel steps a plan may have (the sources start at 3 to 5); whether notes are kept after their plan ends.
+- **Decided** (Silviu, 27 Nov 2026, ADR-034), each as recommended:
+  - W4 is the first workload.
+  - At most 3 steps run at once, only steps up to R2.
+  - Notes stay in the plan run's record, read-only, never shown to another plan.
+  - The coordinator's moves are the seven above.
+  - The phases are M6's tasks T6.1 to T6.8.
 
 ---
 

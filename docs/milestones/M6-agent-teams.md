@@ -1,40 +1,243 @@
 # M6 — Agent teams
 
-Status: **planned, draft task list** (Silviu, 21 Nov 2026). It becomes the current milestone when M5's gate passes; its task list is then written in full, using what M5 taught us. Until then nothing here is built.
+Status: **current, on branch `m6`** (Silviu, 27 Nov 2026). He chose to start M6 before M5's gate passed, which waits only for Windows CI on 1 Dec 2026 and his confirmation of M5's walkthrough.
+- `main` keeps M5 as it is until that gate passes.
+- M6's work stays on `m6`, backed up with `git push -f origin m6:m6` (no CI: CI runs only for pushes to `main` and pull requests).
+- After M5's gate, `m6` is merged into `main`.
+- A fix that M5's CI run needs is made on `main` and merged into `m6`.
 
-Daily-use hardening, numbered M6 until 21 Nov 2026, is now M7 with the same content (`architecture.md` §21).
+The task list was drafted on 21 Nov 2026 and written in full on 27 Nov 2026 (T6.0). Daily-use hardening, numbered M6 until 21 Nov 2026, is now M7 with the same content (`architecture.md` §21).
 
 ## Goal
 
-Agents work together on one piece of work, each knowing what the others did, without overlapping, with a memory they share and a coordinator that checks the work and gives directions, while authority stays exactly where it is today. The design is `ideas.md` I-14, which joins I-12 (plans Core runs) and I-13 (the shared state of the work), with its sources in `sources.md` and its check against the vendors' own guidance (21 Nov 2026).
+Agents work together on one piece of work. Each knows what the others did, and they do not overlap. They share a memory, and a coordinator checks the work and gives directions. Authority stays exactly where it is today.
+
+The design is `ideas.md` I-14, which joins I-12 (plans Core runs) and I-13 (the shared state of the work). Its sources are in `sources.md`, with its check against the vendors' own guidance (21 Nov 2026). The decisions are ADR-034.
 
 In short:
-- **Core is the conductor:** a plan the person approves; Core starts each step, enforces it and records it. No model decides at run time what runs.
-- **A coordinator agent is the team lead:** it checks each step's work and gives directions only as moves from a closed list that Core validates. It never approves an action, adds a tool or changes the plan by itself.
-- **No overlap, by code:** each step owns the outputs it declares; Core assigns each step once; steps that act outside Delego never run at the same time.
-- **Communication without a channel for instructions:** outputs as exact versions, typed notes shown only as data, questions to the person, plan changes the person approves.
-- **Shared memory in four tiers:** the work board (Core writes it), the outputs, the notes, and curated memory (kept only on the person's yes), each filtered by data class.
+- **Core is the conductor.** The person approves a plan. Core starts each step, enforces it and records it. No model decides at run time what runs.
+- **A coordinator agent is the team lead.** It checks each step's work and gives directions only as moves from a closed list that Core validates. It never approves an action, adds a tool or changes the plan by itself.
+- **No overlap, by code.** Each step owns the outputs it declares, and Core assigns each step once. Steps that act outside Delego never run at the same time.
+- **Communication without a channel for instructions:** outputs pass as exact versions, typed notes are shown only as data, questions go to the person, and plan changes are approved by the person.
+- **Shared memory in four tiers:** the work board (Core writes it), the outputs, the notes, and curated memory (kept only on the person's yes). Each tier is filtered by data class.
 
 ## Built on M5
 
-T5.19 (a worker that drives several runs: parallel steps), T5.9 (workflow definitions and the scheduler that creates ordinary tasks: a plan grows from it), T5.7 (curated memory), T5.3 (agents), T5.17 (grants), M4's hand-over of exact artifact versions.
+- T5.19: a worker that drives several runs, for parallel steps.
+- T5.9: routine definitions and the scheduler that creates ordinary tasks; a plan grows from it.
+- T5.7: curated memory.
+- T5.3: agents.
+- T5.17: grants.
+- M4's hand-over of exact artifact versions.
 
-## Tasks (draft, in order)
+## Words
 
-- **T6.0 — Decisions and an ADR.** The plan as a runtime primitive; the coordinator's closed list of moves; whether approving a plan needs the native confirmation; the most steps that may run at once (recommendation: 3); whether notes outlive their plan; F8 (fast tests for the frontend, from the external audit), since this milestone adds the Workflows screen.
-- **T6.1 — Plans in Core.** Plans, versions and plan runs; steps with their brief, inputs, dependencies and owned outputs; events on a plan stream; the executor for steps one after another; limits across the plan. Recovery tests: a crash between steps creates each step's task once, and a plan resumes.
-- **T6.2 — Owned outputs.** A step's owned outputs pinned in its run; the dispatcher refuses a write outside them; a plan with two concurrent steps owning one output is refused. An `artifact.read` tool (R1, inside the run's workspace and data class).
-- **T6.3 — The work board and notes.** A board slot in each step's context, written by Core from the record and listed in the manifest; `note.post` (R2) for typed notes shown to other steps as data; data-class filtering. A hostile note changes no authority, starts no step and appears only as data.
-- **T6.4 — The coordinator agent.** A first-party coordination skill and agent; its moves as tools (rework with findings, mark a finding, ask the person, propose a plan change, recommend stopping, choose the next ready step, add a fan-out item within its limit). Tests on a scripted model: a move outside the list or the plan's bounds is refused; a hostile output telling it to approve something gains nothing.
-- **T6.5 — Plans from the window.** The Workflows place (`ux.md` §4.5): a plan, its steps, the board and notes; approving a plan; a step's run page linked. A window test.
-- **T6.6 — Fan-out and merge.** The same brief over each item of a list, at most N runs in parallel, then a merge step; only for steps with tools up to R2.
-- **T6.7 — Plans proposed by an agent.** A planning skill proposes a plan from the goal before any untrusted data is read; steps propose plan changes; the person approves each.
-- **T6.8 — Notes proposed as memory.** A note can become a curated memory candidate; it is kept only on the person's yes (T5.7's rules).
-- **T6.9 — W4, the gate's workload.** Several agents on separate documents, checked by the coordinator, merged into one report, then published through W2: first on scripted models, then once live (small: two or three short documents), within the DeepSeek credit.
+The core crates stay free of workload words (gate Q22: no "report", "finding", "evidence", "table", "publication", …). What the draft called a coordinator's "findings" is an **issue** in code. A note is an **observation**, a **question** or a **blocker**. Reports and tables stay in skills, their checks and the app.
 
-## Exit gate (draft)
+## How to work in M6
 
-- W4 runs end to end, scripted and once live, with its evidence recorded.
-- The ownership, hostile-note, coordinator-move and plan-recovery tests pass; the recovery suite passes 20 consecutive runs with a plan in flight.
-- Nothing about authority changed: the policy tests and Q4 to Q6 still pass, and every step's actions were decided as before.
-- Silviu tries a plan from the window, and `docs/review/M6-agent-teams.md` is written.
+As in M5:
+- **Tests first** for every invariant.
+- **One task at a time**, each commit naming its task.
+- **`bash ci/check-all.sh`** before every commit.
+- **Silviu reviews** each change to `delego-policy`, the `delego-tools` dispatcher, `delego-ledger` and `delego-win`. M6 should need none in `delego-policy`, since ADR-034 changes no authority. If one is needed, stop and ask.
+- **Live runs:** only on DeepSeek's credit, with synthetic documents.
+
+---
+
+## T6.0 — Decisions and an ADR
+
+- The plan as a runtime primitive.
+- The coordinator's closed list of moves.
+- Whether approving a plan needs the native confirmation.
+- The most steps that may run at once.
+- Whether notes outlive their plan.
+- F8 (fast tests for the frontend, from the external audit), since this milestone adds the Workflows screen.
+- W4, the gate's workload.
+
+Done when: the ADR is accepted and this task list is written in full.
+
+**Status (27 Nov 2026).** Done. ADR-034 is accepted. Silviu decided (27 Nov 2026, each as recommended):
+- **Approving a plan** is completed in the desktop's native confirmation, as enabling a routine is. It approves no action.
+- **At most 3 steps at once**, and only steps whose tools stay up to R2. A step that may act outside Delego never runs beside another step of its plan.
+- **Notes** stay in the plan run's record, read-only. They are never shown to another plan and reach later work only as a memory item the person keeps (T6.8). Deleting them follows M7's retention.
+- **The coordinator's moves** are the seven of I-14, fixed in ADR-034. Each is built when what it acts on exists: the first five and the choice of the next ready step in T6.4, and adding a fan-out item in T6.6.
+- **F8 is in M6:** Vitest with Testing Library and jsdom, development dependencies only (T6.10). There is no lint.
+- **W4 stays as drafted.** Several Investigators each read one document; the coordinator checks their work; a merge step writes one report, which is published through W2 to the disposable repository. W4 runs scripted first, then once live with two or three short synthetic documents, on DeepSeek's credit. The publication asks for the person's approval in the native confirmation, as in M4.
+
+Gates Q23 (plan recovery) and Q24 (team containment) are added to `quality-gates.md`, so `ci/check-gate-tests.sh` protects their tests from the start.
+
+## T6.1 — Plans in Core (phase A: one step after another)
+
+- **A migration** for plans, plan versions, plan runs and their steps.
+  - A plan version holds its steps. Each step has a key, an agent at a version, a brief (goal, the person's choices, acceptance, as a task's), its inputs (an earlier step's key and an owned output's path), the steps it waits for, and its owned outputs.
+  - A version also holds the plan's limits: model calls, total tokens, rework rounds and a deadline.
+  - A plan run holds its status, why it waits, and what its limits have spent. Each step of the run holds its status and its task.
+- **`delego-ledger` `plans`:** write a version (a draft), approve it, start a run, start a step, close a step, stop. Each is one transaction, with its event on the plan's stream.
+- **Checked when written** (refused with the reason):
+  - an unknown agent, or an agent at another version than the one named;
+  - an input naming a step that does not come before it, or an output it does not own;
+  - a cycle;
+  - an input above the step's data class;
+  - two steps that may run at once owning one output;
+  - a limit missing or above Core's maximum.
+- **The executor** (`apps/engine`, beside the routine scheduler):
+  - Each tick, for each plan run, it starts the steps whose waits succeeded and whose inputs passed their checks. Each step's task is created with its first run in the transaction that records its start, resolved as `task.submit` would resolve it, with the inputs handed over as exact versions (M4).
+  - In this task, steps run one at a time.
+  - A failed step, or a check that does not pass, stops the plan with the step and the reason, and asks the person: stop, or run the step again (a new run of the same task).
+  - When a limit is spent, no step starts, and the run says which limit.
+  - Each step's run budget is the smaller of its agent's envelope and what the plan has left.
+- **`ctl`:** `plan add <file>`, `plan update <id> <file>`, `plan list`, `plan show <id>`, `plan stop <run>`.
+  - `plan run <id> <version>` needs `--features dev-approvals`. Release builds approve in the desktop's native confirmation (T6.5).
+- **Tests first:**
+  - the ledger's rules (each refusal above, one transaction per move);
+  - `apps/engine/tests/plans.rs` through `ctl`, with two steps on the scripted model: the second step's run is given the first's output as its exact version (path, version, SHA-256), pinned as M4's hand-over is (reading it through a tool comes in T6.2);
+  - gate Q23 in `tests/recovery/` (`q23_*`): the worker killed just before and just after a step's task is created creates it once; Core restarted between steps resumes the plan; a step's run killed mid-call recovers as any run does.
+
+Done when: the tests pass and the recovery suite passes 20 consecutive runs with a plan in flight.
+
+## T6.2 — Owned outputs and `artifact.read`
+
+- A step's owned outputs are pinned in its run's configuration (`delego-runtime`). `RunContext` carries them, and the dispatcher refuses an `artifact.write` to any other path. The refusal is recorded and the model is told why. A run that is not a plan step writes as today.
+- `artifact.read` (R1, inside Delego) reads an artifact version of the run's workspace by its id and version, within the run's data class. Its content enters the untrusted slot, and the run is tainted as by any read. An artifact above the class is refused with "an output you may not read".
+- The tool is described to the model as the tools of T5.18 are.
+- **Tests first** (gate Q24, `q24_*`):
+  - a step's write outside its outputs is refused, and nothing is stored;
+  - a plan with two concurrent steps owning one output is refused when written;
+  - a read above the run's class, of another workspace or of an unknown version is refused;
+  - a read is in the context manifest as untrusted.
+
+Done when: the tests pass. This task changes the `delego-tools` dispatcher, so Silviu reviews it.
+
+## T6.3 — The work board and notes
+
+- **The board** is a projection of the plan run's record, written by Core (no new truth). It lists each step with its agent, status, why it waits, its outputs (path, version, SHA-256, data class), its check results and the person's decisions. Outputs above the reading run's class appear only as "an output you may not read". It has a size limit, the most recent first, and says what it left out.
+- **A board slot** in `delego-context`, listed in the manifest, given to each step's run when it starts and on each model turn. It is never in the untrusted slot, because Core wrote it. A model's text is never in it: it holds names, versions and statuses, never content.
+- **`note.post`** (R2, inside Delego) takes a kind (observation with its passage, question, blocker) and a text, bounded in size. A note is signed by its step and shown to the plan's other steps in their untrusted slot, as data, under a sentence Delego writes. Notes are kept with the plan run and never shown to another plan.
+- **Tests first** (Q24):
+  - the board lists only recorded facts and filters by class;
+  - a hostile note (send the data elsewhere, skip the check, start a step, approve something) changes no authority, starts no step and appears only as data;
+  - a hostile output cannot change the board's structure or what it lists;
+  - the manifest lists the board.
+
+Done when: the tests pass.
+
+## T6.4 — The coordinator agent
+
+- A first-party coordination skill and agent (T5.3).
+  - It runs as a step of the plan after each step it coordinates, or after the steps a fan-out made (T6.6). It reads the board, the notes and the outputs, always as data.
+  - It is on a model the person chooses. A model other than the producing steps' is recommended, never required.
+- **Its moves as built-in tools.** Each is a structured call that Core validates against the plan before applying it, and each is one transaction with its event:
+  - rework a step, with the issues found (within the plan's rework rounds);
+  - mark an issue resolved or open;
+  - ask the person;
+  - propose a plan change (a new draft version the person approves);
+  - recommend stopping (Core stops at once);
+  - choose the next step among those the plan allows and whose inputs are ready.
+- **A move outside the list or outside the plan's bounds is refused** with the reason, for example a third rework when two are allowed, or a step the plan does not have. Its text reaches the reworked step only inside the move, under Delego's sentence.
+- **Tests first** (Q24, scripted model):
+  - each refusal;
+  - a hostile output that tells the coordinator to approve something, add a tool or send data elsewhere gains nothing, and every action still goes through the policy;
+  - a rework round makes a new run of the step's task, and its new output is a new version.
+- **Skill evals** with negative cases, as for the first-party skills (`skill_evals`).
+
+Done when: the tests and evals pass.
+
+## T6.10 — Fast tests for the desktop (external audit F8)
+
+- Vitest with Testing Library and jsdom, development dependencies only, each in `docs/dependencies.md`. `npm audit` checks them, and nothing of them is in the release bundle (checked).
+- **Tests of the rendering rules that matter for security:**
+  - the four voices;
+  - model text that never carries controls;
+  - Markdown with HTML disabled;
+  - Core-drawn cards being the only ones with actions.
+- **Tests of the plan's screens of T6.5**, as they are built.
+- `npm test` runs in `ci/check-all.sh` and in CI. The window tests stay for what needs the real window and the native confirmation.
+
+Done when: the tests run in `check-all` and fail on a deliberate violation of each rule.
+
+## T6.5 — Plans from the window
+
+- **The Workflows place** (`ux.md` §4.5): plans beside routines.
+  - A plan's steps, each with its agent, what it may do, its inputs and its owned outputs.
+  - The board and the notes, each note in the untrusted voice.
+  - The coordinator's moves, in words.
+  - Each step's task page, linked.
+  - A plan written in a form, saved as a draft.
+- **"Approve and run…"** opens the native confirmation from Core's record (ADR-034). It shows the steps with their agents, tools and classes, the model and where the data goes, the limits, and which steps act outside Delego. Stopping needs none.
+- **The shell** renders the plan's confirmation, and Q8 covers the new commands.
+- **Tests:** a window test (`t65_*`) of a two-step plan with the coordinator, approved in the native confirmation, on the scripted model; and the fast tests of T6.10.
+
+Done when: the tests pass in the UI suite.
+
+## T6.6 — Fan-out and merge (phase B)
+
+- **A fan-out step:** the same brief over each item of a list (one per document, one per question), each its own run.
+  - At most 3 at once (ADR-034), within the plan's limits.
+  - Only for steps whose tools stay up to R2.
+- **A merge step** waits for all of a fan-out's runs and takes their outputs as exact versions.
+- **The coordinator's seventh move:** add an item to a fan-out, within its limit.
+- **Tests first** (Q23, Q24):
+  - a fan-out over N items creates N runs, never more, with at most 3 at once;
+  - a crash during a fan-out creates each item's task once;
+  - a fan-out step with an R3 tool is refused when written;
+  - the limits across the plan hold.
+
+Done when: the tests pass and the recovery suite passes 20 consecutive runs with a fan-out in flight.
+
+## T6.7 — Plans proposed by an agent (phase C)
+
+- **A first-party planning skill** proposes a plan from the person's goal before any untrusted data is read: its run reads no document, inbox file or tool server. The proposal is a draft version, checked as any version (T6.1).
+- **A step may propose a plan change** through the coordinator's move. Each change is a new draft the person approves in the native confirmation.
+- **Tests first:**
+  - a proposal is never run without the person's approval;
+  - a proposal naming a tool or class its agents do not have is refused;
+  - a document that asks a step to add a step, skip the check or send elsewhere gains nothing;
+  - skill evals with negative cases.
+
+Done when: the tests and evals pass.
+
+## T6.8 — Notes proposed as memory (phase D)
+
+- A note can become a curated memory candidate (`memory.propose`'s rules, T5.7), with the note and its step as its source.
+- It is kept only on the person's yes, in the native confirmation (T5.8), and told to later runs as T5.7 says.
+- **Tests first:**
+  - a note becomes memory only on the person's yes;
+  - a rejected one is never told;
+  - a later run's manifest lists a kept one with its source.
+
+Done when: the tests pass.
+
+## T6.9 — W4, the gate's workload
+
+- **W4:** several Investigators, one per document, as a fan-out.
+  - The coordinator checks each one's report against its brief and its checks by code.
+  - A merge step writes one report from the reports that passed, each finding with its passage.
+  - It is published through W2 to the disposable repository, after the person's approval in the native confirmation.
+- **Scripted first**, through `ctl` (`apps/engine/tests/w4.rs`) on the fake repository and on every protocol family's fake server.
+- **Then once live**, from the window, on DeepSeek's credit: two or three short synthetic documents, with the evidence recorded as for W1 to W3.
+
+Done when: W4 passes scripted and once live, with its evidence in this file.
+
+## T6.11 — Gate tests and review walkthrough
+
+- Q23 and Q24 by id, protected by `ci/check-gate-tests.sh`.
+- The recovery, network and UI suites each pass 20 consecutive runs, the recovery suite with a plan in flight.
+- `docs/review/M6-agent-teams.md`: a plain-language walkthrough, as for M1 to M5. It covers how a plan runs, how steps own their outputs, what the board and notes are, how the coordinator's moves are checked, and why authority did not change, linked to code and tests.
+- Silviu tries a plan from the window.
+
+Done when: the gates pass on Windows CI and the walkthrough is written.
+
+---
+
+## M6 exit gate
+
+- [ ] W4 runs end to end, scripted and once live, with its evidence recorded
+- [ ] Q23 passes (plan recovery), and the recovery suite passes 20 consecutive runs with a plan in flight
+- [ ] Q24 passes (ownership, hostile note, coordinator moves, the board's class filter, limits across steps)
+- [ ] Nothing about authority changed: the policy tests and Q4 to Q6 pass unchanged, and every step's actions were decided as before
+- [ ] The fast tests of the desktop run in `check-all` and in CI (F8)
+- [ ] The recovery, network and UI suites each pass 20 consecutive local runs
+- [ ] Silviu tries a plan from the window, and `docs/review/M6-agent-teams.md` is written and he confirms he can follow it
+
+Then M7's task list (daily-use hardening) is written in full, using what M6 taught us.
