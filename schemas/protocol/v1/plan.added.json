@@ -1,0 +1,158 @@
+{
+  "$defs": {
+    "PlanInput": {
+      "additionalProperties": false,
+      "description": "An output a step takes from an earlier step.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "path"
+      ],
+      "type": "object"
+    },
+    "PlanLimitsView": {
+      "additionalProperties": false,
+      "description": "A plan's limits across all its steps' runs. Each step's run is given at most what the plan\nhas not yet given its other steps' runs, so the plan never spends more.",
+      "properties": {
+        "deadline_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "model_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rework_rounds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_calls",
+        "total_tokens",
+        "rework_rounds",
+        "deadline_ms"
+      ],
+      "type": "object"
+    },
+    "PlanStepView": {
+      "additionalProperties": false,
+      "description": "One step of a plan version as clients see it.",
+      "properties": {
+        "acceptance": true,
+        "agent_id": {
+          "type": "string"
+        },
+        "agent_version": {
+          "description": "The agent's version this plan version was written with.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config": true,
+        "goal": {
+          "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/PlanInput"
+          },
+          "type": "array"
+        },
+        "key": {
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "waits_for": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "agent_id",
+        "agent_version",
+        "goal",
+        "config",
+        "acceptance",
+        "waits_for",
+        "inputs",
+        "outputs"
+      ],
+      "type": "object"
+    },
+    "PlanView": {
+      "additionalProperties": false,
+      "description": "One version of a plan as clients see it.",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "limits": {
+          "$ref": "#/$defs/PlanLimitsView"
+        },
+        "name": {
+          "type": "string"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/PlanStepView"
+          },
+          "type": "array"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plan_id",
+        "version",
+        "name",
+        "steps",
+        "limits",
+        "created_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.added`.",
+  "properties": {
+    "plan": {
+      "$ref": "#/$defs/PlanView"
+    }
+  },
+  "required": [
+    "plan"
+  ],
+  "title": "PlanAdded",
+  "type": "object"
+}

@@ -112,6 +112,23 @@ Done when: the tests pass and the recovery suite passes 20 consecutive runs with
 - **Tests:** `crates/delego-ledger/tests/plans.rs`. The storage test's list of tables names the three new ones.
 - **Review:** this part changes `delego-ledger`, so it waits for Silviu's review.
 
+**Part 2 is built: Core, the protocol and `ctl`.** The tests were written first, and they failed until the code existed.
+- **The protocol:** `plan.add`, `plan.update`, `plan.list`, `plan.get`, `plan.start` (a change the native confirmation completes), `plan.stop` and `plan.retry`, each with its answer. The schemas are regenerated.
+- **Core** (`apps/engine/src/plans.rs`) checks a definition whole when it is written and checks a run whole before it starts. Its executor looks every second (`architecture.md` §14.1).
+- **The run configuration** gains `plan` (`PlanPin`). A task that names it is refused.
+- **The plan's limits:** each step's run is given at most what the plan has not given its other steps' runs (reserved budgets).
+- **`events verify`** checks a plan run's own chain.
+- **`ctl plan`:** `add`, `update`, `list`, `show`, `run` (development builds), `stop`, `retry`.
+- **Tests:** `apps/engine/tests/plans.rs`, through `ctl` with two steps on the scripted model:
+  - what is refused when written;
+  - the steps run once and in order;
+  - the later step is given the earlier one's output as its exact version;
+  - the limits are shared;
+  - a spent limit makes the plan wait;
+  - a step that did not write what it owns fails, is tried again as a new run of its task, and the plan is stopped.
+
+  The protocol's `change_subject` test covers `plan.start`.
+
 ## T6.2 — Owned outputs and `artifact.read`
 
 - A step's owned outputs are pinned in its run's configuration (`delego-runtime`). `RunContext` carries them, and the dispatcher refuses an `artifact.write` to any other path. The refusal is recorded and the model is told why. A run that is not a plan step writes as today.

@@ -43,6 +43,8 @@ pub enum CtlCommand {
     #[command(subcommand)]
     Routine(RoutineCommand),
     #[command(subcommand)]
+    Plan(PlanCommand),
+    #[command(subcommand)]
     Toolserver(ToolServerCommand),
     #[command(subcommand)]
     Model(ModelCommand),
@@ -486,6 +488,27 @@ pub enum RoutineCommand {
     Disable { id: String },
 }
 
+/// Plans (M6 T6.1, ADR-034): agents working together on one piece of work, step by step.
+#[derive(Debug, Subcommand)]
+pub enum PlanCommand {
+    /// Adds the plan in a JSON file (`name`, `steps`, `limits`) as version 1.
+    Add { file: PathBuf },
+    /// Writes the next version of a plan from a JSON file.
+    Update { id: String, file: PathBuf },
+    /// The latest version of every plan, and every plan run.
+    List,
+    /// A plan's versions and its runs.
+    Show { id: String },
+    /// Starts a run of the latest version. Development builds only: release builds start one
+    /// in the desktop's native confirmation.
+    #[cfg(feature = "dev-approvals")]
+    Run { id: String, version: u32 },
+    /// Stops a plan run and cancels its steps' runs.
+    Stop { run: String },
+    /// Tries a failed step of a plan run that waits again: a new run of the step's task.
+    Retry { run: String, step: String },
+}
+
 /// Curated memory (M5 T5.7): what models proposed and the person decided.
 #[derive(Debug, Subcommand)]
 pub enum MemoryCommand {
@@ -514,6 +537,12 @@ pub enum MemoryCommand {
 
 /// A routine's definition from a JSON file (M5 T5.9).
 fn definition_in(file: &std::path::Path) -> Result<delego_protocol::RoutineDefinition, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// A plan's definition from a JSON file (M6 T6.1).
+fn plan_in(file: &std::path::Path) -> Result<delego_protocol::PlanDefinition, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))
 }
@@ -712,6 +741,38 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Routine(RoutineCommand::Disable { id }) => {
             Message::RoutineDisable(delego_protocol::RoutineDisable {
                 routine_id: id.clone(),
+            })
+        }
+        CtlCommand::Plan(PlanCommand::Add { file }) => Message::PlanAdd(delego_protocol::PlanAdd {
+            plan: plan_in(file)?,
+        }),
+        CtlCommand::Plan(PlanCommand::Update { id, file }) => {
+            Message::PlanUpdate(delego_protocol::PlanUpdate {
+                plan_id: id.clone(),
+                plan: plan_in(file)?,
+            })
+        }
+        CtlCommand::Plan(PlanCommand::List) => Message::PlanList(delego_protocol::PlanList {}),
+        CtlCommand::Plan(PlanCommand::Show { id }) => Message::PlanGet(delego_protocol::PlanGet {
+            plan_id: id.clone(),
+        }),
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Plan(PlanCommand::Run { id, version }) => {
+            Message::PlanStart(delego_protocol::PlanStart {
+                plan_id: id.clone(),
+                version: *version,
+                confirmed: None,
+            })
+        }
+        CtlCommand::Plan(PlanCommand::Stop { run }) => {
+            Message::PlanStop(delego_protocol::PlanStop {
+                plan_run_id: run.clone(),
+            })
+        }
+        CtlCommand::Plan(PlanCommand::Retry { run, step }) => {
+            Message::PlanRetry(delego_protocol::PlanRetry {
+                plan_run_id: run.clone(),
+                step: step.clone(),
             })
         }
         CtlCommand::Memory(MemoryCommand::List) => {

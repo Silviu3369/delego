@@ -79,6 +79,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "routines"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# Plans through ctl on the scripted model (M6 T6.1); gate Q23 is in tests/recovery.
+[[test]]
+name = "plans"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Providers through ctl (T2.8): a fake provider on loopback in the test process.
 [[test]]
 name = "providers"

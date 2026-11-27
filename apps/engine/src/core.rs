@@ -315,6 +315,12 @@ async fn schedule(state: Arc<CoreState>) {
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "routines"),
         }
+        // M6 T6.1: the plans' steps.
+        match state.tick_plans() {
+            Ok(true) => state.wake.notify_one(),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "plans"),
+        }
     }
 }
 
@@ -486,6 +492,11 @@ impl CoreState {
         crate::clock::routine_now(&self.data)
     }
 
+    /// One look of the executor at the plan runs (M6 T6.1).
+    fn tick_plans(&self) -> Result<bool, String> {
+        crate::plans::tick(&self.database, self.workspace, self, &self.data, self.now())
+    }
+
     /// One look of the scheduler at the enabled routines (M5 T5.9).
     fn tick_routines(&self) -> Result<bool, String> {
         crate::routines::tick(
@@ -536,6 +547,11 @@ impl CoreState {
                 | Message::ToolEnable(_)
                 | Message::SkillWrite(_)
                 | Message::SkillTrial(_)
+                | Message::PlanAdd(_)
+                | Message::PlanUpdate(_)
+                | Message::PlanStart(_)
+                | Message::PlanStop(_)
+                | Message::PlanRetry(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -795,6 +811,47 @@ impl CoreState {
             }
             Message::RoutineList(_) => {
                 crate::routines::list(&self.database, self.workspace, self.routine_now())
+            }
+            // M6 T6.1 (ADR-034): plans. Starting a run is checked whole, then completed only in
+            // the native confirmation (or ctl in development builds); stopping and trying a
+            // failed step again need none.
+            Message::PlanAdd(add) => crate::plans::add(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                self,
+                add,
+                self.now(),
+            ),
+            Message::PlanUpdate(update) => crate::plans::update(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                self,
+                update,
+                self.now(),
+            ),
+            Message::PlanList(_) => crate::plans::list(&self.database, self.workspace),
+            Message::PlanGet(get) => crate::plans::show(&self.database, self.workspace, get),
+            Message::PlanStart(start) => crate::plans::check_start(
+                &self.database,
+                self.workspace,
+                &self.tools_now(),
+                self,
+                start,
+            )
+            .and_then(|()| self.widening(&request.message, client))
+            .and_then(|()| {
+                crate::plans::start(&self.database, self.workspace, start, client, self.now())
+            })
+            .inspect(|_| self.wake.notify_one()),
+            Message::PlanStop(stop) => {
+                crate::plans::stop(&self.database, self.workspace, stop, client, self.now())
+                    .inspect(|_| self.wake.notify_one())
+            }
+            Message::PlanRetry(retry) => {
+                crate::plans::retry(&self.database, self.workspace, retry, self.now())
+                    .inspect(|_| self.wake.notify_one())
             }
             Message::RoutineGet(get) => {
                 crate::routines::show(&self.database, self.workspace, get, self.routine_now())
@@ -1078,6 +1135,7 @@ impl CoreState {
             Message::MemoryCorrect(correct) => correct.confirmed.as_ref(),
             Message::RoutineEnable(enable) => enable.confirmed.as_ref(),
             Message::ToolEnable(enable) => enable.confirmed.as_ref(),
+            Message::PlanStart(start) => start.confirmed.as_ref(),
             Message::DataPolicySet(set) => {
                 let reader = self.database.reader().map_err(internal)?;
                 let policy = ledger::data_policy(&reader, self.workspace)
@@ -1149,6 +1207,12 @@ impl CoreState {
         crate::accounts::pin_handover(&self.database, self.workspace, &mut config)?;
         // M5 T5.7: the person's kept memory that holds now and that the run could read.
         crate::memory::pin_memory(&self.database, self.workspace, self.now(), &mut config)?;
+        // M6 T6.1: a run is a plan step only when Core starts the step (`plans::tick`).
+        if config.plan.is_some() {
+            return Err(invalid(
+                "a task never names a plan step: Core pins it when it starts the step",
+            ));
+        }
         let acceptance: Acceptance = if acceptance.is_null() {
             Acceptance::default()
         } else {
@@ -2092,9 +2156,20 @@ impl CoreState {
     }
 
     fn verify(&self, stream: &str) -> Result<Message, Refusal> {
-        let id = run_id(stream)?;
         let reader = self.database.reader().map_err(internal)?;
-        let check = ledger::verify_chain(&reader, &StreamId::Run(id)).map_err(ledger_refusal)?;
+        // M6 T6.1: a plan run of this workspace has a stream of its own; any other id is a run's.
+        let plan_run = stream
+            .parse::<delego_domain::PlanRunId>()
+            .ok()
+            .map(|id| ledger::plan_run(&reader, self.workspace, id).map(|found| found.map(|_| id)))
+            .transpose()
+            .map_err(ledger_refusal)?
+            .flatten();
+        let stream_id = match plan_run {
+            Some(id) => StreamId::Plan(id),
+            None => StreamId::Run(run_id(stream)?),
+        };
+        let check = ledger::verify_chain(&reader, &stream_id).map_err(ledger_refusal)?;
         if check.events == 0 {
             return Err((
                 ErrorCode::NotFound,

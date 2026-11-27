@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.start`: the person approves a run of the latest version (ADR-034). Its steps'\ntasks send workspace data to their agents' models, so the desktop's native confirmation\ncompletes it; `ctl` starts one only in development builds. It approves no action: each\nstep's actions are decided by the policy as for any run.",
+  "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
+    "plan_id": {
+      "type": "string"
+    },
+    "version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "plan_id",
+    "version"
+  ],
+  "title": "PlanStart",
+  "type": "object"
+}

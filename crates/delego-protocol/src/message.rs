@@ -247,11 +247,25 @@ pub enum Message {
     SkillWrite(SkillWrite),
     SkillWritten(SkillWritten),
     SkillTrial(SkillTrial),
+    PlanAdd(PlanAdd),
+    PlanAdded(PlanAdded),
+    PlanUpdate(PlanUpdate),
+    PlanUpdated(PlanUpdated),
+    PlanList(PlanList),
+    PlanListing(PlanListing),
+    PlanGet(PlanGet),
+    PlanShown(PlanShown),
+    PlanStart(PlanStart),
+    PlanStarted(PlanStarted),
+    PlanStop(PlanStop),
+    PlanStopped(PlanStopped),
+    PlanRetry(PlanRetry),
+    PlanRetried(PlanRetried),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 132] = [
+    pub const KINDS: [&'static str; 146] = [
         "error",
         "health.get",
         "health.status",
@@ -384,6 +398,20 @@ impl Message {
         "skill.write",
         "skill.written",
         "skill.trial",
+        "plan.add",
+        "plan.added",
+        "plan.update",
+        "plan.updated",
+        "plan.list",
+        "plan.listing",
+        "plan.get",
+        "plan.shown",
+        "plan.start",
+        "plan.started",
+        "plan.stop",
+        "plan.stopped",
+        "plan.retry",
+        "plan.retried",
     ];
 
     /// The `kind` field for this message.
@@ -521,6 +549,20 @@ impl Message {
             Message::SkillWrite(_) => "skill.write",
             Message::SkillWritten(_) => "skill.written",
             Message::SkillTrial(_) => "skill.trial",
+            Message::PlanAdd(_) => "plan.add",
+            Message::PlanAdded(_) => "plan.added",
+            Message::PlanUpdate(_) => "plan.update",
+            Message::PlanUpdated(_) => "plan.updated",
+            Message::PlanList(_) => "plan.list",
+            Message::PlanListing(_) => "plan.listing",
+            Message::PlanGet(_) => "plan.get",
+            Message::PlanShown(_) => "plan.shown",
+            Message::PlanStart(_) => "plan.start",
+            Message::PlanStarted(_) => "plan.started",
+            Message::PlanStop(_) => "plan.stop",
+            Message::PlanStopped(_) => "plan.stopped",
+            Message::PlanRetry(_) => "plan.retry",
+            Message::PlanRetried(_) => "plan.retried",
         }
     }
 
@@ -659,6 +701,20 @@ impl Message {
             Message::SkillWrite(body) => serde_json::to_value(body),
             Message::SkillWritten(body) => serde_json::to_value(body),
             Message::SkillTrial(body) => serde_json::to_value(body),
+            Message::PlanAdd(body) => serde_json::to_value(body),
+            Message::PlanAdded(body) => serde_json::to_value(body),
+            Message::PlanUpdate(body) => serde_json::to_value(body),
+            Message::PlanUpdated(body) => serde_json::to_value(body),
+            Message::PlanList(body) => serde_json::to_value(body),
+            Message::PlanListing(body) => serde_json::to_value(body),
+            Message::PlanGet(body) => serde_json::to_value(body),
+            Message::PlanShown(body) => serde_json::to_value(body),
+            Message::PlanStart(body) => serde_json::to_value(body),
+            Message::PlanStarted(body) => serde_json::to_value(body),
+            Message::PlanStop(body) => serde_json::to_value(body),
+            Message::PlanStopped(body) => serde_json::to_value(body),
+            Message::PlanRetry(body) => serde_json::to_value(body),
+            Message::PlanRetried(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -825,6 +881,20 @@ impl Message {
             "skill.write" => parse("skill.write", body).map(Message::SkillWrite),
             "skill.written" => parse("skill.written", body).map(Message::SkillWritten),
             "skill.trial" => parse("skill.trial", body).map(Message::SkillTrial),
+            "plan.add" => parse("plan.add", body).map(Message::PlanAdd),
+            "plan.added" => parse("plan.added", body).map(Message::PlanAdded),
+            "plan.update" => parse("plan.update", body).map(Message::PlanUpdate),
+            "plan.updated" => parse("plan.updated", body).map(Message::PlanUpdated),
+            "plan.list" => parse("plan.list", body).map(Message::PlanList),
+            "plan.listing" => parse("plan.listing", body).map(Message::PlanListing),
+            "plan.get" => parse("plan.get", body).map(Message::PlanGet),
+            "plan.shown" => parse("plan.shown", body).map(Message::PlanShown),
+            "plan.start" => parse("plan.start", body).map(Message::PlanStart),
+            "plan.started" => parse("plan.started", body).map(Message::PlanStarted),
+            "plan.stop" => parse("plan.stop", body).map(Message::PlanStop),
+            "plan.stopped" => parse("plan.stopped", body).map(Message::PlanStopped),
+            "plan.retry" => parse("plan.retry", body).map(Message::PlanRetry),
+            "plan.retried" => parse("plan.retried", body).map(Message::PlanRetried),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1630,6 +1700,243 @@ pub struct RoutineGet {
 pub struct RoutineShown {
     pub versions: Vec<RoutineView>,
     pub firings: Vec<FiringView>,
+}
+
+/// One step of a plan as the person writes it (M6 T6.1; ADR-034). The authority comes from the
+/// agent, as for a task from the desktop: `config` holds the person's choices only (model, data
+/// class, lower limits), never tools, an agent or a plan step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStepDefinition {
+    /// Lower-case letters, digits and `-`, unique in the plan.
+    pub key: String,
+    /// The agent the step's task follows, at its current version.
+    pub agent_id: String,
+    pub goal: String,
+    #[serde(default)]
+    pub config: Value,
+    #[serde(default)]
+    pub acceptance: Value,
+    /// The steps that must succeed before this one starts.
+    #[serde(default)]
+    pub waits_for: Vec<String>,
+    /// The outputs it takes from earlier steps, each given as the exact version that step wrote.
+    #[serde(default)]
+    pub inputs: Vec<PlanInput>,
+    /// The artifact paths it owns.
+    #[serde(default)]
+    pub outputs: Vec<String>,
+}
+
+/// An output a step takes from an earlier step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanInput {
+    pub step: String,
+    pub path: String,
+}
+
+/// A plan's limits across all its steps' runs. Each step's run is given at most what the plan
+/// has not yet given its other steps' runs, so the plan never spends more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanLimitsView {
+    pub model_calls: u32,
+    pub total_tokens: u64,
+    pub rework_rounds: u32,
+    pub deadline_ms: i64,
+}
+
+/// What one version of a plan says, as the person writes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanDefinition {
+    pub name: String,
+    pub steps: Vec<PlanStepDefinition>,
+    pub limits: PlanLimitsView,
+}
+
+/// One step of a plan version as clients see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStepView {
+    pub key: String,
+    pub agent_id: String,
+    /// The agent's version this plan version was written with.
+    pub agent_version: u32,
+    pub goal: String,
+    pub config: Value,
+    pub acceptance: Value,
+    pub waits_for: Vec<String>,
+    pub inputs: Vec<PlanInput>,
+    pub outputs: Vec<String>,
+}
+
+/// One version of a plan as clients see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanView {
+    pub plan_id: String,
+    pub version: u32,
+    pub name: String,
+    pub steps: Vec<PlanStepView>,
+    pub limits: PlanLimitsView,
+    pub created_at_ms: i64,
+}
+
+/// The exact version of an output a step owns, recorded when the step succeeded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanOutputView {
+    pub path: String,
+    pub artifact_id: String,
+    pub version: u32,
+    pub sha256: String,
+    pub data_class: String,
+}
+
+/// A step of a plan run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanRunStepView {
+    pub key: String,
+    /// `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.
+    pub status: String,
+    pub reason: Option<String>,
+    pub task_id: Option<String>,
+    /// Its run may act outside Delego: it runs alone.
+    pub acts_outside: bool,
+    pub outputs: Vec<PlanOutputView>,
+    /// Its task's runs, oldest first: the first, then each try again.
+    pub runs: Vec<String>,
+    pub latest_run_status: Option<String>,
+}
+
+/// A run of a plan version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanRunView {
+    pub plan_run_id: String,
+    pub plan_id: String,
+    pub version: u32,
+    /// `RUNNING`, `WAITING` (a step failed or a limit was spent: the person decides),
+    /// `STOPPED` or `SUCCEEDED`.
+    pub status: String,
+    pub status_reason: Option<String>,
+    pub approved_by: String,
+    pub started_at_ms: i64,
+    pub deadline_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
+    pub steps: Vec<PlanRunStepView>,
+}
+
+/// Body of `plan.add`: version 1. Nothing runs until the person approves a run of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanAdd {
+    pub plan: PlanDefinition,
+}
+
+/// Body of `plan.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanAdded {
+    pub plan: PlanView,
+}
+
+/// Body of `plan.update`: the next version; a run of an earlier version goes on as approved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanUpdate {
+    pub plan_id: String,
+    pub plan: PlanDefinition,
+}
+
+/// Body of `plan.updated`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanUpdated {
+    pub plan: PlanView,
+}
+
+/// Body of `plan.list`: no fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanList {}
+
+/// Body of `plan.listing`: the latest version of every plan, and every plan run, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanListing {
+    pub plans: Vec<PlanView>,
+    pub runs: Vec<PlanRunView>,
+}
+
+/// Body of `plan.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanGet {
+    pub plan_id: String,
+}
+
+/// Body of `plan.shown`: every version, and the plan's runs, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanShown {
+    pub versions: Vec<PlanView>,
+    pub runs: Vec<PlanRunView>,
+}
+
+/// Body of `plan.start`: the person approves a run of the latest version (ADR-034). Its steps'
+/// tasks send workspace data to their agents' models, so the desktop's native confirmation
+/// completes it; `ctl` starts one only in development builds. It approves no action: each
+/// step's actions are decided by the policy as for any run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStart {
+    pub plan_id: String,
+    pub version: u32,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `plan.started`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStarted {
+    pub run: PlanRunView,
+}
+
+/// Body of `plan.stop`: stops a plan run and cancels its steps' runs. Stopping is always
+/// allowed, from any client.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStop {
+    pub plan_run_id: String,
+}
+
+/// Body of `plan.stopped`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStopped {
+    pub run: PlanRunView,
+}
+
+/// Body of `plan.retry`: the person tries a failed step again, in a plan run that waits: a new
+/// run of the step's own task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanRetry {
+    pub plan_run_id: String,
+    pub step: String,
+}
+
+/// Body of `plan.retried`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanRetried {
+    pub run: PlanRunView,
 }
 
 /// Body of `tool.disable`: the person disables a tool in the catalogue (M5 T5.13). It narrows, so
@@ -2756,6 +3063,13 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "routine_id": enable.routine_id,
             "version": enable.version,
         })),
+        // M6 T6.1 (ADR-034): a plan's steps run once the person approves a run of it. A version
+        // never changes, so its id and version name exactly the definition shown.
+        Message::PlanStart(start) => Some(serde_json::json!({
+            "change": "plan.start",
+            "plan_id": start.plan_id,
+            "version": start.version,
+        })),
         // M5 T5.13: a disabled tool callable again.
         Message::ToolEnable(enable) => Some(serde_json::json!({
             "change": "tool.enable",
@@ -2840,6 +3154,29 @@ mod change_tests {
         assert_eq!(subject["class"], "R1");
         review.decision = ToolDecision::Refuse;
         assert_eq!(change_subject(&Message::ToolReview(review)), None);
+    }
+
+    /// M6 T6.1 (ADR-034): approving a run of a plan is confirmed natively; stopping one and
+    /// trying a failed step again are not.
+    #[test]
+    fn starting_a_plan_is_a_change_to_confirm_and_stopping_is_not() {
+        let start = PlanStart {
+            plan_id: "p".to_string(),
+            version: 2,
+            confirmed: None,
+        };
+        let subject = change_subject(&Message::PlanStart(start)).expect("a change");
+        assert_eq!(subject["change"], "plan.start");
+        assert_eq!(subject["version"], 2);
+        let stop = PlanStop {
+            plan_run_id: "r".to_string(),
+        };
+        assert_eq!(change_subject(&Message::PlanStop(stop)), None);
+        let retry = PlanRetry {
+            plan_run_id: "r".to_string(),
+            step: "read".to_string(),
+        };
+        assert_eq!(change_subject(&Message::PlanRetry(retry)), None);
     }
 
     #[test]

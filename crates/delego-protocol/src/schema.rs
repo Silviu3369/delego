@@ -24,9 +24,11 @@ use crate::message::{
     WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use crate::message::{
-    RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled,
-    RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated,
-    SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
+    PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanRetried, PlanRetry, PlanShown,
+    PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, RoutineAdd,
+    RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet,
+    RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated, SkillTrial,
+    SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -323,6 +325,34 @@ enum Kind {
     SkillWritten,
     #[serde(rename = "skill.trial")]
     SkillTrial,
+    #[serde(rename = "plan.add")]
+    PlanAdd,
+    #[serde(rename = "plan.added")]
+    PlanAdded,
+    #[serde(rename = "plan.update")]
+    PlanUpdate,
+    #[serde(rename = "plan.updated")]
+    PlanUpdated,
+    #[serde(rename = "plan.list")]
+    PlanList,
+    #[serde(rename = "plan.listing")]
+    PlanListing,
+    #[serde(rename = "plan.get")]
+    PlanGet,
+    #[serde(rename = "plan.shown")]
+    PlanShown,
+    #[serde(rename = "plan.start")]
+    PlanStart,
+    #[serde(rename = "plan.started")]
+    PlanStarted,
+    #[serde(rename = "plan.stop")]
+    PlanStop,
+    #[serde(rename = "plan.stopped")]
+    PlanStopped,
+    #[serde(rename = "plan.retry")]
+    PlanRetry,
+    #[serde(rename = "plan.retried")]
+    PlanRetried,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -494,5 +524,19 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("skill.write.json", value(schema_for!(SkillWrite))),
         ("skill.written.json", value(schema_for!(SkillWritten))),
         ("skill.trial.json", value(schema_for!(SkillTrial))),
+        ("plan.add.json", value(schema_for!(PlanAdd))),
+        ("plan.added.json", value(schema_for!(PlanAdded))),
+        ("plan.update.json", value(schema_for!(PlanUpdate))),
+        ("plan.updated.json", value(schema_for!(PlanUpdated))),
+        ("plan.list.json", value(schema_for!(PlanList))),
+        ("plan.listing.json", value(schema_for!(PlanListing))),
+        ("plan.get.json", value(schema_for!(PlanGet))),
+        ("plan.shown.json", value(schema_for!(PlanShown))),
+        ("plan.start.json", value(schema_for!(PlanStart))),
+        ("plan.started.json", value(schema_for!(PlanStarted))),
+        ("plan.stop.json", value(schema_for!(PlanStop))),
+        ("plan.stopped.json", value(schema_for!(PlanStopped))),
+        ("plan.retry.json", value(schema_for!(PlanRetry))),
+        ("plan.retried.json", value(schema_for!(PlanRetried))),
     ]
 }

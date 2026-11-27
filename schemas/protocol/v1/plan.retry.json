@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.retry`: the person tries a failed step again, in a plan run that waits: a new\nrun of the step's own task.",
+  "properties": {
+    "plan_run_id": {
+      "type": "string"
+    },
+    "step": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plan_run_id",
+    "step"
+  ],
+  "title": "PlanRetry",
+  "type": "object"
+}

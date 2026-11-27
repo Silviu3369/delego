@@ -689,6 +689,27 @@ As built (M5 T5.9; Silviu's choices of 21 Nov 2026):
 - **The inbox's new files** (M5 T5.10; Silviu, 23 Nov 2026). A version may read them (`inbox` = `NEW`): what the inbox holds when it is enabled is not new; each firing names in its task's goal, as a JSON list of names (data, not instructions), up to 20 files `inbox.read` would read that are new or changed since by content (SHA-256), and those become seen in the transaction that records the firing. When none is new, the firing creates no task and calls no model (NOTHING_NEW).
 - **One task per key.** A firing is unique by (routine, version, instant) and a firing that creates a task creates it, with its first run, in the same transaction; a duplicate tick or a Core restart decides nothing twice. Every change and every firing is an event on the workspace stream. Gate Q14: `tests/recovery/` (`q14_*`), the rest in `apps/engine/tests/routines.rs`.
 
+### 14.1 Plans (M6, ADR-034)
+
+A plan is several agents' work on one piece of work, run by Core. It is versioned like a routine (`plans`, migration 0020), and only the latest version runs. A version names its steps. Each step names an agent at the version the person saw, its task (goal, the person's choices, acceptance), the steps it waits for, the outputs it takes from earlier steps and the outputs it owns. A version also names its limits across the steps: model calls, tokens, rework rounds and a deadline.
+
+As built (M6 T6.1):
+- **Checked when written.** `delego_ledger::check_plan` refuses steps that cannot work together:
+  - unique keys, and waits only for steps the plan names;
+  - no cycle;
+  - an input only from a step it waits for (directly or through others), and only an output that step owns;
+  - no output owned by two steps that may run at once.
+
+  Core then resolves each step's task as `task.submit` from the desktop would. It refuses an unknown agent, tools or an agent in a step's choices, and an input whose step's data class is above its own.
+- **Approved by the person.** `plan.start` is checked whole (latest version, each agent at its version, each task accepted now). It is then completed only in the desktop's native confirmation (Core's `widening`; the desktop's part comes in T6.5). `ctl` starts one only in development builds. It approves no action. Stopping and trying a failed step again need no confirmation.
+- **The executor** (`apps/engine/src/plans.rs`, beside the routine scheduler) looks every second.
+  - It closes each running step whose run ended. A step succeeds only when its run SUCCEEDED, the run's check by code passed and the run's `artifact.write` receipts hold a version of each output the step owns. Otherwise it fails with the reason, and the plan run waits for the person.
+  - It then starts the next ready step, one at a time in T6.1. The ledger creates the step's task, with its first run, in the transaction that records the start, once (`start_step`). It also keeps at most 3 steps running and lets a step that may act outside Delego run alone.
+- **Inputs as exact versions.** A later step's run pins `plan` (`delego_runtime::PlanPin`): its plan run, its step, its owned outputs, and each input as the exact version its earlier step recorded (artifact id, path, version, SHA-256), as M4's hand-over does. Its system texts name each input. A task never names `plan` itself.
+- **Limits shared, never exceeded.** Each step's run is given at most what the plan has not yet given its other steps' runs. Their budgets are reserved, not measured. When nothing is left, or the deadline passed, the plan run waits with the reason.
+- **Events.** A plan's versions are events on the workspace stream. A plan run's start, each step started, closed or tried again, a hold, a stop and its success are events on the plan run's own stream (`StreamId::Plan`), verified like the others (`events verify <plan-run>`).
+- **Tests:** `crates/delego-ledger/tests/plans.rs` (the ledger's rules); `apps/engine/tests/plans.rs` (through `ctl`, two steps on the scripted model); gate Q23 in `tests/recovery/` (M6 T6.1 part 3).
+
 ---
 
 ## 15. Events, audit and observability

@@ -134,7 +134,21 @@
         "tool.enabled",
         "skill.write",
         "skill.written",
-        "skill.trial"
+        "skill.trial",
+        "plan.add",
+        "plan.added",
+        "plan.update",
+        "plan.updated",
+        "plan.list",
+        "plan.listing",
+        "plan.get",
+        "plan.shown",
+        "plan.start",
+        "plan.started",
+        "plan.stop",
+        "plan.stopped",
+        "plan.retry",
+        "plan.retried"
       ],
       "type": "string"
     }

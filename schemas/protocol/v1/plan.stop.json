@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.stop`: stops a plan run and cancels its steps' runs. Stopping is always\nallowed, from any client.",
+  "properties": {
+    "plan_run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plan_run_id"
+  ],
+  "title": "PlanStop",
+  "type": "object"
+}

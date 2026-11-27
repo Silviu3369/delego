@@ -1,0 +1,317 @@
+{
+  "$defs": {
+    "PlanInput": {
+      "additionalProperties": false,
+      "description": "An output a step takes from an earlier step.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "path"
+      ],
+      "type": "object"
+    },
+    "PlanLimitsView": {
+      "additionalProperties": false,
+      "description": "A plan's limits across all its steps' runs. Each step's run is given at most what the plan\nhas not yet given its other steps' runs, so the plan never spends more.",
+      "properties": {
+        "deadline_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "model_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rework_rounds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_calls",
+        "total_tokens",
+        "rework_rounds",
+        "deadline_ms"
+      ],
+      "type": "object"
+    },
+    "PlanOutputView": {
+      "additionalProperties": false,
+      "description": "The exact version of an output a step owns, recorded when the step succeeded.",
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "artifact_id",
+        "version",
+        "sha256",
+        "data_class"
+      ],
+      "type": "object"
+    },
+    "PlanRunStepView": {
+      "additionalProperties": false,
+      "description": "A step of a plan run.",
+      "properties": {
+        "acts_outside": {
+          "description": "Its run may act outside Delego: it runs alone.",
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "latest_run_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/PlanOutputView"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "Its task's runs, oldest first: the first, then each try again.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.",
+          "type": "string"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "status",
+        "acts_outside",
+        "outputs",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "PlanRunView": {
+      "additionalProperties": false,
+      "description": "A run of a plan version.",
+      "properties": {
+        "approved_by": {
+          "type": "string"
+        },
+        "deadline_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "ended_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "plan_run_id": {
+          "type": "string"
+        },
+        "started_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "description": "`RUNNING`, `WAITING` (a step failed or a limit was spent: the person decides),\n`STOPPED` or `SUCCEEDED`.",
+          "type": "string"
+        },
+        "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/PlanRunStepView"
+          },
+          "type": "array"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plan_run_id",
+        "plan_id",
+        "version",
+        "status",
+        "approved_by",
+        "started_at_ms",
+        "deadline_at_ms",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "PlanStepView": {
+      "additionalProperties": false,
+      "description": "One step of a plan version as clients see it.",
+      "properties": {
+        "acceptance": true,
+        "agent_id": {
+          "type": "string"
+        },
+        "agent_version": {
+          "description": "The agent's version this plan version was written with.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config": true,
+        "goal": {
+          "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/PlanInput"
+          },
+          "type": "array"
+        },
+        "key": {
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "waits_for": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "agent_id",
+        "agent_version",
+        "goal",
+        "config",
+        "acceptance",
+        "waits_for",
+        "inputs",
+        "outputs"
+      ],
+      "type": "object"
+    },
+    "PlanView": {
+      "additionalProperties": false,
+      "description": "One version of a plan as clients see it.",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "limits": {
+          "$ref": "#/$defs/PlanLimitsView"
+        },
+        "name": {
+          "type": "string"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/PlanStepView"
+          },
+          "type": "array"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plan_id",
+        "version",
+        "name",
+        "steps",
+        "limits",
+        "created_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.shown`: every version, and the plan's runs, newest first.",
+  "properties": {
+    "runs": {
+      "items": {
+        "$ref": "#/$defs/PlanRunView"
+      },
+      "type": "array"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/$defs/PlanView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "versions",
+    "runs"
+  ],
+  "title": "PlanShown",
+  "type": "object"
+}

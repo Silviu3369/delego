@@ -318,6 +318,7 @@ fn config() -> RunConfig {
         handover: None,
         agent: None,
         memory: Vec::new(),
+        plan: None,
     }
 }
 

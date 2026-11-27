@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "PlanOutputView": {
+      "additionalProperties": false,
+      "description": "The exact version of an output a step owns, recorded when the step succeeded.",
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "artifact_id",
+        "version",
+        "sha256",
+        "data_class"
+      ],
+      "type": "object"
+    },
+    "PlanRunStepView": {
+      "additionalProperties": false,
+      "description": "A step of a plan run.",
+      "properties": {
+        "acts_outside": {
+          "description": "Its run may act outside Delego: it runs alone.",
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "latest_run_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/PlanOutputView"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "Its task's runs, oldest first: the first, then each try again.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.",
+          "type": "string"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "status",
+        "acts_outside",
+        "outputs",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "PlanRunView": {
+      "additionalProperties": false,
+      "description": "A run of a plan version.",
+      "properties": {
+        "approved_by": {
+          "type": "string"
+        },
+        "deadline_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "ended_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "plan_run_id": {
+          "type": "string"
+        },
+        "started_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "description": "`RUNNING`, `WAITING` (a step failed or a limit was spent: the person decides),\n`STOPPED` or `SUCCEEDED`.",
+          "type": "string"
+        },
+        "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/PlanRunStepView"
+          },
+          "type": "array"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plan_run_id",
+        "plan_id",
+        "version",
+        "status",
+        "approved_by",
+        "started_at_ms",
+        "deadline_at_ms",
+        "steps"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.started`.",
+  "properties": {
+    "run": {
+      "$ref": "#/$defs/PlanRunView"
+    }
+  },
+  "required": [
+    "run"
+  ],
+  "title": "PlanStarted",
+  "type": "object"
+}

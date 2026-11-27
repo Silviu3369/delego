@@ -1,0 +1,143 @@
+{
+  "$defs": {
+    "PlanDefinition": {
+      "additionalProperties": false,
+      "description": "What one version of a plan says, as the person writes it.",
+      "properties": {
+        "limits": {
+          "$ref": "#/$defs/PlanLimitsView"
+        },
+        "name": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/PlanStepDefinition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "steps",
+        "limits"
+      ],
+      "type": "object"
+    },
+    "PlanInput": {
+      "additionalProperties": false,
+      "description": "An output a step takes from an earlier step.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "path"
+      ],
+      "type": "object"
+    },
+    "PlanLimitsView": {
+      "additionalProperties": false,
+      "description": "A plan's limits across all its steps' runs. Each step's run is given at most what the plan\nhas not yet given its other steps' runs, so the plan never spends more.",
+      "properties": {
+        "deadline_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "model_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rework_rounds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_calls",
+        "total_tokens",
+        "rework_rounds",
+        "deadline_ms"
+      ],
+      "type": "object"
+    },
+    "PlanStepDefinition": {
+      "additionalProperties": false,
+      "description": "One step of a plan as the person writes it (M6 T6.1; ADR-034). The authority comes from the\nagent, as for a task from the desktop: `config` holds the person's choices only (model, data\nclass, lower limits), never tools, an agent or a plan step.",
+      "properties": {
+        "acceptance": {
+          "default": null
+        },
+        "agent_id": {
+          "description": "The agent the step's task follows, at its current version.",
+          "type": "string"
+        },
+        "config": {
+          "default": null
+        },
+        "goal": {
+          "type": "string"
+        },
+        "inputs": {
+          "default": [],
+          "description": "The outputs it takes from earlier steps, each given as the exact version that step wrote.",
+          "items": {
+            "$ref": "#/$defs/PlanInput"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "Lower-case letters, digits and `-`, unique in the plan.",
+          "type": "string"
+        },
+        "outputs": {
+          "default": [],
+          "description": "The artifact paths it owns.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "waits_for": {
+          "default": [],
+          "description": "The steps that must succeed before this one starts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "agent_id",
+        "goal"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.add`: version 1. Nothing runs until the person approves a run of it.",
+  "properties": {
+    "plan": {
+      "$ref": "#/$defs/PlanDefinition"
+    }
+  },
+  "required": [
+    "plan"
+  ],
+  "title": "PlanAdd",
+  "type": "object"
+}

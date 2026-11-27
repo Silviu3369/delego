@@ -50,6 +50,23 @@ pub struct RunConfig {
     /// creates the run, newest kept first; a task never names it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memory: Vec<MemoryPin>,
+    /// The plan step the run is (M6 T6.1, ADR-034), pinned by Core when it starts the step; a
+    /// task never names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanPin>,
+}
+
+/// The plan step a run is (M6 T6.1): its plan run, its step, the outputs it owns and the exact
+/// versions it takes from earlier steps, each recorded from the artifact's record when Core
+/// started the step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanPin {
+    pub plan_run_id: String,
+    pub step: String,
+    /// The artifact paths the step owns (enforced from M6 T6.2).
+    pub outputs: Vec<String>,
+    pub inputs: Vec<Handover>,
 }
 
 /// One kept memory item, as a run is told it (M5 T5.7).

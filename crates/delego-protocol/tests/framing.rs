@@ -891,6 +891,48 @@ fn round_trip_of_every_message_kind() {
             }),
             model_script: None,
         }),
+        Message::PlanAdd(PlanAdd {
+            plan: plan_definition(),
+        }),
+        Message::PlanAdded(PlanAdded { plan: plan_view() }),
+        Message::PlanUpdate(PlanUpdate {
+            plan_id: "p".to_string(),
+            plan: plan_definition(),
+        }),
+        Message::PlanUpdated(PlanUpdated { plan: plan_view() }),
+        Message::PlanList(PlanList {}),
+        Message::PlanListing(PlanListing {
+            plans: vec![plan_view()],
+            runs: vec![plan_run_view()],
+        }),
+        Message::PlanGet(PlanGet {
+            plan_id: "p".to_string(),
+        }),
+        Message::PlanShown(PlanShown {
+            versions: vec![plan_view()],
+            runs: vec![plan_run_view()],
+        }),
+        Message::PlanStart(PlanStart {
+            plan_id: "p".to_string(),
+            version: 1,
+            confirmed: Some(serde_json::json!({"change": "plan.start"})),
+        }),
+        Message::PlanStarted(PlanStarted {
+            run: plan_run_view(),
+        }),
+        Message::PlanStop(PlanStop {
+            plan_run_id: "r".to_string(),
+        }),
+        Message::PlanStopped(PlanStopped {
+            run: plan_run_view(),
+        }),
+        Message::PlanRetry(PlanRetry {
+            plan_run_id: "r".to_string(),
+            step: "read".to_string(),
+        }),
+        Message::PlanRetried(PlanRetried {
+            run: plan_run_view(),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1218,6 +1260,82 @@ fn skill_view() -> SkillView {
 }
 
 /// A memory item as Core lists it (M5 T5.7).
+fn plan_definition() -> PlanDefinition {
+    PlanDefinition {
+        name: "Read then merge".to_string(),
+        steps: vec![PlanStepDefinition {
+            key: "read".to_string(),
+            agent_id: "delego/investigator".to_string(),
+            goal: "What changed?".to_string(),
+            config: serde_json::json!({"data_class": "INTERNAL"}),
+            acceptance: serde_json::json!({}),
+            waits_for: vec![],
+            inputs: vec![],
+            outputs: vec!["notes/read.md".to_string()],
+        }],
+        limits: PlanLimitsView {
+            model_calls: 20,
+            total_tokens: 400_000,
+            rework_rounds: 1,
+            deadline_ms: 3_600_000,
+        },
+    }
+}
+
+fn plan_view() -> PlanView {
+    PlanView {
+        plan_id: "p".to_string(),
+        version: 1,
+        name: "Read then merge".to_string(),
+        steps: vec![PlanStepView {
+            key: "merge".to_string(),
+            agent_id: "delego/investigator".to_string(),
+            agent_version: 1,
+            goal: "Merge.".to_string(),
+            config: serde_json::json!({"data_class": "INTERNAL"}),
+            acceptance: serde_json::json!({}),
+            waits_for: vec!["read".to_string()],
+            inputs: vec![PlanInput {
+                step: "read".to_string(),
+                path: "notes/read.md".to_string(),
+            }],
+            outputs: vec!["notes/merged.md".to_string()],
+        }],
+        limits: plan_definition().limits,
+        created_at_ms: 1_796_025_600_000,
+    }
+}
+
+fn plan_run_view() -> PlanRunView {
+    PlanRunView {
+        plan_run_id: "r".to_string(),
+        plan_id: "p".to_string(),
+        version: 1,
+        status: "RUNNING".to_string(),
+        status_reason: None,
+        approved_by: "desktop (native confirmation)".to_string(),
+        started_at_ms: 1_796_025_600_000,
+        deadline_at_ms: 1_796_029_200_000,
+        ended_at_ms: None,
+        steps: vec![PlanRunStepView {
+            key: "read".to_string(),
+            status: "SUCCEEDED".to_string(),
+            reason: None,
+            task_id: Some("t".to_string()),
+            acts_outside: false,
+            outputs: vec![PlanOutputView {
+                path: "notes/read.md".to_string(),
+                artifact_id: "a".to_string(),
+                version: 1,
+                sha256: "ab".repeat(32),
+                data_class: "INTERNAL".to_string(),
+            }],
+            runs: vec!["run".to_string()],
+            latest_run_status: Some("SUCCEEDED".to_string()),
+        }],
+    }
+}
+
 fn routine_definition() -> RoutineDefinition {
     RoutineDefinition {
         name: "Monday inbox".to_string(),
