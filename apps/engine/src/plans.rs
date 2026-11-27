@@ -852,6 +852,46 @@ fn step_class(step: &PlanStep) -> Option<DataClass> {
         .and_then(DataClass::parse)
 }
 
+/// Every step `key` waits for in the plan, directly or through others.
+fn ancestors_in(plan: &PlanRecord, key: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut next: Vec<String> = plan
+        .fields
+        .steps
+        .iter()
+        .find(|step| step.key == key)
+        .map(|step| step.waits_for.clone())
+        .unwrap_or_default();
+    while let Some(waited) = next.pop() {
+        if found.contains(&waited) {
+            continue;
+        }
+        if let Some(step) = plan.fields.steps.iter().find(|step| step.key == waited) {
+            next.extend(step.waits_for.iter().cloned());
+        }
+        found.push(waited);
+    }
+    found
+}
+
+/// Whether the outputs of `step` are hidden from the step `this` on the board (second
+/// independent review, 27 Nov 2026, minor 4): `step` has a coordinator that has not yet
+/// succeeded, and `this` neither is `step` nor that coordinator nor waits for it. Such a reader
+/// could otherwise read, through `artifact.read`, a version the coordinator may still send back.
+fn unchecked_for(plan: &PlanRecord, record: &PlanRunRecord, step: &PlanStep, this: &str) -> bool {
+    let Some(coordinator) = coordinator_of(plan, &step.key) else {
+        return false;
+    };
+    let checked = record
+        .steps
+        .iter()
+        .any(|stored| stored.key == coordinator.key && stored.status == StepStatus::Succeeded);
+    if checked || this == step.key || this == coordinator.key {
+        return false;
+    }
+    !ancestors_in(plan, this).contains(&coordinator.key)
+}
+
 /// What one owned output is on the board, for a reader of class `reader`.
 fn output_line(
     step: &PlanStep,
@@ -946,10 +986,12 @@ fn compose_board(
         }
         for path in &step.outputs {
             let recorded = stored.outputs.iter().find(|output| &output.path == path);
-            line.push_str(&format!(
-                "; owns {}",
+            let described = if unchecked_for(plan, record, step, this) {
+                format!("`{path}`: not yet checked by its coordinator")
+            } else {
                 output_line(step, path, recorded, reader)
-            ));
+            };
+            line.push_str(&format!("; owns {described}"));
         }
         if !step.coordinates.is_empty() {
             let checks: Vec<String> = step
@@ -1571,6 +1613,40 @@ mod tests {
         (plan, record)
     }
 
+    /// Second independent review, 27 Nov 2026 (minor 4): a step that does not wait for a
+    /// coordinator could read, from the board's artifact id, a version it may still send back.
+    #[test]
+    fn the_board_hides_an_output_not_yet_checked_from_a_step_that_does_not_wait_for_its_check() {
+        let (mut plan, record) = fixture();
+        // `board` coordinates `read`; `merge` waits for `read` and `board`; `side` waits for nothing.
+        plan.fields.steps[1] = step("board", "INTERNAL", &["read"], &[]);
+        plan.fields.steps[1].coordinates = vec!["read".to_string()];
+        plan.fields.steps.push(step("side", "INTERNAL", &[], &[]));
+        let mut record = record;
+        // `board` still checks `read`.
+        record.steps[1].status = StepStatus::Running;
+        record
+            .steps
+            .push(stored("side", StepStatus::Running, Vec::new()));
+        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        assert!(
+            side.contains("`notes/read.md`: not yet checked by its coordinator"),
+            "{side}"
+        );
+        assert!(!side.contains("artifact-notes/read.md"), "{side}");
+        for reader in ["board", "merge", "read"] {
+            let board = compose_board(&plan, &record, reader, DataClass::Internal, &[]);
+            assert!(
+                board.contains("artifact `artifact-notes/read.md`"),
+                "{reader}: {board}"
+            );
+        }
+        // Once its coordinator succeeded, every step may see it.
+        record.steps[1].status = StepStatus::Succeeded;
+        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        assert!(side.contains("artifact `artifact-notes/read.md`"), "{side}");
+    }
+
     /// Independent review, 27 Nov 2026 (finding 4): a reworked step ran before an earlier step
     /// sent back with it, and a run started again kept the input versions of its first start.
     #[test]
@@ -1732,5 +1808,120 @@ mod tests {
         assert_eq!(shown[1].text, None, "above its class: only that it exists");
         assert_eq!(shown[1].passage, None);
         assert_eq!(shown[1].step, "board");
+    }
+
+    /// A database with one plan run of one step `a`, its run started; its folder and ids.
+    fn one_step_plan(name: &str) -> (std::path::PathBuf, Database, WorkspaceId, PlanRunId) {
+        struct At;
+        impl delego_domain::Clock for At {
+            fn now(&self) -> Timestamp {
+                Timestamp::from_unix_millis(1_000)
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("delego-plans-unit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let database = Database::open(&dir.join("delego.db"), &At).expect("open");
+        let workspace = WorkspaceId::new(&mut SystemIds);
+        let now = Timestamp::from_unix_millis(1_000);
+        ledger::create_workspace(&database, workspace, "w", event(), now).expect("workspace");
+        let fields = PlanFields {
+            name: "One step".to_string(),
+            steps: vec![step("a", "INTERNAL", &[], &[])],
+            limits: PlanLimits {
+                model_calls: 10,
+                total_tokens: 10_000,
+                rework_rounds: 0,
+                deadline_ms: 60_000,
+            },
+        };
+        let plan = PlanId::new(&mut SystemIds);
+        ledger::add_plan(&database, workspace, plan, fields, event(), now).expect("plan");
+        let run = PlanRunId::new(&mut SystemIds);
+        ledger::start_plan_run(
+            &database,
+            workspace,
+            &plan.to_string(),
+            1,
+            "test",
+            run,
+            event(),
+            now,
+        )
+        .expect("run");
+        let first = NewRun {
+            workspace,
+            task: TaskId::new(&mut SystemIds),
+            run: RunId::new(&mut SystemIds),
+            owner: "plan".to_string(),
+            goal: "Do it.".to_string(),
+            acceptance: json!({}),
+            pinned_config: json!({"budgets": {"model_calls": 1, "total_tokens": 100}}),
+            deadline_at: Some(Timestamp::from_unix_millis(61_000)),
+            follows: None,
+        };
+        ledger::start_step(
+            &database,
+            workspace,
+            run,
+            "a",
+            false,
+            first,
+            [event(), event()],
+            now,
+        )
+        .expect("start");
+        (dir, database, workspace, run)
+    }
+
+    fn end_the_runs(dir: &std::path::Path, status: &str) {
+        delego_storage::rusqlite::Connection::open(dir.join("delego.db"))
+            .expect("raw")
+            .execute("UPDATE runs SET status = ?1", [status])
+            .expect("end");
+    }
+
+    /// Second independent review, 27 Nov 2026 (minor 3): the deadline's refusal of a retry and
+    /// the closing of a waiting plan's ended steps were untested.
+    #[test]
+    fn a_retry_is_refused_after_the_deadline_and_a_waiting_plan_closes_its_ended_steps() {
+        let (dir, database, workspace, run) = one_step_plan("deadline");
+        let now = Timestamp::from_unix_millis(2_000);
+        // The plan waits (a limit, say) while `a` still runs; then `a`'s run fails.
+        ledger::hold_plan_run(&database, workspace, run, "held", event(), now).expect("hold");
+        end_the_runs(&dir, "FAILED");
+        let reader = database.reader().expect("reader");
+        let record = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+        let plans = ledger::plan_versions(&reader, workspace, &record.plan_id).expect("versions");
+        drop(reader);
+        close_waiting(&database, workspace, &dir, &plans, &record, now).expect("close");
+        let reader = database.reader().expect("reader");
+        let record = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+        assert_eq!(
+            record.steps[0].status,
+            StepStatus::Failed,
+            "closed while the plan waits"
+        );
+        drop(reader);
+
+        let retry = |at: i64| {
+            super::retry(
+                &database,
+                workspace,
+                &PlanRetry {
+                    plan_run_id: run.to_string(),
+                    step: "a".to_string(),
+                },
+                Timestamp::from_unix_millis(at),
+            )
+        };
+        // After the deadline (61,000): refused, nothing made.
+        let refused = retry(61_000).expect_err("after the deadline");
+        assert_eq!(refused.0, ErrorCode::Refused);
+        assert!(refused.1.contains("deadline"), "{}", refused.1);
+        // Before it: a new run.
+        assert!(retry(3_000).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

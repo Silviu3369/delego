@@ -240,7 +240,10 @@ Done when: the tests and evals pass.
   - a coordinator of itself or of an unknown step;
   - a coordinated step it does not wait for directly;
   - a coordinator coordinated by another;
-  - a step with two coordinators.
+  - a step with two coordinators;
+  - since the independent review, a step that uses a coordinated step without waiting for its coordinator.
+
+  A coordinator therefore never checks two steps of which one uses the other.
 - **New statuses.** `REWORK` is a step sent back whose next run has not started. `AGAIN` is a coordinator whose run ended after sending work back. `plan_runs.next_step` is the chosen next step. Migration 0020 was changed before any data folder outside the tests had it.
 - **Migration 0022:** `plan_moves` and `plan_issues`.
 - **`record_move`.** It finds the moving step from the run's task, so only the latest run of a running coordinator step moves. It checks and applies the move in one transaction, with a `plan.moved` event. A move sent again with its idempotency key is the same move.
@@ -314,7 +317,18 @@ The reviewer was an agent of the coding tool that did not write the change. It s
    - **Fix:** both use the step's recorded `acts_outside`.
    - **Test:** `a_step_that_may_act_outside_runs_alone_also_when_it_runs_again`.
 
-Found sound by the reviewer:
+**The second review (27 Nov 2026), of the fixes (`c59fdbe`)**, by a new reviewer that did not write them. It found all five fixed, through every path and not only the tested ones. It found four minor issues. Each is fixed or answered:
+1. **With two steps failed, retrying one made the plan run RUNNING,** so the other could never be retried. It cannot happen while steps run one at a time; T6.6 makes it reachable. A retry now leaves the plan waiting, for the other step, while another step failed (`trying_one_failed_step_again_leaves_the_plan_waiting_for_the_other`).
+2. **The engine's guard that a reworked step waits for its earlier steps** covers a plan `check_plan` now refuses. It is kept as a second line, and the rule it follows is now written in ADR-034 §1 and in T6.4's list.
+3. **Tests were missing,** and are added:
+   - the class an issue carries, through the dispatcher's run context: a CONFIDENTIAL coordinator sends an INTERNAL step back, and that run gets no word of the issue (`q24_a_coordinators_issue_above_a_steps_class_reaches_it_only_as_its_existence`; it fails when `moves.rs` records a fixed class);
+   - the room check of a coordinator run again (`a_coordinator_that_may_act_outside_runs_alone_when_it_runs_again`);
+   - a retry refused after the deadline, and a waiting plan that closes its ended steps (`a_retry_is_refused_after_the_deadline_and_a_waiting_plan_closes_its_ended_steps`).
+
+   A retry's own room check cannot be exceeded by any reachable sequence; it is kept as a second line.
+4. **A step that does not use a coordinated step could still read its unchecked version** through `artifact.read`, from the board's artifact id. ADR-034 allows such a read, but the guarantee is now tighter: until the coordinator succeeded, the board shows that output as "not yet checked by its coordinator", without its id, to every step that neither is that step or its coordinator nor waits for the coordinator (`the_board_hides_an_output_not_yet_checked_from_a_step_that_does_not_wait_for_its_check`).
+
+Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;
 - `check_plan`'s other rules;

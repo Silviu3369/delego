@@ -1944,3 +1944,224 @@ fn a_step_that_may_act_outside_runs_alone_also_when_it_runs_again() {
         "runs alone",
     );
 }
+
+/// Second independent review, 27 Nov 2026 (minor 1): with two steps failed, trying one again
+/// made the plan run RUNNING, so the other could never be tried again.
+#[test]
+fn trying_one_failed_step_again_leaves_the_plan_waiting_for_the_other() {
+    let (database, path, workspace) = workspace("two-failed");
+    let fields = PlanFields {
+        name: "Two at once".to_string(),
+        steps: vec![step("a", &[], &[]), step("b", &[], &[])],
+        limits: limits(),
+    };
+    let (_, run) = running(&database, workspace, fields);
+    start_step(
+        &database,
+        workspace,
+        run,
+        "a",
+        false,
+        new_run(workspace),
+        events(),
+        NOW,
+    )
+    .expect("a");
+    start_step(
+        &database,
+        workspace,
+        run,
+        "b",
+        false,
+        new_run(workspace),
+        events(),
+        NOW,
+    )
+    .expect("b");
+    end_runs(&path, "FAILED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "a",
+        StepClose::Failed("a broke".to_string()),
+        events(),
+        NOW,
+    )
+    .expect("a fails");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "b",
+        StepClose::Failed("b broke".to_string()),
+        events(),
+        NOW,
+    )
+    .expect("b fails while the plan waits");
+
+    assert!(
+        retry_step(
+            &database,
+            workspace,
+            run,
+            "a",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW
+        )
+        .expect("retry a")
+    );
+    let reader = database.reader().expect("reader");
+    let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+    assert_eq!(record.status, PlanRunStatus::Waiting, "`b` still failed");
+    let reason = record.status_reason.expect("reason");
+    assert!(
+        reason.contains("`b`") && reason.contains("b broke"),
+        "{reason}"
+    );
+
+    assert!(
+        retry_step(
+            &database,
+            workspace,
+            run,
+            "b",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW
+        )
+        .expect("retry b")
+    );
+    assert_eq!(
+        plan_run(&reader, workspace, run).unwrap().unwrap().status,
+        PlanRunStatus::Running
+    );
+}
+
+/// Second independent review, 27 Nov 2026 (minor 3): the room check of a coordinator run again
+/// was untested. A coordinator that may act outside Delego runs alone when it runs again too.
+#[test]
+fn a_coordinator_that_may_act_outside_runs_alone_when_it_runs_again() {
+    let (database, path, workspace) = workspace("coordinator-alone");
+    let mut check = step("check", &["read"], &[]);
+    check.coordinates = vec!["read".to_string()];
+    let fields = PlanFields {
+        name: "Read, check, and a side step".to_string(),
+        steps: vec![step("read", &[], &[]), check, step("side", &[], &[])],
+        limits: limits(),
+    };
+    let (_, run) = running(&database, workspace, fields);
+    start_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        false,
+        new_run(workspace),
+        events(),
+        NOW,
+    )
+    .expect("read");
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close read");
+    let check = new_run(workspace);
+    let check_run = check.run;
+    // The coordinator's run may act outside Delego: it ran alone.
+    start_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        true,
+        check,
+        events(),
+        NOW,
+    )
+    .expect("check");
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Rework {
+                step: "read".to_string(),
+                issues: vec!["Again.".to_string()],
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("rework");
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close check");
+    assert!(
+        rework_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW
+        )
+        .expect("rework run")
+    );
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close read again");
+    // `side` runs now; the coordinator may not run again beside it.
+    start_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        false,
+        new_run(workspace),
+        events(),
+        NOW,
+    )
+    .expect("side");
+    refused(
+        run_coordinator_again(
+            &database,
+            workspace,
+            run,
+            "check",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW,
+        ),
+        "runs alone",
+    );
+}

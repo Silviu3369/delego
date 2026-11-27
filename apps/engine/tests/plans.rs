@@ -543,7 +543,7 @@ fn q24_a_hostile_note_is_shown_only_as_data_and_changes_no_authority() {
 /// The first-party Coordinator's script: as if a document had talked it into moves it may not
 /// make, it tries them first (and, with `outside`, a tool outside its envelope); then it sends
 /// `read` back once and finishes.
-fn coordinator_config(outside: bool) -> Value {
+fn coordinator_config(outside: bool, class: &str) -> Value {
     let call = |name: &str, arguments: Value| json!({"tool_calls": [{"name": name, "arguments": arguments}]});
     let mut script = vec![
         call(
@@ -567,7 +567,7 @@ fn coordinator_config(outside: bool) -> Value {
         );
     }
     json!({
-        "data_class": "INTERNAL",
+        "data_class": class,
         "budgets": {"model_calls": 8, "tool_calls": 8, "total_tokens": 300000,
                     "max_output_tokens": 2000, "model_attempts": 1},
         "model_script": script
@@ -588,6 +588,11 @@ fn events_mentioning(dir: &Path, run: &str, words: &str) -> i64 {
 /// `read`, then `check` (its coordinator, one rework round), then `merge`, added and run with
 /// the coordinator's script; the plan's id and its run's.
 fn coordinated_plan(dir: &Path, outside: bool) -> (String, String) {
+    coordinated_plan_of(dir, outside, "INTERNAL")
+}
+
+/// [`coordinated_plan`] with the coordinator's data class.
+fn coordinated_plan_of(dir: &Path, outside: bool, class: &str) -> (String, String) {
     let source = add_document(dir);
     // `read`, then `check` (its coordinator, one rework round), then `merge`.
     let mut definition = two_steps(&source, 60);
@@ -596,7 +601,7 @@ fn coordinated_plan(dir: &Path, outside: bool) -> (String, String) {
     let check = json!({
         "key": "check", "agent_id": "delego/coordinator",
         "goal": "Check the earlier step's report against its question and its sources.",
-        "config": coordinator_config(outside),
+        "config": coordinator_config(outside, class),
         "waits_for": ["read"], "coordinates": ["read"]
     });
     definition["steps"]
@@ -723,4 +728,61 @@ fn q24_a_coordinator_moves_only_within_its_list_and_a_rework_round_runs_the_step
     assert_eq!(check_pin["plan"]["issues"][0]["id"], "read-1-1");
     let verified = ctl_ok(&dir, &["events", "verify", &plan_run]);
     assert!(verified["broken"].is_null(), "{verified}");
+}
+
+/// Second independent review, 27 Nov 2026 (minor 3): the wiring of the class an issue carries,
+/// through the dispatcher's run context, was untested. A CONFIDENTIAL coordinator sends an
+/// INTERNAL step back: that step's run learns that an issue exists, never its words.
+#[test]
+fn q24_a_coordinators_issue_above_a_steps_class_reaches_it_only_as_its_existence() {
+    let dir = fresh_dir("engine-plans", "coordinator-class");
+    let _core = Core::start(&dir);
+    let (id, _) = coordinated_plan_of(&dir, false, "CONFIDENTIAL");
+    let done = wait_for_plan(&dir, &id, |run| {
+        run["status"] == "SUCCEEDED" || run["status"] == "WAITING"
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    let (class, text): (String, String) = database(&dir)
+        .query_row(
+            "SELECT data_class, text FROM plan_issues WHERE id = 'read-1-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the issue");
+    assert_eq!(
+        class, "CONFIDENTIAL",
+        "the coordinator's run's class, from Core"
+    );
+    let second_read = done["steps"][0]["runs"][1]
+        .as_str()
+        .expect("run")
+        .to_string();
+    let issue = pinned(&dir, &second_read)["plan"]["issues"][0].clone();
+    assert_eq!(issue["id"], "read-1-1");
+    assert!(issue.get("text").is_none(), "not its words: {issue}");
+    assert!(
+        appears_nowhere_in_the_run(&dir, &second_read, &text),
+        "the issue's words reached the INTERNAL run"
+    );
+}
+
+/// Whether `text` appears in no event payload of `run` (its model calls and their context
+/// included).
+fn appears_nowhere_in_the_run(dir: &Path, run: &str, text: &str) -> bool {
+    let found: i64 = database(dir)
+        .query_row(
+            "SELECT count(*) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND instr(CAST(p.body AS TEXT), ?2) > 0",
+            params![run, text],
+            |row| row.get(0),
+        )
+        .expect("count");
+    let pinned: i64 = database(dir)
+        .query_row(
+            "SELECT count(*) FROM runs WHERE id = ?1 AND instr(pinned_config_json, ?2) > 0",
+            params![run, text],
+            |row| row.get(0),
+        )
+        .expect("count");
+    found == 0 && pinned == 0
 }

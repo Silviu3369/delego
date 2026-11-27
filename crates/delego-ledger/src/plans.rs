@@ -1325,10 +1325,34 @@ pub fn retry_step(
              WHERE plan_run_id = ?1 AND step_key = ?2",
             params![run_text, key],
         )?;
-        tx.execute(
-            "UPDATE plan_runs SET status = 'RUNNING', status_reason = NULL WHERE id = ?1",
-            params![run_text],
-        )?;
+        // Second independent review, 27 Nov 2026 (minor 1): the plan run is RUNNING again only
+        // when no other step of it failed; otherwise it keeps waiting, for that step.
+        let other_failed: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT step_key, reason FROM plan_run_steps
+                 WHERE plan_run_id = ?1 AND status = 'FAILED' ORDER BY position LIMIT 1",
+                params![run_text],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match other_failed {
+            None => {
+                tx.execute(
+                    "UPDATE plan_runs SET status = 'RUNNING', status_reason = NULL WHERE id = ?1",
+                    params![run_text],
+                )?;
+            }
+            Some((failed, reason)) => {
+                let reason = short(&format!(
+                    "step `{failed}` failed: {}",
+                    reason.unwrap_or_default()
+                ));
+                tx.execute(
+                    "UPDATE plan_runs SET status_reason = ?2 WHERE id = ?1",
+                    params![run_text, reason],
+                )?;
+            }
+        }
         let body = json!({"step": key, "task_id": task, "run_id": again.to_string()});
         append_with_payload(
             tx,

@@ -364,7 +364,8 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
    The plan has limits across its steps: model calls, tokens, rework rounds and a deadline. A change is a new version, a draft. A plan is written by the person (Workflows, or a file through `ctl`). A planning agent may also propose one from the goal, before it reads any untrusted data (M6 T6.7); a proposal is a draft. Core refuses a version in any of these cases:
    - a step could not take its inputs (an input above the step's data class, or a tool its agent does not have);
    - the steps wait for each other in a cycle;
-   - two steps that may run at once own the same output.
+   - two steps that may run at once own the same output;
+   - a step uses a coordinated step (waits for it, or takes its output) without waiting for that step's coordinator (independent review, 27 Nov 2026). So a coordinator never checks two steps of which one uses the other.
 2. **Core is the conductor.** A plan run creates ordinary tasks, one per step, as routines do (ADR-019). Each task is created with its first run, in the transaction that records the step's start, and only once, also across a crash.
    - A step starts only when the steps it waits for succeeded and its inputs exist as exact artifact versions that passed their checks.
    - No model decides at run time what runs, except the coordinator's choice among ready steps (8).
