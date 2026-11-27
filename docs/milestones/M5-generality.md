@@ -492,7 +492,7 @@ Done when: the tests pass.
 
 Done when: the tests pass and the network suite passes 20 consecutive runs.
 
-**Status (20 Nov 2026).** Done: the tests pass, and the network suite passed 20 consecutive runs (20 Nov 2026). The change to `delego-policy` (step 3) waits for Silviu's review. Built in three steps, each with its own tests and commit (Silviu, 17 Nov 2026). Silviu decided, each as recommended:
+**Status (20 Nov 2026).** Done: the tests pass, and the network suite passed 20 consecutive runs (20 Nov 2026). The change to `delego-policy` (step 3): Reviewed on 27 Nov 2026 by Claude, at Silviu's request (he asked Claude to decide instead of reviewing it himself; a review by the code's own author is weaker than his, so the checks are written down). `covers_public_read` is used only by `usable_grants`, for a tainted run; a public run cannot reach private data on another way either: `inbox.read` refuses its INTERNAL files above the run's class, kept memory is told only up to the run's class, a follow-up's link carries no content of the run it follows, and a grant matches only its own workspace, tool, operation, server and destination. Approved as it is. Built in three steps, each with its own tests and commit (Silviu, 17 Nov 2026). Silviu decided, each as recommended:
 - **Three steps:** (1) the client over Delego's egress client and a fake MCP server; (2) tool servers and each tool's review in Core, with `ctl`; (3) MCP tools through the dispatcher and the policy exception of T5.0, in `delego-policy`, which Silviu reviews.
 - **The native confirmation completes both** adding a tool server and approving a tool for use, as for providers and accounts (T5.16); removing or refusing needs none, and `ctl` does them only in development builds.
 - **Delego closes the schema at review:** only the declared arguments are kept and any other field is refused; a tool whose schema uses features Delego does not check is refused, with the reason.
@@ -669,7 +669,8 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
   - Silviu chose to run it again from scratch (27 Nov 2026), and it passed. If such a failure comes back, the test's helper may retry exactly that exit code.
 - **The network suite passed 20 consecutive runs** (`bash ci/network-suite.sh 20`, 27 Nov 2026).
 - **The UI suite passed 20 consecutive runs** (`bash ci/ui-suite.sh 20`, 27 Nov 2026: the 18 window tests in each run, with the real window), and `ci/check-all.sh` passed after it.
-- **The walkthrough is written:** `docs/review/M5-generality.md`. Silviu reads it, and reviews `covers_public_read` (`delego-policy`, T5.11) and `origin_for_model` (`delego-tools`, 25 Nov 2026).
+- **The walkthrough is written:** `docs/review/M5-generality.md`. Silviu reads it and confirms he can follow it.
+- **The reviews of `covers_public_read` (`delego-policy`, T5.11) and `origin_for_model` (`delego-tools`, 25 Nov 2026):** Reviewed on 27 Nov 2026 by Claude, at Silviu's request (he asked Claude to decide instead of reviewing it himself; a review by the code's own author is weaker than his, so the checks are written down). `origin_for_model`: every file origin is made in one place, as `file:<path>` (`delego-artifacts`' store); both separators are handled, and any other origin is given unchanged. Both approved as they are.
 - **Windows CI** runs with the push to `main` on 1 December.
 
 ---

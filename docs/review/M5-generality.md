@@ -2,7 +2,7 @@
 
 For Silviu, as for M1 to M4. M5 had to show that Delego is a general platform and not one workflow: a second kind of output (a table, W3) runs on the same core as the report, what the person confirms is remembered and used, a routine starts work on a schedule exactly once, and a tool from someone else's server is reviewed, called and contained like Delego's own. This walkthrough explains each of these in plain language, in the order things happen, and links every rule to the code that enforces it and the tests that prove it. Line numbers are those of 26 November 2026; the names stay valid if they move.
 
-Read it with the code open. What to read yourself, because they are the security-critical parts M5 touched: `crates/delego-policy/src/lib.rs` (`covers_public_read`, §6.4, still waiting for your review), `crates/delego-tools/src/mcp.rs` (an MCP tool through the dispatcher), `crates/delego-tools/src/builtin/mod.rs` (`origin_for_model`, §8, 25 November) and `apps/engine/src/routines.rs` (`fire_due`, §5).
+Read it with the code open. What to read yourself, because they are the security-critical parts M5 touched: `crates/delego-policy/src/lib.rs` (`covers_public_read`, §6.4), `crates/delego-tools/src/mcp.rs` (an MCP tool through the dispatcher), `crates/delego-tools/src/builtin/mod.rs` (`origin_for_model`, §8, 25 November) and `apps/engine/src/routines.rs` (`fire_due`, §5).
 
 ---
 
@@ -91,7 +91,7 @@ An approved tool becomes a tool of the dispatcher like the built-in ones ([`McpT
 ### 6.4 When a search may run without asking (for your review)
 
 A search sends its question off the computer, so in a tainted run (every run, once a model has answered) each search would ask you. Your decision of 14 November (T5.0) is one exception, in [`covers_public_read`](../../crates/delego-policy/src/lib.rs#L305), used by [`usable_grants`](../../crates/delego-policy/src/lib.rs#L320): a grant may let a read go alone without fixing its question only when the tool only reads, the grant fixes the server and the destination, and both the run's data and the grant are `PUBLIC`. Then the question can hold nothing private, and it still goes only where the grant says. A run allowed internal data asks every time.
-Tests: `a_tainted_search_asks_unless_the_run_is_public_and_a_grant_fixes_the_server` (`crates/delego-tools/tests/mcp.rs`), `a_permission_for_any_question_lets_public_searches_to_that_server_run_without_asking` (`apps/engine/tests/toolservers.rs`) and the policy's own tests. **This change in `delego-policy` still waits for your review** (T5.11's status).
+Tests: `a_tainted_search_asks_unless_the_run_is_public_and_a_grant_fixes_the_server` (`crates/delego-tools/tests/mcp.rs`), `a_permission_for_any_question_lets_public_searches_to_that_server_run_without_asking` (`apps/engine/tests/toolservers.rs`) and the policy's own tests. **Reviewed on 27 November by Claude, at your request**, with what was checked written in T5.11's status: no other way for a public run to reach private data.
 
 Tests for §6: `crates/delego-mcp/tests/client.rs` (both versions discovered, a changed tool blocked, oversized or malformed answers refused, a server that goes away or stops answering, the egress rules kept, a call cut off reported as sent), `crates/delego-tools/tests/mcp.rs` (`the_class_comes_from_the_review_never_from_annotations`, `a_tool_changed_after_its_review_is_not_called`, `a_call_cut_off_after_it_was_sent_is_unknown_unless_it_only_reads`), `apps/engine/tests/toolservers.rs`, and with the real window `t512_a_tool_server_is_added_its_tool_reviewed_and_removed_in_the_window` (`tests/integration/main.rs`, line 2134). **Live (21 November 2026)**: you added the Microsoft Learn server and reviewed its search; the agent `docs-helper` answered a public question with cited Learn pages, and its check by code confirmed every cited address came back from a search in that run ([evidence](../milestones/evidence/M5-T5.12-live-learn-deepseek-flash-anthropic-messages.json)).
 
@@ -112,7 +112,7 @@ Tests for §6: `crates/delego-mcp/tests/client.rs` (both versions discovered, a 
 
 ## 8. Found in your try: a document's path no longer reaches the model
 
-Until 25 November, `workspace.search` and `source.read` gave the model a document's full origin, for example `file:C:\Users\<name>\Documents\q3.md`: a remote model learned your folders and Windows user name. Now [`origin_for_model`](../../crates/delego-tools/src/builtin/mod.rs#L124) gives it the file name only (`file:q3.md`), as the window already got it; the full path stays in the local record. security.md §9. Test: `a_model_is_told_a_files_name_never_its_local_path` (`crates/delego-tools/tests/builtin.rs`). It is in `delego-tools`, so it is also yours to review.
+Until 25 November, `workspace.search` and `source.read` gave the model a document's full origin, for example `file:C:\Users\<name>\Documents\q3.md`: a remote model learned your folders and Windows user name. Now [`origin_for_model`](../../crates/delego-tools/src/builtin/mod.rs#L124) gives it the file name only (`file:q3.md`), as the window already got it; the full path stays in the local record. security.md §9. Test: `a_model_is_told_a_files_name_never_its_local_path` (`crates/delego-tools/tests/builtin.rs`). It is in `delego-tools`; reviewed on 27 November by Claude, at your request (T5.14's status).
 
 ---
 
@@ -120,7 +120,6 @@ Until 25 November, `workspace.search` and `source.read` gave the model a documen
 
 - **Windows CI for M5.** The month's free Actions budget was used up on 15 November; every task since was checked locally (`ci/check-all.sh`) and backed up on `wip`. The push to `main` on 1 December runs CI on a clean Windows; the gate's items "on Windows CI" are ticked only then.
 - **Your weekly routine** (T5.10): enabling it in your own Delego, when you choose.
-- **Your reviews**: `covers_public_read` in `delego-policy` (§6.4) and `origin_for_model` in `delego-tools` (§8).
 - **Local tool servers** (on this computer) wait for ADR-028; **dependency constraints** for skills were not built, since no skill needs one.
 - **Organizational knowledge** (`ideas.md` I-15) stays an idea, to decide after the M7 gate.
 
