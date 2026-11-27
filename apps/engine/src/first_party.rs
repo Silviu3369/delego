@@ -89,6 +89,24 @@ pub const SKILLS: &[Bundled] = &[
             ),
         ],
     },
+    // M6 T6.4: a plan's coordinator, which moves only through Delego's checked moves.
+    Bundled {
+        name: "plan-coordinator",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/plan-coordinator/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/plan-coordinator/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/plan-coordinator/delego.yaml"),
+            ),
+        ],
+    },
 ];
 
 pub fn package(bundled: &Bundled) -> Package {

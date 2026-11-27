@@ -21,6 +21,10 @@ use std::path::Path;
 pub const PUBLISH_SKILL: &str = "delego/publish-report";
 /// The tool W2 publishes with.
 const PUBLISH_TOOL: &str = "repository.publish";
+/// A plan's coordinator (M6 T6.4): it writes no output of its own, so it is checked only for
+/// what any run is (its tools, their classes, its context manifests); its moves are checked by
+/// the ledger when they are made.
+pub const COORDINATOR_SKILL: &str = "delego/plan-coordinator";
 
 fn payloads(connection: &Connection, run: &str, kind: &str) -> Result<Vec<Value>, String> {
     let mut statement = connection
@@ -160,6 +164,9 @@ pub fn check_run(
     }
 
     problems.extend(manifest_problems(connection, run)?);
+    if pinned["skill"]["id"] == COORDINATOR_SKILL {
+        return Ok(problems);
+    }
     // A skill written in Agent Studio is judged by its template's rubric (M5 T5.13), which Core
     // pinned; any other by its own.
     let rubric = pinned["skill"]["rubric"]

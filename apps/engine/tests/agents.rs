@@ -185,7 +185,13 @@ fn a_persons_agent_only_narrows_its_skill() {
         .collect();
     assert_eq!(
         names,
-        ["Collator", "Courier", "Investigator", "Reader"],
+        [
+            "Collator",
+            "Coordinator",
+            "Courier",
+            "Investigator",
+            "Reader"
+        ],
         "nothing else was added"
     );
 }

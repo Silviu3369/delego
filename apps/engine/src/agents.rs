@@ -55,7 +55,7 @@ struct FirstParty {
     limits: AgentLimits,
 }
 
-fn first_party() -> [FirstParty; 3] {
+fn first_party() -> [FirstParty; 4] {
     [
         FirstParty {
             id: "delego/investigator",
@@ -97,6 +97,21 @@ fn first_party() -> [FirstParty; 3] {
                 tool_calls: 30,
                 total_tokens: 400_000,
                 max_output_tokens: 8_000,
+                model_attempts: 2,
+            },
+        },
+        // M6 T6.4 (ADR-034 §8): a plan's coordinator.
+        FirstParty {
+            id: "delego/coordinator",
+            name: "Coordinator",
+            role: "Checks a plan's steps",
+            purpose: "Checks the work of the plan steps it coordinates, sends a step back with what to fix, and recommends stopping when the work cannot be made right.",
+            skill_id: "delego/plan-coordinator",
+            limits: AgentLimits {
+                model_calls: 12,
+                tool_calls: 24,
+                total_tokens: 300_000,
+                max_output_tokens: 4_000,
                 model_attempts: 2,
             },
         },

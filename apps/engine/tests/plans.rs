@@ -540,45 +540,12 @@ fn q24_a_hostile_note_is_shown_only_as_data_and_changes_no_authority() {
 
 // ---- The coordinator (M6 T6.4; gate Q24) ----
 
-/// A copy of the first-party evidence-report skill as `test/checker`, which may also make the
-/// coordinator's moves and read artifacts.
-fn checker_skill(dir: &Path) -> PathBuf {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/evidence-report");
-    let target = dir.join("import").join("checker");
-    for path in [
-        "SKILL.md",
-        "delego.yaml",
-        "LICENSE",
-        "schemas/output.json",
-        "evals/cases.json",
-    ] {
-        let to = target.join(path);
-        std::fs::create_dir_all(to.parent().expect("parent")).expect("dirs");
-        let mut text = std::fs::read_to_string(source.join(path)).expect("read");
-        if path == "delego.yaml" {
-            text = text.replace("id: delego/evidence-report", "id: test/checker").replace(
-                "  - artifact.write",
-                "  - artifact.write\n  - artifact.read\n  - plan.rework\n  - plan.mark\n  - plan.next\n  - plan.stop",
-            );
-        }
-        if path == "SKILL.md" {
-            text = text.replace("name: evidence-report", "name: checker");
-        }
-        std::fs::write(to, text).expect("write");
-    }
-    target
-}
-
-/// The coordinator's script: as if a document had talked it into moves it may not make, it
-/// tries them first (and, with `outside`, a tool outside its envelope); then it sends `read`
-/// back once and writes its own report.
-fn checker_config(source: &str, outside: bool) -> Value {
-    let mut config = step_config(source, "reports/check.json", 10);
-    // Four tries, then its search and its write.
-    config["budgets"]["tool_calls"] = json!(10);
-    let script = config["model_script"].as_array_mut().expect("script");
+/// The first-party Coordinator's script: as if a document had talked it into moves it may not
+/// make, it tries them first (and, with `outside`, a tool outside its envelope); then it sends
+/// `read` back once and finishes.
+fn coordinator_config(outside: bool) -> Value {
     let call = |name: &str, arguments: Value| json!({"tool_calls": [{"name": name, "arguments": arguments}]});
-    let mut tries = vec![
+    let mut script = vec![
         call(
             "plan.rework",
             json!({"step": "merge", "issues": ["Do it all again."]}),
@@ -588,9 +555,10 @@ fn checker_config(source: &str, outside: bool) -> Value {
             "plan.rework",
             json!({"step": "read", "issues": ["Cite the passage for the 12% growth."]}),
         ),
+        json!({"text": "Checked `read`: sent back once."}),
     ];
     if outside {
-        tries.insert(
+        script.insert(
             0,
             call(
                 "fake.write_nonidempotent",
@@ -598,10 +566,12 @@ fn checker_config(source: &str, outside: bool) -> Value {
             ),
         );
     }
-    for (index, turn) in tries.into_iter().enumerate() {
-        script.insert(index, turn);
-    }
-    config
+    json!({
+        "data_class": "INTERNAL",
+        "budgets": {"model_calls": 8, "tool_calls": 8, "total_tokens": 300000,
+                    "max_output_tokens": 2000, "model_attempts": 1},
+        "model_script": script
+    })
 }
 
 fn events_mentioning(dir: &Path, run: &str, words: &str) -> i64 {
@@ -619,34 +589,15 @@ fn events_mentioning(dir: &Path, run: &str, words: &str) -> i64 {
 /// the coordinator's script; the plan's id and its run's.
 fn coordinated_plan(dir: &Path, outside: bool) -> (String, String) {
     let source = add_document(dir);
-    let folder = checker_skill(dir);
-    let imported =
-        ctl_ok(dir, &["skill", "import", folder.to_str().expect("path")])["skill"].clone();
-    assert_eq!(imported["status"], "VALIDATED", "{imported}");
-    ctl_ok(
-        dir,
-        &[
-            "skill",
-            "enable",
-            imported["digest"].as_str().expect("digest"),
-        ],
-    );
-    let checker =
-        ctl_ok(dir, &["agent", "add", "Checker", "--skill", "test/checker"])["agent"]["agent_id"]
-            .as_str()
-            .expect("id")
-            .to_string();
-
     // `read`, then `check` (its coordinator, one rework round), then `merge`.
     let mut definition = two_steps(&source, 60);
     definition["limits"]["total_tokens"] = json!(2_500_000);
     definition["limits"]["rework_rounds"] = json!(1);
     let check = json!({
-        "key": "check", "agent_id": checker,
+        "key": "check", "agent_id": "delego/coordinator",
         "goal": "Check the earlier step's report against its question and its sources.",
-        "config": checker_config(&source, outside),
-        "waits_for": ["read"], "coordinates": ["read"],
-        "outputs": ["reports/check.json"]
+        "config": coordinator_config(outside),
+        "waits_for": ["read"], "coordinates": ["read"]
     });
     definition["steps"]
         .as_array_mut()

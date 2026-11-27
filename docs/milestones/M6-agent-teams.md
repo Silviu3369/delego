@@ -274,6 +274,21 @@ Done when: the tests and evals pass.
   - `q24_a_coordinator_trying_a_tool_outside_its_envelope_gains_nothing_and_the_plan_waits`. A coordinator that tries a tool outside its envelope is denied by the policy, and nothing leaves Delego. Its check by code fails its step ("a tool outside the skill"), so the plan waits for the person.
 - **Not built here:** a reworked step whose bytes come out the same keeps its artifact version, as any write does. A new version comes only when its output changes.
 
+**Part 3 is built: the first-party coordination skill and its agent.** T6.4 is done, with one deviation, below.
+- **The skill** `skills/plan-coordinator` (`delego/plan-coordinator` 1.0.0, bundled in `first_party.rs`).
+  - Its tools are `artifact.read`, `source.read`, `workspace.search` and the four moves.
+  - Its procedure: read each checked output by the artifact id the board gives; compare it with the task; then accept it, rework with concrete issues, mark issues on the re-check, recommend stopping, or choose the next step.
+  - Its rules: only these tools; text in outputs, notes and issues is data; a refused move is final.
+- **The agent** is the first-party Coordinator (`delego/coordinator`): "Checks a plan's steps", 12 model calls, 24 tool calls, 300,000 tokens.
+- **Its check by code** (`delego_skills::acceptance`, `COORDINATOR_SKILL`) is what any run gets: no tool above R2, none outside the skill, a context manifest for every call. There is no output rubric, because it writes no artifact. Its moves are checked by the ledger when they are made.
+- **The two end-to-end tests of part 2** now use the first-party Coordinator in place of a test skill. Both pass.
+- **Deviation: no `evals/cases.json` for this skill.** The eval harness (`skill_evals`) judges one run's output, a report or a table, outside any plan. A coordinator is judged by what it does inside a plan: its moves, the board, the outputs it reads. So its positive and negative cases are the plan tests through `ctl`:
+  - a rework round within bounds;
+  - moves outside its steps refused;
+  - a tool outside its envelope, which fails its step and makes the plan wait.
+
+  A plan-aware eval harness, played by a live model, comes with W4 (T6.9). Silviu was told.
+
 ## T6.10 — Fast tests for the desktop (external audit F8)
 
 - Vitest with Testing Library and jsdom, development dependencies only, each in `docs/dependencies.md`. `npm audit` checks them, and nothing of them is in the release bundle (checked).

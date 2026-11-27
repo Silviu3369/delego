@@ -75,14 +75,15 @@ fn documents_and_skills_are_managed_through_ctl() {
     let dir = fresh_dir("engine-library", "manage");
     let _core = Core::start(&dir);
 
-    // The first-party skills are installed and enabled at start-up: W1's, W3's (M5 T5.4) and
-    // W2's (M4 T4.4), listed by name.
+    // The first-party skills are installed and enabled at start-up: W1's, W3's (M5 T5.4), a
+    // plan's coordinator's (M6 T6.4) and W2's (M4 T4.4), listed by name.
     let listing = ok(&dir, &["skill", "list"]);
     let skills = listing["skills"].as_array().expect("skills");
-    assert_eq!(skills.len(), 3, "{listing}");
+    assert_eq!(skills.len(), 4, "{listing}");
     assert_eq!(skills[0]["skill_id"], "delego/evidence-report");
     assert_eq!(skills[1]["skill_id"], "delego/extract-table");
-    assert_eq!(skills[2]["skill_id"], "delego/publish-report");
+    assert_eq!(skills[2]["skill_id"], "delego/plan-coordinator");
+    assert_eq!(skills[3]["skill_id"], "delego/publish-report");
     for skill in &skills[1..] {
         assert_eq!(
             (skill["trust"].as_str(), skill["status"].as_str()),
@@ -93,7 +94,19 @@ fn documents_and_skills_are_managed_through_ctl() {
         skills[1]["tools"],
         json!(["workspace.search", "source.read", "artifact.write"])
     );
-    assert_eq!(skills[2]["tools"], json!(["repository.publish"]));
+    assert_eq!(
+        skills[2]["tools"],
+        json!([
+            "artifact.read",
+            "source.read",
+            "workspace.search",
+            "plan.rework",
+            "plan.mark",
+            "plan.stop",
+            "plan.next"
+        ])
+    );
+    assert_eq!(skills[3]["tools"], json!(["repository.publish"]));
     assert_eq!(
         (skills[0]["trust"].as_str(), skills[0]["status"].as_str()),
         (Some("FIRST_PARTY"), Some("ENABLED"))
