@@ -9,6 +9,10 @@
 //! failpoint, and both must recover. The failpoint is armed only once that second run is in its
 //! call, so it is the case's run that reaches it.
 //!
+//! Since M5 T5.9 also gate Q14 (routines) and since M6 T6.1 gate Q23 (plans): Core aborted as it
+//! records a routine's firing or a plan step's start, or killed while a step's run is in its
+//! model call.
+//!
 //! Loop it: `bash ci/recovery-suite.sh 20`.
 #![cfg(windows)]
 
@@ -1153,4 +1157,249 @@ fn q14_a_failed_task_is_tried_again_as_declared_in_the_same_task() {
     assert_eq!(firings[0]["retry_at_ms"], Value::Null);
     assert_eq!(routine_tasks(&dir), 1);
     one_task_per_key(&dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gate Q23 (M6 T6.1; ADR-034): plan recovery. Core aborted just before and just after it records
+// a step's start, which creates the step's task; Core killed while a step's run is in a model
+// call. Each step's task is created exactly once, the plan resumes from its record, and no step
+// starts twice or out of order.
+// ---------------------------------------------------------------------------------------------
+
+/// A step's task on the Investigator, scripted to search and write its report at `path`; its
+/// first model call takes `delay_ms`.
+fn q23_step_config(source: &str, path: &str, delay_ms: u64) -> Value {
+    let report = json!({
+        "title": format!("Q3 revenue ({path})"),
+        "question": "How did revenue develop in Q3?",
+        "summary": "Revenue grew 12%.",
+        "findings": [{"claim": "Revenue grew 12% in the third quarter.",
+                      "citations": [{"source_id": source, "passage": 1}]}],
+        "gaps": []
+    });
+    json!({
+        "data_class": "INTERNAL",
+        "budgets": {"model_calls": 6, "tool_calls": 5, "total_tokens": 400000,
+                    "max_output_tokens": 2000, "model_attempts": 3},
+        "model_script": [
+            {"tool_calls": [{"name": "workspace.search", "arguments": {"query": "revenue third quarter"}}],
+             "delay_ms": delay_ms},
+            {"tool_calls": [{"name": "artifact.write", "arguments": {"path": path,
+                "media_type": "application/json", "content": report.to_string()}}]},
+            {"text": format!("The report is at {path}.")}
+        ]
+    })
+}
+
+/// Two steps, `read` then `merge`, which takes what `read` wrote.
+fn q23_plan(source: &str, delay_ms: u64) -> Value {
+    json!({
+        "name": "Read then merge",
+        "steps": [
+            {"key": "read", "agent_id": "delego/investigator",
+             "goal": "How did revenue develop in Q3? Write an evidence report.",
+             "config": q23_step_config(source, "reports/read.json", delay_ms),
+             "outputs": ["reports/read.json"]},
+            {"key": "merge", "agent_id": "delego/investigator",
+             "goal": "Merge the earlier step's report into one evidence report.",
+             "config": q23_step_config(source, "reports/merged.json", 0),
+             "waits_for": ["read"],
+             "inputs": [{"step": "read", "path": "reports/read.json"}],
+             "outputs": ["reports/merged.json"]}
+        ],
+        "limits": {"model_calls": 12, "total_tokens": 800000, "rework_rounds": 0,
+                   "deadline_ms": 3600000}
+    })
+}
+
+/// A document to cite, and the plan added; returns the plan's id.
+fn q23_add(dir: &Path, delay_ms: u64) -> String {
+    let document = dir.join("q3.md");
+    std::fs::write(
+        &document,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n",
+    )
+    .expect("document");
+    let source = ctl_ok(dir, &["document", "add", document.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("source id")
+        .to_string();
+    let file = dir.join("plan.json");
+    std::fs::write(&file, q23_plan(&source, delay_ms).to_string()).expect("plan file");
+    ctl_ok(dir, &["plan", "add", file.to_str().expect("path")])["plan"]["plan_id"]
+        .as_str()
+        .expect("plan id")
+        .to_string()
+}
+
+/// `plan show` until the plan's latest run satisfies `done`, for up to two minutes (a lease
+/// left by a killed worker expires first).
+fn q23_wait(dir: &Path, plan: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let latest = ctl_ok(dir, &["plan", "show", plan])["runs"][0].clone();
+        if done(&latest) {
+            return latest;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the plan run did not get there: {latest}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Each step of every plan run has at most one task, and each plan task belongs to exactly one
+/// step; a step's runs are all of its own task.
+fn q23_one_task_per_step(dir: &Path) {
+    let database = database(dir);
+    let count = |sql: &str| -> i64 {
+        database
+            .query_row(sql, [], |row| row.get(0))
+            .expect("count")
+    };
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM tasks t WHERE t.owner = 'plan'
+             AND (SELECT count(*) FROM plan_run_steps s WHERE s.task_id = t.id) <> 1"
+        ),
+        0,
+        "a plan task without exactly one step"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE owner = 'plan'"),
+        count("SELECT count(*) FROM plan_run_steps WHERE task_id IS NOT NULL"),
+        "a step with a task the ledger does not hold"
+    );
+}
+
+/// Core aborted once at `failpoint` as it starts the first step, then started again: the plan
+/// goes on and succeeds, each step with exactly one task and one run.
+fn q23_restart_case(name: &str, failpoint: &str) {
+    let dir = fresh_dir("recovery-q23", name);
+    let state = dir.join("failpoints");
+    std::fs::create_dir_all(&state).expect("state dir");
+    let spec = format!("{failpoint}=abort-once");
+    let state_text = state.to_string_lossy().into_owned();
+    let env = [
+        ("DELEGO_FAILPOINTS", spec.as_str()),
+        ("DELEGO_FAILPOINTS_STATE", state_text.as_str()),
+    ];
+    let mut core = Core::start_with_env(&dir, &env);
+    let plan = q23_add(&dir, 0);
+    ctl_ok(&dir, &["plan", "run", &plan, "1"]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while core.child.try_wait().expect("wait").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{name}: Core never reached {failpoint}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(state.join(format!("{failpoint}.hit")).exists(), "{name}");
+    drop(core);
+
+    let _core = Core::start_with_env(&dir, &env);
+    let done = q23_wait(&dir, &plan, |run| run["status"] == "SUCCEEDED");
+    for step in done["steps"].as_array().expect("steps") {
+        assert_eq!(step["status"], "SUCCEEDED", "{name}: {done}");
+        assert_eq!(
+            step["runs"].as_array().map(Vec::len),
+            Some(1),
+            "{name}: {done}"
+        );
+    }
+    let tasks: i64 = database(&dir)
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE owner = 'plan'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(tasks, 2, "{name}: one task per step");
+    q23_one_task_per_step(&dir);
+    let verified = ctl_ok(
+        &dir,
+        &[
+            "events",
+            "verify",
+            done["plan_run_id"].as_str().expect("id"),
+        ],
+    );
+    assert!(verified["broken"].is_null(), "{name}: {verified}");
+}
+
+#[test]
+fn q23_core_killed_before_a_step_starts_creates_its_task_once_after_its_restart() {
+    q23_restart_case("before-step", "plan.before_step");
+}
+
+#[test]
+fn q23_core_killed_after_a_step_started_creates_no_second_task() {
+    q23_restart_case("after-step", "plan.after_step");
+}
+
+#[test]
+fn q23_core_killed_while_a_step_runs_resumes_the_plan_in_order() {
+    let dir = fresh_dir("recovery-q23", "while-a-step-runs");
+    let core = Core::start(&dir);
+    // `read`'s first model call takes 6 s: Core and its worker are killed during it.
+    let plan = q23_add(&dir, 6_000);
+    ctl_ok(&dir, &["plan", "run", &plan, "1"]);
+    let running = q23_wait(&dir, &plan, |run| run["steps"][0]["runs"][0].is_string());
+    let read_run = running["steps"][0]["runs"][0]
+        .as_str()
+        .expect("run")
+        .to_string();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !in_model_call(&dir, &read_run) {
+        assert!(
+            Instant::now() < deadline,
+            "the step's run never began its model call"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = ctl_ok(&dir, &["plan", "show", &plan])["runs"][0].clone();
+    assert_eq!(
+        shown["steps"][1]["status"], "PENDING",
+        "`merge` waits for `read`: {shown}"
+    );
+    drop(core);
+
+    let _core = Core::start(&dir);
+    let done = q23_wait(&dir, &plan, |run| run["status"] == "SUCCEEDED");
+    let read = &done["steps"][0];
+    let merge = &done["steps"][1];
+    assert_eq!(
+        read["runs"],
+        json!([read_run]),
+        "the same run recovered: {done}"
+    );
+    assert_eq!(merge["runs"].as_array().map(Vec::len), Some(1), "{done}");
+    // `merge` started only after `read` succeeded, and with what `read` recorded.
+    let merge_run = merge["runs"][0].as_str().expect("run");
+    let (pinned, merge_created): (String, i64) = database(&dir)
+        .query_row(
+            "SELECT pinned_config_json, created_at FROM runs WHERE id = ?1",
+            [merge_run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("merge run");
+    let pinned: Value = serde_json::from_str(&pinned).expect("json");
+    assert_eq!(
+        pinned["plan"]["inputs"][0]["artifact_id"],
+        read["outputs"][0]["artifact_id"]
+    );
+    let read_closed: i64 = database(&dir)
+        .query_row(
+            "SELECT ended_at FROM plan_run_steps WHERE step_key = 'read'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("read closed");
+    assert!(
+        merge_created >= read_closed,
+        "`merge` began before `read` closed"
+    );
+    q23_one_task_per_step(&dir);
 }

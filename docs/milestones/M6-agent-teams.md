@@ -92,11 +92,11 @@ Gates Q23 (plan recovery) and Q24 (team containment) are added to `quality-gates
 - **Tests first:**
   - the ledger's rules (each refusal above, one transaction per move);
   - `apps/engine/tests/plans.rs` through `ctl`, with two steps on the scripted model: the second step's run is given the first's output as its exact version (path, version, SHA-256), pinned as M4's hand-over is (reading it through a tool comes in T6.2);
-  - gate Q23 in `tests/recovery/` (`q23_*`): the worker killed just before and just after a step's task is created creates it once; Core restarted between steps resumes the plan; a step's run killed mid-call recovers as any run does.
+  - gate Q23 in `tests/recovery/` (`q23_*`): Core aborted just before and just after it records a step's start (which creates the step's task) creates it once; Core and its worker killed while a step's run is in its model call resume the plan in order, the same run recovering as any run does.
 
 Done when: the tests pass and the recovery suite passes 20 consecutive runs with a plan in flight.
 
-**Status (27 Nov 2026).** Being built, in three parts: the ledger, then the executor with the protocol and `ctl`, then Q23.
+**Status (27 Nov 2026).** Done: the tests pass, and the recovery suite passed 20 consecutive runs with Q23's plans in flight (`bash ci/recovery-suite.sh 20`, 27 Nov 2026). It was built in three parts: the ledger, then the executor with the protocol and `ctl`, then Q23. The ledger part waits for Silviu's review.
 
 **Part 1 is built: the ledger.** The tests were written first, and they failed until the code existed.
 - **Migration 0020:** tables `plans`, `plan_runs` and `plan_run_steps`.
@@ -128,6 +128,13 @@ Done when: the tests pass and the recovery suite passes 20 consecutive runs with
   - a step that did not write what it owns fails, is tried again as a new run of its task, and the plan is stopped.
 
   The protocol's `change_subject` test covers `plan.start`.
+
+**Part 3 is built: gate Q23** (`tests/recovery/`, `q23_*`, three tests).
+- **Core aborted just before it records a step's start** (`plan.before_step`): after Core starts again, the step's task is created once.
+- **Core aborted just after it records a step's start** (`plan.after_step`): no second task is created.
+- **Core and its worker killed while the first step's run is in a model call:** the same run recovers. The second step starts only after the first one closed, with the exact version it recorded.
+- **Every case checks:** each step has one task and one run; each plan task belongs to exactly one step; the plan run's chain verifies.
+- **The order:** these tests were written after the executor, while the ledger's own once-only rules were tested first, in part 1. They check that those rules hold across crashes, and each asserts that its failpoint was reached.
 
 ## T6.2 — Owned outputs and `artifact.read`
 
