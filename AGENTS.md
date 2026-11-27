@@ -139,6 +139,7 @@ cargo +nightly-2026-11-01 fuzz run sse_parser -- -max_total_time=120   # in fuzz
 # desktop, run in apps/desktop (Node 24.20.0, as in CI):
 npm ci
 npm run typecheck
+npm test                             # M6 T6.10: the fast tests of the rendering rules (vitest, jsdom; no window)
 npm audit --audit-level=moderate
 npm run tauri build -- --no-bundle   # release exe: target/release/delego-desktop.exe; no installer
 npm run tauri dev                    # development window with hot reload

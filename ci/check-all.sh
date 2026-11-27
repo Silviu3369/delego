@@ -22,10 +22,13 @@ step cargo clippy --workspace --all-targets -- -D warnings
 # The frontend before the tests: gate Q12 (tests/integration, with the development engine below)
 # serves apps/desktop/dist on the development desktop's devUrl and reads the real window. The
 # build type-checks too (tsc). The window opens for a few seconds.
-if [ ! -d apps/desktop/node_modules ]; then
+# Installed again when the locked packages changed since the last install.
+if [ ! -d apps/desktop/node_modules ]   || [ apps/desktop/package-lock.json -nt apps/desktop/node_modules/.package-lock.json ]; then
   step npm --prefix apps/desktop ci
 fi
 step npm --prefix apps/desktop run build
+# M6 T6.10: the fast tests of the frontend's rendering rules (jsdom; no window).
+step npm --prefix apps/desktop test
 step cargo test --workspace
 # The development build of the engine (dev-approvals, dev-fakes, failpoints): clippy, the
 # end-to-end test through ctl and the recovery gates with real processes (tests/recovery).

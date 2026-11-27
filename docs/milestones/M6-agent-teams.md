@@ -353,6 +353,17 @@ Found sound by the first reviewer:
 
 Done when: the tests run in `check-all` and fail on a deliberate violation of each rule.
 
+**Status (27 Nov 2026).** Done, for the rules that exist now. The plan's screens come with T6.5, and their fast tests with them.
+- **Dependencies** (development only, exact, each at least two weeks old, recorded in `docs/dependencies.md`): vitest 5.1.0, jsdom 31.0.0, @testing-library/react 16.3.3 and @testing-library/dom 10.4.2. All are MIT, and every package they add has a permissive licence. `npm audit` finds none vulnerable, and the release bundle holds none of them (checked on `dist`).
+- **`npm test`** (`vitest run`, jsdom, configured in `vite.config.ts`) runs in `ci/check-all.sh` after the build, and in CI after the frontend build. `check-all` installs the packages again when the lock file is newer than the installed ones.
+- **The tests** are in `src/ui.test.tsx` and take about two seconds.
+  - **Model text** is labelled as the model's. Text that would be a button, a link, an image or Markdown is shown exactly as written, and nothing in it can be acted on.
+  - **Untrusted text** is quoted and labelled "not verified", the same way.
+  - **Delego's card** names Delego, and its only controls are the ones Delego gave it, in its footer.
+  - **Each voice has its own look.**
+  - **No HTML from text:** no source of the frontend sets HTML from a string (`dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`), and none imports a Markdown renderer. The frontend renders no Markdown, so "Markdown with HTML disabled" holds by having no Markdown at all.
+- **Each rule broken on purpose fails its tests,** and they pass once it is restored (27 Nov 2026): a control added to model text, a card's action moved out of its footer, and HTML set from text in the untrusted voice.
+
 ## T6.5 — Plans from the window
 
 - **The Workflows place** (`ux.md` §4.5): plans beside routines.

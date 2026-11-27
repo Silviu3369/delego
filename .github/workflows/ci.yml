@@ -122,6 +122,10 @@ jobs:
         working-directory: apps/desktop
         run: npm run build
 
+      - name: Fast frontend tests (M6 T6.10)
+        working-directory: apps/desktop
+        run: npm test
+
       - name: npm audit
         working-directory: apps/desktop
         run: npm audit --audit-level=moderate
