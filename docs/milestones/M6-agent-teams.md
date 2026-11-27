@@ -289,6 +289,43 @@ Done when: the tests and evals pass.
 
   A plan-aware eval harness, played by a live model, comes with W4 (T6.9). Silviu was told.
 
+## Independent review of T6.1 to T6.4 (27 Nov 2026)
+
+The first review under `docs/review/security-review.md` (Silviu, 27 Nov 2026). It covered the commits `4401c1f..434948a`: the plans, the owned outputs, the notes and the coordinator's moves, in `delego-ledger` and the `delego-tools` dispatcher, with their callers.
+
+The reviewer was an agent of the coding tool that did not write the change. It started without the author's conversation, only read, and found five issues. Each was checked against the code and found real. Each is fixed with a test that fails without its fix, and passes with it.
+
+1. **Critical: an issue's text crossed data classes.** Notes are filtered by class, but issues were not. A CONFIDENTIAL coordinator that sent an INTERNAL step back gave that step, and its model, the confidential words.
+   - **Fix:** an issue now carries the class of the coordinator's run that wrote it (migration 0022, changed before any data folder outside the tests had it; `NewMove.data_class`, from the dispatcher's run context).
+   - `issues_for` gives its text only to a step whose class reaches it. Otherwise the step learns only that it exists: "an issue you may not read".
+   - **Test:** `an_issue_is_shown_only_to_a_step_whose_class_reaches_it`.
+2. **Important: a read was recorded as the step's output.** The executor took an artifact from any tool's receipt, so `artifact.read`'s receipt counted.
+   - **Fix:** `written_ids` counts only `artifact.write`'s receipts, as the check by code does.
+   - **Test:** `only_a_writes_receipt_says_what_a_run_wrote_never_a_reads`.
+3. **Important: runs started again had no deadline.** A retried or reworked run, or a coordinator's run again, was inserted without `deadline_at`, so the plan's approved deadline did not hold.
+   - **Fix:** each such run gets the plan run's deadline. `plan.retry` is refused once the deadline passed. A waiting plan run still closes its steps whose run ended.
+   - **Test:** `every_run_a_step_gets_keeps_the_plans_deadline`.
+4. **Important: a rejected version could be used.**
+   - A step that used a coordinated step could start before its coordinator checked it. `check_plan` now refuses a step that uses a coordinated step without waiting for its coordinator.
+   - A reworked step could start before an earlier step sent back with it. It now waits for the steps it waits for.
+   - A run started again kept its first input versions. It is now given them as they are (`repin_inputs`).
+   - **Tests:** `a_coordinator_checks_only_steps_it_waits_for_and_a_step_has_one_coordinator` (the new rule) and `a_reworked_step_waits_for_its_earlier_steps_and_is_given_their_new_versions`.
+5. **Minor: "runs alone" was not held when a step ran again.** Running again checked room as if the step acted only inside Delego, and a retry did not check room at all.
+   - **Fix:** both use the step's recorded `acts_outside`.
+   - **Test:** `a_step_that_may_act_outside_runs_alone_also_when_it_runs_again`.
+
+Found sound by the reviewer:
+- who may move or post;
+- each move and note being one transaction with its event, and idempotent;
+- `check_plan`'s other rules;
+- `check_owned`;
+- `artifact.read`'s workspace and class rule;
+- the board;
+- the notes' filter;
+- SQL bound parameters and workspaces;
+- the plan stream;
+- starting only the latest version.
+
 ## T6.10 — Fast tests for the desktop (external audit F8)
 
 - Vitest with Testing Library and jsdom, development dependencies only, each in `docs/dependencies.md`. `npm audit` checks them, and nothing of them is in the release bundle (checked).

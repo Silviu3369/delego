@@ -82,15 +82,19 @@ pub struct PlanPin {
     pub issues: Vec<IssuePin>,
 }
 
-/// An issue a coordinator found, as a step's run is shown it (M6 T6.4).
+/// An issue a coordinator found, as a step's run is shown it (M6 T6.4). `text` is absent for
+/// an issue above the run's data class (independent review, 27 Nov 2026): the run learns only
+/// that it exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssuePin {
     /// `<step>-<round>-<n>`.
     pub id: String,
     pub step: String,
-    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub resolved: bool,
+    pub data_class: String,
 }
 
 /// A note of another step of the plan, as a step's run is shown it (M6 T6.3). `text` is absent

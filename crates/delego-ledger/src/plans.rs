@@ -451,6 +451,7 @@ pub fn check_plan(fields: &PlanFields) -> Result<(), LedgerError> {
     for step in &fields.steps {
         check_inputs(step, &by_key, &before[step.key.as_str()])?;
     }
+    check_users_wait_for_coordinators(&fields.steps, &before)?;
     check_owners(&fields.steps, &before)
 }
 
@@ -493,6 +494,34 @@ fn check_coordinators(
                     "`{target}` has two coordinators: `{other}` and `{}`",
                     step.key
                 )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Invariant (independent review, 27 Nov 2026, finding 4): a step that uses a coordinated step
+/// (waits for it, directly or through others, or takes its output) also waits for that step's
+/// coordinator, so it never starts on a version the coordinator may still send back.
+fn check_users_wait_for_coordinators(
+    steps: &[PlanStep],
+    before: &BTreeMap<&str, BTreeSet<&str>>,
+) -> Result<(), LedgerError> {
+    for coordinator in steps.iter().filter(|step| !step.coordinates.is_empty()) {
+        for checked in &coordinator.coordinates {
+            for user in steps {
+                if user.key == coordinator.key {
+                    continue;
+                }
+                let ancestors = &before[user.key.as_str()];
+                if ancestors.contains(checked.as_str())
+                    && !ancestors.contains(coordinator.key.as_str())
+                {
+                    return Err(invalid(format!(
+                        "step `{}` uses `{checked}`, which `{}` checks: it must wait for `{}` too",
+                        user.key, coordinator.key, coordinator.key
+                    )));
+                }
             }
         }
     }
@@ -992,6 +1021,18 @@ fn step_status(tx: &Transaction<'_>, run: &str, key: &str) -> Result<StepStatus,
     StepStatus::parse(&status).ok_or_else(|| invalid("a stored step status"))
 }
 
+/// Whether a started step's run may act outside Delego, as recorded when it first started.
+/// Invariant (independent review, 27 Nov 2026, finding 5): a step that runs again is checked for
+/// room as it was the first time, so one that may act outside Delego still runs alone.
+fn stored_acts_outside(tx: &Transaction<'_>, run: &str, key: &str) -> Result<bool, LedgerError> {
+    let outside: i64 = tx.query_row(
+        "SELECT acts_outside FROM plan_run_steps WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, key],
+        |row| row.get(0),
+    )?;
+    Ok(outside == 1)
+}
+
 /// Refuses a start that would break the plan's parallel rules (ADR-034 §4).
 fn check_room(tx: &Transaction<'_>, run: &str, acts_outside: bool) -> Result<(), LedgerError> {
     let (running, outside): (i64, i64) = tx.query_row(
@@ -1251,14 +1292,19 @@ pub fn retry_step(
         if ["QUEUED", "ACTIVE", "WAITING"].contains(&status.as_str()) {
             return Ok(false);
         }
+        check_room(tx, &run_text, stored_acts_outside(tx, &run_text, &key)?)?;
+        // Independent review, 27 Nov 2026 (finding 3): it keeps the plan run's deadline.
         tx.execute(
-            "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at)
-             VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4)",
+            "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at,
+                               deadline_at)
+             VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4,
+                     (SELECT deadline_at FROM plan_runs WHERE id = ?5))",
             params![
                 again.to_string(),
                 task,
                 pinned_config.to_string(),
-                now.unix_millis()
+                now.unix_millis(),
+                run_text
             ],
         )?;
         let created = json!({
@@ -1652,6 +1698,9 @@ pub struct NewMove {
     pub action: Move,
     /// The move's operation's: the same call re-sent is the same move.
     pub idempotency_key: String,
+    /// The moving run's data class, from the dispatcher's run context: the class of the issues
+    /// a rework records.
+    pub data_class: String,
 }
 
 /// A move as recorded.
@@ -1676,6 +1725,8 @@ pub struct IssueRecord {
     pub round: i64,
     pub text: String,
     pub resolved: bool,
+    /// The class of the coordinator's run that wrote it (independent review, 27 Nov 2026).
+    pub data_class: String,
 }
 
 fn plain_text(what: &str, text: &str, max: usize) -> Result<(), LedgerError> {
@@ -1793,8 +1844,9 @@ fn plan_limits_of(
     Ok(plan.fields.limits)
 }
 
-/// Applies a rework: the step goes back (REWORK) with its issues recorded. Returns the issues'
-/// ids.
+/// Applies a rework: the step goes back (REWORK) with its issues recorded, each with the
+/// coordinator's class. Returns the issues' ids.
+#[allow(clippy::too_many_arguments)]
 fn apply_rework(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
@@ -1802,6 +1854,7 @@ fn apply_rework(
     coordinator: &PlanStep,
     step: &str,
     issues: &[String],
+    data_class: &str,
     now: Timestamp,
 ) -> Result<Vec<String>, LedgerError> {
     if !coordinator.coordinates.iter().any(|key| key == step) {
@@ -1831,9 +1884,10 @@ fn apply_rework(
     for (index, issue) in issues.iter().enumerate() {
         let id = format!("{step}-{round}-{}", index + 1);
         tx.execute(
-            "INSERT INTO plan_issues (plan_run_id, id, step_key, round, text, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![run, id, step, round, issue, now.unix_millis()],
+            "INSERT INTO plan_issues (plan_run_id, id, step_key, round, text, data_class,
+                                      created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![run, id, step, round, issue, data_class, now.unix_millis()],
         )?;
         ids.push(id);
     }
@@ -1940,7 +1994,16 @@ pub fn record_move(
         let mut to_cancel = Vec::new();
         let (target, detail) = match &new.action {
             Move::Rework { step, issues } => {
-                let ids = apply_rework(tx, workspace, &plan_run, &coordinator, step, issues, now)?;
+                let ids = apply_rework(
+                    tx,
+                    workspace,
+                    &plan_run,
+                    &coordinator,
+                    step,
+                    issues,
+                    &new.data_class,
+                    now,
+                )?;
                 (Some(step.clone()), json!({"issues": ids}))
             }
             Move::Mark { issue, resolved } => {
@@ -2044,14 +2107,19 @@ fn new_run_of_step(
     if ["QUEUED", "ACTIVE", "WAITING"].contains(&status.as_str()) {
         return Ok(false);
     }
+    // Independent review, 27 Nov 2026 (finding 3): it keeps the plan run's deadline, as the
+    // step's first run does.
     tx.execute(
-        "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at)
-         VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4)",
+        "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at,
+                           deadline_at)
+         VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4,
+                 (SELECT deadline_at FROM plan_runs WHERE id = ?5))",
         params![
             again.to_string(),
             task,
             pinned_config.to_string(),
-            now.unix_millis()
+            now.unix_millis(),
+            run
         ],
     )?;
     let created = json!({
@@ -2127,7 +2195,7 @@ pub fn rework_step(
                 "step `{step}` waits: its coordinator still runs"
             )));
         }
-        check_room(tx, &run_text, false)?;
+        check_room(tx, &run_text, stored_acts_outside(tx, &run_text, &step)?)?;
         if !new_run_of_step(
             tx,
             workspace,
@@ -2183,7 +2251,7 @@ pub fn run_coordinator_again(
                 return Err(invalid(format!("step `{step}` waits for `{target}`")));
             }
         }
-        check_room(tx, &run_text, false)?;
+        check_room(tx, &run_text, stored_acts_outside(tx, &run_text, &step)?)?;
         if !new_run_of_step(
             tx,
             workspace,
@@ -2216,7 +2284,7 @@ pub fn plan_issues(
     run: PlanRunId,
 ) -> Result<Vec<IssueRecord>, LedgerError> {
     let mut statement = connection.prepare(
-        "SELECT i.id, i.step_key, i.round, i.text, i.resolved
+        "SELECT i.id, i.step_key, i.round, i.text, i.resolved, i.data_class
          FROM plan_issues i JOIN plan_runs p ON p.id = i.plan_run_id
          WHERE i.plan_run_id = ?1 AND p.workspace_id = ?2 ORDER BY i.rowid",
     )?;
@@ -2227,6 +2295,7 @@ pub fn plan_issues(
             round: row.get(2)?,
             text: row.get(3)?,
             resolved: row.get::<_, i64>(4)? == 1,
+            data_class: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

@@ -1178,6 +1178,7 @@ fn a_move(run: RunId, action: Move) -> NewMove {
         run,
         action,
         idempotency_key: format!("delego-op-{}", EventId::new(&mut SystemIds)),
+        data_class: "INTERNAL".to_string(),
     }
 }
 
@@ -1268,6 +1269,12 @@ fn a_coordinator_checks_only_steps_it_waits_for_and_a_step_has_one_coordinator()
             f.steps[2].coordinates = vec!["check".to_string()];
         }),
         "a coordinator is not coordinated",
+    );
+    // Independent review, 27 Nov 2026 (finding 4): a step that uses a checked step waits for
+    // its coordinator too, else it could start on a version the coordinator sends back.
+    refused(
+        with(&|f| f.steps[2].waits_for = vec!["read".to_string()]),
+        "step `merge` uses `read`, which `check` checks: it must wait for `check` too",
     );
     with(&|_| {}).expect("a good one");
 }
@@ -1399,6 +1406,10 @@ fn q24_a_move_outside_the_coordinators_list_or_the_plans_bounds_is_refused() {
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].id, "read-1-1");
     assert!(!issues[0].resolved);
+    assert_eq!(
+        issues[0].data_class, "INTERNAL",
+        "the coordinator's run's class"
+    );
 }
 
 #[test]
@@ -1620,10 +1631,8 @@ fn a_coordinator_recommends_stopping_and_the_plan_stops_at_once() {
 fn the_step_the_coordinator_chooses_starts_first() {
     let (database, path, workspace) = workspace("move-next");
     let mut fields = coordinated(1);
-    // Two steps ready after `read`: `check` and `side`.
-    fields
-        .steps
-        .push(step("side", &["read"], &["notes/side.md"]));
+    // Two steps ready once `read` succeeded: `check` and `side`, which waits for nothing.
+    fields.steps.push(step("side", &[], &["notes/side.md"]));
     let (_, run) = running(&database, workspace, fields);
     let (_, check_run) = read_done_check_started(&database, &path, workspace, run);
     record_move(
@@ -1666,5 +1675,272 @@ fn the_step_the_coordinator_chooses_starts_first() {
             .next_step,
         None,
         "used once"
+    );
+}
+
+/// The deadline of a run as stored.
+fn deadline_of(path: &Path, run: RunId) -> Option<i64> {
+    Connection::open(path)
+        .expect("raw")
+        .query_row(
+            "SELECT deadline_at FROM runs WHERE id = ?1",
+            [run.to_string()],
+            |row| row.get(0),
+        )
+        .expect("run")
+}
+
+/// Independent review, 27 Nov 2026 (finding 3): a run started again (tried again, reworked, a
+/// coordinator again) had no deadline, so the plan's deadline did not hold for it.
+#[test]
+fn every_run_a_step_gets_keeps_the_plans_deadline() {
+    let (database, path, workspace) = workspace("deadline");
+    let (_, run) = running(&database, workspace, coordinated(1));
+    let deadline = NOW.unix_millis() + 2 * HOUR;
+    let mut first = new_run(workspace);
+    first.deadline_at = Some(Timestamp::from_unix_millis(deadline));
+    let read_run = first.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        false,
+        first,
+        events(),
+        NOW,
+    )
+    .expect("read");
+    assert_eq!(deadline_of(&path, read_run), Some(deadline));
+
+    // Tried again after it failed.
+    end_runs(&path, "FAILED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        StepClose::Failed("its run ended FAILED".to_string()),
+        events(),
+        NOW,
+    )
+    .expect("fail");
+    let again = RunId::new(&mut SystemIds);
+    assert!(
+        retry_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            again,
+            json!({}),
+            events(),
+            NOW
+        )
+        .expect("retry")
+    );
+    assert_eq!(deadline_of(&path, again), Some(deadline), "a retry");
+
+    // Sent back by its coordinator, then the coordinator again.
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        StepClose::Succeeded(vec![output("notes/read.md")]),
+        events(),
+        NOW,
+    )
+    .expect("close");
+    let check = new_run(workspace);
+    let check_run = check.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        false,
+        check,
+        events(),
+        NOW,
+    )
+    .expect("check");
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Rework {
+                step: "read".to_string(),
+                issues: vec!["Cite it.".to_string()],
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("rework");
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close check");
+    let reworked = RunId::new(&mut SystemIds);
+    assert!(
+        rework_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            reworked,
+            json!({}),
+            events(),
+            NOW
+        )
+        .expect("rework run")
+    );
+    assert_eq!(deadline_of(&path, reworked), Some(deadline), "a rework");
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "read",
+        StepClose::Succeeded(vec![output("notes/read.md")]),
+        events(),
+        NOW,
+    )
+    .expect("close");
+    let coordinator = RunId::new(&mut SystemIds);
+    assert!(
+        run_coordinator_again(
+            &database,
+            workspace,
+            run,
+            "check",
+            coordinator,
+            json!({}),
+            events(),
+            NOW
+        )
+        .expect("again")
+    );
+    assert_eq!(
+        deadline_of(&path, coordinator),
+        Some(deadline),
+        "a coordinator again"
+    );
+}
+
+/// Independent review, 27 Nov 2026 (finding 5): a step that may act outside Delego ran again
+/// beside another running step, because running again checked room as if it acted inside.
+#[test]
+fn a_step_that_may_act_outside_runs_alone_also_when_it_runs_again() {
+    let (database, path, workspace) = workspace("alone-again");
+    // `act` may act outside Delego; `check` waits for it and coordinates it; `side` is apart.
+    let mut check = step("check", &["act"], &[]);
+    check.coordinates = vec!["act".to_string()];
+    let fields = PlanFields {
+        name: "Act, then check".to_string(),
+        steps: vec![step("act", &[], &[]), step("side", &[], &[]), check],
+        limits: limits(),
+    };
+    let (_, run) = running(&database, workspace, fields);
+    start_step(
+        &database,
+        workspace,
+        run,
+        "act",
+        true,
+        new_run(workspace),
+        events(),
+        NOW,
+    )
+    .expect("act alone");
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "act",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close act");
+    let check = new_run(workspace);
+    let check_run = check.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        false,
+        new_run(workspace),
+        events(),
+        NOW,
+    )
+    .expect("side");
+    start_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        false,
+        check,
+        events(),
+        NOW,
+    )
+    .expect("check");
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Rework {
+                step: "act".to_string(),
+                issues: vec!["Again.".to_string()],
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("rework");
+    // `check`'s run ends; `side` still runs.
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "UPDATE runs SET status = 'SUCCEEDED' WHERE id = ?1",
+            [check_run.to_string()],
+        )
+        .expect("end check");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close check");
+    refused(
+        rework_step(
+            &database,
+            workspace,
+            run,
+            "act",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW,
+        ),
+        "runs alone",
     );
 }

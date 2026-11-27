@@ -43,6 +43,7 @@ fn moved<'a>(
                     run: run.run,
                     action,
                     idempotency_key: key,
+                    data_class: run.data_class.as_str().to_string(),
                 },
                 EventId::new(&mut SystemIds),
                 now,

@@ -13,7 +13,10 @@
 -- stream.
 --
 -- An issue is text a model wrote: it reaches the reworked step only as data, under a sentence
--- Delego writes, and the work board names it by id and status only.
+-- Delego writes, and the work board names it by id and status only. It carries the data class of
+-- the coordinator's run that wrote it, and a step whose class is lower is shown only that it
+-- exists (independent review, 27 Nov 2026; changed before any data folder outside the tests had
+-- this migration).
 
 CREATE TABLE plan_moves (
     plan_run_id      TEXT NOT NULL REFERENCES plan_runs (id),
@@ -35,6 +38,7 @@ CREATE TABLE plan_issues (
     round        INTEGER NOT NULL CHECK (round >= 1),
     text         TEXT NOT NULL CHECK (length(text) >= 1),
     resolved     INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+    data_class   TEXT NOT NULL,                     -- the coordinator's run's
     created_at   INTEGER NOT NULL,
     PRIMARY KEY (plan_run_id, id)
 ) STRICT;

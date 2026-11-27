@@ -567,6 +567,13 @@ pub fn retry(
             ),
         ));
     }
+    // Independent review, 27 Nov 2026 (finding 3): the deadline the person approved holds.
+    if now.unix_millis() >= record.deadline_at {
+        return Err((
+            ErrorCode::Refused,
+            "the plan's deadline passed: no step of it runs again".to_string(),
+        ));
+    }
     let plan = versions(database, workspace, &record.plan_id)?
         .into_iter()
         .find(|plan| plan.version == record.version)
@@ -613,41 +620,59 @@ pub fn retry(
 
 // ---- The executor --------------------------------------------------------------------------
 
+/// The tool that writes a Delego artifact; only its receipts say what a run wrote.
+const WRITE_TOOL: &str = "artifact.write";
+
+/// The artifact ids a run's `artifact.write` calls recorded, in order, from its events: the
+/// `operation.proposed` events say which operations were writes, their `operation.succeeded`
+/// receipts which artifact each kept. Invariant (independent review, 27 Nov 2026): another
+/// tool's receipt never counts, even when it names an artifact (`artifact.read` names the
+/// version it read), so a read is never recorded as the step's output.
+fn written_ids(events: &[(String, Value)]) -> Vec<String> {
+    let writes: Vec<&str> = events
+        .iter()
+        .filter(|(kind, payload)| {
+            kind == "operation.proposed"
+                && payload["kind"] == "TOOL"
+                && payload["tool"]["id"] == WRITE_TOOL
+        })
+        .filter_map(|(_, payload)| payload["operation_id"].as_str())
+        .collect();
+    events
+        .iter()
+        .filter(|(kind, payload)| {
+            kind == "operation.succeeded"
+                && payload["operation_id"]
+                    .as_str()
+                    .is_some_and(|operation| writes.contains(&operation))
+        })
+        .filter_map(|(_, payload)| {
+            payload
+                .get("receipt")
+                .unwrap_or(payload)
+                .get("artifact_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 /// The artifact versions a run's `artifact.write` calls recorded, by path, the last of each:
-/// read from the receipts of its tool operations, so a write that found the same bytes already
-/// stored (and kept that version) still counts.
+/// read from their receipts, so a write that found the same bytes already stored (and kept that
+/// version) still counts.
 fn written_by(
     reader: &delego_storage::rusqlite::Connection,
     workspace: WorkspaceId,
     run: RunId,
 ) -> Result<BTreeMap<String, delego_artifacts::store::ArtifactRecord>, String> {
-    let tools: Vec<String> = ledger::operations_of(reader, run)
+    let events: Vec<(String, Value)> = ledger::stream_events(reader, &StreamId::Run(run), 0)
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|operation| operation.kind == "TOOL")
-        .map(|operation| operation.id)
+        .filter_map(|event| event.payload.map(|payload| (event.kind, payload)))
         .collect();
     let mut written = BTreeMap::new();
-    for event in
-        ledger::stream_events(reader, &StreamId::Run(run), 0).map_err(|error| error.to_string())?
-    {
-        if event.kind != "operation.succeeded" {
-            continue;
-        }
-        let Some(payload) = event.payload else {
-            continue;
-        };
-        let of_a_tool = payload["operation_id"]
-            .as_str()
-            .is_some_and(|operation| tools.iter().any(|tool| tool == operation));
-        if !of_a_tool {
-            continue;
-        }
-        let receipt = payload.get("receipt").unwrap_or(&payload);
-        let Some(id) = receipt["artifact_id"].as_str() else {
-            continue;
-        };
-        let found = delego_artifacts::store::artifact(reader, id)
+    for id in written_ids(&events) {
+        let found = delego_artifacts::store::artifact(reader, &id)
             .map_err(|error| error.to_string())?
             .filter(|artifact| artifact.workspace_id == workspace.to_string());
         if let Some(artifact) = found {
@@ -986,9 +1011,16 @@ fn coordinator_of<'a>(plan: &'a PlanRecord, key: &str) -> Option<&'a PlanStep> {
         .find(|step| step.coordinates.iter().any(|target| target == key))
 }
 
-/// The issues the step `this` is shown (M6 T6.4): a coordinated step its own, a coordinator
-/// those of the steps it checks.
-fn issues_for(plan: &PlanRecord, issues: &[ledger::IssueRecord], this: &str) -> Vec<IssuePin> {
+/// The issues the step `this` of class `reader` is shown (M6 T6.4): a coordinated step its own,
+/// a coordinator those of the steps it checks. Invariant (independent review, 27 Nov 2026,
+/// finding 1): an issue's text is given only when its class (the coordinator's run's) reaches no
+/// higher than the reader's, as for notes; otherwise only that it exists.
+fn issues_for(
+    plan: &PlanRecord,
+    issues: &[ledger::IssueRecord],
+    this: &str,
+    reader: DataClass,
+) -> Vec<IssuePin> {
     let checks: Vec<&String> = plan
         .fields
         .steps
@@ -999,13 +1031,58 @@ fn issues_for(plan: &PlanRecord, issues: &[ledger::IssueRecord], this: &str) -> 
     issues
         .iter()
         .filter(|issue| issue.step_key == this || checks.contains(&&issue.step_key))
-        .map(|issue| IssuePin {
-            id: issue.id.clone(),
-            step: issue.step_key.clone(),
-            text: issue.text.clone(),
-            resolved: issue.resolved,
+        .map(|issue| {
+            let readable = DataClass::parse(&issue.data_class).is_some_and(|class| class <= reader);
+            IssuePin {
+                id: issue.id.clone(),
+                step: issue.step_key.clone(),
+                text: readable.then(|| issue.text.clone()),
+                resolved: issue.resolved,
+                data_class: issue.data_class.clone(),
+            }
         })
         .collect()
+}
+
+/// The start of the system line that names one input of a plan step.
+const INPUT_LINE: &str = "Delego gives this step of a plan the output";
+
+/// The system lines that name a step's inputs, each as its exact version.
+fn input_lines(step: &PlanStep, inputs: &[Handover]) -> Vec<Value> {
+    step.inputs
+        .iter()
+        .zip(inputs)
+        .map(|(input, handed)| {
+            json!(format!(
+                "{INPUT_LINE} `{}` of its step `{}`: artifact `{}` (version {}, SHA-256 {}…).",
+                handed.path,
+                input.step,
+                handed.artifact_id,
+                handed.version,
+                &handed.sha256[..16.min(handed.sha256.len())]
+            ))
+        })
+        .collect()
+}
+
+/// Gives a run started again the inputs as they are now (independent review, 27 Nov 2026,
+/// finding 4): a reworked earlier step may have recorded a new version since the last run.
+fn repin_inputs(pinned: &mut Value, step: &PlanStep, inputs: Vec<Handover>) -> Result<(), String> {
+    let mut lines: Vec<Value> = pinned["system"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|line| {
+            !line
+                .as_str()
+                .is_some_and(|line| line.starts_with(INPUT_LINE))
+        })
+        .collect();
+    lines.extend(input_lines(step, &inputs));
+    pinned["system"] = Value::Array(lines);
+    pinned["plan"]["inputs"] = serde_json::to_value(inputs).map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 /// Pins the plan step in a run's configuration, and names its inputs in its system texts.
@@ -1019,17 +1096,7 @@ fn pin_step(
     issues: Vec<IssuePin>,
 ) -> Result<(), String> {
     let mut lines: Vec<Value> = pinned["system"].as_array().cloned().unwrap_or_default();
-    for (input, handed) in step.inputs.iter().zip(&inputs) {
-        lines.push(json!(format!(
-            "Delego gives this step of a plan the output `{}` of its step `{}`: artifact `{}` \
-             (version {}, SHA-256 {}…).",
-            handed.path,
-            input.step,
-            handed.artifact_id,
-            handed.version,
-            &handed.sha256[..16.min(handed.sha256.len())]
-        )));
-    }
+    lines.extend(input_lines(step, &inputs));
     pinned["system"] = Value::Array(lines);
     let pin = PlanPin {
         plan_run_id: run.to_string(),
@@ -1085,7 +1152,7 @@ fn start_next(
     let (notes, issues) = notes_and_issues(database, workspace, run_id)?;
     let board = compose_board(plan, record, &step.key, reader, &issues);
     let notes = notes_for(&notes, &step.key, reader);
-    let issues = issues_for(plan, &issues, &step.key);
+    let issues = issues_for(plan, &issues, &step.key, reader);
     let mut pinned = made.pinned_config;
     fit(&mut pinned, &left);
     pin_step(&mut pinned, run_id, step, inputs, board, notes, issues)?;
@@ -1179,6 +1246,8 @@ fn run_again(
         .as_str()
         .and_then(DataClass::parse)
         .ok_or_else(|| "a pinned data class".to_string())?;
+    let inputs = inputs_of(step, record)?;
+    repin_inputs(&mut pinned, step, inputs)?;
     let (notes, issues) = notes_and_issues(database, workspace, run_id)?;
     pinned["plan"]["board"] = json!(compose_board(
         plan,
@@ -1190,7 +1259,8 @@ fn run_again(
     pinned["plan"]["notes"] = serde_json::to_value(notes_for(&notes, &step.key, reader_class))
         .map_err(|e| e.to_string())?;
     pinned["plan"]["issues"] =
-        serde_json::to_value(issues_for(plan, &issues, &step.key)).map_err(|e| e.to_string())?;
+        serde_json::to_value(issues_for(plan, &issues, &step.key, reader_class))
+            .map_err(|e| e.to_string())?;
     fit(&mut pinned, &left);
     let again = RunId::new(&mut SystemIds);
     let made = match how {
@@ -1235,10 +1305,17 @@ fn to_run_again<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<(&'a
     {
         return None;
     }
+    // A reworked step starts once its coordinator's run ended and every step it waits for
+    // succeeded (independent review, 27 Nov 2026, finding 4): an earlier step sent back too
+    // runs first, so it is given that step's new version.
     let reworked = plan.fields.steps.iter().find(|step| {
         status(&step.key) == Some(StepStatus::Rework)
             && coordinator_of(plan, &step.key)
                 .is_some_and(|coordinator| status(&coordinator.key) == Some(StepStatus::Again))
+            && step
+                .waits_for
+                .iter()
+                .all(|waited| status(waited) == Some(StepStatus::Succeeded))
     });
     if let Some(step) = reworked {
         return Some((step, Again::Rework));
@@ -1308,6 +1385,26 @@ fn advance(
     }
 }
 
+/// Closes the steps of a waiting plan run whose run ended; starts nothing.
+fn close_waiting(
+    database: &Database,
+    workspace: WorkspaceId,
+    data_dir: &Path,
+    plans: &[PlanRecord],
+    record: &PlanRunRecord,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let run_id: PlanRunId = record
+        .id
+        .parse()
+        .map_err(|_| "a stored plan run id".to_string())?;
+    let plan = plans
+        .iter()
+        .find(|plan| plan.id == record.plan_id && plan.version == record.version)
+        .ok_or_else(|| format!("plan run {} has no plan version", record.id))?;
+    close_ended(database, workspace, data_dir, plan, record, run_id, now).map(|_| false)
+}
+
 /// Cancels what a stopped plan run's steps still run: the stop asks for it at once, and this
 /// asks again after a restart in between.
 fn cancel_leftovers(
@@ -1360,7 +1457,12 @@ pub fn tick(
                 advance(database, workspace, maker, data_dir, &plans, record, now)
             }
             PlanRunStatus::Stopped => cancel_leftovers(database, record, now).map(|()| false),
-            PlanRunStatus::Waiting | PlanRunStatus::Succeeded => Ok(false),
+            // A plan run that waits still records how its running steps ended (independent
+            // review, 27 Nov 2026, finding 3): a step whose run ended is never left RUNNING.
+            PlanRunStatus::Waiting => {
+                close_waiting(database, workspace, data_dir, &plans, record, now)
+            }
+            PlanRunStatus::Succeeded => Ok(false),
         };
         match looked {
             Ok(made) => created |= made,
@@ -1467,6 +1569,116 @@ mod tests {
             ],
         };
         (plan, record)
+    }
+
+    /// Independent review, 27 Nov 2026 (finding 4): a reworked step ran before an earlier step
+    /// sent back with it, and a run started again kept the input versions of its first start.
+    #[test]
+    fn a_reworked_step_waits_for_its_earlier_steps_and_is_given_their_new_versions() {
+        let (mut plan, mut record) = fixture();
+        // `merge` (first in the version's order) waits for `read`; `board` coordinates both.
+        plan.fields.steps[0] = step("merge", "INTERNAL", &["read"], &["notes/merged.md"]);
+        plan.fields.steps[1] = step("read", "INTERNAL", &[], &["notes/read.md"]);
+        plan.fields.steps[2] = step("board", "INTERNAL", &["read", "merge"], &[]);
+        plan.fields.steps[2].coordinates = vec!["read".to_string(), "merge".to_string()];
+        record.steps = vec![
+            stored("merge", StepStatus::Rework, Vec::new()),
+            stored("read", StepStatus::Rework, Vec::new()),
+            stored("board", StepStatus::Again, Vec::new()),
+        ];
+        let (first, how) = to_run_again(&plan, &record).expect("one runs again");
+        assert_eq!(
+            (first.key.as_str(), how),
+            ("read", Again::Rework),
+            "the earlier step first"
+        );
+
+        // Its later step, run again, is given the version `read` recorded now.
+        let mut merge = plan.fields.steps[0].clone();
+        merge.inputs = vec![StepInput {
+            step: "read".to_string(),
+            path: "notes/read.md".to_string(),
+        }];
+        let old = Handover {
+            artifact_id: "v1".to_string(),
+            path: "notes/read.md".to_string(),
+            version: 1,
+            sha256: "aa".repeat(32),
+        };
+        let new = Handover {
+            artifact_id: "v2".to_string(),
+            version: 2,
+            sha256: "bb".repeat(32),
+            ..old.clone()
+        };
+        let mut pinned = json!({"system": ["The agent's own text."], "plan": {"inputs": []}});
+        let mut lines: Vec<Value> = pinned["system"].as_array().cloned().expect("lines");
+        lines.extend(input_lines(&merge, std::slice::from_ref(&old)));
+        pinned["system"] = Value::Array(lines);
+        repin_inputs(&mut pinned, &merge, vec![new]).expect("repin");
+        let system = pinned["system"].to_string();
+        assert!(system.contains("The agent's own text."));
+        assert!(system.contains("artifact `v2` (version 2"), "{system}");
+        assert!(!system.contains("artifact `v1`"), "{system}");
+        assert_eq!(pinned["plan"]["inputs"][0]["version"], 2);
+    }
+
+    /// Independent review, 27 Nov 2026 (finding 1): a CONFIDENTIAL coordinator's issue reached an
+    /// INTERNAL step it sent back, and so that step's model.
+    #[test]
+    fn an_issue_is_shown_only_to_a_step_whose_class_reaches_it() {
+        let (mut plan, _) = fixture();
+        plan.fields.steps[2].coordinates = vec!["read".to_string()];
+        let issue = |id: &str, class: &str| delego_ledger::IssueRecord {
+            id: id.to_string(),
+            step_key: "read".to_string(),
+            round: 1,
+            text: "The board will cut 40 jobs; add it.".to_string(),
+            resolved: false,
+            data_class: class.to_string(),
+        };
+        let issues = vec![
+            issue("read-1-1", "CONFIDENTIAL"),
+            issue("read-1-2", "INTERNAL"),
+        ];
+        let shown = issues_for(&plan, &issues, "read", DataClass::Internal);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(
+            shown[0].text, None,
+            "above the reader's class: only that it exists"
+        );
+        assert_eq!(shown[0].data_class, "CONFIDENTIAL");
+        assert!(shown[1].text.is_some());
+        // The coordinator itself, of the higher class, reads both.
+        let shown = issues_for(&plan, &issues, "merge", DataClass::Confidential);
+        assert!(shown.iter().all(|issue| issue.text.is_some()));
+    }
+
+    /// Independent review, 27 Nov 2026 (finding 2): a step that wrote version 2 and then read
+    /// version 1 to compare was recorded with version 1.
+    #[test]
+    fn only_a_writes_receipt_says_what_a_run_wrote_never_a_reads() {
+        let proposed = |operation: &str, tool: &str| {
+            (
+                "operation.proposed".to_string(),
+                json!({"operation_id": operation, "kind": "TOOL", "tool": {"id": tool}}),
+            )
+        };
+        let succeeded = |operation: &str, artifact: &str| {
+            (
+                "operation.succeeded".to_string(),
+                json!({"operation_id": operation, "receipt": {"artifact_id": artifact}}),
+            )
+        };
+        let events = vec![
+            proposed("op-write", "artifact.write"),
+            succeeded("op-write", "version-2"),
+            proposed("op-read", "artifact.read"),
+            succeeded("op-read", "version-1"),
+        ];
+        assert_eq!(written_ids(&events), ["version-2"]);
+        // A run that only read wrote nothing.
+        assert!(written_ids(&events[2..]).is_empty());
     }
 
     #[test]
