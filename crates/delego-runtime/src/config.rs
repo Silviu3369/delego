@@ -287,6 +287,30 @@ mod tests {
         assert_eq!(data_class("Confidential"), None);
     }
 
+    /// Fourth independent review, 28 Nov 2026 (finding 5b): the shell reads a plan step's
+    /// accounts and hand-over from these names (`delego_client::shell::account_ids`,
+    /// `handover_id`) to show them in the native confirmation; Core binds them by the same.
+    #[test]
+    fn a_tasks_accounts_and_hand_over_are_named_as_the_shell_reads_them() {
+        let config: RunConfig = serde_json::from_value(serde_json::json!({
+            "system": [], "tools": ["repository.publish"], "max_class": "R3",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 1, "tool_calls": 1, "total_tokens": 1, "max_output_tokens": 1,
+                        "model_attempts": 1},
+            "connections": {"repository.publish": {"connection_id": "acc-1"}},
+            "handover": {"artifact_id": "art-1"}
+        }))
+        .expect("a task's choices");
+        assert_eq!(
+            config.connections["repository.publish"].connection_id,
+            "acc-1"
+        );
+        assert_eq!(
+            config.handover.map(|handover| handover.artifact_id),
+            Some("art-1".to_string())
+        );
+    }
+
     #[test]
     fn unknown_configuration_fields_are_refused() {
         let text = r#"{"required_receipts": [], "required_artefacts": ["typo"]}"#;

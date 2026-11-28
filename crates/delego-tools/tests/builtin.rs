@@ -1024,6 +1024,40 @@ async fn q24_artifact_read_refuses_an_output_its_coordinator_has_not_checked_yet
         .expect("step");
     };
     set_step("read", "SUCCEEDED", &task_of_artifact(&world, &written));
+    // `read` wrote a second version with the same run, and recorded that one when it succeeded.
+    let read_run: String = raw
+        .query_row(
+            "SELECT run_id FROM artifacts WHERE id = ?1",
+            params![written],
+            |row| row.get(0),
+        )
+        .expect("read's run");
+    let store = ContentStore::new(&world.dir);
+    let recorded = delego_artifacts::store::create_artifact(
+        &store,
+        &world.database,
+        delego_artifacts::store::NewArtifact {
+            id: delego_domain::ArtifactId::new(&mut SystemIds),
+            workspace,
+            run: Some(read_run.parse().expect("run id")),
+            path_id: "notes/read.md".to_string(),
+            media_type: "text/markdown".to_string(),
+            taint: false,
+        },
+        b"Board minutes, checked.",
+        NOW,
+    )
+    .expect("the recorded version");
+    raw.execute(
+        "UPDATE plan_run_steps SET outputs_json = ?2 WHERE plan_run_id = ?1 AND step_key = 'read'",
+        params![
+            plan_run.to_string(),
+            json!([{"path": "notes/read.md", "artifact_id": recorded.id, "version": recorded.version,
+                    "sha256": "ab".repeat(32), "data_class": "INTERNAL"}])
+            .to_string()
+        ],
+    )
+    .expect("outputs");
     let own_task: String = raw
         .query_row(
             "SELECT task_id FROM runs WHERE status = 'ACTIVE'",
@@ -1049,13 +1083,19 @@ async fn q24_artifact_read_refuses_an_output_its_coordinator_has_not_checked_yet
     assert!(text.contains("has not checked yet"), "{text}");
     assert!(!text.contains("Board minutes"), "nothing of its content");
 
-    // Once `check` succeeded, it reads it.
+    // Once `check` succeeded, it reads the version `read` recorded, and only that one (fourth
+    // independent review, 28 Nov 2026, finding 3): never the one written before it, which its
+    // coordinator may have sent back.
     let checker = artifact_by_run_of_class(&world, workspace, "INTERNAL", "notes/check.md");
     set_step("check", "SUCCEEDED", &task_of_artifact(&world, &checker));
     let read = receipt(
         world
-            .dispatch("u2", ArtifactRead::ID, &json!({"artifact_id": written}))
+            .dispatch("u2", ArtifactRead::ID, &json!({"artifact_id": recorded.id}))
             .await,
     );
-    assert_eq!(read["text"], "Board minutes.");
+    assert_eq!(read["text"], "Board minutes, checked.");
+    let outcome = world
+        .dispatch("u3", ArtifactRead::ID, &json!({"artifact_id": written}))
+        .await;
+    assert!(failed_definitely(&outcome), "{outcome:?}");
 }

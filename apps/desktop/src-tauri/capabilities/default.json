@@ -67,6 +67,7 @@
     "allow-agent-add",
     "allow-plan-list",
     "allow-plan-get",
+    "allow-plan-run-get",
     "allow-plan-add",
     "allow-plan-update",
     "allow-plan-start",

@@ -24,11 +24,12 @@ use crate::message::{
     WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use crate::message::{
-    PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanRetried, PlanRetry, PlanShown,
-    PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, RoutineAdd,
-    RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet,
-    RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated, SkillTrial,
-    SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
+    PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanRetried, PlanRetry, PlanRunGet,
+    PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate,
+    PlanUpdated, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable,
+    RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate,
+    RoutineUpdated, SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable,
+    ToolEnabled,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -353,6 +354,10 @@ enum Kind {
     PlanRetry,
     #[serde(rename = "plan.retried")]
     PlanRetried,
+    #[serde(rename = "plan.run.get")]
+    PlanRunGet,
+    #[serde(rename = "plan.run.shown")]
+    PlanRunShown,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -538,5 +543,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("plan.stopped.json", value(schema_for!(PlanStopped))),
         ("plan.retry.json", value(schema_for!(PlanRetry))),
         ("plan.retried.json", value(schema_for!(PlanRetried))),
+        ("plan.run.get.json", value(schema_for!(PlanRunGet))),
+        ("plan.run.shown.json", value(schema_for!(PlanRunShown))),
     ]
 }

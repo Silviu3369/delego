@@ -9,9 +9,10 @@
 //!   that wrote it. One above, or one whose class Delego cannot tell, is refused as "an output
 //!   you may not read", with nothing of its content. Secret data never.
 //! - A run of a plan step reads nothing a step of its own plan run wrote that the step's
-//!   coordinator has not yet checked, unless it waits for that coordinator
-//!   (`delego_ledger::hidden_from_run`, third independent review, 28 Nov 2026): the board hides
-//!   such an output's id, and an id passed in a note or an issue is refused here.
+//!   coordinator has not yet checked, unless it waits for that coordinator, and afterwards only
+//!   the version the step recorded (`delego_ledger::hidden_from_run`, third and fourth
+//!   independent reviews, 28 Nov 2026): the board hides such an output's id, and an id passed in
+//!   a note or an issue is refused here.
 //! - What it answers is a tool result, untrusted data, as any read.
 
 use super::{Builtins, READ_MAX_BYTES, descriptor, hex, off_thread};
@@ -50,6 +51,7 @@ fn hidden(
     run: RunId,
     workspace: WorkspaceId,
     writer: Option<&str>,
+    artifact: &str,
 ) -> Result<bool, String> {
     let Some(writer) = writer else {
         return Ok(false);
@@ -58,7 +60,7 @@ fn hidden(
         .database
         .reader()
         .map_err(|error| error.to_string())?;
-    delego_ledger::hidden_from_run(&reader, workspace, run, writer)
+    delego_ledger::hidden_from_run(&reader, workspace, run, writer, artifact)
         .map_err(|error| error.to_string())
 }
 
@@ -148,8 +150,14 @@ impl Tool for ArtifactRead {
                 if class > run.data_class.min(DataClass::Confidential) {
                     return Err(not_readable());
                 }
-                if hidden(&builtins, run.run, run.workspace, record.run_id.as_deref())
-                    .map_err(ToolFailure::Definite)?
+                if hidden(
+                    &builtins,
+                    run.run,
+                    run.workspace,
+                    record.run_id.as_deref(),
+                    &record.id,
+                )
+                .map_err(ToolFailure::Definite)?
                 {
                     return Err(not_checked_yet());
                 }

@@ -2333,10 +2333,122 @@ fn a_step_running_while_its_plan_waits_still_moves_and_posts_notes() {
         ),
         "not running",
     );
-    // Nothing starts while it waits: the reworked step waits for the person's decision.
+    // `check` ends while the plan waits: it is closed as in a running plan, to run again once
+    // `read` is redone (fourth independent review, 28 Nov 2026, finding 5a).
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "UPDATE runs SET status = 'SUCCEEDED' WHERE id = ?1",
+            [check_run.to_string()],
+        )
+        .expect("check's run ends");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(Vec::new()),
+        events(),
+        NOW,
+    )
+    .expect("check closes while the plan waits");
+    assert_eq!(
+        status_of(&database, workspace, run, "check"),
+        StepStatus::Again
+    );
+
+    // Nothing starts while it waits: neither the reworked step nor its coordinator again.
+    refused(
+        rework_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW,
+        ),
+        "is not running",
+    );
+    refused(
+        run_coordinator_again(
+            &database,
+            workspace,
+            run,
+            "check",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW,
+        ),
+        "is not running",
+    );
     let reader = database.reader().expect("reader");
     let record = plan_run(&reader, workspace, run).unwrap().unwrap();
     assert_eq!(record.status, PlanRunStatus::Waiting);
+    assert_eq!(
+        status_of(&database, workspace, run, "read"),
+        StepStatus::Rework
+    );
+}
+
+/// Finding 5a too: a coordinator that recommends stopping while its plan waits stops it, and
+/// the runs still going are named for Core to cancel.
+#[test]
+fn a_stop_move_while_the_plan_waits_stops_it() {
+    let (database, path, workspace) = workspace("waiting-stop");
+    let mut fields = coordinated(1);
+    fields.steps.push(step("side", &[], &[]));
+    let (_, run) = running(&database, workspace, fields);
+    let (_, check_run) = read_done_check_started(&database, &path, workspace, run);
+    let side = new_run(workspace);
+    let side_run = side.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        false,
+        side,
+        events(),
+        NOW,
+    )
+    .expect("side");
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "UPDATE runs SET status = 'FAILED' WHERE id = ?1",
+            [side_run.to_string()],
+        )
+        .expect("side's run fails");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        StepClose::Failed("side broke".to_string()),
+        events(),
+        NOW,
+    )
+    .expect("side fails");
+    let moved = record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Stop {
+                reason: "The source contradicts itself.".to_string(),
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("a stop while the plan waits");
+    assert_eq!(moved.to_cancel, vec![check_run.to_string()]);
+    let reader = database.reader().expect("reader");
+    let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+    assert_eq!(record.status, PlanRunStatus::Stopped);
 }
 
 /// Third independent review, 28 Nov 2026 (finding 4): what a coordinated step wrote is hidden,
@@ -2364,10 +2476,13 @@ fn what_a_coordinated_step_wrote_is_hidden_until_checked_from_a_step_not_waiting
     )
     .expect("side");
     let written_by_read = read_run.to_string();
+    // The version `read` recorded when it succeeded (`output("notes/read.md")`).
+    let recorded = "artifact-notes/read.md";
     {
         let reader = database.reader().expect("reader");
-        let hidden =
-            |by: RunId| hidden_from_run(&reader, workspace, by, &written_by_read).expect("hidden");
+        let hidden = |by: RunId| {
+            hidden_from_run(&reader, workspace, by, &written_by_read, recorded).expect("hidden")
+        };
         assert!(hidden(side_run), "`side` does not wait for `check`");
         assert!(!hidden(check_run), "its coordinator reads it");
         assert!(!hidden(read_run), "its own step reads it");
@@ -2377,12 +2492,15 @@ fn what_a_coordinated_step_wrote_is_hidden_until_checked_from_a_step_not_waiting
         );
         let elsewhere = WorkspaceId::new(&mut SystemIds);
         assert!(
-            !hidden_from_run(&reader, elsewhere, side_run, &written_by_read).expect("hidden"),
+            !hidden_from_run(&reader, elsewhere, side_run, &written_by_read, recorded)
+                .expect("hidden"),
             "another workspace learns nothing here"
         );
     }
 
-    // Once its coordinator succeeded, its check is final: every step may read it.
+    // Once its coordinator succeeded, its check is final: every step may read the version it
+    // checked, and only that one (fourth independent review, 28 Nov 2026, finding 3): never a
+    // version it sent back, nor one written before the last, whatever id a note passed on.
     end_runs(&path, "SUCCEEDED");
     close_step(
         &database,
@@ -2395,5 +2513,20 @@ fn what_a_coordinated_step_wrote_is_hidden_until_checked_from_a_step_not_waiting
     )
     .expect("check succeeds");
     let reader = database.reader().expect("reader");
-    assert!(!hidden_from_run(&reader, workspace, side_run, &written_by_read).expect("hidden"));
+    let hidden = |by: RunId, artifact: &str| {
+        hidden_from_run(&reader, workspace, by, &written_by_read, artifact).expect("hidden")
+    };
+    assert!(!hidden(side_run, recorded), "the checked version");
+    assert!(
+        hidden(side_run, "artifact-sent-back"),
+        "a version it sent back"
+    );
+    assert!(
+        !hidden(check_run, "artifact-sent-back"),
+        "its coordinator reads any"
+    );
+    assert!(
+        !hidden(read_run, "artifact-sent-back"),
+        "its own step reads any"
+    );
 }

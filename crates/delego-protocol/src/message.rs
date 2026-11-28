@@ -261,11 +261,13 @@ pub enum Message {
     PlanStopped(PlanStopped),
     PlanRetry(PlanRetry),
     PlanRetried(PlanRetried),
+    PlanRunGet(PlanRunGet),
+    PlanRunShown(PlanRunShown),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 146] = [
+    pub const KINDS: [&'static str; 148] = [
         "error",
         "health.get",
         "health.status",
@@ -412,6 +414,8 @@ impl Message {
         "plan.stopped",
         "plan.retry",
         "plan.retried",
+        "plan.run.get",
+        "plan.run.shown",
     ];
 
     /// The `kind` field for this message.
@@ -563,6 +567,8 @@ impl Message {
             Message::PlanStopped(_) => "plan.stopped",
             Message::PlanRetry(_) => "plan.retry",
             Message::PlanRetried(_) => "plan.retried",
+            Message::PlanRunGet(_) => "plan.run.get",
+            Message::PlanRunShown(_) => "plan.run.shown",
         }
     }
 
@@ -715,6 +721,8 @@ impl Message {
             Message::PlanStopped(body) => serde_json::to_value(body),
             Message::PlanRetry(body) => serde_json::to_value(body),
             Message::PlanRetried(body) => serde_json::to_value(body),
+            Message::PlanRunGet(body) => serde_json::to_value(body),
+            Message::PlanRunShown(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -895,6 +903,8 @@ impl Message {
             "plan.stopped" => parse("plan.stopped", body).map(Message::PlanStopped),
             "plan.retry" => parse("plan.retry", body).map(Message::PlanRetry),
             "plan.retried" => parse("plan.retried", body).map(Message::PlanRetried),
+            "plan.run.get" => parse("plan.run.get", body).map(Message::PlanRunGet),
+            "plan.run.shown" => parse("plan.run.shown", body).map(Message::PlanRunShown),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1759,12 +1769,17 @@ pub struct PlanDefinition {
     pub limits: PlanLimitsView,
 }
 
-/// A tool a plan step may use, with its class, as its version recorded it.
+/// A tool a plan step may use, as its version recorded it: its version, its class, whether its
+/// request leaves this computer, and the one destination of the account or server it acts on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanToolView {
     pub tool_id: String,
+    pub version: String,
     pub class: String,
+    pub egress: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
 }
 
 /// One step of a plan version as clients see it.
@@ -1895,13 +1910,13 @@ pub struct PlanRunView {
     pub deadline_at_ms: i64,
     pub ended_at_ms: Option<i64>,
     pub steps: Vec<PlanRunStepView>,
-    /// Its notes, in the order they were posted (M6 T6.5): given by `plan.shown` only.
+    /// Its notes, in the order they were posted (M6 T6.5): given by `plan.run.shown` only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<PlanNoteView>,
-    /// The issues its coordinators found, in order: given by `plan.shown` only.
+    /// The issues its coordinators found, in order: given by `plan.run.shown` only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<PlanIssueView>,
-    /// Its coordinators' moves, in order: given by `plan.shown` only.
+    /// Its coordinators' moves, in order: given by `plan.run.shown` only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<PlanMoveView>,
 }
@@ -1955,8 +1970,8 @@ pub struct PlanGet {
     pub plan_id: String,
 }
 
-/// Body of `plan.shown`: every version, and the plan's runs, newest first, each with its notes,
-/// the issues found and the coordinators' moves (M6 T6.5).
+/// Body of `plan.shown`: every version, and the plan's runs, newest first; a run's notes,
+/// issues and moves come with `plan.run.get`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanShown {
@@ -2013,6 +2028,22 @@ pub struct PlanRetry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanRetried {
+    pub run: PlanRunView,
+}
+
+/// Body of `plan.run.get` (M6 T6.5; fourth independent review, 28 Nov 2026): one run of a plan,
+/// with its notes, the issues its coordinators found and their moves. One run's answer fits a
+/// frame: the ledger bounds its notes and issues; `plan.get` gives the runs without them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanRunGet {
+    pub plan_run_id: String,
+}
+
+/// Body of `plan.run.shown`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanRunShown {
     pub run: PlanRunView,
 }
 

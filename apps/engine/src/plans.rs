@@ -29,8 +29,9 @@ use delego_observability::failpoint;
 use delego_protocol::{
     ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanGet, PlanInput, PlanIssueView,
     PlanLimitsView, PlanListing, PlanMoveView, PlanNoteView, PlanOutputView, PlanRetried,
-    PlanRetry, PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted, PlanStepView,
-    PlanStop, PlanStopped, PlanToolView, PlanUpdate, PlanUpdated, PlanView,
+    PlanRetry, PlanRunGet, PlanRunShown, PlanRunStepView, PlanRunView, PlanShown, PlanStart,
+    PlanStarted, PlanStepView, PlanStop, PlanStopped, PlanToolView, PlanUpdate, PlanUpdated,
+    PlanView,
 };
 use delego_runtime::{Handover, IssuePin, NotePin, PlanPin};
 use delego_storage::Database;
@@ -122,7 +123,10 @@ pub fn view(record: &PlanRecord) -> PlanView {
                     .iter()
                     .map(|tool| PlanToolView {
                         tool_id: tool.tool_id.clone(),
+                        version: tool.version.clone(),
                         class: tool.class.clone(),
+                        egress: tool.egress,
+                        destination: tool.destination.clone(),
                     })
                     .collect(),
             })
@@ -174,7 +178,7 @@ pub fn run_view(record: &PlanRunRecord) -> PlanRunView {
     }
 }
 
-/// A plan run as `plan.shown` gives it (M6 T6.5): with its notes, the issues its coordinators
+/// A plan run as `plan.run.shown` gives it (M6 T6.5): with its notes, the issues its coordinators
 /// found and their moves, each as recorded. Their text is a model's; the window shows it in the
 /// untrusted voice.
 fn run_shown(
@@ -247,13 +251,7 @@ fn step_task(maker: &dyn TaskMaker, step: &PlanStep) -> Result<Made, Refusal> {
 
 /// The tools a step's task resolved to, each with its class, as a version records them.
 fn tools_of(made: &Made) -> Vec<StepTool> {
-    made.tools
-        .iter()
-        .map(|(tool_id, class)| StepTool {
-            tool_id: tool_id.clone(),
-            class: class.clone(),
-        })
-        .collect()
+    made.tools.clone()
 }
 
 /// Why a step may not start with the task it resolves to now: the tools differ from those its
@@ -440,8 +438,7 @@ pub fn list(database: &Database, workspace: WorkspaceId) -> Result<Message, Refu
     }))
 }
 
-/// `plan.get`: every version of one plan and its runs, newest first, each with its notes,
-/// issues and moves.
+/// `plan.get`: every version of one plan and its runs, newest first.
 pub fn show(
     database: &Database,
     workspace: WorkspaceId,
@@ -450,14 +447,28 @@ pub fn show(
     let versions = versions(database, workspace, &get.plan_id)?;
     let reader = database.reader().map_err(internal)?;
     let runs = ledger::plan_runs(&reader, workspace).map_err(refusal)?;
-    drop(reader);
-    let mut shown = Vec::new();
-    for run in runs.iter().filter(|run| run.plan_id == get.plan_id) {
-        shown.push(run_shown(database, workspace, run)?);
-    }
     Ok(Message::PlanShown(PlanShown {
         versions: versions.iter().map(view).collect(),
-        runs: shown,
+        runs: runs
+            .iter()
+            .filter(|run| run.plan_id == get.plan_id)
+            .map(run_view)
+            .collect(),
+    }))
+}
+
+/// `plan.run.get` (fourth independent review, 28 Nov 2026): one plan run of the workspace with
+/// its notes, issues and moves, as recorded. Invariant: one run's answer fits a frame, since the
+/// ledger bounds its notes and issues (`the_largest_plan_run_shown_fits_one_frame`); `plan.get`
+/// stays small however many runs a plan had.
+pub fn run_detail(
+    database: &Database,
+    workspace: WorkspaceId,
+    get: &PlanRunGet,
+) -> Result<Message, Refusal> {
+    let record = plan_run_of(database, workspace, plan_run_id(&get.plan_run_id)?)?;
+    Ok(Message::PlanRunShown(PlanRunShown {
+        run: run_shown(database, workspace, &record)?,
     }))
 }
 
@@ -804,10 +815,17 @@ fn close_of(
 ) -> Result<StepClose, String> {
     let reader = database.reader().map_err(|error| error.to_string())?;
     let problems = delego_skills::acceptance::check_run(&reader, data_dir, &run.to_string())?;
+    // In Delego's words only (fourth independent review, 28 Nov 2026): a problem can carry a
+    // key or a value the model chose, and this reason is shown as Core's, on the plan's card and
+    // as the plan's own reason. The problems stay with the step's task, shown as its check's.
     if !problems.is_empty() {
         return Ok(StepClose::Failed(format!(
-            "its check did not pass: {}",
-            problems.join("; ")
+            "its check by code did not pass ({}): open its task to see why",
+            if problems.len() == 1 {
+                "1 problem".to_string()
+            } else {
+                format!("{} problems", problems.len())
+            }
         )));
     }
     let class = ledger::run(&reader, run)
@@ -1736,6 +1754,149 @@ mod tests {
         record.steps[1].status = StepStatus::Succeeded;
         let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
         assert!(side.contains("artifact `artifact-notes/read.md`"), "{side}");
+    }
+
+    /// Fourth independent review, 28 Nov 2026 (findings 2 and 5c): a step's tool is the one its
+    /// version recorded only with the same version, class, egress, account or server and
+    /// destination; any of them changed holds the step. A tool server's name is free again once
+    /// it is removed, so an id alone could name another server's tool.
+    #[test]
+    fn a_step_tool_with_another_version_class_server_or_destination_is_a_change() {
+        let recorded = StepTool {
+            tool_id: "mcp.docs.search".to_string(),
+            version: "aa".repeat(32),
+            class: "R1".to_string(),
+            egress: true,
+            connection: Some("server-1".to_string()),
+            destination: Some("https://docs.example.test/mcp".to_string()),
+        };
+        let mut read = step("read", "INTERNAL", &[], &[]);
+        read.tools = vec![recorded.clone()];
+        let made = |tool: StepTool| Made {
+            pinned_config: json!({}),
+            acceptance: json!({}),
+            max_class: tool.class.clone(),
+            agent_version: Some(1),
+            tools: vec![tool],
+        };
+        assert_eq!(tools_changed(&read, &made(recorded.clone())), None);
+        let changes = [
+            // Re-reviewed, with another digest.
+            StepTool {
+                version: "bb".repeat(32),
+                ..recorded.clone()
+            },
+            // Its class only.
+            StepTool {
+                class: "R3".to_string(),
+                ..recorded.clone()
+            },
+            // The same name on another server.
+            StepTool {
+                connection: Some("server-2".to_string()),
+                ..recorded.clone()
+            },
+            StepTool {
+                destination: Some("https://elsewhere.example.test/mcp".to_string()),
+                ..recorded.clone()
+            },
+            StepTool {
+                egress: false,
+                ..recorded.clone()
+            },
+        ];
+        for changed in changes {
+            let reason = tools_changed(&read, &made(changed.clone())).expect("a change");
+            assert!(
+                reason.contains("the tools of step `read` changed since this plan was written"),
+                "{changed:?}: {reason}"
+            );
+        }
+    }
+
+    /// Fourth independent review, 28 Nov 2026 (finding 1): `plan.get` attached every run's notes
+    /// and issues, so a plan could grow past one frame and the window lost its Stop. A run's
+    /// notes, issues and moves now come one run at a time (`plan.run.get`), and the largest run
+    /// the ledger lets exist (every step its most notes, every coordinated step its most issues in
+    /// every round, all at their longest, in four-byte characters) fits one frame.
+    #[test]
+    fn the_largest_plan_run_shown_fits_one_frame() {
+        let wide = char::from_u32(0x1F600).expect("a four-byte character");
+        let long = |chars: usize| std::iter::repeat_n(wide, chars).collect::<String>();
+        let steps = ledger::PLAN_STEPS_MAX;
+        let mut notes = Vec::new();
+        for step in 0..steps {
+            for n in 0..ledger::NOTES_PER_STEP_MAX {
+                notes.push(PlanNoteView {
+                    seq: notes.len() as i64 + 1,
+                    step: format!("step-{step}"),
+                    run_id: "01a222e4-6e1c-721a-9ad2-184577542ea1".to_string(),
+                    kind: "OBSERVATION".to_string(),
+                    text: long(ledger::NOTE_MAX_CHARS),
+                    passage: Some(json!({"source_id": format!("source-{n}"), "passage": 1})),
+                    data_class: "CONFIDENTIAL".to_string(),
+                    created_at_ms: 1,
+                });
+            }
+        }
+        let mut issues = Vec::new();
+        let mut moves = Vec::new();
+        // One step coordinates all the others, each sent back in every round.
+        for step in 1..steps {
+            for round in 1..=ledger::PLAN_REWORK_ROUNDS_MAX {
+                let ids: Vec<String> = (1..=ledger::REWORK_ISSUES_MAX)
+                    .map(|n| format!("step-{step}-{round}-{n}"))
+                    .collect();
+                for id in &ids {
+                    issues.push(PlanIssueView {
+                        id: id.clone(),
+                        step: format!("step-{step}"),
+                        round: i64::from(round),
+                        text: long(ledger::ISSUE_MAX_CHARS),
+                        resolved: false,
+                        data_class: "CONFIDENTIAL".to_string(),
+                    });
+                    moves.push(PlanMoveView {
+                        seq: moves.len() as i64 + 1,
+                        by_step: "step-0".to_string(),
+                        kind: "MARK".to_string(),
+                        target: Some(id.clone()),
+                        detail: json!({"resolved": true}),
+                    });
+                }
+                moves.push(PlanMoveView {
+                    seq: moves.len() as i64 + 1,
+                    by_step: "step-0".to_string(),
+                    kind: "REWORK".to_string(),
+                    target: Some(format!("step-{step}")),
+                    detail: json!({"issues": ids}),
+                });
+            }
+        }
+        let (_, mut record) = fixture();
+        record.steps = (0..steps)
+            .map(|step| {
+                let mut stored = stored(&format!("step-{step}"), StepStatus::Failed, Vec::new());
+                stored.reason = Some(long(1_000));
+                stored
+            })
+            .collect();
+        let mut run = run_view(&record);
+        run.status_reason = Some(long(1_000));
+        run.notes = notes;
+        run.issues = issues;
+        run.moves = moves;
+        let envelope = delego_protocol::Envelope {
+            id: uuid::Uuid::from_u128(1),
+            corr: uuid::Uuid::from_u128(2),
+            message: Message::PlanRunShown(PlanRunShown { run }),
+        };
+        let frame = delego_protocol::encode_frame(&envelope).expect("fits one frame");
+        assert!(
+            frame.len() < delego_protocol::MAX_PAYLOAD_BYTES / 2,
+            "{} bytes leave too little room",
+            frame.len()
+        );
     }
 
     /// Third independent review, 28 Nov 2026 (finding 1): an output not yet checked by its

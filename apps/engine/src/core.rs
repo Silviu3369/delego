@@ -340,7 +340,15 @@ impl crate::routines::TaskMaker for CoreState {
             let descriptor = descriptors
                 .get(tool)
                 .ok_or_else(|| internal(format!("tool `{tool}` is not in this build")))?;
-            tools.push((tool.clone(), format!("{:?}", descriptor.class)));
+            let binding = config.connections.get(tool);
+            tools.push(ledger::StepTool {
+                tool_id: tool.clone(),
+                version: descriptor.version.clone(),
+                class: format!("{:?}", descriptor.class),
+                egress: descriptor.egress,
+                connection: binding.map(|binding| binding.connection_id.clone()),
+                destination: binding.and_then(|binding| binding.destination.clone()),
+            });
         }
         tools.sort();
         Ok(crate::routines::Made {
@@ -843,6 +851,9 @@ impl CoreState {
             ),
             Message::PlanList(_) => crate::plans::list(&self.database, self.workspace),
             Message::PlanGet(get) => crate::plans::show(&self.database, self.workspace, get),
+            Message::PlanRunGet(get) => {
+                crate::plans::run_detail(&self.database, self.workspace, get)
+            }
             Message::PlanStart(start) => crate::plans::check_start(
                 &self.database,
                 self.workspace,

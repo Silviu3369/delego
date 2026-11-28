@@ -547,6 +547,11 @@ async fn plan_get(link: Link<'_>, args: Value) -> Answer {
 }
 
 #[tauri::command]
+async fn plan_run_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_run_get", args).await
+}
+
+#[tauri::command]
 async fn plan_add(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "plan_add", args).await
 }
@@ -855,6 +860,7 @@ pub fn build<R: Runtime>(
             agent_add,
             plan_list,
             plan_get,
+            plan_run_get,
             plan_add,
             plan_update,
             plan_start,

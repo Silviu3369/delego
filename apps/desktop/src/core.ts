@@ -65,6 +65,7 @@ export type Command =
   | "routine_disable"
   | "plan_list"
   | "plan_get"
+  | "plan_run_get"
   | "plan_add"
   | "plan_update"
   | "plan_start"
@@ -480,7 +481,7 @@ export type PlanStepView = {
   coordinates?: string[];
   /** The tools its task resolved to when this version was written, with their classes: all a
    * run of this version lets it use (Core holds a step whose tools changed since). */
-  tools?: { tool_id: string; class: string }[];
+  tools?: { tool_id: string; version: string; class: string; egress: boolean; destination?: string | null }[];
 };
 
 export type PlanLimitsView = { model_calls: number; total_tokens: number; rework_rounds: number; deadline_ms: number };
@@ -530,8 +531,9 @@ export type PlanIssueView = { id: string; step: string; round: number; text: str
  * REWORK, MARK, STOP or NEXT. */
 export type PlanMoveView = { seq: number; by_step: string; kind: string; target: string | null; detail: Record<string, unknown> };
 
-/** A run of a plan version: RUNNING, WAITING, STOPPED or SUCCEEDED. `plan_get` gives each run's
- * notes, issues and moves; the other answers leave them out. */
+/** A run of a plan version: RUNNING, WAITING, STOPPED or SUCCEEDED. `plan_run_get` gives one run
+ * with its notes, issues and moves; the other answers leave them out, so a plan's answer stays
+ * small however many runs it had. */
 export type PlanRunView = {
   plan_run_id: string;
   plan_id: string;

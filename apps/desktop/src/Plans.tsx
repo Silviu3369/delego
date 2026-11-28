@@ -100,7 +100,12 @@ function toolsText(step: PlanStepView): string {
   if (tools.length === 0) {
     return "no tool";
   }
-  return tools.map((tool) => `${tool.tool_id}: ${effectText(tool.class)}`).join("; ");
+  return tools
+    .map((tool) => {
+      const leaves = tool.egress ? `, leaves this computer${tool.destination ? ` for ${tool.destination}` : ""}` : "";
+      return `${tool.tool_id}: ${effectText(tool.class)}${leaves}`;
+    })
+    .join("; ");
 }
 
 /** A plan version's steps, in order, each with what it may do. */
@@ -265,6 +270,20 @@ export function PlanRunCard({
   );
 }
 
+/** One run's card, with its notes, issues and moves read for that run alone (`plan_run_get`).
+ * Until they are read, or when they cannot be, the card shows the run as the plan's answer gave
+ * it, with Stop: a plan with many notes never loses its Stop. */
+function PlanRunPart(props: Omit<Parameters<typeof PlanRunCard>[0], "run"> & { run: PlanRunView }) {
+  const detail = usePolled<{ run: PlanRunView }>("plan_run_get", { plan_run_id: props.run.plan_run_id });
+  const run = detail.value?.run ?? props.run;
+  return (
+    <>
+      <PlanRunCard {...props} run={run} />
+      {detail.problem && <p role="alert">{`Its notes and moves could not be read: ${detail.problem}`}</p>}
+    </>
+  );
+}
+
 /** A plan at its latest version, its steps and limits, and its latest runs. */
 function PlanCard({
   versions,
@@ -321,7 +340,7 @@ function PlanCard({
       {problem && <p role="alert">{problem}</p>}
       {shown.problem && <p role="alert">{`Its runs could not be read: ${shown.problem}`}</p>}
       {runs.map((run) => (
-        <PlanRunCard
+        <PlanRunPart
           key={run.plan_run_id}
           plan={byVersion.get(run.version)}
           run={run}

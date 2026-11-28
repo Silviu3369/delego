@@ -86,13 +86,25 @@ pub struct PlanStep {
     pub tools: Vec<StepTool>,
 }
 
-/// A tool a step's task may use, with its side-effect class, as recorded in a plan version.
+/// A tool a step's task may use, as recorded in a plan version: which tool it is, what it may
+/// do and where it acts (fourth independent review, 28 Nov 2026: an id alone could name another
+/// server's tool once a server's name was free again).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepTool {
     pub tool_id: String,
+    /// Its version: a built-in's own, an MCP tool's reviewed digest.
+    pub version: String,
     /// `R0` to `R4`.
     pub class: String,
+    /// Its request leaves this computer.
+    pub egress: bool,
+    /// The account or tool server it acts on, by id, as Core pins it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    /// That account's or server's one destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
 }
 
 /// An output a step takes from an earlier step.
@@ -2392,15 +2404,19 @@ fn step_of_run(
         .optional()?)
 }
 
-/// Whether the run `reader` may not read yet what the run `writer` wrote (`artifact.read`, third
-/// independent review, 28 Nov 2026): both are runs of steps of one plan run of the workspace,
-/// and [`unchecked_for`] holds for their steps now. A run that is no plan step, or a writer of
+/// Whether the run `reader` may not read the artifact version `artifact` the run `writer` wrote
+/// (`artifact.read`; third and fourth independent reviews, 28 Nov 2026). Invariant: when both
+/// are runs of steps of one plan run of the workspace, and the writer's step has a coordinator,
+/// a reader that is neither that step nor its coordinator reads nothing [`unchecked_for`] hides,
+/// and afterwards only a version the step recorded when it succeeded: never one its coordinator
+/// sent back, nor one it wrote before its last. A run that is no plan step, or a writer of
 /// another plan run, hides nothing here; the data class is checked apart.
 pub fn hidden_from_run(
     connection: &Connection,
     workspace: WorkspaceId,
     reader: RunId,
     writer: &str,
+    artifact: &str,
 ) -> Result<bool, LedgerError> {
     let (Some((plan_run, reading)), Some((written_in, owner))) = (
         step_of_run(connection, workspace, &reader.to_string())?,
@@ -2417,12 +2433,26 @@ pub fn hidden_from_run(
         .into_iter()
         .find(|version| version.version == record.version)
         .ok_or_else(|| invalid("a plan run without its version"))?;
-    Ok(unchecked_for(
-        &version.fields.steps,
-        &record.steps,
-        &owner,
-        &reading,
-    ))
+    let steps = &version.fields.steps;
+    let Some(coordinator) = coordinator_in(steps, &owner) else {
+        return Ok(false);
+    };
+    if reading == owner || reading == coordinator.key {
+        return Ok(false);
+    }
+    if unchecked_for(steps, &record.steps, &owner, &reading) {
+        return Ok(true);
+    }
+    let recorded = record
+        .steps
+        .iter()
+        .find(|step| step.key == owner)
+        .is_some_and(|step| {
+            step.outputs
+                .iter()
+                .any(|output| output.artifact_id == artifact)
+        });
+    Ok(!recorded)
 }
 
 /// Every move of a plan run of the workspace, in the order they were made (M6 T6.5: the window

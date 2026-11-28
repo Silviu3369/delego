@@ -115,6 +115,7 @@ pub const COMMANDS: &[&str] = &[
     // M6 T6.5 (ADR-034): plans. Starting a run of one goes through the native confirmation.
     "plan_list",
     "plan_get",
+    "plan_run_get",
     "plan_add",
     "plan_update",
     "plan_start",
@@ -611,6 +612,11 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             check_identifier("plan_id", &get.plan_id)?;
             (Message::PlanGet(get), "plan.shown")
         }
+        "plan_run_get" => {
+            let get: delego_protocol::PlanRunGet = parse(args)?;
+            check_identifier("plan_run_id", &get.plan_run_id)?;
+            (Message::PlanRunGet(get), "plan.run.shown")
+        }
         "plan_add" => {
             let add: delego_protocol::PlanAdd = parse(args)?;
             check_plan(&add.plan)?;
@@ -1064,20 +1070,9 @@ async fn accounts_of(
     link: &CoreLink,
     config: &Value,
 ) -> Result<Vec<(String, delego_protocol::AccountView)>, Rejection> {
-    let Some(bindings) = config.get("connections").filter(|value| !value.is_null()) else {
-        return Ok(Vec::new());
-    };
-    let bindings = bindings
-        .as_object()
-        .ok_or_else(|| Rejection::invalid("a step's accounts are an object of tools"))?;
     let mut accounts = Vec::new();
-    for (tool, binding) in bindings {
-        let id = binding["connection_id"]
-            .as_str()
-            .ok_or_else(|| Rejection::invalid("a step names each account by its id"))?;
-        let get = delego_protocol::AccountGet {
-            account_id: id.to_string(),
-        };
+    for (tool, id) in account_ids(config)? {
+        let get = delego_protocol::AccountGet { account_id: id };
         let Message::AccountState(account) =
             ask(link, Message::AccountGet(get), "account.state").await?
         else {
@@ -1088,20 +1083,47 @@ async fn accounts_of(
     Ok(accounts)
 }
 
-/// The exact version a step's `config` hands it, as Core records it (finding 6).
-async fn handover_of(
-    link: &CoreLink,
-    config: &Value,
-) -> Result<Option<(String, u32, String)>, Rejection> {
+/// The (tool, account id) pairs a step's `config` names, read by the names Core binds them by
+/// (`delego_runtime::RunConfig.connections`, `ConnectionConfig.connection_id`; pinned on both
+/// sides by tests, fourth independent review, 28 Nov 2026).
+fn account_ids(config: &Value) -> Result<Vec<(String, String)>, Rejection> {
+    let Some(bindings) = config.get("connections").filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let bindings = bindings
+        .as_object()
+        .ok_or_else(|| Rejection::invalid("a step's accounts are an object of tools"))?;
+    let mut ids = Vec::new();
+    for (tool, binding) in bindings {
+        let id = binding["connection_id"]
+            .as_str()
+            .ok_or_else(|| Rejection::invalid("a step names each account by its id"))?;
+        ids.push((tool.clone(), id.to_string()));
+    }
+    Ok(ids)
+}
+
+/// The artifact id a step's `config` hands it, by the name Core reads it by
+/// (`RunConfig.handover`, `Handover.artifact_id`).
+fn handover_id(config: &Value) -> Result<Option<String>, Rejection> {
     let Some(handover) = config.get("handover").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     let id = handover["artifact_id"]
         .as_str()
         .ok_or_else(|| Rejection::invalid("a step's hand-over names its artifact id"))?;
-    let get = delego_protocol::ArtifactGet {
-        artifact_id: id.to_string(),
+    Ok(Some(id.to_string()))
+}
+
+/// The exact version a step's `config` hands it, as Core records it (finding 6).
+async fn handover_of(
+    link: &CoreLink,
+    config: &Value,
+) -> Result<Option<(String, u32, String)>, Rejection> {
+    let Some(id) = handover_id(config)? else {
+        return Ok(None);
     };
+    let get = delego_protocol::ArtifactGet { artifact_id: id };
     let Message::ArtifactContent(content) =
         ask(link, Message::ArtifactGet(get), "artifact.content").await?
     else {
@@ -1143,7 +1165,16 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
         step.step
             .tools
             .iter()
-            .map(|tool| format!("{} ({})", shown(&tool.tool_id), shown(&tool.class)))
+            .map(|tool| {
+                // Fourth independent review, 28 Nov 2026 (finding 2): a request that leaves this
+                // computer says so, with the one destination of its account or server.
+                let leaves = match (tool.egress, &tool.destination) {
+                    (true, Some(to)) => format!("; leaves this computer for {}", shown(to)),
+                    (true, None) => "; leaves this computer".to_string(),
+                    (false, _) => String::new(),
+                };
+                format!("{} ({}{leaves})", shown(&tool.tool_id), shown(&tool.class))
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -3920,7 +3951,10 @@ Returns  passages	with pages.
         publish.key = "publish".to_string();
         publish.tools = vec![delego_protocol::PlanToolView {
             tool_id: "repository.publish".to_string(),
+            version: "1".to_string(),
             class: "R3".to_string(),
+            egress: true,
+            destination: Some("owner/repository".to_string()),
         }];
         plan.steps = vec![publish.clone()];
         let account = delego_protocol::AccountView {
@@ -3945,7 +3979,7 @@ Returns  passages	with pages.
         };
         let text = render_change(&start.message, &current).expect("text");
         for shown in [
-            "may use: repository.publish (R3)",
+            "may use: repository.publish (R3; leaves this computer for owner/repository)",
             "repository.publish acts on the account Ops repository (Repository), destination owner/repository",
             "is handed reports/read.json, version 2, SHA-256 abababababababab",
             "may act outside Delego: each such action asks you, unless a standing permission you made allows it",
@@ -3961,6 +3995,38 @@ Returns  passages	with pages.
             !text.content.contains('\u{202E}'),
             "an account's name cannot be made to read as another"
         );
+    }
+
+    /// Fourth independent review, 28 Nov 2026 (finding 5b): a step's accounts and hand-over are
+    /// read from its config by the names Core binds them by (pinned on Core's side by
+    /// `delego_runtime`'s `a_tasks_accounts_and_hand_over_are_named_as_the_shell_reads_them`); a
+    /// config that names them in any other shape is refused, never shown as none.
+    #[test]
+    fn a_steps_accounts_and_handover_are_read_by_the_names_core_binds_them_by() {
+        let config = json!({
+            "data_class": "INTERNAL",
+            "connections": {"repository.publish": {"connection_id": "acc-1"}},
+            "handover": {"artifact_id": "art-1"}
+        });
+        assert_eq!(
+            account_ids(&config).expect("accounts"),
+            vec![("repository.publish".to_string(), "acc-1".to_string())]
+        );
+        assert_eq!(
+            handover_id(&config).expect("hand-over"),
+            Some("art-1".to_string())
+        );
+        let none = json!({"data_class": "INTERNAL", "connections": null, "handover": null});
+        assert!(account_ids(&none).expect("none").is_empty());
+        assert_eq!(handover_id(&none).expect("none"), None);
+        for shape in [
+            json!({"connections": ["acc-1"]}),
+            json!({"connections": {"repository.publish": {"account": "acc-1"}}}),
+        ] {
+            assert!(account_ids(&shape).is_err(), "{shape}");
+        }
+        assert!(handover_id(&json!({"handover": {"id": "art-1"}})).is_err());
+        assert!(handover_id(&json!({"handover": "art-1"})).is_err());
     }
 
     /// Third independent review, 28 Nov 2026 (finding 2): a step or routine whose config says
@@ -4064,7 +4130,10 @@ Returns  passages	with pages.
                     .iter()
                     .map(|(tool_id, class)| delego_protocol::PlanToolView {
                         tool_id: tool_id.to_string(),
+                        version: "1".to_string(),
                         class: class.to_string(),
+                        egress: false,
+                        destination: None,
                     })
                     .collect(),
             };

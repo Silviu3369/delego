@@ -3123,15 +3123,18 @@ fn t65_a_plan_with_its_coordinator_is_written_approved_natively_and_run_in_the_w
     assert_eq!(done["steps"][0]["runs"].as_array().map(Vec::len), Some(2));
     assert_eq!(done["steps"][1]["runs"].as_array().map(Vec::len), Some(2));
     assert_eq!(done["steps"][0]["outputs"][0]["version"], 2, "{done}");
-    let kinds: Vec<&str> = done["moves"]
+    // A run's moves and issues come with `plan detail` (the window's `plan_run_get`).
+    let plan_run = done["plan_run_id"].as_str().expect("plan run").to_string();
+    let detail = answered(&dir, &["plan", "detail", &plan_run])["run"].clone();
+    let kinds: Vec<&str> = detail["moves"]
         .as_array()
         .expect("moves")
         .iter()
         .filter_map(|record| record["kind"].as_str())
         .collect();
-    assert_eq!(kinds, ["REWORK", "MARK"], "{done}");
-    assert_eq!(done["issues"][0]["id"], "read-1-1");
-    assert_eq!(done["issues"][0]["resolved"], true);
+    assert_eq!(kinds, ["REWORK", "MARK"], "{detail}");
+    assert_eq!(detail["issues"][0]["id"], "read-1-1");
+    assert_eq!(detail["issues"][0]["resolved"], true);
 
     // The window shows the board, the moves in words and the issue as untrusted text.
     window.wait_for(&[

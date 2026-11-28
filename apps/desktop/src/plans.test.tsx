@@ -42,7 +42,7 @@ const PLAN: PlanView = {
   version: 2,
   name: "Read, then check",
   steps: [
-    { key: "read", agent_id: "delego/investigator", agent_version: 1, goal: "How did revenue develop?", config: { data_class: "INTERNAL", model: { provider: "fake", model: "m1" } }, acceptance: {}, waits_for: [], inputs: [], outputs: ["reports/read.json"], tools: [{ tool_id: "workspace.search", class: "R1" }, { tool_id: "artifact.write", class: "R2" }] },
+    { key: "read", agent_id: "delego/investigator", agent_version: 1, goal: "How did revenue develop?", config: { data_class: "INTERNAL", model: { provider: "fake", model: "m1" } }, acceptance: {}, waits_for: [], inputs: [], outputs: ["reports/read.json"], tools: [{ tool_id: "workspace.search", version: "1", class: "R1", egress: false }, { tool_id: "artifact.write", version: "1", class: "R2", egress: false }, { tool_id: "mcp.docs.search", version: "ab", class: "R1", egress: true, destination: "https://docs.example.test/mcp" }] },
     { key: "check", agent_id: "delego/coordinator", agent_version: 1, goal: "Check it.", config: { data_class: "INTERNAL" }, acceptance: {}, waits_for: ["read"], inputs: [{ step: "read", path: "reports/read.json" }], outputs: [], coordinates: ["read"] },
   ],
   limits: { model_calls: 40, total_tokens: 2000000, rework_rounds: 1, deadline_ms: 3600000 },
@@ -158,6 +158,7 @@ describe("a plan's steps", () => {
     const text = steps.textContent ?? "";
     expect(text).toContain("1. read: Investigator, version 1");
     expect(text).toContain("workspace.search: reads only (R1); artifact.write: writes inside Delego (R2)");
+    expect(text).toContain("mcp.docs.search: reads only (R1), leaves this computer for https://docs.example.test/mcp");
     expect(text).toContain("m1 of fake");
     expect(text).toContain("2. check: Coordinator, version 1");
     expect(text).toContain("read, as their coordinator");

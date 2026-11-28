@@ -148,7 +148,9 @@
         "plan.stop",
         "plan.stopped",
         "plan.retry",
-        "plan.retried"
+        "plan.retried",
+        "plan.run.get",
+        "plan.run.shown"
       ],
       "type": "string"
     }

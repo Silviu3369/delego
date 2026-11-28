@@ -85,7 +85,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   (add and approve need --features dev-approvals; release builds complete them in the desktop's native confirmation)
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
 # routines (M5 T5.9): routine add <file> | update <id> <file> | list | show <id> | disable <id>; routine enable <id> <version> needs --features dev-approvals
-# plans (M6 T6.1): plan add <file> | update <id> <file> | list | show <id> | stop <run> | retry <run> <step>; plan run <id> <version> needs --features dev-approvals
+# plans (M6 T6.1): plan add <file> | update <id> <file> | list | show <id> | detail <run> (M6 T6.5: its notes, issues, moves) | stop <run> | retry <run> <step>; plan run <id> <version> needs --features dev-approvals
 #   (release builds start a plan in the desktop's native confirmation, M6 T6.5; events verify <plan-run> checks a plan run's own chain)
 #   (release builds enable in the desktop's native confirmation; a development Core reads a test clock from <data-dir>\dev-clock;
 #    "inbox": "NEW" in the file: each firing names the inbox files new since it last looked, no task when none is, M5 T5.10)

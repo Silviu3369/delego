@@ -220,21 +220,21 @@
           ]
         },
         "issues": {
-          "description": "The issues its coordinators found, in order: given by `plan.shown` only.",
+          "description": "The issues its coordinators found, in order: given by `plan.run.shown` only.",
           "items": {
             "$ref": "#/$defs/PlanIssueView"
           },
           "type": "array"
         },
         "moves": {
-          "description": "Its coordinators' moves, in order: given by `plan.shown` only.",
+          "description": "Its coordinators' moves, in order: given by `plan.run.shown` only.",
           "items": {
             "$ref": "#/$defs/PlanMoveView"
           },
           "type": "array"
         },
         "notes": {
-          "description": "Its notes, in the order they were posted (M6 T6.5): given by `plan.shown` only.",
+          "description": "Its notes, in the order they were posted (M6 T6.5): given by `plan.run.shown` only.",
           "items": {
             "$ref": "#/$defs/PlanNoteView"
           },

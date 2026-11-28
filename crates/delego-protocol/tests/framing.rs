@@ -933,6 +933,12 @@ fn round_trip_of_every_message_kind() {
         Message::PlanRetried(PlanRetried {
             run: plan_run_view(),
         }),
+        Message::PlanRunGet(PlanRunGet {
+            plan_run_id: "r".to_string(),
+        }),
+        Message::PlanRunShown(PlanRunShown {
+            run: plan_run_view(),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1303,8 +1309,11 @@ fn plan_view() -> PlanView {
             outputs: vec!["notes/merged.md".to_string()],
             coordinates: vec!["read".to_string()],
             tools: vec![PlanToolView {
-                tool_id: "artifact.read".to_string(),
+                tool_id: "mcp.docs.search".to_string(),
+                version: "ab".repeat(32),
                 class: "R1".to_string(),
+                egress: true,
+                destination: Some("https://docs.example.test/mcp".to_string()),
             }],
         }],
         limits: plan_definition().limits,

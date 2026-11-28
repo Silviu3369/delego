@@ -358,6 +358,33 @@ Found sound by the third reviewer:
   - the dialog is rendered only from Core's record of that version, with no goal and with control and bidirectional characters stripped;
 - the capability file, which adds only the seven plan permissions.
 
+**The fourth review (28 Nov 2026), of `523583f` (T6.5 part 2 and the third review's fixes)**, by a new reviewer that did not write them. It found no path that widens a step's authority past its native confirmation, and no leak across workspaces or data classes. It found one important issue and five minor ones. Each was checked against the code and found real; the first five are fixed, each with a test that fails without its fix and passes with it:
+1. **Important: `plan.get` had no size bound.** It carried every note, issue and move of every run. A plan whose steps posted their most and longest notes over a few runs grew past one frame (4 MiB). Every `plan_get` then failed, the window lost its Stop for that plan, and the confirmation could not be rendered. It failed closed.
+   - **Fix:** `plan.get` gives the runs without them. Each run card reads its own with `plan.run.get` (`ctl plan detail <run>`), and keeps the run and its Stop when that cannot be read.
+   - **Tests:** the largest run the ledger lets exist fits under half a frame (`the_largest_plan_run_shown_fits_one_frame`), and `plan show` carries no moves while `plan detail` does (the coordinator's end-to-end test).
+2. **Minor: a step's recorded tool bound only its id and class.** A tool server's name is free again once the server is removed, so another server's tool, or a re-reviewed tool, passed as the same.
+   - **Fix:** `StepTool` also records the tool's version (an MCP tool's reviewed digest), its egress, and the account or server it acts on with its destination; any change holds the step. The confirmation and the window say which request leaves this computer, and for where.
+   - **Test:** `a_step_tool_with_another_version_class_server_or_destination_is_a_change`, with a class-only change (finding 5c).
+3. **Minor: once a coordinator succeeded, a version it had sent back was readable** by a step given its id in a note.
+   - **Fix:** after the check, another step reads only the version the step recorded when it succeeded.
+   - **Tests:** `what_a_coordinated_step_wrote_is_hidden_until_checked_from_a_step_not_waiting_for_its_check` and `q24_artifact_read_refuses_an_output_its_coordinator_has_not_checked_yet`, each failing without the rule.
+4. **Minor: a model-chosen JSON key reached the plan's card as Delego's words,** through a failed check's reason.
+   - **Fix:** the step's reason is Delego's: "its check by code did not pass (N problems): open its task to see why". The problems stay with the step's task.
+   - **Test:** `a_failed_check_is_told_in_delegos_words_and_its_problems_stay_with_its_task`.
+5. **Minor: tests claimed more than they checked.** Each gap is now covered:
+   - while a plan waits, the coordinator's close sets AGAIN, while rework and run-again are refused;
+   - a stop move from a waiting plan stops it (`a_stop_move_while_the_plan_waits_stops_it`);
+   - the shell's reading of a step's accounts and hand-over is pure and tested (`account_ids`, `handover_id`), and the names it reads are pinned on Core's side (`delego_runtime`'s `a_tasks_accounts_and_hand_over_are_named_as_the_shell_reads_them`);
+   - a class-only change is covered (finding 2's test).
+6. **Minor, from M5: routines still run with their agent's live tools.** The finding is real. See below for what was decided.
+
+Found sound by the fourth reviewer:
+- the tools binding, set only by Core, checked on both sends of `plan.start` and when a step starts, and failing closed for older versions;
+- the model, account and hand-over shown as Core binds them;
+- `hidden_from_run` and the board, with bound SQL scoped to the workspace;
+- the WAITING rule, in which nothing starts;
+- `plan.get`'s contents, scoped to the workspace and free of secrets.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;
@@ -425,7 +452,7 @@ Done when: the tests pass in the UI suite.
   - "Approve and run…" opens the native confirmation.
   - The latest three runs, each a Delego card: the work board, the coordinator's moves in Delego's words, the issues and the notes. The models' text (notes, issues, a stop's reason) is in the untrusted voice. Its actions are in its footer: Stop, "Try … again" and "Open the task of …".
   - "New plan…": the form, saved as a draft. It starts as `read` (Investigator) then `check` (Coordinator).
-- **Core gives the window what it shows:** `plan.get` gives each run with its notes, issues and moves (`PlanNoteView`, `PlanIssueView`, `PlanMoveView`; the ledger's `plan_moves`, read only, scoped to the workspace: `a_plan_runs_moves_are_read_as_recorded_in_order_and_only_in_its_workspace`).
+- **Core gives the window what it shows:** `plan.run.get` gives one run with its notes, issues and moves (`PlanNoteView`, `PlanIssueView`, `PlanMoveView`; the ledger's `plan_moves`, read only, scoped to the workspace: `a_plan_runs_moves_are_read_as_recorded_in_order_and_only_in_its_workspace`); `plan.get` gives the runs without them (fourth review).
 - **Fast tests** (`src/plans.test.tsx`, T6.10):
   - notes, issues and a stop's reason appear only as untrusted text, and nothing in a run card's body can be acted on;
   - the moves are in words;

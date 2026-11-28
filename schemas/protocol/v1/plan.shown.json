@@ -269,21 +269,21 @@
           ]
         },
         "issues": {
-          "description": "The issues its coordinators found, in order: given by `plan.shown` only.",
+          "description": "The issues its coordinators found, in order: given by `plan.run.shown` only.",
           "items": {
             "$ref": "#/$defs/PlanIssueView"
           },
           "type": "array"
         },
         "moves": {
-          "description": "Its coordinators' moves, in order: given by `plan.shown` only.",
+          "description": "Its coordinators' moves, in order: given by `plan.run.shown` only.",
           "items": {
             "$ref": "#/$defs/PlanMoveView"
           },
           "type": "array"
         },
         "notes": {
-          "description": "Its notes, in the order they were posted (M6 T6.5): given by `plan.shown` only.",
+          "description": "Its notes, in the order they were posted (M6 T6.5): given by `plan.run.shown` only.",
           "items": {
             "$ref": "#/$defs/PlanNoteView"
           },
@@ -402,18 +402,32 @@
     },
     "PlanToolView": {
       "additionalProperties": false,
-      "description": "A tool a plan step may use, with its class, as its version recorded it.",
+      "description": "A tool a plan step may use, as its version recorded it: its version, its class, whether its\nrequest leaves this computer, and the one destination of the account or server it acts on.",
       "properties": {
         "class": {
           "type": "string"
         },
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "egress": {
+          "type": "boolean"
+        },
         "tool_id": {
+          "type": "string"
+        },
+        "version": {
           "type": "string"
         }
       },
       "required": [
         "tool_id",
-        "class"
+        "version",
+        "class",
+        "egress"
       ],
       "type": "object"
     },
@@ -459,7 +473,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Body of `plan.shown`: every version, and the plan's runs, newest first, each with its notes,\nthe issues found and the coordinators' moves (M6 T6.5).",
+  "description": "Body of `plan.shown`: every version, and the plan's runs, newest first; a run's notes,\nissues and moves come with `plan.run.get`.",
   "properties": {
     "runs": {
       "items": {

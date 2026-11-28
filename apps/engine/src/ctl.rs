@@ -499,6 +499,8 @@ pub enum PlanCommand {
     List,
     /// A plan's versions and its runs.
     Show { id: String },
+    /// One plan run with its notes, the issues its coordinators found and their moves.
+    Detail { run: String },
     /// Starts a run of the latest version. Development builds only: release builds start one
     /// in the desktop's native confirmation.
     #[cfg(feature = "dev-approvals")]
@@ -756,6 +758,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Plan(PlanCommand::Show { id }) => Message::PlanGet(delego_protocol::PlanGet {
             plan_id: id.clone(),
         }),
+        CtlCommand::Plan(PlanCommand::Detail { run }) => {
+            Message::PlanRunGet(delego_protocol::PlanRunGet {
+                plan_run_id: run.clone(),
+            })
+        }
         #[cfg(feature = "dev-approvals")]
         CtlCommand::Plan(PlanCommand::Run { id, version }) => {
             Message::PlanStart(delego_protocol::PlanStart {

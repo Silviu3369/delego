@@ -959,6 +959,7 @@ fn valid(command: &str) -> (Value, &'static str) {
         // M6 T6.5: plans; starting a run of one goes to Core as asked first.
         "plan_list" => (json!({}), "plan.list"),
         "plan_get" => (json!({"plan_id": PLAN}), "plan.get"),
+        "plan_run_get" => (json!({"plan_run_id": PLAN_RUN}), "plan.run.get"),
         "plan_add" => (
             json!({"plan": {"name": "Read then merge", "steps": [{"key": "read", "agent_id": "delego/investigator", "goal": "What changed?", "config": {"data_class": "INTERNAL"}, "acceptance": {}, "waits_for": [], "inputs": [], "outputs": ["reports/read.json"]}], "limits": {"model_calls": 40, "total_tokens": 800000, "rework_rounds": 1, "deadline_ms": 3600000}}}),
             "plan.add",

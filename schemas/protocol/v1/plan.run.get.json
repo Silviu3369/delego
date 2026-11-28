@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.run.get` (M6 T6.5; fourth independent review, 28 Nov 2026): one run of a plan,\nwith its notes, the issues its coordinators found and their moves. One run's answer fits a\nframe: the ledger bounds its notes and issues; `plan.get` gives the runs without them.",
+  "properties": {
+    "plan_run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plan_run_id"
+  ],
+  "title": "PlanRunGet",
+  "type": "object"
+}
