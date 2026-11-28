@@ -786,3 +786,154 @@ fn appears_nowhere_in_the_run(dir: &Path, run: &str, text: &str) -> bool {
         .expect("count");
     found == 0 && pinned == 0
 }
+
+/// A copy of the first-party evidence-report skill as `test/noter` at `version`, which may also
+/// read artifacts and post notes, and use the tools in `extra`.
+fn noter_version(dir: &Path, version: &str, extra: &[&str]) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/evidence-report");
+    // The folder carries the skill's name.
+    let target = dir.join("import").join(version).join("noter");
+    for path in [
+        "SKILL.md",
+        "delego.yaml",
+        "LICENSE",
+        "schemas/output.json",
+        "evals/cases.json",
+    ] {
+        let to = target.join(path);
+        std::fs::create_dir_all(to.parent().expect("parent")).expect("dirs");
+        let mut text = std::fs::read_to_string(source.join(path)).expect("read");
+        if path == "delego.yaml" {
+            let mut tools = "  - artifact.write\n  - artifact.read\n  - note.post".to_string();
+            for tool in extra {
+                tools.push_str(&format!("\n  - {tool}"));
+            }
+            text = text
+                .replace("id: delego/evidence-report", "id: test/noter")
+                .replace("version: 1.0.0", &format!("version: {version}"))
+                .replace("  - artifact.write", &tools);
+        }
+        if path == "SKILL.md" {
+            text = text.replace("name: evidence-report", "name: noter");
+        }
+        std::fs::write(to, text).expect("write");
+    }
+    target
+}
+
+fn import_and_enable(dir: &Path, folder: &Path) {
+    let imported =
+        ctl_ok(dir, &["skill", "import", folder.to_str().expect("path")])["skill"].clone();
+    assert_eq!(imported["status"], "VALIDATED", "{imported}");
+    ctl_ok(
+        dir,
+        &[
+            "skill",
+            "enable",
+            imported["digest"].as_str().expect("digest"),
+        ],
+    );
+}
+
+/// Third independent review, 28 Nov 2026 (finding 3): a step may use the tools its plan
+/// version was written with, which the native confirmation showed. Another version of its
+/// agent's skill, enabled since, changes the agent's tools without changing its version: a step
+/// not yet started in a run approved before is held, never started with tools the person did not
+/// see, and a new run of that plan version is refused.
+#[test]
+fn a_step_whose_tools_changed_since_its_plan_was_written_is_held_and_no_run_of_it_starts() {
+    let dir = fresh_dir("engine-plans", "tools-changed");
+    let _core = Core::start(&dir);
+    let source = add_document(&dir);
+    import_and_enable(&dir, &noter_version(&dir, "1.0.0", &[]));
+    let agent = ctl_ok(&dir, &["agent", "add", "Noter", "--skill", "test/noter"])["agent"].clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+
+    // `read` (the Investigator) asks a question first; `merge` (Noter) comes after it.
+    let mut definition = two_steps(&source, 40);
+    let mut read = step_config(&source, "reports/read.json", 6);
+    read["ask_user"] = json!(true);
+    read["model_script"].as_array_mut().expect("script").insert(
+        0,
+        json!({"tool_calls": [{"name": "delego.ask_user",
+                                   "arguments": {"question": "Which quarter?"}}]}),
+    );
+    definition["steps"][0]["config"] = read;
+    definition["steps"][1]["agent_id"] = json!(agent_id);
+    let plan = add_plan(&dir, &definition);
+    // The version records the tools each step's task resolves to, with their classes.
+    let merge_tools: Vec<String> = plan["steps"][1]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| {
+            format!(
+                "{} {}",
+                tool["tool_id"].as_str().unwrap_or(""),
+                tool["class"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    assert!(merge_tools.contains(&"note.post R2".to_string()), "{plan}");
+    assert!(
+        !merge_tools
+            .iter()
+            .any(|tool| tool.starts_with("repository.publish")),
+        "{plan}"
+    );
+    let id = plan["plan_id"].as_str().expect("plan id").to_string();
+    ctl_ok(&dir, &["plan", "run", &id, "1"]);
+    let asking = wait_for_plan(&dir, &id, |run| {
+        run["steps"][0]["latest_run_status"] == "WAITING"
+    });
+    let read_run = asking["steps"][0]["runs"][0]
+        .as_str()
+        .expect("run")
+        .to_string();
+
+    // Another version of the agent's skill, which may act outside Delego, is enabled: the agent
+    // keeps its version, its tools change.
+    import_and_enable(&dir, &noter_version(&dir, "1.1.0", &["repository.publish"]));
+    let shown = ctl_ok(&dir, &["agent", "show", &agent_id]);
+    assert_eq!(shown["version"], agent["version"], "{shown}");
+    assert!(
+        shown["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .any(|tool| tool["tool_id"] == "repository.publish"),
+        "{shown}"
+    );
+
+    // `read` goes on; `merge` is held, never started.
+    let run = ctl_ok(&dir, &["run", "show", &read_run]);
+    let step = run["detail"]["detail"]["step_key"]
+        .as_str()
+        .expect("question")
+        .to_string();
+    ctl_ok(&dir, &["run", "answer", &read_run, &step, "Q3"]);
+    let held = wait_for_plan(&dir, &id, |run| run["status"] == "WAITING");
+    assert_eq!(held["steps"][0]["status"], "SUCCEEDED", "{held}");
+    assert_eq!(held["steps"][1]["status"], "PENDING", "{held}");
+    assert!(held["steps"][1]["task_id"].is_null(), "{held}");
+    let reason = held["status_reason"].as_str().expect("reason");
+    assert!(
+        reason.contains("the tools of step `merge` changed since this plan was written"),
+        "{reason}"
+    );
+    assert_eq!(
+        count(
+            &dir,
+            "SELECT count(*) FROM runs WHERE json_extract(pinned_config_json, '$.skill.id') = 'test/noter'"
+        ),
+        0,
+        "no run with tools the person did not see"
+    );
+
+    // A new run of that version is refused before any confirmation.
+    let refusal = refused(&dir, &["plan", "run", &id, "1"]);
+    assert!(
+        refusal.contains("the tools of step `merge` changed since this plan was written"),
+        "{refusal}"
+    );
+}

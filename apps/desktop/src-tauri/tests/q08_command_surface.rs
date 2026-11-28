@@ -187,6 +187,7 @@ fn listed_plan() -> PlanView {
         inputs: Vec::new(),
         outputs: vec![format!("reports/{key}.json")],
         coordinates: Vec::new(),
+        tools: Vec::new(),
     };
     PlanView {
         plan_id: PLAN.to_string(),
@@ -216,6 +217,9 @@ fn started_plan() -> PlanRunView {
         deadline_at_ms: 3_600_001,
         ended_at_ms: None,
         steps: Vec::new(),
+        notes: Vec::new(),
+        issues: Vec::new(),
+        moves: Vec::new(),
     }
 }
 

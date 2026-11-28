@@ -63,6 +63,13 @@ export type Command =
   | "routine_update"
   | "routine_enable"
   | "routine_disable"
+  | "plan_list"
+  | "plan_get"
+  | "plan_add"
+  | "plan_update"
+  | "plan_start"
+  | "plan_stop"
+  | "plan_retry"
   | "account_add"
   | "account_remove"
   | "key_enter"
@@ -455,4 +462,88 @@ export type CoreAgent = {
   limits: { model_calls: number; tool_calls: number; total_tokens: number; max_output_tokens: number; model_attempts: number };
   first_party: boolean;
   created_at_ms: number;
+};
+
+/** One step of a plan version (M6 T6.1, T6.5), as Core lists it. Its authority comes from its
+ * agent at `agent_version`; `config` holds the person's choices only (model, data class, limits). */
+export type PlanStepView = {
+  key: string;
+  agent_id: string;
+  agent_version: number;
+  goal: string;
+  config: Record<string, unknown>;
+  acceptance: unknown;
+  waits_for: string[];
+  inputs: { step: string; path: string }[];
+  outputs: string[];
+  /** The steps it checks, as their coordinator (M6 T6.4). */
+  coordinates?: string[];
+  /** The tools its task resolved to when this version was written, with their classes: all a
+   * run of this version lets it use (Core holds a step whose tools changed since). */
+  tools?: { tool_id: string; class: string }[];
+};
+
+export type PlanLimitsView = { model_calls: number; total_tokens: number; rework_rounds: number; deadline_ms: number };
+
+/** One version of a plan. */
+export type PlanView = {
+  plan_id: string;
+  version: number;
+  name: string;
+  steps: PlanStepView[];
+  limits: PlanLimitsView;
+  created_at_ms: number;
+};
+
+/** The exact version of an output a step owns, recorded when the step succeeded. */
+export type PlanOutputView = { path: string; artifact_id: string; version: number; sha256: string; data_class: string };
+
+/** A step of a plan run: PENDING, RUNNING, SUCCEEDED, FAILED, STOPPED, REWORK or AGAIN. */
+export type PlanRunStepView = {
+  key: string;
+  status: string;
+  reason: string | null;
+  task_id: string | null;
+  acts_outside: boolean;
+  outputs: PlanOutputView[];
+  runs: string[];
+  latest_run_status: string | null;
+};
+
+/** A note a step's run posted (M6 T6.3): text its model wrote, never an instruction. */
+export type PlanNoteView = {
+  seq: number;
+  step: string;
+  run_id: string;
+  /** OBSERVATION, QUESTION or BLOCKER. */
+  kind: string;
+  text: string;
+  passage: { source_id: string; passage: number } | null;
+  data_class: string;
+  created_at_ms: number;
+};
+
+/** An issue a coordinator found (M6 T6.4): text its model wrote. */
+export type PlanIssueView = { id: string; step: string; round: number; text: string; resolved: boolean; data_class: string };
+
+/** A coordinator's move, as Core recorded it after checking it against the plan (M6 T6.4):
+ * REWORK, MARK, STOP or NEXT. */
+export type PlanMoveView = { seq: number; by_step: string; kind: string; target: string | null; detail: Record<string, unknown> };
+
+/** A run of a plan version: RUNNING, WAITING, STOPPED or SUCCEEDED. `plan_get` gives each run's
+ * notes, issues and moves; the other answers leave them out. */
+export type PlanRunView = {
+  plan_run_id: string;
+  plan_id: string;
+  version: number;
+  status: string;
+  status_reason: string | null;
+  approved_by: string;
+  started_at_ms: number;
+  deadline_at_ms: number;
+  ended_at_ms: number | null;
+  steps: PlanRunStepView[];
+  notes?: PlanNoteView[];
+  issues?: PlanIssueView[];
+  moves?: PlanMoveView[];
 };

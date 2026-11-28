@@ -328,6 +328,36 @@ The reviewer was an agent of the coding tool that did not write the change. It s
    A retry's own room check cannot be exceeded by any reachable sequence; it is kept as a second line.
 4. **A step that does not use a coordinated step could still read its unchecked version** through `artifact.read`, from the board's artifact id. ADR-034 allows such a read, but the guarantee is now tighter: until the coordinator succeeded, the board shows that output as "not yet checked by its coordinator", without its id, to every step that neither is that step or its coordinator nor waits for the coordinator (`the_board_hides_an_output_not_yet_checked_from_a_step_that_does_not_wait_for_its_check`).
 
+**The third review (28 Nov 2026), of `1537e1e` (the second review's fixes) and `4049da5` (T6.5 part 1: the shell's plan confirmation and the desktop's plan commands)**, by a new reviewer that did not write them. It found six issues. Each was checked against the code and found real, and each is fixed with a test that fails without its fix and passes with it:
+1. **Important: the board named an unchecked output above the reader's class.** The "not yet checked by its coordinator" line printed the output's path before the class was looked at. A CONFIDENTIAL step's path reached an INTERNAL step that does not wait for its coordinator.
+   - **Fix:** the class first: only an output the reader may read can say "not yet checked"; any other is "an output you may not read".
+   - **Test:** `an_unchecked_output_above_the_readers_class_is_only_one_it_may_not_read`.
+2. **Important: a step with `"model": null` was confirmed as "refused", but ran with its agent's model.** Core reads a `null` model as no choice and pins the agent's own, which may be online.
+   - **Fix:** the shell reads it as Core does (`chosen_model`, used by the plan's and the routine's confirmations), so the confirmation names the agent's model and where its data goes.
+   - **Test:** `a_null_model_is_no_choice_and_the_agents_model_is_shown_as_core_uses_it`.
+3. **Important: the tools confirmed for a step were not bound to the run.** The confirmation showed the agent's tools at that moment. Another version of the agent's skill, enabled later, changes the agent's tools without changing its version, so a step that started afterwards could use an R3 tool the person never saw.
+   - **Fix:** a plan version records each step's tools as its task resolves them, with their classes (`PlanStep.tools`, `PlanStepView.tools`), beside its agent's version. The confirmation and the window show those. `plan.start` of a version whose step would now resolve to other tools is refused. A step not yet started is held, so the plan waits until the person writes it again.
+   - **Test:** `a_step_whose_tools_changed_since_its_plan_was_written_is_held_and_no_run_of_it_starts`. Without the fix, `merge` ran with `repository.publish`.
+4. **Minor: the board's hiding could be bypassed.** `artifact.read` reads any artifact of the workspace within the run's class. An id posted in a note, or carried by an issue, let a step read a version its coordinator could still send back.
+   - **Fix:** the rule is the ledger's (`unchecked_for`, `hidden_from_run`), used by both the board and `artifact.read`, which refuses such a read: "an output its coordinator has not checked yet: it may still be sent back".
+   - **Tests:** `what_a_coordinated_step_wrote_is_hidden_until_checked_from_a_step_not_waiting_for_its_check` and `q24_artifact_read_refuses_an_output_its_coordinator_has_not_checked_yet`.
+5. **Minor, until T6.6: a step running while its plan waited could neither move nor post notes.** That happens to a step tried again while another still failed, or to one that ran on when another failed. A coordinator refused there could end with the work it checks counted as checked.
+   - **Fix:** a step's run moves and posts notes while its plan waits for the person, as while it runs. Nothing new starts while it waits.
+   - **Test:** `a_step_running_while_its_plan_waits_still_moves_and_posts_notes`.
+6. **Minor: the confirmation left out where a step acts.** It did not show a step's accounts, their destinations, or the version it is handed. It also said that each action outside Delego "still asks you", which a standing permission can make untrue.
+   - **Fix:** the shell reads each account and the hand-over from Core's records and shows them. The wording is now "each such action asks you, unless a standing permission you made allows it".
+   - **Test:** `a_plan_steps_account_destination_and_handover_are_shown_from_cores_records`.
+
+Found sound by the third reviewer:
+- `retry_step`, and every reachable waiting state, which can be retried or stopped;
+- `ancestors_in` and `unchecked_for` over acyclic plans;
+- `plan_start`:
+  - the WebView's `confirmed` is refused;
+  - there is one route through `confirmed_change`;
+  - Core checks it whole on both sends;
+  - the dialog is rendered only from Core's record of that version, with no goal and with control and bidirectional characters stripped;
+- the capability file, which adds only the seven plan permissions.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;
@@ -378,7 +408,7 @@ Done when: the tests run in `check-all` and fail on a deliberate violation of ea
 
 Done when: the tests pass in the UI suite.
 
-**Status (27 Nov 2026).** Part 1 is built: the shell and the desktop's commands. The window comes next.
+**Status (28 Nov 2026).** Done: part 1 (the shell and the desktop's commands, 27 Nov) and part 2 (the window), with the six findings of the third independent review fixed (above, after T6.4's review).
 - **The shell** (`delego-client` `shell`) takes `plan_list`, `plan_get`, `plan_add`, `plan_update`, `plan_start`, `plan_stop` and `plan_retry`, and checks each definition's sizes and shapes (`check_plan`). Core checks the rest.
 - **`plan_start`** is a change the shell confirms (`change`). It goes to Core as asked. Only Core's `confirmation_required` opens the native confirmation, rendered from Core's record of that exact version (`current_plan`, `render_change`).
   - It shows each step in order, with its agent and version, the tools it may use and their classes, its model and where its data goes, its data class, the steps it checks, and whether it may act outside Delego ("each such action still asks you").
@@ -390,6 +420,20 @@ Done when: the tests pass in the UI suite.
 - **Tests:**
   - the shell's `running_a_plan_shows_from_core_each_step_what_it_may_do_and_the_limits`;
   - Q8 (`q08_command_surface.rs`): every plan command rejects hostile input and reaches Core as one message of its kind, and running a plan completes only in the native confirmation (cancelled, nothing; confirmed, the digest of what was shown).
+- **Part 2, the window** (`Plans.tsx`, `ux.md` §4.5 "As built (M6 T6.5)"): Workflows shows Plans above the routines, each at its latest version.
+  - Each step with its agent and version, the tools its version recorded with their classes, its task, waits, the steps it checks, its inputs as exact versions, its outputs, model and data; the limits.
+  - "Approve and run…" opens the native confirmation.
+  - The latest three runs, each a Delego card: the work board, the coordinator's moves in Delego's words, the issues and the notes. The models' text (notes, issues, a stop's reason) is in the untrusted voice. Its actions are in its footer: Stop, "Try … again" and "Open the task of …".
+  - "New plan…": the form, saved as a draft. It starts as `read` (Investigator) then `check` (Coordinator).
+- **Core gives the window what it shows:** `plan.get` gives each run with its notes, issues and moves (`PlanNoteView`, `PlanIssueView`, `PlanMoveView`; the ledger's `plan_moves`, read only, scoped to the workspace: `a_plan_runs_moves_are_read_as_recorded_in_order_and_only_in_its_workspace`).
+- **Fast tests** (`src/plans.test.tsx`, T6.10):
+  - notes, issues and a stop's reason appear only as untrusted text, and nothing in a run card's body can be acted on;
+  - the moves are in words;
+  - the board shows exact versions;
+  - Stop, retry and "Open the task" are offered only when they apply;
+  - a step shows its version's tools, not the agent's of today.
+  - Each rule broken on purpose fails them (a note without the untrusted voice, a button in a card's body).
+- **Window test:** `t65_a_plan_with_its_coordinator_is_written_approved_natively_and_run_in_the_window`, on the scripted model. A two-step plan with the coordinator is written in the form. "Not now" starts nothing; "Run the plan" starts it as the desktop's decision. `check` sends `read` back once with an issue and marks it resolved. The window shows the board with version 2, both moves in words and the issue as untrusted text, and opens `read`'s task.
 
 ## T6.6 — Fan-out and merge (phase B)
 

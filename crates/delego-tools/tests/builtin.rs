@@ -943,3 +943,119 @@ async fn q24_artifact_read_reads_an_exact_version_only_in_the_runs_workspace_and
     assert!(text.contains("an output you may not read"), "{text}");
     assert!(!text.contains("Board minutes"), "nothing of its content");
 }
+
+/// The task of the run that wrote `artifact`.
+fn task_of_artifact(world: &World, artifact: &str) -> String {
+    Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .query_row(
+            "SELECT r.task_id FROM artifacts a JOIN runs r ON r.id = a.run_id WHERE a.id = ?1",
+            params![artifact],
+            |row| row.get(0),
+        )
+        .expect("task")
+}
+
+/// Third independent review, 28 Nov 2026 (finding 4): a run of a plan step reads nothing a step
+/// of its own plan run wrote that its coordinator has not checked yet, unless it waits for that
+/// coordinator: the board hides the id, and an id passed on in a note is refused here.
+#[tokio::test]
+async fn q24_artifact_read_refuses_an_output_its_coordinator_has_not_checked_yet() {
+    let world = world("artifact-unchecked", Limits::default(), false);
+    let workspace = world.run.workspace;
+    let step = |key: &str, waits_for: &[&str], outputs: &[&str]| delego_ledger::PlanStep {
+        key: key.to_string(),
+        agent_id: "delego/investigator".to_string(),
+        agent_version: 1,
+        goal: format!("Do the {key} part."),
+        task: json!({"config": {"data_class": "INTERNAL"}, "acceptance": {}}),
+        waits_for: waits_for.iter().map(|key| key.to_string()).collect(),
+        inputs: Vec::new(),
+        outputs: outputs.iter().map(|path| path.to_string()).collect(),
+        coordinates: Vec::new(),
+        tools: Vec::new(),
+    };
+    // `read`; `check`, its coordinator; `side`, which waits for nothing: the world's run.
+    let mut check = step("check", &["read"], &[]);
+    check.coordinates = vec!["read".to_string()];
+    let fields = delego_ledger::PlanFields {
+        name: "Read, check, side".to_string(),
+        steps: vec![
+            step("read", &[], &["notes/read.md"]),
+            check,
+            step("side", &[], &[]),
+        ],
+        limits: delego_ledger::PlanLimits {
+            model_calls: 10,
+            total_tokens: 10_000,
+            rework_rounds: 1,
+            deadline_ms: 3_600_000,
+        },
+    };
+    let plan = delego_ledger::add_plan(
+        &world.database,
+        workspace,
+        delego_domain::PlanId::new(&mut SystemIds),
+        fields,
+        event(),
+        NOW,
+    )
+    .expect("plan");
+    let plan_run = delego_domain::PlanRunId::new(&mut SystemIds);
+    delego_ledger::start_plan_run(
+        &world.database,
+        workspace,
+        &plan.id,
+        1,
+        "test",
+        plan_run,
+        event(),
+        NOW,
+    )
+    .expect("plan run");
+    let written = artifact_by_run_of_class(&world, workspace, "INTERNAL", "notes/read.md");
+    let raw = Connection::open(world.dir.join("delego.db")).expect("raw");
+    let set_step = |key: &str, status: &str, task: &str| {
+        raw.execute(
+            "UPDATE plan_run_steps SET status = ?3, task_id = ?4, started_at = 1
+             WHERE plan_run_id = ?1 AND step_key = ?2",
+            params![plan_run.to_string(), key, status, task],
+        )
+        .expect("step");
+    };
+    set_step("read", "SUCCEEDED", &task_of_artifact(&world, &written));
+    let own_task: String = raw
+        .query_row(
+            "SELECT task_id FROM runs WHERE status = 'ACTIVE'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the world's task");
+    set_step("side", "RUNNING", &own_task);
+
+    // `check` has not run: `side` may not read what `read` wrote, whatever told it the id.
+    let outcome = world
+        .dispatch("u1", ArtifactRead::ID, &json!({"artifact_id": written}))
+        .await;
+    assert!(failed_definitely(&outcome), "{outcome:?}");
+    let text: String = raw
+        .query_row(
+            "SELECT group_concat(CAST(p.body AS TEXT), ' ') FROM events e
+             JOIN payloads p ON p.id = e.payload_ref WHERE e.kind LIKE 'operation.%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("payloads");
+    assert!(text.contains("has not checked yet"), "{text}");
+    assert!(!text.contains("Board minutes"), "nothing of its content");
+
+    // Once `check` succeeded, it reads it.
+    let checker = artifact_by_run_of_class(&world, workspace, "INTERNAL", "notes/check.md");
+    set_step("check", "SUCCEEDED", &task_of_artifact(&world, &checker));
+    let read = receipt(
+        world
+            .dispatch("u2", ArtifactRead::ID, &json!({"artifact_id": written}))
+            .await,
+    );
+    assert_eq!(read["text"], "Board minutes.");
+}

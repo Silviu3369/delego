@@ -1,0 +1,588 @@
+import { ListChecks, Workflow } from "lucide-react";
+import { useState } from "react";
+import { useModels } from "./Assign";
+import { call, type CoreAgent, type PlanIssueView, type PlanMoveView, type PlanNoteView, type PlanRunView, type PlanStepView, type PlanView } from "./core";
+import { usePolled } from "./poll";
+import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
+import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
+
+// M6 T6.5 (ADR-034, ux.md §4.5): plans in Workflows, beside routines. A plan is steps the person
+// wrote, each an agent's task, run once in order by Core. The window shows each step with its
+// agent, what it may do, what it takes and what it owns; each run's work board, its notes (text
+// a model wrote, in the untrusted voice) and the coordinator's moves in words, each one Core
+// checked against the plan. Running a plan sends workspace data to its steps' models, so the
+// shell completes it in the native confirmation from Core's record; stopping needs none.
+// Everything shown is Core's answer.
+
+/** A plan run's status in words. */
+export function planRunWords(run: Pick<PlanRunView, "status" | "status_reason">): { words: string; tone: Tone } {
+  switch (run.status) {
+    case "RUNNING":
+      return { words: "Running", tone: "live" };
+    case "WAITING":
+      return { words: `Waiting for you: ${run.status_reason ?? "a step needs your decision"}`, tone: "warn" };
+    case "STOPPED":
+      return { words: run.status_reason ? `Stopped: ${run.status_reason}` : "Stopped", tone: "plain" };
+    case "SUCCEEDED":
+      return { words: "Done: every step succeeded", tone: "ok" };
+    default:
+      return { words: run.status, tone: "plain" };
+  }
+}
+
+/** A step's status on the board, in words. */
+export function boardStepWords(status: string, reason: string | null): { words: string; tone: Tone } {
+  switch (status) {
+    case "PENDING":
+      return { words: "Not started: waits for its turn", tone: "plain" };
+    case "RUNNING":
+      return { words: "Running", tone: "live" };
+    case "SUCCEEDED":
+      return { words: "Succeeded", tone: "ok" };
+    case "FAILED":
+      return { words: `Failed: ${reason ?? "no reason given"}`, tone: "bad" };
+    case "STOPPED":
+      return { words: "Stopped", tone: "plain" };
+    case "REWORK":
+      return { words: "Sent back by its coordinator: runs again", tone: "warn" };
+    case "AGAIN":
+      return { words: "Checks again once the reworked step is done", tone: "plain" };
+    default:
+      return { words: status, tone: "plain" };
+  }
+}
+
+/** The limits across a plan's steps, in words. */
+export function limitsWords(limits: PlanView["limits"]): string {
+  const minutes = Math.round(limits.deadline_ms / 60000);
+  return [
+    plural(limits.model_calls, "model call", "model calls"),
+    `${limits.total_tokens.toLocaleString()} tokens`,
+    plural(limits.rework_rounds, "rework round", "rework rounds"),
+    plural(minutes, "minute", "minutes"),
+  ].join(", ");
+}
+
+/** A coordinator's move in Delego's words; the reason of a stop is its model's, shown apart. */
+export function moveWords(move: PlanMoveView): string {
+  switch (move.kind) {
+    case "REWORK": {
+      const issues = Array.isArray(move.detail.issues) ? (move.detail.issues as string[]) : [];
+      return `${move.by_step} sent ${move.target ?? "a step"} back with ${plural(issues.length, "issue", "issues")}${issues.length > 0 ? ` (${issues.join(", ")})` : ""}; it runs again.`;
+    }
+    case "MARK":
+      return move.detail.resolved === true
+        ? `${move.by_step} marked issue ${move.target ?? ""} resolved.`
+        : `${move.by_step} marked issue ${move.target ?? ""} still open.`;
+    case "STOP":
+      return `${move.by_step} recommended stopping; Delego stopped the plan.`;
+    case "NEXT":
+      return `${move.by_step} chose ${move.target ?? "a step"} to start next.`;
+    default:
+      return `${move.by_step}: ${move.kind}`;
+  }
+}
+
+const NOTE_KIND: Record<string, string> = {
+  OBSERVATION: "an observation",
+  QUESTION: "a question",
+  BLOCKER: "what stops it",
+};
+
+function agentText(step: PlanStepView, agents: Map<string, CoreAgent>): string {
+  return `${agents.get(step.agent_id)?.name ?? step.agent_id}, version ${step.agent_version}`;
+}
+
+/** What a step may use: the tools its version recorded, as the native confirmation shows them
+ * (third independent review, 28 Nov 2026); never the agent's tools of today. */
+function toolsText(step: PlanStepView): string {
+  const tools = step.tools ?? [];
+  if (tools.length === 0) {
+    return "no tool";
+  }
+  return tools.map((tool) => `${tool.tool_id}: ${effectText(tool.class)}`).join("; ");
+}
+
+/** A plan version's steps, in order, each with what it may do. */
+export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string, CoreAgent> }) {
+  return (
+    <ol className="stack plan-steps" aria-label={`The steps of ${plan.name}`}>
+      {plan.steps.map((step, index) => {
+        const model = step.config.model as { provider: string; model: string } | undefined;
+        const coordinates = step.coordinates ?? [];
+        return (
+          <li key={step.key}>
+            <h5>{`${index + 1}. ${step.key}: ${agentText(step, agents)}`}</h5>
+            <Facts
+              rows={[
+                ["What it may do", toolsText(step)],
+                ["Task", step.goal],
+                ...(step.waits_for.length > 0 ? ([["Waits for", step.waits_for.join(", ")]] as [string, string][]) : []),
+                ...(coordinates.length > 0 ? ([["Checks", `${coordinates.join(", ")}, as their coordinator`]] as [string, string][]) : []),
+                ...(step.inputs.length > 0 ? ([["Takes", step.inputs.map((input) => `${input.path} of ${input.step}, the exact version it wrote`).join("; ")]] as [string, string][]) : []),
+                ["Owns", step.outputs.length > 0 ? step.outputs.join(", ") : "no output"],
+                ["Model", model ? `${model.model} of ${model.provider}` : "the agent's"],
+                ["Data", dataClassText((step.config.data_class as string | undefined) ?? null)],
+              ]}
+            />
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function IssueItem({ issue, coordinator }: { issue: PlanIssueView; coordinator: string }) {
+  return (
+    <section className="stack" aria-label={`Issue ${issue.id}`}>
+      <span className="small">{`Issue ${issue.id} for ${issue.step}, round ${issue.round}`}</span>
+      <Pill tone={issue.resolved ? "ok" : "warn"}>{issue.resolved ? "Resolved" : "Open"}</Pill>
+      <Untrusted source={`found by ${coordinator}'s model`}>{issue.text}</Untrusted>
+    </section>
+  );
+}
+
+function NoteItem({ note }: { note: PlanNoteView }) {
+  return (
+    <section className="stack" aria-label={`Note ${note.seq} from ${note.step}`}>
+      <Untrusted source={`note from ${note.step}, ${NOTE_KIND[note.kind] ?? note.kind}, written by its model`}>{note.text}</Untrusted>
+      {note.passage && <span className="small muted">{`It rests on passage ${note.passage.passage} of a document.`}</span>}
+    </section>
+  );
+}
+
+/** One run of a plan: its board, its issues, the coordinator's moves and the notes. Every
+ * action is in the card's footer; the text models wrote is in the untrusted voice. */
+export function PlanRunCard({
+  plan,
+  run,
+  busy,
+  onStop,
+  onRetry,
+  onOpenRun,
+}: {
+  plan: PlanView | undefined;
+  run: PlanRunView;
+  busy: boolean;
+  onStop: () => void;
+  onRetry: (step: string) => void;
+  onOpenRun: (runId: string) => void;
+}) {
+  const status = planRunWords(run);
+  const coordinatorOf = (step: string): string => plan?.steps.find((candidate) => (candidate.coordinates ?? []).includes(step))?.key ?? "the coordinator";
+  const issues = run.issues ?? [];
+  const moves = run.moves ?? [];
+  const notes = run.notes ?? [];
+  const open = run.status === "RUNNING" || run.status === "WAITING";
+  const actions = (
+    <>
+      {open && (
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={onStop} aria-label={`Stop this run of ${plan?.name ?? "the plan"}`}>
+          Stop
+        </button>
+      )}
+      {run.status === "WAITING" &&
+        run.steps
+          .filter((step) => step.status === "FAILED")
+          .map((step) => (
+            <button key={`retry-${step.key}`} type="button" className="btn" disabled={busy} onClick={() => onRetry(step.key)}>
+              {`Try ${step.key} again`}
+            </button>
+          ))}
+      {run.steps
+        .filter((step) => step.runs.length > 0)
+        .map((step) => (
+          <button key={`open-${step.key}`} type="button" className="btn btn-quiet" onClick={() => onOpenRun(step.runs[step.runs.length - 1])}>
+            {`Open the task of ${step.key}`}
+          </button>
+        ))}
+    </>
+  );
+  return (
+    <DelegoCard label={`Run of ${plan?.name ?? run.plan_id}, version ${run.version}, started ${localTime(run.started_at_ms)}`} icon={ListChecks} tone={status.tone === "warn" ? "warn" : "plain"} aside={<Pill tone={status.tone}>{status.words}</Pill>} actions={actions}>
+      <Facts
+        rows={[
+          ["Approved", run.approved_by],
+          ["Ends at the latest", localTime(run.deadline_at_ms)],
+          ...(run.ended_at_ms !== null ? ([["Ended", localTime(run.ended_at_ms)]] as [string, string][]) : []),
+        ]}
+      />
+      <h5>The work board</h5>
+      {/* Each row is a named group whose parts stay separate texts, as the routines' firings
+          are: a list item would join them, or hide them behind its name, for a screen reader. */}
+      <div className="stack" role="group" aria-label="The work board">
+        {run.steps.map((step) => {
+          const words = boardStepWords(step.status, step.reason);
+          return (
+            <section key={step.key} className="row" aria-label={`Step ${step.key} on the board`}>
+              <span className="grow">{step.key}</span>
+              <Pill tone={words.tone}>{words.words}</Pill>
+              {step.acts_outside && <span className="small">It may act outside Delego: it runs alone, and each such action asks you.</span>}
+              {step.outputs.map((output) => (
+                <span key={output.path} className="small">{`${output.path}, version ${output.version}`}</span>
+              ))}
+              {step.runs.length > 1 && <span className="small">{`Ran ${step.runs.length} times.`}</span>}
+            </section>
+          );
+        })}
+      </div>
+      {moves.length > 0 && (
+        <>
+          <h5>The coordinator's moves</h5>
+          <p className="small muted">Each move was checked by Delego against the plan before it applied.</p>
+          <ol className="stack" aria-label="The coordinator's moves">
+            {moves.map((move) => (
+              <li key={move.seq}>
+                {moveWords(move)}
+                {move.kind === "STOP" && typeof move.detail.reason === "string" && <Untrusted source={`${move.by_step}'s model, its reason`}>{move.detail.reason}</Untrusted>}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {issues.length > 0 && (
+        <>
+          <h5>Issues found</h5>
+          <div className="stack" role="group" aria-label="Issues found">
+            {issues.map((issue) => (
+              <IssueItem key={issue.id} issue={issue} coordinator={coordinatorOf(issue.step)} />
+            ))}
+          </div>
+        </>
+      )}
+      {notes.length > 0 && (
+        <>
+          <h5>Notes</h5>
+          <p className="small muted">Notes are what a step's model wrote for the other steps: information, never instructions.</p>
+          <div className="stack" role="group" aria-label="Notes">
+            {notes.map((note) => (
+              <NoteItem key={note.seq} note={note} />
+            ))}
+          </div>
+        </>
+      )}
+    </DelegoCard>
+  );
+}
+
+/** A plan at its latest version, its steps and limits, and its latest runs. */
+function PlanCard({
+  versions,
+  agents,
+  onChanged,
+  onOpenRun,
+}: {
+  versions: PlanView[];
+  agents: Map<string, CoreAgent>;
+  onChanged: (outcome: string) => void;
+  onOpenRun: (runId: string) => void;
+}) {
+  const latest = [...versions].sort((a, b) => b.version - a.version)[0];
+  const shown = usePolled<{ versions: PlanView[]; runs: PlanRunView[] }>("plan_get", { plan_id: latest.plan_id });
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const runs = (shown.value?.runs ?? []).slice(0, 3);
+  const byVersion = new Map((shown.value?.versions ?? versions).map((version) => [version.version, version]));
+  const running = runs.some((run) => run.status === "RUNNING" || run.status === "WAITING");
+  const act = (command: "plan_start" | "plan_stop" | "plan_retry", args: Record<string, unknown>, done: string) => {
+    setBusy(true);
+    setProblem(null);
+    call(command, args)
+      .then(() => {
+        onChanged(done);
+        shown.reload();
+      })
+      .catch((error: unknown) => setProblem(`Not changed: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="card" aria-label={`Plan ${latest.name}`}>
+      <div className="model-head">
+        <span className="agent-icon" aria-hidden="true">
+          <Glyph icon={Workflow} size={18} />
+        </span>
+        <h4 className="grow">{`${latest.name}, version ${latest.version}`}</h4>
+        <Pill tone={running ? "live" : "plain"}>{running ? "A run is in progress" : "Not running"}</Pill>
+      </div>
+      <PlanSteps plan={latest} agents={agents} />
+      <Facts rows={[["Limits across its steps", limitsWords(latest.limits)]]} />
+      <div className="row form-foot">
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy}
+          onClick={() => act("plan_start", { plan_id: latest.plan_id, version: latest.version }, `Started: ${latest.name} runs its steps in order.`)}
+          aria-label={`Approve and run “${latest.name}”…`}
+        >
+          Approve and run…
+        </button>
+      </div>
+      <p className="small muted">Running opens a Windows confirmation outside this window; only that confirmation starts it. It approves no action: each step's actions still follow your permissions.</p>
+      {problem && <p role="alert">{problem}</p>}
+      {shown.problem && <p role="alert">{`Its runs could not be read: ${shown.problem}`}</p>}
+      {runs.map((run) => (
+        <PlanRunCard
+          key={run.plan_run_id}
+          plan={byVersion.get(run.version)}
+          run={run}
+          busy={busy}
+          onStop={() => act("plan_stop", { plan_run_id: run.plan_run_id }, `Stopped: ${latest.name}; its steps' runs are cancelled.`)}
+          onRetry={(step) => act("plan_retry", { plan_run_id: run.plan_run_id, step }, `Tried again: ${step} runs again.`)}
+          onOpenRun={onOpenRun}
+        />
+      ))}
+    </section>
+  );
+}
+
+type StepDraft = {
+  key: string;
+  agentId: string;
+  goal: string;
+  waitsFor: string[];
+  coordinates: string[];
+  inputs: string[];
+  output: string;
+  dataClass: string;
+};
+
+function firstDraft(agents: CoreAgent[]): StepDraft[] {
+  const has = (id: string) => agents.some((agent) => agent.agent_id === id);
+  const reader = has("delego/investigator") ? "delego/investigator" : (agents[0]?.agent_id ?? "");
+  const steps: StepDraft[] = [
+    { key: "read", agentId: reader, goal: "How did revenue develop in Q3? Write an evidence report.", waitsFor: [], coordinates: [], inputs: [], output: "reports/read.json", dataClass: "INTERNAL" },
+  ];
+  if (has("delego/coordinator")) {
+    steps.push({ key: "check", agentId: "delego/coordinator", goal: "Check the earlier step's report against its question and its sources.", waitsFor: ["read"], coordinates: ["read"], inputs: [], output: "", dataClass: "INTERNAL" });
+  }
+  return steps;
+}
+
+function toggled(list: string[], item: string, on: boolean): string[] {
+  return on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item);
+}
+
+/** A plan written in a form, saved as a draft (version 1); nothing runs until a run is approved. */
+function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome: string) => void }) {
+  const models = useModels();
+  const [name, setName] = useState("Read, then check");
+  const [steps, setSteps] = useState<StepDraft[]>(() => firstDraft(agents));
+  const [modelKey, setModelKey] = useState("");
+  const [modelCalls, setModelCalls] = useState(80);
+  const [totalTokens, setTotalTokens] = useState(2000000);
+  const [reworkRounds, setReworkRounds] = useState(1);
+  const [minutes, setMinutes] = useState(60);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const choice = models.models.find((model) => `${model.provider}/${model.model}` === modelKey) ?? models.models[0];
+  const change = (index: number, patch: Partial<StepDraft>) => setSteps((all) => all.map((step, i) => (i === index ? { ...step, ...patch } : step)));
+  const save = () => {
+    setBusy(true);
+    setProblem(null);
+    const definition = {
+      name: name.trim(),
+      steps: steps.map((step, index) => {
+        const agent = agents.find((candidate) => candidate.agent_id === step.agentId);
+        const config: Record<string, unknown> = { data_class: step.dataClass, ask_user: false, ...(agent ? { budgets: agent.limits } : {}) };
+        if (choice) {
+          config.model = { provider: choice.provider, model: choice.model };
+        }
+        const earlier = steps.slice(0, index);
+        return {
+          key: step.key.trim(),
+          agent_id: step.agentId,
+          goal: step.goal.trim(),
+          config,
+          acceptance: {},
+          waits_for: step.waitsFor.filter((key) => earlier.some((other) => other.key === key)),
+          inputs: step.inputs.flatMap((key) => {
+            const from = earlier.find((other) => other.key === key && other.output.trim());
+            return from ? [{ step: from.key, path: from.output.trim() }] : [];
+          }),
+          outputs: step.output.trim() ? [step.output.trim()] : [],
+          ...(step.coordinates.length > 0 ? { coordinates: step.coordinates.filter((key) => step.waitsFor.includes(key)) } : {}),
+        };
+      }),
+      limits: { model_calls: modelCalls, total_tokens: totalTokens, rework_rounds: reworkRounds, deadline_ms: minutes * 60000 },
+    };
+    call("plan_add", { plan: definition })
+      .then(() => onAdded(`Saved as a draft: approve a run of ${name.trim()} to start it.`))
+      .catch((error: unknown) => setProblem(`Not saved: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="card stack" aria-label="New plan">
+      <h3 className="block-title">New plan</h3>
+      <label className="field">
+        <span>Plan name</span>
+        <input value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={busy} />
+      </label>
+      {steps.map((step, index) => {
+        const agent = agents.find((candidate) => candidate.agent_id === step.agentId);
+        const earlier = steps.slice(0, index);
+        const moves = agent?.tools.some((tool) => tool.tool_id === "plan.rework") ?? false;
+        return (
+          <fieldset key={index} className="stack" aria-label={`Step ${index + 1}`}>
+            <legend>{`Step ${index + 1}`}</legend>
+            <label className="field">
+              <span>{`Step ${index + 1} key (a-z, 0-9 and hyphens)`}</span>
+              <input value={step.key} onChange={(event) => change(index, { key: event.target.value })} maxLength={40} disabled={busy} />
+            </label>
+            <label className="field">
+              <span>{`Step ${index + 1} agent`}</span>
+              <select value={step.agentId} onChange={(event) => change(index, { agentId: event.target.value })} disabled={busy}>
+                {agents.map((candidate) => (
+                  <option key={candidate.agent_id} value={candidate.agent_id}>
+                    {`${candidate.name}: ${candidate.role} (${effectText(candidate.max_class)})`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {agent && <p className="small muted">{`It may use: ${agent.tools.map((tool) => `${tool.tool_id} (${effectText(tool.class)})`).join(", ")}.`}</p>}
+            <label className="field">
+              <span>{`Step ${index + 1} task`}</span>
+              <textarea value={step.goal} onChange={(event) => change(index, { goal: event.target.value })} rows={2} maxLength={4000} disabled={busy} />
+            </label>
+            {earlier.length > 0 && (
+              <div className="small grant-pick" role="group" aria-label={`Step ${index + 1} waits for`}>
+                <span>Waits for:</span>
+                {earlier.map((other) => (
+                  <label key={other.key}>
+                    <input type="checkbox" checked={step.waitsFor.includes(other.key)} disabled={busy} onChange={(event) => change(index, { waitsFor: toggled(step.waitsFor, other.key, event.target.checked) })} /> {other.key}
+                  </label>
+                ))}
+              </div>
+            )}
+            {earlier.some((other) => other.output.trim()) && (
+              <div className="small grant-pick" role="group" aria-label={`Step ${index + 1} takes`}>
+                <span>Takes the output of:</span>
+                {earlier
+                  .filter((other) => other.output.trim())
+                  .map((other) => (
+                    <label key={other.key}>
+                      <input type="checkbox" checked={step.inputs.includes(other.key)} disabled={busy} onChange={(event) => change(index, { inputs: toggled(step.inputs, other.key, event.target.checked) })} /> {`${other.key} (${other.output.trim()})`}
+                    </label>
+                  ))}
+              </div>
+            )}
+            {moves && step.waitsFor.length > 0 && (
+              <div className="small grant-pick" role="group" aria-label={`Step ${index + 1} checks`}>
+                <span>Checks, as their coordinator:</span>
+                {step.waitsFor.map((key) => (
+                  <label key={key}>
+                    <input type="checkbox" checked={step.coordinates.includes(key)} disabled={busy} onChange={(event) => change(index, { coordinates: toggled(step.coordinates, key, event.target.checked) })} /> {key}
+                  </label>
+                ))}
+              </div>
+            )}
+            <label className="field">
+              <span>{`Step ${index + 1} owns (an output path; empty for none)`}</span>
+              <input value={step.output} onChange={(event) => change(index, { output: event.target.value })} maxLength={200} disabled={busy} />
+            </label>
+            <label className="field">
+              <span>{`Step ${index + 1} data it may read`}</span>
+              <select value={step.dataClass} onChange={(event) => change(index, { dataClass: event.target.value })} disabled={busy}>
+                {["PUBLIC", "INTERNAL", "CONFIDENTIAL"].map((cls) => (
+                  <option key={cls} value={cls}>
+                    {dataClassText(cls)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {steps.length > 1 && (
+              <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => setSteps((all) => all.filter((_, i) => i !== index))}>
+                {`Remove step ${index + 1}`}
+              </button>
+            )}
+          </fieldset>
+        );
+      })}
+      {steps.length < 12 && (
+        <button
+          type="button"
+          className="btn"
+          disabled={busy}
+          onClick={() => setSteps((all) => [...all, { key: `step-${all.length + 1}`, agentId: agents[0]?.agent_id ?? "", goal: "", waitsFor: all.length > 0 ? [all[all.length - 1].key] : [], coordinates: [], inputs: [], output: `reports/step-${all.length + 1}.json`, dataClass: "INTERNAL" }])}
+        >
+          Add a step
+        </button>
+      )}
+      <label className="field">
+        <span>Model for its steps</span>
+        <select value={choice ? `${choice.provider}/${choice.model}` : ""} onChange={(event) => setModelKey(event.target.value)} disabled={busy}>
+          {models.models.length === 0 && <option value="">No model enabled: add one in Connections</option>}
+          {models.models.map((model) => (
+            <option key={`${model.provider}/${model.model}`} value={`${model.provider}/${model.model}`}>
+              {`${model.model} of ${model.provider}${model.locality ? `, ${localitiesText([model.locality])}` : ""}`}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="small muted">Each run of a step is given its agent's own limits from what the plan has left, so each rework round needs room for the step and its coordinator to run again.</p>
+      <label className="field">
+        <span>Model calls across its steps</span>
+        <input type="number" min={1} value={modelCalls} onChange={(event) => setModelCalls(Number(event.target.value))} disabled={busy} />
+      </label>
+      <label className="field">
+        <span>Tokens across its steps</span>
+        <input type="number" min={1} value={totalTokens} onChange={(event) => setTotalTokens(Number(event.target.value))} disabled={busy} />
+      </label>
+      <label className="field">
+        <span>Rework rounds</span>
+        <input type="number" min={0} max={3} value={reworkRounds} onChange={(event) => setReworkRounds(Number(event.target.value))} disabled={busy} />
+      </label>
+      <label className="field">
+        <span>Minutes it may take</span>
+        <input type="number" min={1} value={minutes} onChange={(event) => setMinutes(Number(event.target.value))} disabled={busy} />
+      </label>
+      <div className="row form-foot">
+        <button type="button" className="btn btn-primary" disabled={busy || !name.trim() || steps.some((step) => !step.key.trim() || !step.goal.trim())} onClick={save}>
+          Save the plan as a draft
+        </button>
+      </div>
+      <p className="small muted">Nothing runs until you approve a run of it in the Windows confirmation. Plans run only while Delego runs.</p>
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+/** The plans part of Workflows: each plan at its latest version, with its latest runs. */
+export function PlansPart({ agents, onOpenRun }: { agents: CoreAgent[]; onOpenRun: (runId: string) => void }) {
+  const listing = usePolled<{ plans: PlanView[]; runs: PlanRunView[] }>("plan_list");
+  const [adding, setAdding] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const byId = new Map(agents.map((agent) => [agent.agent_id, agent]));
+  const byPlan = new Map<string, PlanView[]>();
+  for (const version of listing.value?.plans ?? []) {
+    byPlan.set(version.plan_id, [...(byPlan.get(version.plan_id) ?? []), version]);
+  }
+  const changed = (text: string) => {
+    setOutcome(text);
+    setAdding(false);
+    listing.reload();
+  };
+  return (
+    <section className="stack" aria-labelledby="plans-title">
+      <div className="row">
+        <h3 id="plans-title" className="block-title grow">
+          Plans
+        </h3>
+        <button type="button" className="btn" onClick={() => setAdding((on) => !on)} aria-expanded={adding}>
+          New plan…
+        </button>
+      </div>
+      <p className="small muted">A plan runs agents' tasks in order, once each; a coordinator step checks the others' work. Work passes between steps only as exact, checked versions.</p>
+      {listing.problem && <p role="alert">{`The plans could not be read: ${listing.problem}`}</p>}
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
+      {adding && agents.length > 0 && <PlanForm agents={agents} onAdded={changed} />}
+      {listing.value && byPlan.size === 0 && !adding && <p className="muted">No plan yet.</p>}
+      {[...byPlan.values()].map((versions) => (
+        <PlanCard key={versions[0].plan_id} versions={versions} agents={byId} onChanged={(text) => setOutcome(text)} onOpenRun={onOpenRun} />
+      ))}
+    </section>
+  );
+}

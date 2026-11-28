@@ -1302,6 +1302,10 @@ fn plan_view() -> PlanView {
             }],
             outputs: vec!["notes/merged.md".to_string()],
             coordinates: vec!["read".to_string()],
+            tools: vec![PlanToolView {
+                tool_id: "artifact.read".to_string(),
+                class: "R1".to_string(),
+            }],
         }],
         limits: plan_definition().limits,
         created_at_ms: 1_796_025_600_000,
@@ -1334,6 +1338,31 @@ fn plan_run_view() -> PlanRunView {
             }],
             runs: vec!["run".to_string()],
             latest_run_status: Some("SUCCEEDED".to_string()),
+        }],
+        notes: vec![PlanNoteView {
+            seq: 1,
+            step: "read".to_string(),
+            run_id: "run".to_string(),
+            kind: "OBSERVATION".to_string(),
+            text: "The notes disagree on Q3.".to_string(),
+            passage: Some(serde_json::json!({"source_id": "s", "passage": 2})),
+            data_class: "INTERNAL".to_string(),
+            created_at_ms: 1_796_025_600_000,
+        }],
+        issues: vec![PlanIssueView {
+            id: "read-1-1".to_string(),
+            step: "read".to_string(),
+            round: 1,
+            text: "Cite the passage.".to_string(),
+            resolved: false,
+            data_class: "INTERNAL".to_string(),
+        }],
+        moves: vec![PlanMoveView {
+            seq: 1,
+            by_step: "check".to_string(),
+            kind: "REWORK".to_string(),
+            target: Some("read".to_string()),
+            detail: serde_json::json!({"issues": ["read-1-1"]}),
         }],
     }
 }

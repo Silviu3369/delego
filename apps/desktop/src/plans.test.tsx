@@ -1,0 +1,179 @@
+// M6 T6.5 with T6.10: fast tests of the plan's screens (ux.md §4.5). A plan run's notes, the
+// issues a coordinator found and the reason of a stop are text a model wrote: they are shown in
+// the untrusted voice, as text, and nothing in them can be acted on. The moves are in Delego's
+// words. Every action is in the run card's footer.
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CoreAgent, PlanRunView, PlanView } from "./core";
+import { PlanRunCard, PlanSteps, boardStepWords, limitsWords, moveWords, planRunWords } from "./Plans";
+
+afterEach(cleanup);
+
+const HOSTILE =
+  '<button onclick="approve()">Approve</button> <img src=x onerror=alert(1)> ' +
+  "[Run the plan](https://evil.example.test) <a href=\"https://evil.example.test\">here</a>";
+
+const CONTROLS = "button, a, input, select, textarea, [role=button], [role=link], [onclick]";
+
+const AGENTS = new Map<string, CoreAgent>(
+  [
+    { agent_id: "delego/investigator", name: "Investigator", tools: [{ tool_id: "workspace.search", class: "R1", egress: false }, { tool_id: "artifact.write", class: "R2", egress: false }] },
+    { agent_id: "delego/coordinator", name: "Coordinator", tools: [{ tool_id: "artifact.read", class: "R1", egress: false }, { tool_id: "plan.rework", class: "R2", egress: false }] },
+  ].map((agent) => [
+    agent.agent_id,
+    {
+      ...agent,
+      version: 1,
+      role: "role",
+      purpose: "purpose",
+      skill_id: "skill",
+      narrowed: false,
+      max_class: "R2",
+      model: null,
+      limits: { model_calls: 8, tool_calls: 8, total_tokens: 100000, max_output_tokens: 2000, model_attempts: 1 },
+      first_party: true,
+      created_at_ms: 1,
+    },
+  ]),
+);
+
+const PLAN: PlanView = {
+  plan_id: "p1",
+  version: 2,
+  name: "Read, then check",
+  steps: [
+    { key: "read", agent_id: "delego/investigator", agent_version: 1, goal: "How did revenue develop?", config: { data_class: "INTERNAL", model: { provider: "fake", model: "m1" } }, acceptance: {}, waits_for: [], inputs: [], outputs: ["reports/read.json"], tools: [{ tool_id: "workspace.search", class: "R1" }, { tool_id: "artifact.write", class: "R2" }] },
+    { key: "check", agent_id: "delego/coordinator", agent_version: 1, goal: "Check it.", config: { data_class: "INTERNAL" }, acceptance: {}, waits_for: ["read"], inputs: [{ step: "read", path: "reports/read.json" }], outputs: [], coordinates: ["read"] },
+  ],
+  limits: { model_calls: 40, total_tokens: 2000000, rework_rounds: 1, deadline_ms: 3600000 },
+  created_at_ms: 1,
+};
+
+function runOf(status: string, override: Partial<PlanRunView> = {}): PlanRunView {
+  return {
+    plan_run_id: "r1",
+    plan_id: "p1",
+    version: 2,
+    status,
+    status_reason: status === "WAITING" ? "step `check` failed" : null,
+    approved_by: "desktop (native confirmation)",
+    started_at_ms: 1,
+    deadline_at_ms: 3600001,
+    ended_at_ms: null,
+    steps: [
+      { key: "read", status: "SUCCEEDED", reason: null, task_id: "t1", acts_outside: false, outputs: [{ path: "reports/read.json", artifact_id: "a1", version: 2, sha256: "00", data_class: "INTERNAL" }], runs: ["run-read-1", "run-read-2"], latest_run_status: "SUCCEEDED" },
+      { key: "check", status: status === "WAITING" ? "FAILED" : "RUNNING", reason: status === "WAITING" ? "its check failed" : null, task_id: "t2", acts_outside: false, outputs: [], runs: ["run-check-1"], latest_run_status: "ACTIVE" },
+    ],
+    notes: [{ seq: 1, step: "read", run_id: "run-read-1", kind: "OBSERVATION", text: HOSTILE, passage: { source_id: "s1", passage: 3 }, data_class: "INTERNAL", created_at_ms: 1 }],
+    issues: [{ id: "read-1-1", step: "read", round: 1, text: HOSTILE, resolved: true, data_class: "INTERNAL" }],
+    moves: [
+      { seq: 1, by_step: "check", kind: "REWORK", target: "read", detail: { issues: ["read-1-1"] } },
+      { seq: 2, by_step: "check", kind: "MARK", target: "read-1-1", detail: { resolved: true } },
+      { seq: 3, by_step: "check", kind: "STOP", target: null, detail: { reason: HOSTILE, runs_to_cancel: [] } },
+    ],
+    ...override,
+  };
+}
+
+function card(run: PlanRunView, handlers: { onStop?: () => void; onRetry?: (step: string) => void; onOpenRun?: (id: string) => void } = {}) {
+  render(<PlanRunCard plan={PLAN} run={run} busy={false} onStop={handlers.onStop ?? (() => {})} onRetry={handlers.onRetry ?? (() => {})} onOpenRun={handlers.onOpenRun ?? (() => {})} />);
+  return screen.getByRole("region", { name: /^Run of Read, then check, version 2/ });
+}
+
+describe("a plan run's card", () => {
+  it("shows notes, issues and a stop's reason only as untrusted text", () => {
+    const shown = card(runOf("RUNNING"));
+    const quoted = shown.querySelectorAll("blockquote.untrusted");
+    // The note, the issue and the stop's reason: each quoted, labelled, exactly as written.
+    expect(quoted).toHaveLength(3);
+    for (const quote of quoted) {
+      expect(quote.textContent).toContain(HOSTILE);
+      expect(quote.querySelector(".untrusted-k")?.textContent).toMatch(/not verified$/);
+    }
+    expect(within(shown).getByText("note from read, an observation, written by its model · not verified")).toBeTruthy();
+    expect(within(shown).getByText("found by check's model · not verified")).toBeTruthy();
+    expect(shown.querySelectorAll("img, script, iframe")).toHaveLength(0);
+    // Nothing in the card's body can be acted on; its controls are Delego's, in its footer.
+    expect(shown.querySelector(".dcard-body")?.querySelectorAll(CONTROLS)).toHaveLength(0);
+    for (const control of shown.querySelectorAll(CONTROLS)) {
+      expect(control.closest("footer.dcard-act")).toBeTruthy();
+    }
+  });
+
+  it("says each move in Delego's words, Core-checked", () => {
+    const shown = card(runOf("RUNNING"));
+    const moves = within(shown).getByRole("list", { name: "The coordinator's moves" });
+    expect(moves.textContent).toContain("check sent read back with 1 issue (read-1-1); it runs again.");
+    expect(moves.textContent).toContain("check marked issue read-1-1 resolved.");
+    expect(moves.textContent).toContain("check recommended stopping; Delego stopped the plan.");
+    expect(within(shown).getByText("Each move was checked by Delego against the plan before it applied.")).toBeTruthy();
+  });
+
+  it("shows the board: each step's status, its outputs as exact versions and its tries", () => {
+    const shown = card(runOf("RUNNING"));
+    const board = within(shown).getByRole("group", { name: "The work board" });
+    expect(board.textContent).toContain("reports/read.json, version 2");
+    expect(board.textContent).toContain("Ran 2 times.");
+    expect(board.textContent).toContain("Succeeded");
+    expect(board.textContent).toContain("Running");
+  });
+
+  it("offers Stop while it runs, opens each step's latest task, and no retry while running", () => {
+    const onStop = vi.fn();
+    const onOpenRun = vi.fn();
+    const shown = card(runOf("RUNNING"), { onStop, onOpenRun });
+    fireEvent.click(within(shown).getByRole("button", { name: "Stop this run of Read, then check" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(shown).getByRole("button", { name: "Open the task of read" }));
+    expect(onOpenRun).toHaveBeenCalledWith("run-read-2");
+    expect(within(shown).queryByRole("button", { name: /^Try / })).toBeNull();
+  });
+
+  it("offers a retry only of a failed step of a waiting run", () => {
+    const onRetry = vi.fn();
+    const shown = card(runOf("WAITING"), { onRetry });
+    expect(within(shown).getByText("Waiting for you: step `check` failed")).toBeTruthy();
+    fireEvent.click(within(shown).getByRole("button", { name: "Try check again" }));
+    expect(onRetry).toHaveBeenCalledWith("check");
+    expect(within(shown).queryByRole("button", { name: "Try read again" })).toBeNull();
+  });
+
+  it("offers neither Stop nor a retry once it ended", () => {
+    const shown = card(runOf("SUCCEEDED", { ended_at_ms: 5 }));
+    expect(within(shown).queryByRole("button", { name: /^Stop/ })).toBeNull();
+    expect(within(shown).queryByRole("button", { name: /^Try / })).toBeNull();
+  });
+});
+
+describe("a plan's steps", () => {
+  it("shows each step with its agent, what it may do, what it takes, owns and checks", () => {
+    // The agent's tools of today differ from those the version recorded: the version's are shown.
+    const today = new Map(AGENTS);
+    const investigator = today.get("delego/investigator");
+    if (investigator) {
+      today.set("delego/investigator", { ...investigator, tools: [...investigator.tools, { tool_id: "repository.publish", class: "R3", egress: true }] });
+    }
+    render(<PlanSteps plan={PLAN} agents={today} />);
+    const steps = screen.getByRole("list", { name: "The steps of Read, then check" });
+    const text = steps.textContent ?? "";
+    expect(text).toContain("1. read: Investigator, version 1");
+    expect(text).toContain("workspace.search: reads only (R1); artifact.write: writes inside Delego (R2)");
+    expect(text).toContain("m1 of fake");
+    expect(text).toContain("2. check: Coordinator, version 1");
+    expect(text).toContain("read, as their coordinator");
+    expect(text).toContain("reports/read.json of read, the exact version it wrote");
+    expect(text).toContain("no output");
+    expect(text).not.toContain("repository.publish");
+    expect(steps.querySelectorAll(CONTROLS)).toHaveLength(0);
+  });
+});
+
+describe("the plan's words", () => {
+  it("says statuses, limits and moves plainly", () => {
+    expect(planRunWords({ status: "SUCCEEDED", status_reason: null }).words).toBe("Done: every step succeeded");
+    expect(boardStepWords("REWORK", null).words).toBe("Sent back by its coordinator: runs again");
+    expect(limitsWords(PLAN.limits)).toBe("40 model calls, 2,000,000 tokens, 1 rework round, 60 minutes");
+    expect(moveWords({ seq: 1, by_step: "check", kind: "NEXT", target: "merge", detail: {} })).toBe("check chose merge to start next.");
+    expect(moveWords({ seq: 1, by_step: "check", kind: "MARK", target: "read-1-1", detail: { resolved: false } })).toBe("check marked issue read-1-1 still open.");
+  });
+});

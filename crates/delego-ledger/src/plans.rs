@@ -79,6 +79,20 @@ pub struct PlanStep {
     /// The steps it checks, as their coordinator (M6 T6.4): each one it waits for directly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// The tools its task resolved to when this version was written, each with its class: what
+    /// the native confirmation of a run shows. Core holds a step whose task resolves to other
+    /// tools when it starts (third independent review, 28 Nov 2026).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<StepTool>,
+}
+
+/// A tool a step's task may use, with its side-effect class, as recorded in a plan version.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepTool {
+    pub tool_id: String,
+    /// `R0` to `R4`.
+    pub class: String,
 }
 
 /// An output a step takes from an earlier step.
@@ -1533,9 +1547,10 @@ fn check_note(note: &NewNote) -> Result<(), LedgerError> {
 }
 
 /// Posts a note for the plan step whose running run is `note.run`, with `plan.note_posted` on
-/// the plan run's stream. Invariant: only the latest run of a RUNNING step of a RUNNING plan run
-/// of this workspace posts, as its own step, at most [`NOTES_PER_STEP_MAX`] notes. A note with
-/// an idempotency key already recorded is that note, returned as it was: nothing is written.
+/// the plan run's stream. Invariant: only the latest run of a RUNNING step of a RUNNING (or
+/// WAITING) plan run of this workspace posts, as its own step, at most [`NOTES_PER_STEP_MAX`]
+/// notes. A note with an idempotency key already recorded is that note, returned as it was:
+/// nothing is written.
 pub fn post_note(
     database: &Database,
     workspace: WorkspaceId,
@@ -1568,7 +1583,9 @@ pub fn post_note(
             params![run_text],
             |row| row.get(0),
         )?;
-        if step_status != "RUNNING" || plan_status != "RUNNING" || latest != run_text {
+        // A step runs on while its plan waits for the person (third independent review, 28 Nov
+        // 2026): its notes are recorded as in a running plan; a stopped or ended plan takes none.
+        if step_status != "RUNNING" || !plan_open(&plan_status) || latest != run_text {
             return Err(invalid(format!(
                 "step `{step}` is not running: it posts no note"
             )));
@@ -1814,8 +1831,15 @@ fn move_with_key(tx: &Transaction<'_>, key: &str) -> Result<Option<MoveRecord>, 
     }))
 }
 
-/// The coordinator step a run is the latest run of, in a running plan run of the workspace:
-/// (plan run, its step). Invariant: found from the run's task, never from a model's words.
+/// Whether a plan run's status lets its running steps post notes and move: RUNNING, or WAITING
+/// for the person while they run on. Nothing new starts while it waits.
+fn plan_open(status: &str) -> bool {
+    matches!(status, "RUNNING" | "WAITING")
+}
+
+/// The coordinator step a run is the latest run of, in a running or waiting plan run of the
+/// workspace: (plan run, its step). Invariant: found from the run's task, never from a model's
+/// words.
 fn moving_step(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
@@ -1845,7 +1869,9 @@ fn moving_step(
         params![run],
         |row| row.get(0),
     )?;
-    if step_status != "RUNNING" || plan_status != "RUNNING" || latest != run {
+    // As for notes: a coordinator that runs on while its plan waits still moves, or the steps
+    // it checks would count as checked without it (third independent review, 28 Nov 2026).
+    if step_status != "RUNNING" || !plan_open(&plan_status) || latest != run {
         return Err(invalid(format!(
             "step `{key}` is not running: it moves nothing"
         )));
@@ -2299,6 +2325,143 @@ pub fn run_coordinator_again(
         )?;
         Ok(true)
     })
+}
+
+// ---- What a step may not read yet (second and third independent reviews) -----------------
+
+/// The steps `key` waits for in a version's `steps`, directly or through others.
+pub fn ancestors_of(steps: &[PlanStep], key: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut next: Vec<String> = steps
+        .iter()
+        .find(|step| step.key == key)
+        .map(|step| step.waits_for.clone())
+        .unwrap_or_default();
+    while let Some(waited) = next.pop() {
+        if found.contains(&waited) {
+            continue;
+        }
+        if let Some(step) = steps.iter().find(|step| step.key == waited) {
+            next.extend(step.waits_for.iter().cloned());
+        }
+        found.push(waited);
+    }
+    found
+}
+
+/// The step of a version's `steps` that coordinates `key`, if any (`check_plan`: at most one).
+pub fn coordinator_in<'a>(steps: &'a [PlanStep], key: &str) -> Option<&'a PlanStep> {
+    steps
+        .iter()
+        .find(|step| step.coordinates.iter().any(|target| target == key))
+}
+
+/// Whether what the step `owner` wrote is hidden from the step `reader` of the same plan run.
+/// Invariant: `owner` has a coordinator that has not succeeded, and `reader` is neither `owner`
+/// nor that coordinator, nor waits for it: such a reader would build on a version the
+/// coordinator may still send back. A coordinator is never coordinated, so once it succeeded its
+/// check is final.
+pub fn unchecked_for(steps: &[PlanStep], stored: &[StepRecord], owner: &str, reader: &str) -> bool {
+    let Some(coordinator) = coordinator_in(steps, owner) else {
+        return false;
+    };
+    let checked = stored
+        .iter()
+        .any(|step| step.key == coordinator.key && step.status == StepStatus::Succeeded);
+    if checked || reader == owner || reader == coordinator.key {
+        return false;
+    }
+    !ancestors_of(steps, reader).contains(&coordinator.key)
+}
+
+/// The plan run and step whose task the run `run` belongs to, in the workspace.
+fn step_of_run(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: &str,
+) -> Result<Option<(String, String)>, LedgerError> {
+    Ok(connection
+        .query_row(
+            "SELECT s.plan_run_id, s.step_key
+             FROM runs r JOIN plan_run_steps s ON s.task_id = r.task_id
+             JOIN plan_runs p ON p.id = s.plan_run_id
+             WHERE r.id = ?1 AND p.workspace_id = ?2",
+            params![run, workspace.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Whether the run `reader` may not read yet what the run `writer` wrote (`artifact.read`, third
+/// independent review, 28 Nov 2026): both are runs of steps of one plan run of the workspace,
+/// and [`unchecked_for`] holds for their steps now. A run that is no plan step, or a writer of
+/// another plan run, hides nothing here; the data class is checked apart.
+pub fn hidden_from_run(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    reader: RunId,
+    writer: &str,
+) -> Result<bool, LedgerError> {
+    let (Some((plan_run, reading)), Some((written_in, owner))) = (
+        step_of_run(connection, workspace, &reader.to_string())?,
+        step_of_run(connection, workspace, writer)?,
+    ) else {
+        return Ok(false);
+    };
+    if plan_run != written_in {
+        return Ok(false);
+    }
+    let record = plan_run_in(connection, workspace, &plan_run)?
+        .ok_or_else(|| invalid("a plan run step without its plan run"))?;
+    let version = plan_versions(connection, workspace, &record.plan_id)?
+        .into_iter()
+        .find(|version| version.version == record.version)
+        .ok_or_else(|| invalid("a plan run without its version"))?;
+    Ok(unchecked_for(
+        &version.fields.steps,
+        &record.steps,
+        &owner,
+        &reading,
+    ))
+}
+
+/// Every move of a plan run of the workspace, in the order they were made (M6 T6.5: the window
+/// shows them). Read only; `to_cancel` is left empty (it is the stop's own answer, kept in its
+/// detail).
+pub fn plan_moves(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+) -> Result<Vec<MoveRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT m.plan_run_id, m.seq, m.by_step, m.kind, m.target, m.detail_json
+         FROM plan_moves m JOIN plan_runs p ON p.id = m.plan_run_id
+         WHERE m.plan_run_id = ?1 AND p.workspace_id = ?2 ORDER BY m.seq",
+    )?;
+    let rows = statement.query_map(params![run.to_string(), workspace.to_string()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })?;
+    let mut moves = Vec::new();
+    for row in rows {
+        let (plan_run_id, seq, by_step, kind, target, detail) = row?;
+        moves.push(MoveRecord {
+            plan_run_id,
+            seq,
+            by_step,
+            kind,
+            target,
+            detail: serde_json::from_str(&detail).map_err(|_| invalid("a stored move"))?,
+            to_cancel: Vec::new(),
+        });
+    }
+    Ok(moves)
 }
 
 /// Every issue of a plan run of the workspace, in the order they were found.

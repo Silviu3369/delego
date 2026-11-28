@@ -89,6 +89,13 @@
           },
           "type": "array"
         },
+        "tools": {
+          "description": "The tools its task resolved to when this version was written, each with its class: what\na run's native confirmation shows, and all a run of this version lets the step use.",
+          "items": {
+            "$ref": "#/$defs/PlanToolView"
+          },
+          "type": "array"
+        },
         "waits_for": {
           "items": {
             "type": "string"
@@ -106,6 +113,23 @@
         "waits_for",
         "inputs",
         "outputs"
+      ],
+      "type": "object"
+    },
+    "PlanToolView": {
+      "additionalProperties": false,
+      "description": "A tool a plan step may use, with its class, as its version recorded it.",
+      "properties": {
+        "class": {
+          "type": "string"
+        },
+        "tool_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id",
+        "class"
       ],
       "type": "object"
     },

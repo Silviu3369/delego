@@ -12,9 +12,9 @@ use delego_domain::{
 use delego_ledger::{
     LedgerError, Move, NewMove, NewNote, NewRun, NoteKind, PlanFields, PlanLimits, PlanRunStatus,
     PlanStep, StepClose, StepInput, StepOutput, StepStatus, StreamId, add_plan, close_step,
-    hold_plan_run, plan_issues, plan_notes, plan_run, plan_runs, plan_versions, post_note,
-    record_move, retry_step, rework_step, run_coordinator_again, start_plan_run, start_step,
-    stop_plan_run, update_plan, verify_chain,
+    hidden_from_run, hold_plan_run, plan_issues, plan_moves, plan_notes, plan_run, plan_runs,
+    plan_versions, post_note, record_move, retry_step, rework_step, run_coordinator_again,
+    start_plan_run, start_step, stop_plan_run, update_plan, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -59,6 +59,7 @@ fn workspace(name: &str) -> (Database, PathBuf, WorkspaceId) {
 
 fn step(key: &str, waits_for: &[&str], outputs: &[&str]) -> PlanStep {
     PlanStep {
+        tools: Vec::new(),
         key: key.to_string(),
         agent_id: "delego/investigator".to_string(),
         agent_version: 1,
@@ -2164,4 +2165,235 @@ fn a_coordinator_that_may_act_outside_runs_alone_when_it_runs_again() {
         ),
         "runs alone",
     );
+}
+
+/// M6 T6.5: the window reads a plan run's moves as recorded, in the order they were made; a
+/// refused move is not one of them, and another workspace reads none.
+#[test]
+fn a_plan_runs_moves_are_read_as_recorded_in_order_and_only_in_its_workspace() {
+    let (database, path, workspace) = workspace("move-read");
+    let (_, run) = running(&database, workspace, coordinated(1));
+    let (_, check_run) = read_done_check_started(&database, &path, workspace, run);
+    let reworked = record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Rework {
+                step: "read".to_string(),
+                issues: vec!["Cite the passage.".to_string()],
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("rework");
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_run,
+                Move::Rework {
+                    step: "merge".to_string(),
+                    issues: vec!["Do it all again.".to_string()],
+                },
+            ),
+            event(),
+            NOW,
+        ),
+        "coordinate",
+    );
+    let marked = record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Mark {
+                issue: "read-1-1".to_string(),
+                resolved: true,
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("mark");
+
+    let reader = database.reader().expect("reader");
+    let moves = plan_moves(&reader, workspace, run).expect("moves");
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert_eq!(
+        (
+            moves[0].seq,
+            moves[0].by_step.as_str(),
+            moves[0].kind.as_str()
+        ),
+        (1, "check", "REWORK")
+    );
+    assert_eq!(moves[0].target.as_deref(), Some("read"));
+    assert_eq!(moves[0].detail, reworked.detail);
+    assert_eq!(moves[0].detail, json!({"issues": ["read-1-1"]}));
+    assert_eq!((moves[1].seq, moves[1].kind.as_str()), (2, "MARK"));
+    assert_eq!(moves[1].detail, marked.detail);
+    assert_eq!(moves[1].detail, json!({"resolved": true}));
+
+    let elsewhere = WorkspaceId::new(&mut SystemIds);
+    assert!(
+        plan_moves(&reader, elsewhere, run)
+            .expect("moves")
+            .is_empty(),
+        "another workspace reads none of them"
+    );
+}
+
+/// Third independent review, 28 Nov 2026 (finding 5): a step that runs while its plan waits
+/// (another step failed while it ran, or it was tried again while another still failed) moves
+/// and posts notes like any running step: a coordinator whose moves were refused there could end
+/// with the work it checks counted as checked.
+#[test]
+fn a_step_running_while_its_plan_waits_still_moves_and_posts_notes() {
+    let (database, path, workspace) = workspace("waiting-moves");
+    // `read`, `check` (its coordinator), `merge`, and `side`, which waits for nothing.
+    let mut fields = coordinated(1);
+    fields.steps.push(step("side", &[], &[]));
+    let (_, run) = running(&database, workspace, fields);
+    let (_, check_run) = read_done_check_started(&database, &path, workspace, run);
+    let side = new_run(workspace);
+    let side_run = side.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        false,
+        side,
+        events(),
+        NOW,
+    )
+    .expect("side");
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "UPDATE runs SET status = 'FAILED' WHERE id = ?1",
+            [side_run.to_string()],
+        )
+        .expect("side's run fails");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        StepClose::Failed("side broke".to_string()),
+        events(),
+        NOW,
+    )
+    .expect("side fails");
+    {
+        let reader = database.reader().expect("reader");
+        let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+        assert_eq!(record.status, PlanRunStatus::Waiting);
+    }
+
+    // `check` still runs: its rework and its note are recorded, as in a running plan.
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Rework {
+                step: "read".to_string(),
+                issues: vec!["Cite the passage.".to_string()],
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("a rework while the plan waits");
+    assert_eq!(
+        status_of(&database, workspace, run, "read"),
+        StepStatus::Rework
+    );
+    post_note(
+        &database,
+        workspace,
+        note(check_run, NoteKind::Observation, "The passage is missing."),
+        event(),
+        NOW,
+    )
+    .expect("a note while the plan waits");
+
+    // A step that does not run still moves nothing and posts nothing.
+    refused(
+        post_note(
+            &database,
+            workspace,
+            note(side_run, NoteKind::Blocker, "I broke."),
+            event(),
+            NOW,
+        ),
+        "not running",
+    );
+    // Nothing starts while it waits: the reworked step waits for the person's decision.
+    let reader = database.reader().expect("reader");
+    let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+    assert_eq!(record.status, PlanRunStatus::Waiting);
+}
+
+/// Third independent review, 28 Nov 2026 (finding 4): what a coordinated step wrote is hidden,
+/// until its coordinator succeeded, from a step of the same plan run that does not wait for that
+/// coordinator; `artifact.read` refuses it, whatever id a note or an issue passed on.
+#[test]
+fn what_a_coordinated_step_wrote_is_hidden_until_checked_from_a_step_not_waiting_for_its_check() {
+    let (database, path, workspace) = workspace("hidden");
+    // `read`, `check` (its coordinator), `merge` (waits for both), and `side` (waits for none).
+    let mut fields = coordinated(1);
+    fields.steps.push(step("side", &[], &[]));
+    let (_, run) = running(&database, workspace, fields);
+    let (read_run, check_run) = read_done_check_started(&database, &path, workspace, run);
+    let side = new_run(workspace);
+    let side_run = side.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "side",
+        false,
+        side,
+        events(),
+        NOW,
+    )
+    .expect("side");
+    let written_by_read = read_run.to_string();
+    {
+        let reader = database.reader().expect("reader");
+        let hidden =
+            |by: RunId| hidden_from_run(&reader, workspace, by, &written_by_read).expect("hidden");
+        assert!(hidden(side_run), "`side` does not wait for `check`");
+        assert!(!hidden(check_run), "its coordinator reads it");
+        assert!(!hidden(read_run), "its own step reads it");
+        assert!(
+            !hidden(RunId::new(&mut SystemIds)),
+            "a run of no plan is decided by the class alone"
+        );
+        let elsewhere = WorkspaceId::new(&mut SystemIds);
+        assert!(
+            !hidden_from_run(&reader, elsewhere, side_run, &written_by_read).expect("hidden"),
+            "another workspace learns nothing here"
+        );
+    }
+
+    // Once its coordinator succeeded, its check is final: every step may read it.
+    end_runs(&path, "SUCCEEDED");
+    close_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(Vec::new()),
+        events(),
+        NOW,
+    )
+    .expect("check succeeds");
+    let reader = database.reader().expect("reader");
+    assert!(!hidden_from_run(&reader, workspace, side_run, &written_by_read).expect("hidden"));
 }

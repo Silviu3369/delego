@@ -1759,6 +1759,14 @@ pub struct PlanDefinition {
     pub limits: PlanLimitsView,
 }
 
+/// A tool a plan step may use, with its class, as its version recorded it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanToolView {
+    pub tool_id: String,
+    pub class: String,
+}
+
 /// One step of a plan version as clients see it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1776,6 +1784,10 @@ pub struct PlanStepView {
     /// The steps it checks, as their coordinator (M6 T6.4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// The tools its task resolved to when this version was written, each with its class: what
+    /// a run's native confirmation shows, and all a run of this version lets the step use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<PlanToolView>,
 }
 
 /// One version of a plan as clients see it.
@@ -1818,6 +1830,55 @@ pub struct PlanRunStepView {
     pub latest_run_status: Option<String>,
 }
 
+/// A note a step's run posted (M6 T6.3), as clients see it: text the run's model wrote,
+/// information for the other steps, never an instruction. The window shows it in the untrusted
+/// voice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanNoteView {
+    pub seq: i64,
+    pub step: String,
+    pub run_id: String,
+    /// `OBSERVATION`, `QUESTION` or `BLOCKER`.
+    pub kind: String,
+    pub text: String,
+    /// `{"source_id", "passage"}`, for an observation that rests on one.
+    pub passage: Option<Value>,
+    pub data_class: String,
+    pub created_at_ms: i64,
+}
+
+/// An issue a coordinator found (M6 T6.4): text its model wrote, shown in the untrusted voice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanIssueView {
+    /// `<step>-<round>-<n>`.
+    pub id: String,
+    pub step: String,
+    pub round: i64,
+    pub text: String,
+    pub resolved: bool,
+    /// The class of the coordinator's run that wrote it.
+    pub data_class: String,
+}
+
+/// A coordinator's move (M6 T6.4), as Core recorded it once the ledger had checked it against
+/// the plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanMoveView {
+    pub seq: i64,
+    /// The coordinator step that made it.
+    pub by_step: String,
+    /// `REWORK`, `MARK`, `STOP` or `NEXT`.
+    pub kind: String,
+    /// The step or the issue it concerns.
+    pub target: Option<String>,
+    /// For a rework, the issues' ids; for a mark, `resolved`; for a stop, its model's reason and
+    /// the runs it cancelled.
+    pub detail: Value,
+}
+
 /// A run of a plan version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1834,6 +1895,15 @@ pub struct PlanRunView {
     pub deadline_at_ms: i64,
     pub ended_at_ms: Option<i64>,
     pub steps: Vec<PlanRunStepView>,
+    /// Its notes, in the order they were posted (M6 T6.5): given by `plan.shown` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<PlanNoteView>,
+    /// The issues its coordinators found, in order: given by `plan.shown` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<PlanIssueView>,
+    /// Its coordinators' moves, in order: given by `plan.shown` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<PlanMoveView>,
 }
 
 /// Body of `plan.add`: version 1. Nothing runs until the person approves a run of it.
@@ -1885,7 +1955,8 @@ pub struct PlanGet {
     pub plan_id: String,
 }
 
-/// Body of `plan.shown`: every version, and the plan's runs, newest first.
+/// Body of `plan.shown`: every version, and the plan's runs, newest first, each with its notes,
+/// the issues found and the coordinators' moves (M6 T6.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanShown {

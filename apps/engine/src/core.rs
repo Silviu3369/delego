@@ -334,8 +334,18 @@ impl crate::routines::TaskMaker for CoreState {
         acceptance: &Value,
     ) -> Result<crate::routines::Made, Refusal> {
         let (config, acceptance) = self.resolve(goal, config, acceptance, Client::Desktop)?;
+        let descriptors = self.tools_now();
+        let mut tools = Vec::new();
+        for tool in &config.tools {
+            let descriptor = descriptors
+                .get(tool)
+                .ok_or_else(|| internal(format!("tool `{tool}` is not in this build")))?;
+            tools.push((tool.clone(), format!("{:?}", descriptor.class)));
+        }
+        tools.sort();
         Ok(crate::routines::Made {
             agent_version: config.agent.as_ref().map(|agent| agent.version),
+            tools,
             max_class: config.max_class.clone(),
             pinned_config: serde_json::to_value(&config).map_err(internal)?,
             acceptance: serde_json::to_value(&acceptance).map_err(internal)?,

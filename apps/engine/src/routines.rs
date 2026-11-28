@@ -81,6 +81,8 @@ pub struct Made {
     pub max_class: String,
     /// The agent version it pinned.
     pub agent_version: Option<u32>,
+    /// The tools it pinned, each with its class, by tool id.
+    pub tools: Vec<(String, String)>,
 }
 
 /// How Core resolves a task from the desktop (`CoreState::resolve` with `Client::Desktop`).

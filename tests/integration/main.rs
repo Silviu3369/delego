@@ -2933,3 +2933,222 @@ fn t513_a_skill_written_in_agent_studio_is_tried_enabled_and_its_agent_runs() {
     window.press_when_shown(MAIN_WINDOW, "Control room");
     window.wait_for(&["Supplier notes".to_string(), "Revenue reports".to_string()]);
 }
+
+/// The turns of a coordinator's model (M6 T6.4): the moves it makes, in order, then its answer.
+fn coordinator_turns(family: &str, moves: &[(&str, Value)], answer: &str) -> Vec<FakeReply> {
+    let names = ToolNames::new([
+        "artifact.read",
+        "source.read",
+        "workspace.search",
+        "plan.rework",
+        "plan.mark",
+        "plan.stop",
+        "plan.next",
+    ])
+    .expect("names");
+    let mut scripts: Vec<Script> = moves
+        .iter()
+        .enumerate()
+        .map(|(n, (tool, arguments))| Script::ToolCall {
+            call_id: format!("call_move_{n}"),
+            wire_name: names.to_wire(tool),
+            arguments: arguments.clone(),
+        })
+        .collect();
+    scripts.push(Script::Text(answer.to_string()));
+    scripts
+        .iter()
+        .map(|script| render(family, script, true).expect("rendered"))
+        .collect()
+}
+
+/// The turns of the Investigator in a plan's step: it searches, writes `summary` as its report
+/// at `path` and answers.
+fn step_report_turns(family: &str, source: &str, path: &str, summary: &str) -> Vec<FakeReply> {
+    let names = ToolNames::new([
+        "workspace.search",
+        "source.read",
+        "inbox.read",
+        "artifact.write",
+    ])
+    .expect("names");
+    let report = json!({
+        "title": "Q3 revenue",
+        "question": "How did revenue develop in Q3?",
+        "summary": summary,
+        "findings": [{"claim": "Revenue grew 12% in the third quarter.",
+                      "citations": [{"source_id": source, "passage": 1}]}],
+        "gaps": []
+    });
+    [
+        Script::ToolCall {
+            call_id: "call_s1".to_string(),
+            wire_name: names.to_wire("workspace.search"),
+            arguments: json!({"query": "revenue third quarter"}),
+        },
+        Script::ToolCall {
+            call_id: "call_s2".to_string(),
+            wire_name: names.to_wire("artifact.write"),
+            arguments: json!({"path": path, "media_type": "application/json",
+                              "content": report.to_string()}),
+        },
+        Script::Text(format!("The report is at {path}.")),
+    ]
+    .iter()
+    .map(|script| render(family, script, true).expect("rendered"))
+    .collect()
+}
+
+/// M6 T6.5 in the real window (ADR-034): a two-step plan with the coordinator, written in
+/// Workflows' form and saved as a draft; "Approve and run…" decides nothing until the native
+/// confirmation ("Not now" starts nothing; "Run the plan" starts it as the desktop's decision);
+/// on the scripted model `read` writes its report, `check` sends it back once with an issue,
+/// `read` runs again and `check` marks the issue resolved. The window shows the board with the
+/// exact version, the coordinator's moves in words, the issue in the untrusted voice, and opens
+/// a step's task. Only the model and a document are set up through `ctl`.
+#[test]
+fn t65_a_plan_with_its_coordinator_is_written_approved_natively_and_run_in_the_window() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "plan");
+    let _core = Core::start(&dir);
+    let q3 = dir.join("q3.md");
+    std::fs::write(
+        &q3,
+        "# Q3 results\n\nRevenue grew 12% in the third quarter.\n\nCosts rose 4%.",
+    )
+    .expect("document");
+    let source = answered(&dir, &["document", "add", q3.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("source")
+        .to_string();
+    let family = FAMILIES[0];
+    let issue = "Cite the passage for the 12% growth in the summary.";
+    let mut replies = qualification(family);
+    replies.extend(step_report_turns(
+        family,
+        &source,
+        "reports/read.json",
+        "Revenue grew 12% in Q3.",
+    ));
+    replies.extend(coordinator_turns(
+        family,
+        &[("plan.rework", json!({"step": "read", "issues": [issue]}))],
+        "Checked read: sent back once.",
+    ));
+    replies.extend(step_report_turns(
+        family,
+        &source,
+        "reports/read.json",
+        "Revenue grew 12% in Q3 (passage 1).",
+    ));
+    replies.extend(coordinator_turns(
+        family,
+        &[("plan.mark", json!({"issue": "read-1-1", "resolved": true}))],
+        "Checked read again: the issue is resolved.",
+    ));
+    let provider = fake_provider(replies);
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+
+    // Written in the form, saved as a draft: nothing runs.
+    let window = Desktop::open(&desktop, &dir);
+    window.press_when_shown(MAIN_WINDOW, "Workflows");
+    window.press_when_shown(MAIN_WINDOW, "New plan\u{2026}");
+    window.when_shown("the first step's task", || {
+        window.fill(
+            "Step 1 task",
+            "How did revenue develop in Q3? Write an evidence report.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Save the plan as a draft");
+    window.wait_for(&[
+        "Saved as a draft: approve a run of Read, then check to start it.".to_string(),
+        "1. read: Investigator, version 1".to_string(),
+        "2. check: Coordinator, version 1".to_string(),
+        "read, as their coordinator".to_string(),
+        "80 model calls, 2,000,000 tokens, 1 rework round, 60 minutes".to_string(),
+    ]);
+    let plan = until_ctl(&dir, &["plan", "list"], |body| {
+        body["plans"][0]["plan_id"].as_str().map(str::to_string)
+    });
+    let draft = answered(&dir, &["plan", "show", &plan]);
+    let steps = &draft["versions"][0]["steps"];
+    assert_eq!(steps[0]["agent_id"], "delego/investigator", "{draft}");
+    assert_eq!(steps[0]["outputs"], json!(["reports/read.json"]));
+    assert_eq!(steps[0]["config"]["model"]["provider"], "fake");
+    assert_eq!(steps[1]["agent_id"], "delego/coordinator");
+    assert_eq!(steps[1]["waits_for"], json!(["read"]));
+    assert_eq!(steps[1]["coordinates"], json!(["read"]));
+    assert_eq!(draft["runs"], json!([]));
+
+    // "Not now" starts nothing; confirmed, it runs as the desktop's decision.
+    let run_it = "Approve and run \u{201c}Read, then check\u{201d}\u{2026}";
+    window.press_when_shown(MAIN_WINDOW, run_it);
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not changed: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    assert_eq!(answered(&dir, &["plan", "show", &plan])["runs"], json!([]));
+    window.press_when_shown(MAIN_WINDOW, run_it);
+    window.confirm_change("Run the plan");
+    let done = until_ctl(&dir, &["plan", "show", &plan], |body| {
+        let run = body["runs"].get(0)?.clone();
+        ["SUCCEEDED", "WAITING", "STOPPED"]
+            .contains(&run["status"].as_str().unwrap_or(""))
+            .then_some(run)
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    assert_eq!(done["approved_by"], "desktop (native confirmation)");
+    assert_eq!(done["steps"][0]["runs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(done["steps"][1]["runs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(done["steps"][0]["outputs"][0]["version"], 2, "{done}");
+    let kinds: Vec<&str> = done["moves"]
+        .as_array()
+        .expect("moves")
+        .iter()
+        .filter_map(|record| record["kind"].as_str())
+        .collect();
+    assert_eq!(kinds, ["REWORK", "MARK"], "{done}");
+    assert_eq!(done["issues"][0]["id"], "read-1-1");
+    assert_eq!(done["issues"][0]["resolved"], true);
+
+    // The window shows the board, the moves in words and the issue as untrusted text.
+    window.wait_for(&[
+        "Done: every step succeeded".to_string(),
+        "reports/read.json, version 2".to_string(),
+        "Ran 2 times.".to_string(),
+        "check sent read back with 1 issue (read-1-1); it runs again.".to_string(),
+        "check marked issue read-1-1 resolved.".to_string(),
+        "Issue read-1-1 for read, round 1".to_string(),
+        "Resolved".to_string(),
+        "found by check's model \u{b7} not verified".to_string(),
+        issue.to_string(),
+    ]);
+    let latest = done["steps"][0]["runs"][1]
+        .as_str()
+        .expect("run")
+        .to_string();
+    window.press_when_shown(MAIN_WINDOW, "Open the task of read");
+    window.wait_for(&[format!("Run {latest}"), "Status: SUCCEEDED".to_string()]);
+}

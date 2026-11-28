@@ -952,17 +952,7 @@ async fn current_routine(
     let Message::AgentState(agent) = ask(link, Message::AgentGet(get), "agent.state").await? else {
         return Err(Rejection::new("unexpected_answer", "not an agent"));
     };
-    let model = match routine.config.get("model") {
-        Some(model) => model["provider"]
-            .as_str()
-            .zip(model["model"].as_str())
-            .map(|(provider, model)| (provider.to_string(), model.to_string())),
-        None => agent
-            .model
-            .as_ref()
-            .map(|model| (model.provider_id.clone(), model.model_id.clone())),
-    };
-    let model = match model {
+    let model = match chosen_model(&routine.config, &agent) {
         Some((provider, model)) => {
             let get = delego_protocol::ProviderGet {
                 provider_id: provider.clone(),
@@ -986,13 +976,11 @@ async fn current_routine(
     })
 }
 
-/// The model a task of `agent` uses with the person's `config`, and where it runs, from Core.
-async fn model_of(
-    link: &CoreLink,
-    config: &Value,
-    agent: &delego_protocol::AgentView,
-) -> Result<Option<RoutineModel>, Rejection> {
-    let chosen = match config.get("model") {
+/// The model (provider, model) a task of `agent` uses with the person's `config`, as Core reads
+/// it: an absent or `null` model is no choice, and the agent's own is used (third independent
+/// review, 28 Nov 2026); a model without both names is none, and Core refuses the task.
+fn chosen_model(config: &Value, agent: &delego_protocol::AgentView) -> Option<(String, String)> {
+    match config.get("model").filter(|model| !model.is_null()) {
         Some(model) => model["provider"]
             .as_str()
             .zip(model["model"].as_str())
@@ -1001,8 +989,16 @@ async fn model_of(
             .model
             .as_ref()
             .map(|model| (model.provider_id.clone(), model.model_id.clone())),
-    };
-    let Some((provider, model)) = chosen else {
+    }
+}
+
+/// The model a task of `agent` uses with the person's `config`, and where it runs, from Core.
+async fn model_of(
+    link: &CoreLink,
+    config: &Value,
+    agent: &delego_protocol::AgentView,
+) -> Result<Option<RoutineModel>, Rejection> {
+    let Some((provider, model)) = chosen_model(config, agent) else {
         return Ok(None);
     };
     let get = delego_protocol::ProviderGet {
@@ -1046,16 +1042,72 @@ async fn current_plan(
             return Err(Rejection::new("unexpected_answer", "not an agent"));
         };
         let model = model_of(link, &step.config, &agent).await?;
+        let accounts = accounts_of(link, &step.config).await?;
+        let handover = handover_of(link, &step.config).await?;
         steps.push(PlanStepShown {
             step: step.clone(),
             agent,
             model,
+            accounts,
+            handover,
         });
     }
     Ok(Current::Plan {
         plan: Box::new(plan),
         steps,
     })
+}
+
+/// The accounts a step's `config` names for its tools, each as Core records it (third
+/// independent review, 28 Nov 2026, finding 6): Core pins the same ones when the step starts.
+async fn accounts_of(
+    link: &CoreLink,
+    config: &Value,
+) -> Result<Vec<(String, delego_protocol::AccountView)>, Rejection> {
+    let Some(bindings) = config.get("connections").filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let bindings = bindings
+        .as_object()
+        .ok_or_else(|| Rejection::invalid("a step's accounts are an object of tools"))?;
+    let mut accounts = Vec::new();
+    for (tool, binding) in bindings {
+        let id = binding["connection_id"]
+            .as_str()
+            .ok_or_else(|| Rejection::invalid("a step names each account by its id"))?;
+        let get = delego_protocol::AccountGet {
+            account_id: id.to_string(),
+        };
+        let Message::AccountState(account) =
+            ask(link, Message::AccountGet(get), "account.state").await?
+        else {
+            return Err(Rejection::new("unexpected_answer", "not an account"));
+        };
+        accounts.push((tool.clone(), account));
+    }
+    Ok(accounts)
+}
+
+/// The exact version a step's `config` hands it, as Core records it (finding 6).
+async fn handover_of(
+    link: &CoreLink,
+    config: &Value,
+) -> Result<Option<(String, u32, String)>, Rejection> {
+    let Some(handover) = config.get("handover").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let id = handover["artifact_id"]
+        .as_str()
+        .ok_or_else(|| Rejection::invalid("a step's hand-over names its artifact id"))?;
+    let get = delego_protocol::ArtifactGet {
+        artifact_id: id.to_string(),
+    };
+    let Message::ArtifactContent(content) =
+        ask(link, Message::ArtifactGet(get), "artifact.content").await?
+    else {
+        return Err(Rejection::new("unexpected_answer", "not an artifact"));
+    };
+    Ok(Some((content.path, content.version, content.sha256)))
 }
 
 /// A tool as Core's catalogue lists it now (M5 T5.13): enabling it again is confirmed with Core's
@@ -1083,10 +1135,12 @@ async fn current_tool(
 /// One step of a plan, in words, from Core's record: its agent, what it may do, its model and
 /// where its data goes, its data class, and whether it may act outside Delego (M6 T6.5).
 fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
-    let tools = if step.agent.tools.is_empty() {
+    // The tools the version recorded (third independent review, 28 Nov 2026): all a run of it
+    // lets the step use; Core holds a step whose task would resolve to others.
+    let tools = if step.step.tools.is_empty() {
         "no tool".to_string()
     } else {
-        step.agent
+        step.step
             .tools
             .iter()
             .map(|tool| format!("{} ({})", shown(&tool.tool_id), shown(&tool.class)))
@@ -1106,7 +1160,7 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
         .as_str()
         .map_or("the agent's".to_string(), shown);
     let outside = step
-        .agent
+        .step
         .tools
         .iter()
         .any(|tool| matches!(tool.class.as_str(), "R3" | "R4"));
@@ -1116,14 +1170,38 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
         let checked: Vec<String> = step.step.coordinates.iter().map(|key| shown(key)).collect();
         format!("; checks {}", checked.join(", "))
     };
+    // Third independent review, 28 Nov 2026 (finding 6): its accounts and their destinations,
+    // and the exact version it is handed, from Core's records.
+    let accounts: String = step
+        .accounts
+        .iter()
+        .map(|(tool, account)| {
+            format!(
+                "; {} acts on the account {} ({}), destination {}",
+                shown(tool),
+                shown(&account.name),
+                shown(&account.connector_label),
+                shown(&account.destination)
+            )
+        })
+        .collect();
+    let handover = match &step.handover {
+        Some((path, version, sha256)) => format!(
+            "; is handed {}, version {version}, SHA-256 {}…",
+            shown(path),
+            shown(&sha256.chars().take(16).collect::<String>())
+        ),
+        None => String::new(),
+    };
     format!(
         "{number}. {key}: {agent}, version {version}, may use: {tools}; model: {model}; data \
-         class: {class}{coordinates}{outside}",
+         class: {class}{coordinates}{accounts}{handover}{outside}",
         key = shown(&step.step.key),
         agent = shown(&step.agent.name),
         version = step.step.agent_version,
         outside = if outside {
-            "; may act outside Delego: each such action still asks you"
+            "; may act outside Delego: each such action asks you, unless a standing permission \
+             you made allows it"
         } else {
             ""
         },
@@ -1220,6 +1298,10 @@ pub struct PlanStepShown {
     pub step: delego_protocol::PlanStepView,
     pub agent: delego_protocol::AgentView,
     pub model: Option<RoutineModel>,
+    /// The accounts its tools act on, from Core's record: (tool, account).
+    pub accounts: Vec<(String, delego_protocol::AccountView)>,
+    /// The exact version it is handed, from Core's record: (path, version, SHA-256).
+    pub handover: Option<(String, u32, String)>,
 }
 
 /// Until when a kept item holds, in words.
@@ -3826,6 +3908,88 @@ Returns  passages	with pages.
         }
     }
 
+    /// Third independent review, 28 Nov 2026 (finding 6): a step that acts on an account, or is
+    /// handed an exact version, is confirmed with the account, its destination and that version,
+    /// from Core's records; its actions outside Delego ask the person unless a standing permission
+    /// they made allows them.
+    #[test]
+    fn a_plan_steps_account_destination_and_handover_are_shown_from_cores_records() {
+        let start = prepare("plan_start", json!({"plan_id": "p1", "version": 2})).expect("valid");
+        let mut plan = plan_view();
+        let mut publish = plan.steps[0].clone();
+        publish.key = "publish".to_string();
+        publish.tools = vec![delego_protocol::PlanToolView {
+            tool_id: "repository.publish".to_string(),
+            class: "R3".to_string(),
+        }];
+        plan.steps = vec![publish.clone()];
+        let account = delego_protocol::AccountView {
+            account_id: "acc-1".to_string(),
+            name: "Ops repository\u{202E}".to_string(),
+            connector: "repository".to_string(),
+            connector_label: "Repository".to_string(),
+            destination: "owner/repository".to_string(),
+            credential_ref: "delego/account/ops".to_string(),
+            added_at_ms: 1,
+        };
+        let steps = vec![PlanStepShown {
+            step: publish,
+            agent: investigator(),
+            model: None,
+            accounts: vec![("repository.publish".to_string(), account)],
+            handover: Some(("reports/read.json".to_string(), 2, "ab".repeat(32))),
+        }];
+        let current = Current::Plan {
+            plan: Box::new(plan),
+            steps,
+        };
+        let text = render_change(&start.message, &current).expect("text");
+        for shown in [
+            "may use: repository.publish (R3)",
+            "repository.publish acts on the account Ops repository (Repository), destination owner/repository",
+            "is handed reports/read.json, version 2, SHA-256 abababababababab",
+            "may act outside Delego: each such action asks you, unless a standing permission you made allows it",
+        ] {
+            assert!(text.content.contains(shown), "{shown}: {}", text.content);
+        }
+        assert!(
+            !text.content.contains("still asks you;"),
+            "{}",
+            text.content
+        );
+        assert!(
+            !text.content.contains('\u{202E}'),
+            "an account's name cannot be made to read as another"
+        );
+    }
+
+    /// Third independent review, 28 Nov 2026 (finding 2): a step or routine whose config says
+    /// `"model": null` runs with its agent's model, as Core reads it; the confirmation must say
+    /// that model and where its data goes, never that none was chosen.
+    #[test]
+    fn a_null_model_is_no_choice_and_the_agents_model_is_shown_as_core_uses_it() {
+        let mut agent = investigator();
+        agent.model = Some(delego_protocol::AgentModel {
+            provider_id: "remote".to_string(),
+            model_id: "m1".to_string(),
+        });
+        let agents = |config: Value| chosen_model(&config, &agent);
+        let own = Some(("remote".to_string(), "m1".to_string()));
+        assert_eq!(
+            agents(json!({"data_class": "INTERNAL", "model": null})),
+            own
+        );
+        assert_eq!(agents(json!({"data_class": "INTERNAL"})), own);
+        assert_eq!(
+            agents(json!({"model": {"provider": "local", "model": "m2"}})),
+            Some(("local".to_string(), "m2".to_string()))
+        );
+        // A model without its provider is no model Core accepts: the step is refused.
+        assert_eq!(agents(json!({"model": {"model": "m2"}})), None);
+        agent.model = None;
+        assert_eq!(chosen_model(&json!({"model": null}), &agent), None);
+    }
+
     #[test]
     fn enabling_a_routine_shows_from_core_when_it_runs_what_its_agent_may_do_and_where_data_goes() {
         let enable =
@@ -3896,6 +4060,13 @@ Returns  passages	with pages.
                 inputs: Vec::new(),
                 outputs: vec![format!("reports/{key}.json")],
                 coordinates: coordinates.iter().map(|key| key.to_string()).collect(),
+                tools: [("workspace.search", "R1"), ("artifact.write", "R2")]
+                    .iter()
+                    .map(|(tool_id, class)| delego_protocol::PlanToolView {
+                        tool_id: tool_id.to_string(),
+                        class: class.to_string(),
+                    })
+                    .collect(),
             };
         delego_protocol::PlanView {
             plan_id: "p1".to_string(),
@@ -3930,6 +4101,8 @@ Returns  passages	with pages.
                     model: "m1".to_string(),
                     locality: Some("REMOTE".to_string()),
                 }),
+                accounts: Vec::new(),
+                handover: None,
             })
             .collect();
         let current = Current::Plan {

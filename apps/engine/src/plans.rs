@@ -23,13 +23,14 @@ use delego_domain::WorkspaceId;
 use delego_domain::{DataClass, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp};
 use delego_ledger::{
     self as ledger, LedgerError, NewRun, PlanFields, PlanLimits, PlanRecord, PlanRunRecord,
-    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StreamId,
+    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool, StreamId,
 };
 use delego_observability::failpoint;
 use delego_protocol::{
-    ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanGet, PlanInput, PlanLimitsView,
-    PlanListing, PlanOutputView, PlanRetried, PlanRetry, PlanRunStepView, PlanRunView, PlanShown,
-    PlanStart, PlanStarted, PlanStepView, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, PlanView,
+    ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanGet, PlanInput, PlanIssueView,
+    PlanLimitsView, PlanListing, PlanMoveView, PlanNoteView, PlanOutputView, PlanRetried,
+    PlanRetry, PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted, PlanStepView,
+    PlanStop, PlanStopped, PlanToolView, PlanUpdate, PlanUpdated, PlanView,
 };
 use delego_runtime::{Handover, IssuePin, NotePin, PlanPin};
 use delego_storage::Database;
@@ -116,6 +117,14 @@ pub fn view(record: &PlanRecord) -> PlanView {
                     .collect(),
                 outputs: step.outputs.clone(),
                 coordinates: step.coordinates.clone(),
+                tools: step
+                    .tools
+                    .iter()
+                    .map(|tool| PlanToolView {
+                        tool_id: tool.tool_id.clone(),
+                        class: tool.class.clone(),
+                    })
+                    .collect(),
             })
             .collect(),
         limits: limits_view(&record.fields.limits),
@@ -159,7 +168,64 @@ pub fn run_view(record: &PlanRunRecord) -> PlanRunView {
                 latest_run_status: step.latest_run_status.clone(),
             })
             .collect(),
+        notes: Vec::new(),
+        issues: Vec::new(),
+        moves: Vec::new(),
     }
+}
+
+/// A plan run as `plan.shown` gives it (M6 T6.5): with its notes, the issues its coordinators
+/// found and their moves, each as recorded. Their text is a model's; the window shows it in the
+/// untrusted voice.
+fn run_shown(
+    database: &Database,
+    workspace: WorkspaceId,
+    record: &PlanRunRecord,
+) -> Result<PlanRunView, Refusal> {
+    let id: PlanRunId = record
+        .id
+        .parse()
+        .map_err(|_| internal("a stored plan run id"))?;
+    let reader = database.reader().map_err(internal)?;
+    let mut shown = run_view(record);
+    shown.notes = ledger::plan_notes(&reader, workspace, id)
+        .map_err(refusal)?
+        .into_iter()
+        .map(|note| PlanNoteView {
+            seq: note.seq,
+            step: note.step_key,
+            run_id: note.run_id,
+            kind: note.kind.as_str().to_string(),
+            text: note.text,
+            passage: note.passage,
+            data_class: note.data_class,
+            created_at_ms: note.created_at,
+        })
+        .collect();
+    shown.issues = ledger::plan_issues(&reader, workspace, id)
+        .map_err(refusal)?
+        .into_iter()
+        .map(|issue| PlanIssueView {
+            id: issue.id,
+            step: issue.step_key,
+            round: issue.round,
+            text: issue.text,
+            resolved: issue.resolved,
+            data_class: issue.data_class,
+        })
+        .collect();
+    shown.moves = ledger::plan_moves(&reader, workspace, id)
+        .map_err(refusal)?
+        .into_iter()
+        .map(|record| PlanMoveView {
+            seq: record.seq,
+            by_step: record.by_step,
+            kind: record.kind,
+            target: record.target,
+            detail: record.detail,
+        })
+        .collect();
+    Ok(shown)
 }
 
 // ---- Definitions ---------------------------------------------------------------------------
@@ -177,6 +243,42 @@ fn with_agent(config: &Value, agent_id: &str) -> Value {
 fn step_task(maker: &dyn TaskMaker, step: &PlanStep) -> Result<Made, Refusal> {
     let config = with_agent(&step.task["config"], &step.agent_id);
     maker.make(&step.goal, &config, &step.task["acceptance"])
+}
+
+/// The tools a step's task resolved to, each with its class, as a version records them.
+fn tools_of(made: &Made) -> Vec<StepTool> {
+    made.tools
+        .iter()
+        .map(|(tool_id, class)| StepTool {
+            tool_id: tool_id.clone(),
+            class: class.clone(),
+        })
+        .collect()
+}
+
+/// Why a step may not start with the task it resolves to now: the tools differ from those its
+/// version recorded, which the person saw in the run's native confirmation (third independent
+/// review, 28 Nov 2026). Another version of the agent's skill, enabled since, changes them
+/// without changing the agent's version.
+fn tools_changed(step: &PlanStep, made: &Made) -> Option<String> {
+    let now = tools_of(made);
+    if now == step.tools {
+        return None;
+    }
+    let listed: Vec<String> = now
+        .iter()
+        .map(|tool| format!("{} ({})", tool.tool_id, tool.class))
+        .collect();
+    Some(format!(
+        "the tools of step `{}` changed since this plan was written (it would now use: {}): look \
+         at them, then write the plan again",
+        step.key,
+        if listed.is_empty() {
+            "no tool".to_string()
+        } else {
+            listed.join(", ")
+        }
+    ))
 }
 
 fn data_class_of(made: &Made) -> Result<DataClass, Refusal> {
@@ -204,6 +306,8 @@ fn step_of(definition: &delego_protocol::PlanStepDefinition, agent: (String, u32
             .collect(),
         outputs: definition.outputs.clone(),
         coordinates: definition.coordinates.clone(),
+        // Recorded by `fields_of` from the task Core resolves.
+        tools: Vec::new(),
     }
 }
 
@@ -239,7 +343,7 @@ fn fields_of(
         steps.push(step_of(&step, (agent.agent_id, agent.version)));
     }
     let limits = &definition.limits;
-    let fields = PlanFields {
+    let mut fields = PlanFields {
         name: definition.name.clone(),
         steps,
         limits: PlanLimits {
@@ -251,10 +355,12 @@ fn fields_of(
     };
     ledger::check_plan(&fields).map_err(refusal)?;
     let mut classes: BTreeMap<String, DataClass> = BTreeMap::new();
-    for step in &fields.steps {
+    for step in &mut fields.steps {
         let made = step_task(maker, step)
             .map_err(|(code, reason)| (code, format!("step `{}`: {reason}", step.key)))?;
         classes.insert(step.key.clone(), data_class_of(&made)?);
+        // What the run's confirmation shows, and all a run of this version lets it use.
+        step.tools = tools_of(&made);
     }
     for step in &fields.steps {
         for input in &step.inputs {
@@ -334,7 +440,8 @@ pub fn list(database: &Database, workspace: WorkspaceId) -> Result<Message, Refu
     }))
 }
 
-/// `plan.get`: every version of one plan and its runs, newest first.
+/// `plan.get`: every version of one plan and its runs, newest first, each with its notes,
+/// issues and moves.
 pub fn show(
     database: &Database,
     workspace: WorkspaceId,
@@ -343,13 +450,14 @@ pub fn show(
     let versions = versions(database, workspace, &get.plan_id)?;
     let reader = database.reader().map_err(internal)?;
     let runs = ledger::plan_runs(&reader, workspace).map_err(refusal)?;
+    drop(reader);
+    let mut shown = Vec::new();
+    for run in runs.iter().filter(|run| run.plan_id == get.plan_id) {
+        shown.push(run_shown(database, workspace, run)?);
+    }
     Ok(Message::PlanShown(PlanShown {
         versions: versions.iter().map(view).collect(),
-        runs: runs
-            .iter()
-            .filter(|run| run.plan_id == get.plan_id)
-            .map(run_view)
-            .collect(),
+        runs: shown,
     }))
 }
 
@@ -387,8 +495,11 @@ pub fn check_start(
         if agent.version != step.agent_version {
             return Err((ErrorCode::Conflict, agent_changed(step, agent.version)));
         }
-        step_task(maker, step)
+        let made = step_task(maker, step)
             .map_err(|(code, reason)| (code, format!("step `{}`: {reason}", step.key)))?;
+        if let Some(reason) = tools_changed(step, &made) {
+            return Err((ErrorCode::Conflict, reason));
+        }
     }
     Ok(())
 }
@@ -852,44 +963,24 @@ fn step_class(step: &PlanStep) -> Option<DataClass> {
         .and_then(DataClass::parse)
 }
 
-/// Every step `key` waits for in the plan, directly or through others.
-fn ancestors_in(plan: &PlanRecord, key: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    let mut next: Vec<String> = plan
-        .fields
-        .steps
-        .iter()
-        .find(|step| step.key == key)
-        .map(|step| step.waits_for.clone())
-        .unwrap_or_default();
-    while let Some(waited) = next.pop() {
-        if found.contains(&waited) {
-            continue;
-        }
-        if let Some(step) = plan.fields.steps.iter().find(|step| step.key == waited) {
-            next.extend(step.waits_for.iter().cloned());
-        }
-        found.push(waited);
-    }
-    found
-}
-
 /// Whether the outputs of `step` are hidden from the step `this` on the board (second
 /// independent review, 27 Nov 2026, minor 4): `step` has a coordinator that has not yet
 /// succeeded, and `this` neither is `step` nor that coordinator nor waits for it. Such a reader
 /// could otherwise read, through `artifact.read`, a version the coordinator may still send back.
+/// The rule is the ledger's (`delego_ledger::unchecked_for`); `artifact.read` refuses the same
+/// reads (third independent review, 28 Nov 2026, finding 4).
 fn unchecked_for(plan: &PlanRecord, record: &PlanRunRecord, step: &PlanStep, this: &str) -> bool {
-    let Some(coordinator) = coordinator_of(plan, &step.key) else {
-        return false;
+    ledger::unchecked_for(&plan.fields.steps, &record.steps, &step.key, this)
+}
+
+/// Whether a reader of class `reader` may be told of an owned output at all: its recorded class,
+/// or its step's before it is written, reaches no higher than the reader's.
+fn readable(step: &PlanStep, recorded: Option<&StepOutput>, reader: DataClass) -> bool {
+    let class = match recorded {
+        Some(output) => DataClass::parse(&output.data_class),
+        None => step_class(step),
     };
-    let checked = record
-        .steps
-        .iter()
-        .any(|stored| stored.key == coordinator.key && stored.status == StepStatus::Succeeded);
-    if checked || this == step.key || this == coordinator.key {
-        return false;
-    }
-    !ancestors_in(plan, this).contains(&coordinator.key)
+    class.is_some_and(|class| class <= reader)
 }
 
 /// What one owned output is on the board, for a reader of class `reader`.
@@ -899,11 +990,7 @@ fn output_line(
     recorded: Option<&StepOutput>,
     reader: DataClass,
 ) -> String {
-    let class = match recorded {
-        Some(output) => DataClass::parse(&output.data_class),
-        None => step_class(step),
-    };
-    if class.is_none_or(|class| class > reader) {
+    if !readable(step, recorded, reader) {
         return "an output you may not read".to_string();
     }
     match recorded {
@@ -986,11 +1073,14 @@ fn compose_board(
         }
         for path in &step.outputs {
             let recorded = stored.outputs.iter().find(|output| &output.path == path);
-            let described = if unchecked_for(plan, record, step, this) {
-                format!("`{path}`: not yet checked by its coordinator")
-            } else {
-                output_line(step, path, recorded, reader)
-            };
+            // The class first (third independent review, 28 Nov 2026): an output above the
+            // reader's class is never named, checked or not.
+            let described =
+                if readable(step, recorded, reader) && unchecked_for(plan, record, step, this) {
+                    format!("`{path}`: not yet checked by its coordinator")
+                } else {
+                    output_line(step, path, recorded, reader)
+                };
             line.push_str(&format!("; owns {described}"));
         }
         if !step.coordinates.is_empty() {
@@ -1047,10 +1137,7 @@ fn notes_for(notes: &[ledger::NoteRecord], this: &str, reader: DataClass) -> Vec
 
 /// The step that coordinates `key` in the plan, if any.
 fn coordinator_of<'a>(plan: &'a PlanRecord, key: &str) -> Option<&'a PlanStep> {
-    plan.fields
-        .steps
-        .iter()
-        .find(|step| step.coordinates.iter().any(|target| target == key))
+    ledger::coordinator_in(&plan.fields.steps, key)
 }
 
 /// The issues the step `this` of class `reader` is shown (M6 T6.4): a coordinated step its own,
@@ -1182,6 +1269,9 @@ fn start_next(
     };
     if made.agent_version != Some(step.agent_version) {
         return hold(agent_changed(step, made.agent_version.unwrap_or_default()));
+    }
+    if let Some(reason) = tools_changed(step, &made) {
+        return hold(reason);
     }
     let inputs = match inputs_of(step, record) {
         Ok(inputs) => inputs,
@@ -1530,6 +1620,7 @@ mod tests {
             inputs: Vec::new(),
             outputs: outputs.iter().map(|path| path.to_string()).collect(),
             coordinates: Vec::new(),
+            tools: Vec::new(),
         }
     }
 
@@ -1645,6 +1736,45 @@ mod tests {
         record.steps[1].status = StepStatus::Succeeded;
         let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
         assert!(side.contains("artifact `artifact-notes/read.md`"), "{side}");
+    }
+
+    /// Third independent review, 28 Nov 2026 (finding 1): an output not yet checked by its
+    /// coordinator was named by its path also to a step whose class it is above.
+    #[test]
+    fn an_unchecked_output_above_the_readers_class_is_only_one_it_may_not_read() {
+        let (mut plan, mut record) = fixture();
+        // `secret` (CONFIDENTIAL) owns `reports/acme-merger.md`; `check` coordinates it;
+        // `side` (INTERNAL) waits for nothing, so it may start before `check`.
+        let mut check = step("check", "CONFIDENTIAL", &["secret"], &[]);
+        check.coordinates = vec!["secret".to_string()];
+        plan.fields.steps = vec![
+            step("secret", "CONFIDENTIAL", &[], &["reports/acme-merger.md"]),
+            step("side", "INTERNAL", &[], &[]),
+            check,
+        ];
+        record.steps = vec![
+            stored(
+                "secret",
+                StepStatus::Succeeded,
+                vec![output("reports/acme-merger.md", "CONFIDENTIAL")],
+            ),
+            stored("side", StepStatus::Running, Vec::new()),
+            stored("check", StepStatus::Pending, Vec::new()),
+        ];
+        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        assert!(!side.contains("acme-merger"), "{side}");
+        assert!(side.contains("owns an output you may not read"), "{side}");
+        // A reader of its class is told only that it is not yet checked.
+        let peer = compose_board(&plan, &record, "side", DataClass::Confidential, &[]);
+        assert!(
+            peer.contains("`reports/acme-merger.md`: not yet checked by its coordinator"),
+            "{peer}"
+        );
+        assert!(!peer.contains("artifact-reports/acme-merger.md"), "{peer}");
+        // Not written yet, it is not named either.
+        record.steps[0] = stored("secret", StepStatus::Running, Vec::new());
+        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        assert!(!side.contains("acme-merger"), "{side}");
     }
 
     /// Independent review, 27 Nov 2026 (finding 4): a reworked step ran before an earlier step

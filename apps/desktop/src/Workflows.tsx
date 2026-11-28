@@ -2,6 +2,7 @@ import { CalendarClock } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
 import { call, type CoreAgent, type FiringView, type RoutineView } from "./core";
+import { PlansPart } from "./Plans";
 import { usePolled } from "./poll";
 import { Facts, Glyph, PageHead, Pill, type Tone } from "./ui";
 import { dataClassText, describe, effectText, localitiesText } from "./words";
@@ -371,7 +372,8 @@ function RoutineForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outco
   );
 }
 
-/** Workflows: the routines, each at the version that runs (or its latest), with its firings. */
+/** Workflows: the plans (M6 T6.5), then the routines, each at the version that runs (or its
+ * latest), with its firings. */
 export function WorkflowsPlace({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const listing = usePolled<{ routines: RoutineView[] }>("routine_list");
   const agentList = usePolled<{ agents: CoreAgent[] }>("agent_list");
@@ -390,12 +392,14 @@ export function WorkflowsPlace({ onOpenRun }: { onOpenRun: (runId: string) => vo
   };
   return (
     <section className="page" aria-labelledby="workflows-title">
-      <PageHead id="workflows-title" title="Workflows" lead="Routines: an agent's task on a schedule. Each firing creates an ordinary task you can open.">
+      <PageHead id="workflows-title" title="Workflows" lead="Plans: agents' tasks run in order, checked by a coordinator. Routines: an agent's task on a schedule. Each step and each firing creates an ordinary task you can open.">
         <button type="button" className="btn" onClick={() => setAdding((on) => !on)} aria-expanded={adding}>
           New routine…
         </button>
       </PageHead>
       <div className="stack">
+        <PlansPart agents={agents} onOpenRun={onOpenRun} />
+        <h3 className="block-title">Routines</h3>
         {listing.problem && <p role="alert">{`The routines could not be read: ${listing.problem}`}</p>}
         {outcome && (
           <p className="small" role="status">

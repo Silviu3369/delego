@@ -8,6 +8,10 @@
 //! - An artifact is read only within the run's data class: its class is the class of the run
 //!   that wrote it. One above, or one whose class Delego cannot tell, is refused as "an output
 //!   you may not read", with nothing of its content. Secret data never.
+//! - A run of a plan step reads nothing a step of its own plan run wrote that the step's
+//!   coordinator has not yet checked, unless it waits for that coordinator
+//!   (`delego_ledger::hidden_from_run`, third independent review, 28 Nov 2026): the board hides
+//!   such an output's id, and an id passed in a note or an issue is refused here.
 //! - What it answers is a tool result, untrusted data, as any read.
 
 use super::{Builtins, READ_MAX_BYTES, descriptor, hex, off_thread};
@@ -15,7 +19,7 @@ use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
 use delego_artifacts::store::{Kind, artifact};
-use delego_domain::{DataClass, RunId, SideEffectClass};
+use delego_domain::{DataClass, RunId, SideEffectClass, WorkspaceId};
 use serde_json::json;
 
 pub struct ArtifactRead {
@@ -32,6 +36,30 @@ impl ArtifactRead {
 
 fn not_readable() -> ToolFailure {
     ToolFailure::Definite("an output you may not read".to_string())
+}
+
+fn not_checked_yet() -> ToolFailure {
+    ToolFailure::Definite(
+        "an output its coordinator has not checked yet: it may still be sent back".to_string(),
+    )
+}
+
+/// Whether the run may not read yet what `writer` wrote: an unchecked output of its own plan run.
+fn hidden(
+    builtins: &Builtins,
+    run: RunId,
+    workspace: WorkspaceId,
+    writer: Option<&str>,
+) -> Result<bool, String> {
+    let Some(writer) = writer else {
+        return Ok(false);
+    };
+    let reader = builtins
+        .database
+        .reader()
+        .map_err(|error| error.to_string())?;
+    delego_ledger::hidden_from_run(&reader, workspace, run, writer)
+        .map_err(|error| error.to_string())
 }
 
 /// The data class of the run that wrote an artifact, if Delego can tell it.
@@ -119,6 +147,11 @@ impl Tool for ArtifactRead {
                     .ok_or_else(not_readable)?;
                 if class > run.data_class.min(DataClass::Confidential) {
                     return Err(not_readable());
+                }
+                if hidden(&builtins, run.run, run.workspace, record.run_id.as_deref())
+                    .map_err(ToolFailure::Definite)?
+                {
+                    return Err(not_checked_yet());
                 }
                 let bytes = builtins
                     .store

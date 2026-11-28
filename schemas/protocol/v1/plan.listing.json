@@ -17,6 +17,42 @@
       ],
       "type": "object"
     },
+    "PlanIssueView": {
+      "additionalProperties": false,
+      "description": "An issue a coordinator found (M6 T6.4): text its model wrote, shown in the untrusted voice.",
+      "properties": {
+        "data_class": {
+          "description": "The class of the coordinator's run that wrote it.",
+          "type": "string"
+        },
+        "id": {
+          "description": "`<step>-<round>-<n>`.",
+          "type": "string"
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "round": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "step": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "step",
+        "round",
+        "text",
+        "resolved",
+        "data_class"
+      ],
+      "type": "object"
+    },
     "PlanLimitsView": {
       "additionalProperties": false,
       "description": "A plan's limits across all its steps' runs. Each step's run is given at most what the plan\nhas not yet given its other steps' runs, so the plan never spends more.",
@@ -46,6 +82,84 @@
         "total_tokens",
         "rework_rounds",
         "deadline_ms"
+      ],
+      "type": "object"
+    },
+    "PlanMoveView": {
+      "additionalProperties": false,
+      "description": "A coordinator's move (M6 T6.4), as Core recorded it once the ledger had checked it against\nthe plan.",
+      "properties": {
+        "by_step": {
+          "description": "The coordinator step that made it.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "For a rework, the issues' ids; for a mark, `resolved`; for a stop, its model's reason and\nthe runs it cancelled."
+        },
+        "kind": {
+          "description": "`REWORK`, `MARK`, `STOP` or `NEXT`.",
+          "type": "string"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "target": {
+          "description": "The step or the issue it concerns.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "by_step",
+        "kind",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "PlanNoteView": {
+      "additionalProperties": false,
+      "description": "A note a step's run posted (M6 T6.3), as clients see it: text the run's model wrote,\ninformation for the other steps, never an instruction. The window shows it in the untrusted\nvoice.",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "`OBSERVATION`, `QUESTION` or `BLOCKER`.",
+          "type": "string"
+        },
+        "passage": {
+          "description": "`{\"source_id\", \"passage\"}`, for an observation that rests on one."
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "step": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "step",
+        "run_id",
+        "kind",
+        "text",
+        "data_class",
+        "created_at_ms"
       ],
       "type": "object"
     },
@@ -154,6 +268,27 @@
             "null"
           ]
         },
+        "issues": {
+          "description": "The issues its coordinators found, in order: given by `plan.shown` only.",
+          "items": {
+            "$ref": "#/$defs/PlanIssueView"
+          },
+          "type": "array"
+        },
+        "moves": {
+          "description": "Its coordinators' moves, in order: given by `plan.shown` only.",
+          "items": {
+            "$ref": "#/$defs/PlanMoveView"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "description": "Its notes, in the order they were posted (M6 T6.5): given by `plan.shown` only.",
+          "items": {
+            "$ref": "#/$defs/PlanNoteView"
+          },
+          "type": "array"
+        },
         "plan_id": {
           "type": "string"
         },
@@ -238,6 +373,13 @@
           },
           "type": "array"
         },
+        "tools": {
+          "description": "The tools its task resolved to when this version was written, each with its class: what\na run's native confirmation shows, and all a run of this version lets the step use.",
+          "items": {
+            "$ref": "#/$defs/PlanToolView"
+          },
+          "type": "array"
+        },
         "waits_for": {
           "items": {
             "type": "string"
@@ -255,6 +397,23 @@
         "waits_for",
         "inputs",
         "outputs"
+      ],
+      "type": "object"
+    },
+    "PlanToolView": {
+      "additionalProperties": false,
+      "description": "A tool a plan step may use, with its class, as its version recorded it.",
+      "properties": {
+        "class": {
+          "type": "string"
+        },
+        "tool_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id",
+        "class"
       ],
       "type": "object"
     },
