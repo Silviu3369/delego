@@ -376,7 +376,9 @@ Found sound by the third reviewer:
    - a stop move from a waiting plan stops it (`a_stop_move_while_the_plan_waits_stops_it`);
    - the shell's reading of a step's accounts and hand-over is pure and tested (`account_ids`, `handover_id`), and the names it reads are pinned on Core's side (`delego_runtime`'s `a_tasks_accounts_and_hand_over_are_named_as_the_shell_reads_them`);
    - a class-only change is covered (finding 2's test).
-6. **Minor, from M5: routines still run with their agent's live tools.** The finding is real. See below for what was decided.
+6. **Minor, from M5: routines still run with their agent's live tools.** The finding is real: another version of the agent's skill, enabled after a routine, gave its firings a tool its confirmation never showed. Only the R2 cap held. Silviu chose to fix it now, on M6's branch (28 Nov 2026).
+   - **Fix:** a routine version records the tools its task resolves to (migration 0023, `tools_json`), as a plan step does. Enabling it shows those, and is refused once they changed. A firing whose task resolves to others creates no task and holds the routine (NEEDS_REVIEW). A version written before the migration has none recorded, so it is held until written again. Workflows shows the recorded tools.
+   - **Tests:** `a_routine_whose_tools_changed_since_it_was_written_is_held`, `a_routine_written_before_its_tools_were_recorded_is_held_at_its_next_firing` and the shell's routine confirmation, which shows only the recorded tools.
 
 Found sound by the fourth reviewer:
 - the tools binding, set only by Core, checked on both sends of `plan.start` and when a step starts, and failing closed for older versions;

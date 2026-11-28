@@ -129,6 +129,7 @@ const PLAN_RUN: &str = "01a21e00-c606-727e-a82c-3756a5502344";
 
 fn listed_routine() -> RoutineView {
     RoutineView {
+        tools: Vec::new(),
         routine_id: ROUTINE.to_string(),
         version: 1,
         name: "Monday inbox".to_string(),

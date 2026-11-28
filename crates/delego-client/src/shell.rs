@@ -1154,30 +1154,33 @@ async fn current_tool(
         .ok_or_else(|| Rejection::new("not_found", "this tool is no longer in the catalogue"))
 }
 
+/// The tools a plan step's or a routine's version recorded, in words. Fourth independent
+/// review, 28 Nov 2026 (finding 2): a request that leaves this computer says so, with the one
+/// destination of its account or server.
+fn tools_words(tools: &[delego_protocol::PlanToolView]) -> String {
+    if tools.is_empty() {
+        return "no tool".to_string();
+    }
+    tools
+        .iter()
+        .map(|tool| {
+            let leaves = match (tool.egress, &tool.destination) {
+                (true, Some(to)) => format!("; leaves this computer for {}", shown(to)),
+                (true, None) => "; leaves this computer".to_string(),
+                (false, _) => String::new(),
+            };
+            format!("{} ({}{leaves})", shown(&tool.tool_id), shown(&tool.class))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// One step of a plan, in words, from Core's record: its agent, what it may do, its model and
 /// where its data goes, its data class, and whether it may act outside Delego (M6 T6.5).
 fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
     // The tools the version recorded (third independent review, 28 Nov 2026): all a run of it
     // lets the step use; Core holds a step whose task would resolve to others.
-    let tools = if step.step.tools.is_empty() {
-        "no tool".to_string()
-    } else {
-        step.step
-            .tools
-            .iter()
-            .map(|tool| {
-                // Fourth independent review, 28 Nov 2026 (finding 2): a request that leaves this
-                // computer says so, with the one destination of its account or server.
-                let leaves = match (tool.egress, &tool.destination) {
-                    (true, Some(to)) => format!("; leaves this computer for {}", shown(to)),
-                    (true, None) => "; leaves this computer".to_string(),
-                    (false, _) => String::new(),
-                };
-                format!("{} ({}{leaves})", shown(&tool.tool_id), shown(&tool.class))
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let tools = tools_words(&step.step.tools);
     let model = match &step.model {
         Some(model) => format!(
             "{} of {}; its data goes to {}",
@@ -1559,16 +1562,9 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 ));
             }
             let name = shown(&routine.name);
-            let tools = if agent.tools.is_empty() {
-                "no tool".to_string()
-            } else {
-                agent
-                    .tools
-                    .iter()
-                    .map(|tool| format!("{} ({})", shown(&tool.tool_id), shown(&tool.class)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
+            // The tools the version recorded (fourth independent review, 28 Nov 2026): all a
+            // firing may use; Core holds a routine whose task would resolve to others.
+            let tools = tools_words(&routine.tools);
             let model = match model {
                 Some(model) => format!(
                     "{} of {}; its data goes to {}",
@@ -3907,6 +3903,16 @@ Returns  passages	with pages.
             next_firing_ms: None,
             next_firing_local: None,
             created_at_ms: 1,
+            tools: [("workspace.search", "R1"), ("artifact.write", "R2")]
+                .iter()
+                .map(|(tool_id, class)| delego_protocol::PlanToolView {
+                    tool_id: tool_id.to_string(),
+                    version: "1".to_string(),
+                    class: class.to_string(),
+                    egress: false,
+                    destination: None,
+                })
+                .collect(),
         }
     }
 
@@ -4061,9 +4067,17 @@ Returns  passages	with pages.
         let enable =
             prepare("routine_enable", json!({"routine_id": "r1", "version": 2})).expect("valid");
         assert_eq!(enable.answer_kind, "routine.enabled");
+        // The agent has a tool today that the version did not record: the version's are shown
+        // (fourth independent review, 28 Nov 2026, finding 6).
+        let mut agent = investigator();
+        agent.tools.push(delego_protocol::AgentTool {
+            tool_id: "mcp.docs.search".to_string(),
+            class: "R1".to_string(),
+            egress: true,
+        });
         let current = Current::Routine {
             routine: Box::new(routine_view()),
-            agent: Box::new(investigator()),
+            agent: Box::new(agent),
             model: Some(RoutineModel {
                 provider: "remote".to_string(),
                 model: "m1".to_string(),
@@ -4088,6 +4102,11 @@ Returns  passages	with pages.
         ] {
             assert!(text.content.contains(shown), "{shown}: {}", text.content);
         }
+        assert!(
+            !text.content.contains("mcp.docs.search"),
+            "{}",
+            text.content
+        );
         assert!(
             !text.content.contains('\u{202E}'),
             "a name cannot be made to read as another"

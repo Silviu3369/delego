@@ -155,6 +155,18 @@ pub fn view(record: &RoutineRecord, clock_now: i64) -> RoutineView {
         next_firing_ms: next.as_ref().map(|(ms, _)| *ms),
         next_firing_local: next.map(|(_, local)| local),
         created_at_ms: record.created_at.unix_millis(),
+        tools: record
+            .fields
+            .tools
+            .iter()
+            .map(|tool| delego_protocol::PlanToolView {
+                tool_id: tool.tool_id.clone(),
+                version: tool.version.clone(),
+                class: tool.class.clone(),
+                egress: tool.egress,
+                destination: tool.destination.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -309,7 +321,7 @@ fn fields_of(
         _ => return Err(invalid("a routine's `config` is an object")),
     };
     let agent = crate::agents::current(database, workspace, tools, &definition.agent_id)?;
-    let fields = RoutineFields {
+    let mut fields = RoutineFields {
         name: definition.name.clone(),
         agent_id: agent.agent_id,
         agent_version: agent.version,
@@ -320,8 +332,10 @@ fn fields_of(
         missed: missed.to_string(),
         retries: definition.retries,
         inbox,
+        tools: Vec::new(),
     };
-    task_now(maker, &fields, &fields.goal)?;
+    // What enabling it shows, and all a firing may use.
+    fields.tools = task_now(maker, &fields, &fields.goal)?.tools;
     Ok(fields)
 }
 
@@ -398,6 +412,30 @@ fn above_read_only(class: &str, agent: &str, tool: Option<&str>) -> Option<Strin
     ))
 }
 
+/// Why a firing may not use the task it resolves to now: its tools differ from those the
+/// version recorded, which enabling it showed (fourth independent review, 28 Nov 2026).
+/// Another version of the agent's skill, enabled since, changes them without changing the
+/// agent's version.
+fn tools_changed(fields: &RoutineFields, made: &Made) -> Option<String> {
+    if made.tools == fields.tools {
+        return None;
+    }
+    let listed: Vec<String> = made
+        .tools
+        .iter()
+        .map(|tool| format!("{} ({})", tool.tool_id, tool.class))
+        .collect();
+    Some(format!(
+        "the tools of this routine's task changed since it was written (it would now use: {}): \
+         look at them, then write the routine again and enable it",
+        if listed.is_empty() {
+            "no tool".to_string()
+        } else {
+            listed.join(", ")
+        }
+    ))
+}
+
 fn agent_changed(fields: &RoutineFields, now: u32) -> String {
     format!(
         "the agent `{}` changed since this routine was written (version {}, now {}): look at \
@@ -449,6 +487,9 @@ pub fn check_enable(
     let made = task_now(maker, &latest.fields, &latest.fields.goal)?;
     if let Some(reason) = above_read_only(&made.max_class, &agent.name, None) {
         return Err((ErrorCode::Refused, reason));
+    }
+    if let Some(reason) = tools_changed(&latest.fields, &made) {
+        return Err((ErrorCode::Conflict, reason));
     }
     Ok(())
 }
@@ -600,6 +641,9 @@ fn task_for(
         return Ok(TaskFor::Hold(agent_changed(fields, now)));
     }
     if let Some(reason) = above_read_only(&made.max_class, &agent.name, None) {
+        return Ok(TaskFor::Hold(reason));
+    }
+    if let Some(reason) = tools_changed(fields, &made) {
         return Ok(TaskFor::Hold(reason));
     }
     Ok(TaskFor::Run(

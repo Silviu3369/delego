@@ -157,7 +157,13 @@ function RoutineCard({
       .catch((error: unknown) => setProblem(`Not changed: ${describe(error)}`))
       .finally(() => setBusy(false));
   };
-  const tools = agent ? agent.tools.map((tool) => `${tool.tool_id}: ${effectText(tool.class)}`).join("; ") : "its agent is not listed";
+  // The tools the version recorded (fourth independent review, 28 Nov 2026): all a firing may
+  // use, as enabling it shows; never the agent's tools of today.
+  const recorded = shown.tools ?? [];
+  const tools =
+    recorded.length > 0
+      ? recorded.map((tool) => `${tool.tool_id}: ${effectText(tool.class)}${tool.egress ? `, leaves this computer${tool.destination ? ` for ${tool.destination}` : ""}` : ""}`).join("; ")
+      : "none recorded: write it again to run it";
   const model = shown.config.model as { provider: string; model: string } | undefined;
   return (
     <section className="card" aria-label={`Routine ${name}`}>

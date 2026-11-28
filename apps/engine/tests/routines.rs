@@ -351,3 +351,137 @@ fn a_routine_that_reads_the_inbox_names_only_new_files_and_creates_no_task_when_
     let run = firings[0]["runs"][0].as_str().expect("run").to_string();
     wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
 }
+
+/// A copy of the first-party evidence-report skill as `test/scout` at `version`, with the
+/// tools in `extra` as well.
+fn scout_skill(dir: &Path, version: &str, extra: &[&str]) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/evidence-report");
+    // The folder carries the skill's name.
+    let target = dir.join("import").join(version).join("scout");
+    for path in [
+        "SKILL.md",
+        "delego.yaml",
+        "LICENSE",
+        "schemas/output.json",
+        "evals/cases.json",
+    ] {
+        let to = target.join(path);
+        std::fs::create_dir_all(to.parent().expect("parent")).expect("dirs");
+        let mut text = std::fs::read_to_string(source.join(path)).expect("read");
+        if path == "delego.yaml" {
+            let mut tools = "  - artifact.write".to_string();
+            for tool in extra {
+                tools.push_str(&format!("\n  - {tool}"));
+            }
+            text = text
+                .replace("id: delego/evidence-report", "id: test/scout")
+                .replace("version: 1.0.0", &format!("version: {version}"))
+                .replace("  - artifact.write", &tools);
+        }
+        if path == "SKILL.md" {
+            text = text.replace("name: evidence-report", "name: scout");
+        }
+        std::fs::write(to, text).expect("write");
+    }
+    target
+}
+
+fn import_and_enable(dir: &Path, folder: &Path) {
+    let imported =
+        ctl_ok(dir, &["skill", "import", folder.to_str().expect("path")])["skill"].clone();
+    assert_eq!(imported["status"], "VALIDATED", "{imported}");
+    ctl_ok(
+        dir,
+        &[
+            "skill",
+            "enable",
+            imported["digest"].as_str().expect("digest"),
+        ],
+    );
+}
+
+/// Fourth independent review, 28 Nov 2026 (finding 6): a routine runs with the tools its
+/// version recorded, which its native confirmation showed. Another version of its agent's
+/// skill, enabled since, changes the agent's tools without changing its version: the next
+/// firing creates no task and holds the routine, and that version cannot be enabled again
+/// until it is written again.
+#[test]
+fn a_routine_whose_tools_changed_since_it_was_written_is_held() {
+    let dir = fresh_dir("engine-routines", "tools-changed");
+    let _core = Core::start(&dir);
+    import_and_enable(&dir, &scout_skill(&dir, "1.0.0", &[]));
+    let agent = ctl_ok(&dir, &["agent", "add", "Scout", "--skill", "test/scout"])["agent"].clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let definition = of_agent(&agent_id);
+    let routine = add_and_enable_routine(&dir, &definition);
+    let written = ctl_ok(&dir, &["routine", "show", &routine])["versions"][0].clone();
+    let tools: Vec<&str> = written["tools"]
+        .as_array()
+        .expect("the tools it was written with")
+        .iter()
+        .filter_map(|tool| tool["tool_id"].as_str())
+        .collect();
+    assert!(tools.contains(&"artifact.write"), "{written}");
+    assert!(!tools.contains(&"fake.read"), "{written}");
+
+    // Another version of the agent's skill adds a tool: the agent keeps its version.
+    import_and_enable(&dir, &scout_skill(&dir, "1.1.0", &["fake.read"]));
+    let shown = ctl_ok(&dir, &["agent", "show", &agent_id]);
+    assert_eq!(shown["version"], agent["version"], "{shown}");
+
+    // The next firing creates no task and holds the routine.
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(firings[0]["outcome"], "REFUSED", "{firings:?}");
+    assert!(firings[0]["task_id"].is_null());
+    let reason = firings[0]["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("the tools of this routine's task changed since it was written"),
+        "{reason}"
+    );
+    let shown = ctl_ok(&dir, &["routine", "show", &routine]);
+    assert_eq!(shown["versions"][0]["status"], "NEEDS_REVIEW", "{shown}");
+
+    // That version cannot be enabled again; written again, it records the tools of now.
+    let (code, message) = refused(&dir, &["routine", "enable", &routine, "1"]);
+    assert_eq!(code, "conflict", "{message}");
+    assert!(
+        message.contains("changed since it was written"),
+        "{message}"
+    );
+    let file = routine_file(&dir, "again", &definition);
+    let again = ctl_ok(
+        &dir,
+        &["routine", "update", &routine, file.to_str().expect("path")],
+    );
+    assert!(
+        again["routine"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .any(|tool| tool["tool_id"] == "fake.read"),
+        "{again}"
+    );
+    ctl_ok(&dir, &["routine", "enable", &routine, "2"]);
+}
+
+/// Migration 0023: a version written before Delego recorded a routine's tools has none
+/// recorded, so its next firing is held (it fails closed) until the person writes it again.
+#[test]
+fn a_routine_written_before_its_tools_were_recorded_is_held_at_its_next_firing() {
+    let dir = fresh_dir("engine-routines", "tools-unrecorded");
+    let _core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let routine = add_and_enable_routine(&dir, &of_agent("delego/investigator"));
+    delego_storage::rusqlite::Connection::open(dir.join("delego.db"))
+        .expect("raw")
+        .execute("UPDATE routines SET tools_json = NULL", [])
+        .expect("as before migration 0023");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(firings[0]["outcome"], "REFUSED", "{firings:?}");
+    assert!(firings[0]["task_id"].is_null());
+    let shown = ctl_ok(&dir, &["routine", "show", &routine]);
+    assert_eq!(shown["versions"][0]["status"], "NEEDS_REVIEW", "{shown}");
+}

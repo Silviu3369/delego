@@ -25,6 +25,7 @@
 
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
+use crate::plans::StepTool;
 use crate::runs::{NewRun, insert_run};
 use delego_domain::{EventId, RoutineId, RunId, Timestamp, WorkspaceId};
 use delego_storage::Database;
@@ -105,6 +106,10 @@ pub struct RoutineFields {
     /// `NEW`: each firing names the inbox files new or changed since the version was enabled
     /// or last named files, and creates no task when there is none (M5 T5.10).
     pub inbox: Option<String>,
+    /// The tools its task resolved to when this version was written (migration 0023; fourth
+    /// independent review, 28 Nov 2026): what its native confirmation shows, and all a firing
+    /// may use. Empty for a version written before Delego recorded them: Core then holds it.
+    pub tools: Vec<StepTool>,
 }
 
 /// One version of a routine, as stored.
@@ -257,7 +262,7 @@ fn check_fields(fields: &RoutineFields) -> Result<(), LedgerError> {
 const COLUMNS: &str = "id, version, workspace_id, name, agent_id, agent_version, goal, task_json, \
                        trigger_json, time_zone, missed, retries, status, status_reason, \
                        enabled_by, enabled_at, considered_until, created_at, inbox, \
-                       inbox_seen_json";
+                       inbox_seen_json, tools_json";
 
 fn bad(what: &str) -> delego_storage::rusqlite::Error {
     delego_storage::rusqlite::Error::InvalidColumnType(
@@ -288,6 +293,10 @@ fn read_routine(row: &Row<'_>) -> Result<RoutineRecord, delego_storage::rusqlite
             missed: row.get(10)?,
             retries: row.get(11)?,
             inbox: row.get(18)?,
+            tools: match row.get::<_, Option<String>>(20)? {
+                Some(text) => serde_json::from_str(&text).map_err(|_| bad("tools_json"))?,
+                None => Vec::new(),
+            },
         },
         status: RoutineStatus::parse(&status).ok_or_else(|| bad("status"))?,
         status_reason: row.get(13)?,
@@ -358,6 +367,7 @@ fn payload(record: &RoutineRecord) -> Value {
         "missed": record.fields.missed,
         "retries": record.fields.retries,
         "inbox": record.fields.inbox,
+        "tools": record.fields.tools,
     })
 }
 
@@ -372,8 +382,9 @@ fn insert(
     tx.execute(
         "INSERT INTO routines (id, version, workspace_id, name, agent_id, agent_version, goal,
                                task_json, trigger_json, time_zone, overlap, missed, retries,
-                               inbox, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'SKIP', ?11, ?12, ?13, 'DRAFT', ?14)",
+                               inbox, status, created_at, tools_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'SKIP', ?11, ?12, ?13, 'DRAFT', ?14,
+                 ?15)",
         params![
             id,
             version,
@@ -388,7 +399,8 @@ fn insert(
             fields.missed,
             fields.retries,
             fields.inbox,
-            now.unix_millis()
+            now.unix_millis(),
+            serde_json::to_string(&fields.tools).map_err(|_| invalid("a routine's tools"))?
         ],
     )?;
     Ok(())

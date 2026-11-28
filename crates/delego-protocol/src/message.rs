@@ -1594,6 +1594,10 @@ pub struct RoutineView {
     /// The same instant in the routine's zone, RFC 9557.
     pub next_firing_local: Option<String>,
     pub created_at_ms: i64,
+    /// The tools its task resolved to when this version was written (fourth independent
+    /// review, 28 Nov 2026): what enabling it shows, and all a firing may use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<PlanToolView>,
 }
 
 /// One firing: what became of one scheduled instant of one version.

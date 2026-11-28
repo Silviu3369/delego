@@ -66,6 +66,7 @@ fn weekly() -> RoutineFields {
         missed: "SKIP".to_string(),
         retries: 1,
         inbox: None,
+        tools: Vec::new(),
     }
 }
 

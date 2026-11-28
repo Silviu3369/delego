@@ -1393,6 +1393,13 @@ fn routine_definition() -> RoutineDefinition {
 
 fn routine_view() -> RoutineView {
     RoutineView {
+        tools: vec![PlanToolView {
+            tool_id: "workspace.search".to_string(),
+            version: "1".to_string(),
+            class: "R1".to_string(),
+            egress: false,
+            destination: None,
+        }],
         routine_id: "r".to_string(),
         version: 1,
         name: "Monday inbox".to_string(),

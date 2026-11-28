@@ -1,5 +1,36 @@
 {
   "$defs": {
+    "PlanToolView": {
+      "additionalProperties": false,
+      "description": "A tool a plan step may use, as its version recorded it: its version, its class, whether its\nrequest leaves this computer, and the one destination of the account or server it acts on.",
+      "properties": {
+        "class": {
+          "type": "string"
+        },
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "egress": {
+          "type": "boolean"
+        },
+        "tool_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id",
+        "version",
+        "class",
+        "egress"
+      ],
+      "type": "object"
+    },
     "RoutineView": {
       "additionalProperties": false,
       "description": "One version of a routine as clients see it.",
@@ -87,6 +118,13 @@
         },
         "time_zone": {
           "type": "string"
+        },
+        "tools": {
+          "description": "The tools its task resolved to when this version was written (fourth independent\nreview, 28 Nov 2026): what enabling it shows, and all a firing may use.",
+          "items": {
+            "$ref": "#/$defs/PlanToolView"
+          },
+          "type": "array"
         },
         "trigger": true,
         "version": {

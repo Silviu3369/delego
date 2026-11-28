@@ -308,6 +308,9 @@ export type RoutineView = {
   next_firing_ms: number | null;
   next_firing_local: string | null;
   created_at_ms: number;
+  /** The tools its task resolved to when this version was written: what enabling it shows,
+   * and all a firing may use (Core holds a routine whose tools changed since). */
+  tools?: { tool_id: string; version: string; class: string; egress: boolean; destination?: string | null }[];
 };
 
 /** What became of one scheduled instant of a routine. */
