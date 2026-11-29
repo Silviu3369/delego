@@ -223,6 +223,7 @@ async fn world(name: &str, data_class: DataClass) -> World {
             .map(|tool| (tool.to_string(), binding.clone()))
             .collect::<BTreeMap<_, _>>(),
         owned_outputs: None,
+        pinned_tools: None,
     };
     World {
         database,
@@ -346,6 +347,40 @@ async fn a_tainted_search_asks_unless_the_run_is_public_and_a_grant_fixes_the_se
         call.json()["params"]["arguments"],
         json!({"query": "credential manager"})
     );
+}
+
+/// Fifth independent review, 28 Nov 2026 (finding 1): a tool acts only on its own server, by id
+/// as well as by address. A run, and a grant, that name a server removed and added again under
+/// the same name and address name another server: nothing is sent to the new one.
+#[tokio::test]
+async fn a_tool_acts_only_on_its_own_server_by_id_as_well_as_by_address() {
+    let mut w = world("other-server", DataClass::Public).await;
+    let removed = delego_domain::ConnectionId::new(&mut SystemIds);
+    for binding in w.run.connections.values_mut() {
+        binding.id = removed;
+    }
+    // A grant made for the removed server, at the same address: the policy lets the search run.
+    insert_grant(
+        &w.database,
+        Grant {
+            id: GrantId::new(&mut SystemIds),
+            workspace: w.run.workspace,
+            tool_id: SEARCH.to_string(),
+            operation: delego_tools::mcp::OPERATION.to_string(),
+            connection: Some(removed),
+            destination: Some(w.server.url()),
+            param_bounds: Vec::new(),
+            data_class: DataClass::Public,
+            expires_at: Timestamp::from_unix_millis(START + 3_600_000),
+            revoked_at: None,
+        },
+        event(),
+        Timestamp::from_unix_millis(START),
+    )
+    .expect("grant");
+    let outcome = w.dispatch("s1", SEARCH, QUERY).await;
+    assert!(matches!(outcome, Outcome::Failed { .. }), "{outcome:?}");
+    assert_eq!(w.calls(), 0, "nothing was sent to the server");
 }
 
 #[tokio::test]

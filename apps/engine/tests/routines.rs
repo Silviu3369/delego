@@ -482,6 +482,69 @@ fn a_routine_written_before_its_tools_were_recorded_is_held_at_its_next_firing()
     let firings = wait_for_firings(&dir, &routine, 1);
     assert_eq!(firings[0]["outcome"], "REFUSED", "{firings:?}");
     assert!(firings[0]["task_id"].is_null());
+    let reason = firings[0]["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("the tools of this routine's task changed since it was written"),
+        "{reason}"
+    );
     let shown = ctl_ok(&dir, &["routine", "show", &routine]);
     assert_eq!(shown["versions"][0]["status"], "NEEDS_REVIEW", "{shown}");
+    // Nor can it be enabled again until it is written again (fifth independent review, 4b).
+    let (code, message) = refused(&dir, &["routine", "enable", &routine, "1"]);
+    assert_eq!(code, "conflict", "{message}");
+    assert!(
+        message.contains("changed since it was written"),
+        "{message}"
+    );
+}
+
+/// Fifth independent review, 28 Nov 2026 (finding 1): a routine's failed task is not tried again
+/// with tools its version did not record: the routine is held instead.
+#[test]
+fn a_routines_failed_task_is_not_tried_again_once_its_tools_changed() {
+    let dir = fresh_dir("engine-routines", "retry-tools-changed");
+    let _core = Core::start(&dir);
+    import_and_enable(&dir, &scout_skill(&dir, "1.0.0", &[]));
+    let agent = ctl_ok(&dir, &["agent", "add", "Scout", "--skill", "test/scout"])["agent"].clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let mut definition = of_agent(&agent_id);
+    // The task needs a search it never makes: its run fails its completion checks.
+    definition["acceptance"] = json!({"required_receipts": ["workspace.search"]});
+    definition["retries"] = json!(1);
+    let routine = add_and_enable_routine(&dir, &definition);
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    let run = firings[0]["runs"][0].as_str().expect("run").to_string();
+    wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while firings_of(&dir, &routine)[0]["retry_at_ms"].is_null() {
+        assert!(std::time::Instant::now() < deadline, "no retry set");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    // Another version of the agent's skill, then the retry's time comes.
+    import_and_enable(&dir, &scout_skill(&dir, "1.1.0", &["fake.read"]));
+    set_clock(&dir, instant("2027-01-11T08:15:02Z"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let shown = loop {
+        let shown = ctl_ok(&dir, &["routine", "show", &routine]);
+        if shown["versions"][0]["status"] == "NEEDS_REVIEW" {
+            break shown;
+        }
+        assert!(std::time::Instant::now() < deadline, "not held: {shown}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let reason = shown["versions"][0]["status_reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("the tools of this routine's task changed since it was written"),
+        "{reason}"
+    );
+    assert_eq!(
+        firings_of(&dir, &routine)[0]["runs"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "not tried again"
+    );
 }

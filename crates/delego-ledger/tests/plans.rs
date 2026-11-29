@@ -10,11 +10,11 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    LedgerError, Move, NewMove, NewNote, NewRun, NoteKind, PlanFields, PlanLimits, PlanRunStatus,
-    PlanStep, StepClose, StepInput, StepOutput, StepStatus, StreamId, add_plan, close_step,
-    hidden_from_run, hold_plan_run, plan_issues, plan_moves, plan_notes, plan_run, plan_runs,
-    plan_versions, post_note, record_move, retry_step, rework_step, run_coordinator_again,
-    start_plan_run, start_step, stop_plan_run, update_plan, verify_chain,
+    LedgerError, Move, NewMove, NewNote, NewRun, NoteKind, PLAN_MOVES_MAX, PlanFields, PlanLimits,
+    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StreamId, add_plan,
+    close_step, hidden_from_run, hold_plan_run, plan_issues, plan_moves, plan_notes, plan_run,
+    plan_runs, plan_versions, post_note, record_move, retry_step, rework_step,
+    run_coordinator_again, start_plan_run, start_step, stop_plan_run, update_plan, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -2528,5 +2528,128 @@ fn what_a_coordinated_step_wrote_is_hidden_until_checked_from_a_step_not_waiting
     assert!(
         !hidden(read_run, "artifact-sent-back"),
         "its own step reads any"
+    );
+    drop(reader);
+    // `merge`, which waits for the coordinator and takes `read`'s output, reads the version
+    // `read` recorded, and no other (fifth independent review, 28 Nov 2026, finding 4c).
+    let merge = new_run(workspace);
+    let merge_run = merge.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "merge",
+        false,
+        merge,
+        events(),
+        NOW,
+    )
+    .expect("merge");
+    let reader = database.reader().expect("reader");
+    let hidden = |by: RunId, artifact: &str| {
+        hidden_from_run(&reader, workspace, by, &written_by_read, artifact).expect("hidden")
+    };
+    assert!(!hidden(merge_run, recorded), "its input, as recorded");
+    assert!(
+        hidden(merge_run, "artifact-sent-back"),
+        "not a version sent back"
+    );
+}
+
+/// Fifth independent review, 28 Nov 2026 (finding 2): a move that changes nothing is refused,
+/// and a plan run records at most [`PLAN_MOVES_MAX`] moves, so its record (and the window's
+/// answer about it) stays bounded whatever a coordinator's model tries.
+#[test]
+fn a_move_that_changes_nothing_is_refused_and_a_plan_run_holds_a_bounded_number() {
+    let (database, path, workspace) = workspace("moves-bounded");
+    let (_, run) = running(&database, workspace, coordinated(1));
+    let (_, check_run) = read_done_check_started(&database, &path, workspace, run);
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Rework {
+                step: "read".to_string(),
+                issues: vec!["Cite the passage.".to_string()],
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("rework");
+    let mark = |resolved: bool| {
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_run,
+                Move::Mark {
+                    issue: "read-1-1".to_string(),
+                    resolved,
+                },
+            ),
+            event(),
+            NOW,
+        )
+    };
+    // An open issue marked open changes nothing.
+    refused(mark(false), "already open");
+    mark(true).expect("resolved");
+    refused(mark(true), "already resolved");
+
+    // Toggled again and again, the moves stop at the bound.
+    let mut resolved = false;
+    loop {
+        let reader = database.reader().expect("reader");
+        let moves = plan_moves(&reader, workspace, run).expect("moves").len();
+        drop(reader);
+        if moves >= PLAN_MOVES_MAX {
+            refused(mark(resolved), "at most");
+            break;
+        }
+        mark(resolved).expect("a mark that changes the issue");
+        resolved = !resolved;
+    }
+    let reader = database.reader().expect("reader");
+    assert_eq!(
+        plan_moves(&reader, workspace, run).expect("moves").len(),
+        PLAN_MOVES_MAX
+    );
+}
+
+/// Fifth independent review, 28 Nov 2026 (finding 3): a version written when a step's tools
+/// were recorded by id and class only still reads, so one old version breaks no plan of the
+/// workspace; its tools have no version, which no tool resolved now has, so Core holds its steps.
+#[test]
+fn a_version_whose_tools_were_recorded_by_id_and_class_only_still_reads() {
+    let (database, path, workspace) = workspace("old-tools");
+    let (plan, _) = running(&database, workspace, two_steps());
+    let old = json!([{"key": "read", "agent_id": "delego/investigator", "agent_version": 1,
+                      "goal": "Do the read part.",
+                      "task": {"config": {"data_class": "INTERNAL"}, "acceptance": {}},
+                      "waits_for": [], "inputs": [], "outputs": ["notes/read.md"],
+                      "tools": [{"tool_id": "workspace.search", "class": "R1"}]}]);
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "UPDATE plans SET steps_json = ?1 WHERE id = ?2",
+            [old.to_string(), plan.clone()],
+        )
+        .expect("as written by 523583f");
+    let reader = database.reader().expect("reader");
+    let versions = plan_versions(&reader, workspace, &plan).expect("still reads");
+    let tool = &versions[0].fields.steps[0].tools[0];
+    assert_eq!(tool.tool_id, "workspace.search");
+    assert_eq!(
+        tool.version, "",
+        "no version: no tool resolved now matches it"
+    );
+    assert!(!tool.egress);
+    assert_eq!(
+        delego_ledger::plans(&reader, workspace)
+            .expect("every plan")
+            .len(),
+        1
     );
 }

@@ -429,6 +429,7 @@ mod tests {
             },
             arguments,
             idempotency_key: key,
+            connection: None,
             credential: None,
             destination: None,
             artifacts: &[],

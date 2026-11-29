@@ -93,11 +93,15 @@ pub struct PlanStep {
 #[serde(deny_unknown_fields)]
 pub struct StepTool {
     pub tool_id: String,
-    /// Its version: a built-in's own, an MCP tool's reviewed digest.
+    /// Its version: a built-in's own, an MCP tool's reviewed digest. Empty in a version written
+    /// before Delego recorded it (fifth independent review, 28 Nov 2026): such a version still
+    /// reads, and since no tool resolved now has an empty version, Core holds its steps.
+    #[serde(default)]
     pub version: String,
     /// `R0` to `R4`.
     pub class: String,
     /// Its request leaves this computer.
+    #[serde(default)]
     pub egress: bool,
     /// The account or tool server it acts on, by id, as Core pins it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1714,6 +1718,11 @@ pub fn plan_notes(
 
 // ---- The coordinator's moves (M6 T6.4; ADR-034 §8) ----------------------------------------
 
+/// The most moves one plan run records (fifth independent review, 28 Nov 2026): every rework
+/// round of every coordinated step, each of its issues marked once and room to spare. A move
+/// that changes nothing is refused, so its record stays bounded whatever a model tries.
+pub const PLAN_MOVES_MAX: usize = 400;
+
 /// The most issues one rework names, and the longest issue, in characters.
 pub const REWORK_ISSUES_MAX: usize = 10;
 pub const ISSUE_MAX_CHARS: usize = 500;
@@ -1967,18 +1976,26 @@ fn apply_mark(
     issue: &str,
     resolved: bool,
 ) -> Result<(), LedgerError> {
-    let step: Option<String> = tx
+    let found: Option<(String, i64)> = tx
         .query_row(
-            "SELECT step_key FROM plan_issues WHERE plan_run_id = ?1 AND id = ?2",
+            "SELECT step_key, resolved FROM plan_issues WHERE plan_run_id = ?1 AND id = ?2",
             params![run, issue],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let step = step.ok_or_else(|| invalid(format!("no issue `{issue}` in this plan run")))?;
+    let (step, now_resolved) =
+        found.ok_or_else(|| invalid(format!("no issue `{issue}` in this plan run")))?;
     if !coordinator.coordinates.contains(&step) {
         return Err(invalid(format!(
             "step `{}` does not coordinate `{step}`",
             coordinator.key
+        )));
+    }
+    // A mark that changes nothing is refused (fifth independent review, 28 Nov 2026).
+    if (now_resolved == 1) == resolved {
+        return Err(invalid(format!(
+            "issue `{issue}` is already {}: nothing to mark",
+            if resolved { "resolved" } else { "open" }
         )));
     }
     tx.execute(
@@ -1995,6 +2012,17 @@ fn apply_next(
     step: &str,
 ) -> Result<(), LedgerError> {
     let not_ready = || invalid(format!("`{step}` is not ready: it starts in its turn"));
+    let chosen: Option<String> = tx.query_row(
+        "SELECT next_step FROM plan_runs WHERE id = ?1",
+        params![run],
+        |row| row.get(0),
+    )?;
+    // A choice that changes nothing is refused (fifth independent review, 28 Nov 2026).
+    if chosen.as_deref() == Some(step) {
+        return Err(invalid(format!(
+            "`{step}` is already chosen to start next: nothing to choose"
+        )));
+    }
     let definition = version_step(tx, workspace, run, step).map_err(|_| not_ready())?;
     if step_status(tx, run, step)? != StepStatus::Pending {
         return Err(not_ready());
@@ -2053,6 +2081,16 @@ pub fn record_move(
             return Ok(existing);
         }
         let (plan_run, coordinator) = moving_step(tx, workspace, &run_text)?;
+        let recorded: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM plan_moves WHERE plan_run_id = ?1",
+            params![plan_run],
+            |row| row.get(0),
+        )?;
+        if usize::try_from(recorded).unwrap_or(usize::MAX) >= PLAN_MOVES_MAX {
+            return Err(invalid(format!(
+                "a plan run records at most {PLAN_MOVES_MAX} moves"
+            )));
+        }
         let mut to_cancel = Vec::new();
         let (target, detail) = match &new.action {
             Move::Rework { step, issues } => {

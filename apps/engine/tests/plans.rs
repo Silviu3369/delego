@@ -1013,3 +1013,134 @@ fn a_failed_check_is_told_in_delegos_words_and_its_problems_stay_with_its_task()
         "{checked}"
     );
 }
+
+/// `read` (Noter) then `check`, its coordinator: `check` asks a question first, then sends
+/// `read` back once.
+fn noter_then_coordinator(source: &str, agent_id: &str) -> Value {
+    let call = |name: &str, arguments: Value| json!({"tool_calls": [{"name": name, "arguments": arguments}]});
+    json!({
+        "name": "Read then check",
+        "steps": [
+            {"key": "read", "agent_id": agent_id,
+             "goal": "How did revenue develop in Q3? Write an evidence report.",
+             "config": step_config(source, "reports/read.json", 6),
+             "outputs": ["reports/read.json"]},
+            {"key": "check", "agent_id": "delego/coordinator",
+             "goal": "Check the earlier step's report against its question and its sources.",
+             "config": {
+                 "data_class": "INTERNAL", "ask_user": true,
+                 "budgets": {"model_calls": 8, "tool_calls": 8, "total_tokens": 300000,
+                             "max_output_tokens": 2000, "model_attempts": 1},
+                 "model_script": [
+                     call("delego.ask_user", json!({"question": "Check the citations too?"})),
+                     call("plan.rework", json!({"step": "read", "issues": ["Cite the passage."]})),
+                     {"text": "Sent read back once."}
+                 ]
+             },
+             "waits_for": ["read"], "coordinates": ["read"]}
+        ],
+        "limits": {"model_calls": 60, "total_tokens": 2500000, "rework_rounds": 1,
+                   "deadline_ms": 3600000}
+    })
+}
+
+/// Fifth independent review, 28 Nov 2026 (finding 1): a step sent back after another version of
+/// its agent's skill was enabled is not run again with tools the person never saw: the plan
+/// waits, with the reason.
+#[test]
+fn a_step_sent_back_after_its_tools_changed_is_held_not_run_again() {
+    let dir = fresh_dir("engine-plans", "rework-tools-changed");
+    let _core = Core::start(&dir);
+    let source = add_document(&dir);
+    import_and_enable(&dir, &noter_version(&dir, "1.0.0", &[]));
+    let agent = ctl_ok(&dir, &["agent", "add", "Noter", "--skill", "test/noter"])["agent"].clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    let plan = add_plan(&dir, &noter_then_coordinator(&source, &agent_id));
+    let id = plan["plan_id"].as_str().expect("plan id").to_string();
+    ctl_ok(&dir, &["plan", "run", &id, "1"]);
+    let asking = wait_for_plan(&dir, &id, |run| {
+        run["steps"][1]["latest_run_status"] == "WAITING"
+    });
+    assert_eq!(asking["steps"][0]["status"], "SUCCEEDED", "{asking}");
+
+    // Another version of `read`'s agent's skill: the agent keeps its version.
+    import_and_enable(&dir, &noter_version(&dir, "1.1.0", &["fake.read"]));
+    let check_run = asking["steps"][1]["runs"][0]
+        .as_str()
+        .expect("run")
+        .to_string();
+    let question = ctl_ok(&dir, &["run", "show", &check_run])["detail"]["detail"]["step_key"]
+        .as_str()
+        .expect("question")
+        .to_string();
+    ctl_ok(&dir, &["run", "answer", &check_run, &question, "Yes"]);
+
+    // `check` sends `read` back; `read` is not run again: the plan waits.
+    let held = wait_for_plan(&dir, &id, |run| run["status"] == "WAITING");
+    let reason = held["status_reason"].as_str().expect("reason");
+    assert!(
+        reason.contains("the tools of step `read` changed since this plan was written"),
+        "{reason}"
+    );
+    assert_eq!(held["steps"][0]["status"], "REWORK", "{held}");
+    assert_eq!(
+        held["steps"][0]["runs"].as_array().map(Vec::len),
+        Some(1),
+        "no run with tools the person did not see"
+    );
+    // Its run pinned each tool as it was when Core created it: the dispatcher refuses any other
+    // tool under those ids (fifth independent review, 28 Nov 2026).
+    let first = held["steps"][0]["runs"][0]
+        .as_str()
+        .expect("run")
+        .to_string();
+    let pins = pinned(&dir, &first)["tool_pins"].clone();
+    let pinned_ids: Vec<&str> = pins
+        .as_array()
+        .expect("tool pins")
+        .iter()
+        .filter_map(|pin| pin["tool_id"].as_str())
+        .collect();
+    assert!(pinned_ids.contains(&"note.post"), "{pins}");
+    assert!(!pinned_ids.contains(&"fake.read"), "{pins}");
+    assert!(
+        pins.as_array()
+            .expect("tool pins")
+            .iter()
+            .all(|pin| pin["version"].is_string() && pin["class"].is_string()),
+        "{pins}"
+    );
+}
+
+/// Finding 1 too: `plan retry` of a failed step is refused once its tools changed.
+#[test]
+fn a_failed_step_whose_tools_changed_is_not_tried_again() {
+    let dir = fresh_dir("engine-plans", "retry-tools-changed");
+    let _core = Core::start(&dir);
+    let source = add_document(&dir);
+    import_and_enable(&dir, &noter_version(&dir, "1.0.0", &[]));
+    let agent = ctl_ok(&dir, &["agent", "add", "Noter", "--skill", "test/noter"])["agent"].clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    let mut definition = two_steps(&source, 40);
+    definition["steps"][0]["agent_id"] = json!(agent_id);
+    // Its report is not one: its check fails.
+    definition["steps"][0]["config"]["model_script"][1]["tool_calls"][0]["arguments"]["content"] =
+        json!("{\"not\": \"a report\"}");
+    let plan = add_plan(&dir, &definition);
+    let id = plan["plan_id"].as_str().expect("plan id").to_string();
+    let plan_run = ctl_ok(&dir, &["plan", "run", &id, "1"])["run"]["plan_run_id"]
+        .as_str()
+        .expect("plan run")
+        .to_string();
+    let waiting = wait_for_plan(&dir, &id, |run| run["status"] == "WAITING");
+    assert_eq!(waiting["steps"][0]["status"], "FAILED", "{waiting}");
+
+    import_and_enable(&dir, &noter_version(&dir, "1.1.0", &["fake.read"]));
+    let refusal = refused(&dir, &["plan", "retry", &plan_run, "read"]);
+    assert!(
+        refusal.contains("the tools of step `read` changed since this plan was written"),
+        "{refusal}"
+    );
+    let still = wait_for_plan(&dir, &id, |run| run["status"] == "WAITING");
+    assert_eq!(still["steps"][0]["runs"].as_array().map(Vec::len), Some(1));
+}

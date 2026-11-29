@@ -387,6 +387,34 @@ Found sound by the fourth reviewer:
 - the WAITING rule, in which nothing starts;
 - `plan.get`'s contents, scoped to the workspace and free of secrets.
 
+**The fifth review (28 Nov 2026), of `8e60c79` and `1611fa5` (the fourth review's fixes, routines' tools)**, by a new reviewer that did not write them. It found no critical issue, one important and three minor. Each was checked against the code and found real, and each is fixed with a test that fails without its fix and passes with it:
+1. **Important: the recorded tools were bound only at a step's first start.** A rework, a coordinator run again, `plan.retry` and a routine's retry reused the last run's configuration. The worker builds MCP tools from the reviews as they are now, so a re-reviewed tool, or another server's tool under the same name at the same address, was used.
+   - **Fix, first layer:** Core checks a run started again as it checks a first run: the agent and the tools its version recorded. Otherwise the plan waits, `plan.retry` is refused, or the routine is held.
+   - **Fix, second layer:** every new run pins each tool as it is then (`RunConfig.tool_pins`: id, version, class, egress). The dispatcher refuses a call to any other tool under that id before an operation exists (`CallError::ToolChanged`, a `tool.refused` event). An MCP tool also acts only on its own server by id, not just by address.
+   - **Tests:**
+     - `a_step_sent_back_after_its_tools_changed_is_held_not_run_again` (the run pins its tools too), `a_failed_step_whose_tools_changed_is_not_tried_again` and `a_routines_failed_task_is_not_tried_again_once_its_tools_changed`, each failing without the check;
+     - `a_run_calls_a_tool_only_as_it_was_pinned_when_the_run_was_created` (another version, class or egress, or a tool not pinned);
+     - `a_tool_acts_only_on_its_own_server_by_id_as_well_as_by_address` (a run and an old grant naming the removed server send nothing).
+2. **Minor: the frame bound assumed one mark per issue, and `plan.get`/`plan.list` grew with every run.**
+   - **Fix:** a move that changes nothing is refused: a mark of an issue already so, or a step already chosen next. A plan run records at most `PLAN_MOVES_MAX` (400) moves. `plan.get` gives the latest 20 versions and runs, `plan.list` the latest 20 runs.
+   - **Tests:** `a_move_that_changes_nothing_is_refused_and_a_plan_run_holds_a_bounded_number`, the frame test with 400 moves, and `a_plans_answer_gives_its_latest_versions_and_runs`.
+3. **Minor: a plan version written by `523583f` no longer read,** and one unreadable version broke every plan of the workspace.
+   - **Fix:** a step tool's `version` and `egress` default when missing. An empty version matches no tool resolved now, so the step is held.
+   - **Test:** `a_version_whose_tools_were_recorded_by_id_and_class_only_still_reads`.
+4. **Minor: tests claimed more than they checked.** Each gap is covered now:
+   - a rework and a retry after a change (finding 1's tests);
+   - the pre-0023 routine's reason, and the refusal to enable it;
+   - a step that waits for the coordinator (`merge`) reads only the recorded version.
+
+Found sound by the fifth reviewer:
+- `hidden_from_run` with the artifact id;
+- no path past the confirmation at a step's first start or at a routine firing (catch-up firings and `routine.update` included);
+- the routine confirmation from the exact version's tools;
+- `plan.run.get` scoped to the workspace;
+- the failed check's reason;
+- migration 0023 on an existing data folder;
+- every SQL value bound.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

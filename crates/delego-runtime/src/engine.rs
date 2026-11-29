@@ -230,6 +230,30 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// Each tool of the run as Core pinned it (fifth independent review, 28 Nov 2026), for the
+/// dispatcher; `None` for a run created before Delego pinned them.
+fn pinned_tools(
+    config: &RunConfig,
+) -> Result<Option<BTreeMap<String, delego_tools::PinnedTool>>, EngineError> {
+    if config.tool_pins.is_empty() {
+        return Ok(None);
+    }
+    let mut pinned = BTreeMap::new();
+    for pin in &config.tool_pins {
+        let class = side_effect_class(&pin.class)
+            .ok_or_else(|| EngineError::Config(format!("a pinned tool's class `{}`", pin.class)))?;
+        pinned.insert(
+            pin.tool_id.clone(),
+            delego_tools::PinnedTool {
+                version: pin.version.clone(),
+                class,
+                egress: pin.egress,
+            },
+        );
+    }
+    Ok(Some(pinned))
+}
+
 fn corrupt(what: &str) -> EngineError {
     EngineError::Corrupt(what.to_string())
 }
@@ -804,6 +828,8 @@ impl<G: ModelGateway> Engine<G> {
             connections,
             // M6 T6.2: a plan step writes only the outputs its step owns.
             owned_outputs: config.plan.as_ref().map(|plan| plan.outputs.clone()),
+            // Fifth independent review, 28 Nov 2026: each tool as Core pinned it.
+            pinned_tools: pinned_tools(config)?,
         })
     }
 

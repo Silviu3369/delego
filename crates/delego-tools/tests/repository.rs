@@ -212,6 +212,7 @@ async fn bench_with(name: &str, limits: EgressLimits, api: Option<&str>) -> Benc
             .into_iter()
             .collect(),
         owned_outputs: None,
+        pinned_tools: None,
     };
     Bench {
         path,

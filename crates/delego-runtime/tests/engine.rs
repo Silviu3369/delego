@@ -283,6 +283,7 @@ struct World<G> {
 
 fn config() -> RunConfig {
     RunConfig {
+        tool_pins: Vec::new(),
         system: vec!["You are a careful assistant.".to_string()],
         tools: [
             "fake.read",

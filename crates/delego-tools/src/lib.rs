@@ -19,8 +19,8 @@ mod tool;
 /// `delego-secrets` (architecture.md §6).
 pub use delego_secrets::CredentialRef;
 pub use dispatcher::{
-    CallError, ConnectionBinding, DispatchError, Dispatcher, Limits, Outcome, ProposedCall,
-    RunContext, failpoints,
+    CallError, ConnectionBinding, DispatchError, Dispatcher, Limits, Outcome, PinnedTool,
+    ProposedCall, RunContext, failpoints,
 };
 pub use json::parse_strict;
 pub use registry::{DESCRIPTION_MAX_CHARS, Registry, check_description};

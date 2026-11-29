@@ -473,7 +473,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Body of `plan.listing`: the latest version of every plan, and every plan run, newest first.",
+  "description": "Body of `plan.listing`: the latest version of every plan, and the latest 20 plan runs, newest\nfirst (fifth independent review, 28 Nov 2026: bounded however long plans are used).",
   "properties": {
     "plans": {
       "items": {

@@ -324,6 +324,32 @@ async fn schedule(state: Arc<CoreState>) {
     }
 }
 
+/// Each tool of a new run as it is now (fifth independent review, 28 Nov 2026): its version (an
+/// MCP tool's reviewed digest), class and egress. The dispatcher refuses a call to a tool that is
+/// no longer this one, so a run started again (a rework, a retry) or a long run never uses a tool
+/// other than the one its task was created with. Whatever a client sent is replaced. A tool not
+/// in this build gets no pin: the dispatcher refuses it as unknown, and, should it appear later,
+/// as one the run was not created with.
+fn pin_tools(
+    descriptors: &std::collections::BTreeMap<String, delego_tools::ToolDescriptor>,
+    config: &mut RunConfig,
+) -> Result<(), Refusal> {
+    let mut pins = Vec::new();
+    for tool in &config.tools {
+        let Some(descriptor) = descriptors.get(tool) else {
+            continue;
+        };
+        pins.push(delego_runtime::ToolPin {
+            tool_id: tool.clone(),
+            version: descriptor.version.clone(),
+            class: format!("{:?}", descriptor.class),
+            egress: descriptor.egress,
+        });
+    }
+    config.tool_pins = pins;
+    Ok(())
+}
+
 /// A routine's firing resolves its task as `task.submit` from the desktop would (M5 T5.9): the
 /// agent and its skill give the tools, system texts and highest class.
 impl crate::routines::TaskMaker for CoreState {
@@ -871,7 +897,7 @@ impl CoreState {
                     .inspect(|_| self.wake.notify_one())
             }
             Message::PlanRetry(retry) => {
-                crate::plans::retry(&self.database, self.workspace, retry, self.now())
+                crate::plans::retry(&self.database, self.workspace, self, retry, self.now())
                     .inspect(|_| self.wake.notify_one())
             }
             Message::RoutineGet(get) => {
@@ -1066,6 +1092,7 @@ impl CoreState {
         }
         crate::library::pin_package(&self.database, skill, digest, &mut config)?;
         config.max_class = crate::studio::highest_class(&self.tools_now(), &config.tools)?;
+        pin_tools(&self.tools_now(), &mut config)?;
         if let Some(choice) = &config.model {
             config.model = Some(self.pin(choice, &config.requires)?);
         }
@@ -1208,6 +1235,7 @@ impl CoreState {
         crate::agents::pin_agent(&self.database, self.workspace, &mut config)?;
         crate::library::pin_skill(&self.database, &mut config)?;
         crate::agents::cap_class(&self.tools_now(), &mut config)?;
+        pin_tools(&self.tools_now(), &mut config)?;
         if let Some(choice) = &config.model {
             if config.model_script.is_some() {
                 return Err(invalid(

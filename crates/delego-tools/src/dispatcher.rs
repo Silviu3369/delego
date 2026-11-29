@@ -119,6 +119,18 @@ pub struct RunContext {
     /// For a run that is a plan step (M6 T6.2, ADR-034 §5): the artifact paths its step owns,
     /// the only ones it may write. `None` for any other run.
     pub owned_outputs: Option<Vec<String>>,
+    /// Each tool of the run as it was when Core created the run, by id (fifth independent
+    /// review, 28 Nov 2026). `None` for a run created before Delego pinned them.
+    pub pinned_tools: Option<BTreeMap<String, PinnedTool>>,
+}
+
+/// A tool as a run pinned it: which version it is (an MCP tool's reviewed digest), its class,
+/// and whether its request leaves this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedTool {
+    pub version: String,
+    pub class: delego_domain::SideEffectClass,
+    pub egress: bool,
 }
 
 /// One tool call as the model proposed it, for one step of the run.
@@ -170,6 +182,10 @@ pub enum CallError {
     /// A plan step's run writes an artifact at a path its step does not own (M6 T6.2): the
     /// sentence says which paths it may write. Recorded as `tool.refused` on the run's stream.
     NotOwned(String),
+    /// The tool is not the one the run pinned when Core created it: another version, class or
+    /// egress (a re-review, or another server's tool under the same id). Recorded as
+    /// `tool.refused` on the run's stream.
+    ToolChanged(String),
 }
 
 /// Where the step's operation stands after this call.
@@ -287,6 +303,58 @@ fn check_owned(
     )))
 }
 
+/// Invariant (fifth independent review, 28 Nov 2026): a run calls a tool only as it was when
+/// Core created the run, which is what the person saw when approving a plan's run or enabling a
+/// routine: the same version (an MCP tool's reviewed digest), class and egress. Any other tool
+/// under that id is refused before an operation exists. A tool outside the run's envelope is
+/// left to the policy, which denies it with its operation recorded. A run created before Delego
+/// pinned its tools is not concerned.
+fn check_pinned(
+    run: &RunContext,
+    descriptor: &crate::tool::ToolDescriptor,
+) -> Result<(), CallError> {
+    let Some(pinned) = &run.pinned_tools else {
+        return Ok(());
+    };
+    let Some(pin) = pinned.get(&descriptor.id) else {
+        // A tool outside the run's envelope is the policy's to deny (OUTSIDE_ENVELOPE), with
+        // its operation recorded; one inside it that the run did not pin (it was not in this
+        // build then) is refused here.
+        if !run.envelope.tools.iter().any(|tool| tool == &descriptor.id) {
+            return Ok(());
+        }
+        return Err(CallError::ToolChanged(format!(
+            "`{}` is not a tool this run was created with",
+            descriptor.id
+        )));
+    };
+    let same = pin.version == descriptor.version
+        && pin.class == descriptor.class
+        && pin.egress == descriptor.egress;
+    if same {
+        return Ok(());
+    }
+    Err(CallError::ToolChanged(format!(
+        "`{}` changed since this run was created (it was version {}, {:?}{}; it is now version \
+         {}, {:?}{}): nothing was done",
+        descriptor.id,
+        pin.version,
+        pin.class,
+        if pin.egress {
+            ", off this computer"
+        } else {
+            ""
+        },
+        descriptor.version,
+        descriptor.class,
+        if descriptor.egress {
+            ", off this computer"
+        } else {
+            ""
+        },
+    )))
+}
+
 fn deny_reason(reason: DenyReason) -> &'static str {
     match reason {
         DenyReason::DestructiveAction => "destructive_action",
@@ -383,6 +451,7 @@ fn invocation<'a>(
         credential,
         destination,
         artifacts: &checked.artifacts,
+        connection: checked.connection.as_ref().map(|binding| binding.id),
     }
 }
 
@@ -425,6 +494,7 @@ impl Dispatcher {
             .registry
             .get(call.tool)
             .ok_or_else(|| CallError::UnknownTool(call.tool.to_string()))?;
+        check_pinned(run, &entry.descriptor)?;
         let value = parse_strict(call.arguments).map_err(CallError::InvalidJson)?;
         entry
             .schema
@@ -527,9 +597,14 @@ impl Dispatcher {
     ) -> Result<Outcome, DispatchError> {
         let checked = match self.check(run, call) {
             Ok(checked) => checked,
-            Err(CallError::NotOwned(reason)) => {
-                // M6 T6.2: a write outside the step's own outputs is refused before any
+            Err(error @ (CallError::NotOwned(_) | CallError::ToolChanged(_))) => {
+                // M6 T6.2: a write outside the step's own outputs, and (fifth independent
+                // review) a tool that changed since the run was created, are refused before any
                 // operation exists, and the refusal is in the run's record.
+                let reason = match &error {
+                    CallError::NotOwned(reason) | CallError::ToolChanged(reason) => reason.clone(),
+                    _ => String::new(),
+                };
                 ledger::record_run_event(
                     &self.database,
                     run.fence,
@@ -538,7 +613,7 @@ impl Dispatcher {
                     event_id(),
                     self.now(),
                 )?;
-                return Ok(Outcome::Rejected(CallError::NotOwned(reason)));
+                return Ok(Outcome::Rejected(error));
             }
             Err(error) => return Ok(Outcome::Rejected(error)),
         };

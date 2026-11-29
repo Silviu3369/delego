@@ -1959,7 +1959,8 @@ pub struct PlanUpdated {
 #[serde(deny_unknown_fields)]
 pub struct PlanList {}
 
-/// Body of `plan.listing`: the latest version of every plan, and every plan run, newest first.
+/// Body of `plan.listing`: the latest version of every plan, and the latest 20 plan runs, newest
+/// first (fifth independent review, 28 Nov 2026: bounded however long plans are used).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanListing {
@@ -1974,8 +1975,8 @@ pub struct PlanGet {
     pub plan_id: String,
 }
 
-/// Body of `plan.shown`: every version, and the plan's runs, newest first; a run's notes,
-/// issues and moves come with `plan.run.get`.
+/// Body of `plan.shown`: the plan's latest 20 versions, oldest first, and its latest 20 runs,
+/// newest first; a run's notes, issues and moves come with `plan.run.get`, which reads any run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanShown {

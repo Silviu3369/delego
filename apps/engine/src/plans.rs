@@ -254,6 +254,19 @@ fn tools_of(made: &Made) -> Vec<StepTool> {
     made.tools.clone()
 }
 
+/// Why a step may not run with the task it resolves to now: its agent or its tools are no
+/// longer those its version recorded, or Core no longer accepts its task.
+fn changed_since_written(maker: &dyn TaskMaker, step: &PlanStep) -> Option<String> {
+    let made = match step_task(maker, step) {
+        Ok(made) => made,
+        Err((_, reason)) => return Some(format!("step `{}` cannot run: {reason}", step.key)),
+    };
+    if made.agent_version != Some(step.agent_version) {
+        return Some(agent_changed(step, made.agent_version.unwrap_or_default()));
+    }
+    tools_changed(step, &made)
+}
+
 /// Why a step may not start with the task it resolves to now: the tools differ from those its
 /// version recorded, which the person saw in the run's native confirmation (third independent
 /// review, 28 Nov 2026). Another version of the agent's skill, enabled since, changes them
@@ -427,18 +440,25 @@ pub fn update(
     }))
 }
 
-/// `plan.list`: the latest version of every plan, and every plan run, newest first.
+/// The most versions and runs `plan.get` gives of a plan, and runs `plan.list` gives (fifth
+/// independent review, 28 Nov 2026): the latest ones, so their answers stay bounded however long
+/// a plan is used, and the window never loses a plan's Stop. `plan.run.get` reads any one run.
+pub const SHOWN_MAX: usize = 20;
+
+/// `plan.list`: the latest version of every plan, and the latest [`SHOWN_MAX`] plan runs,
+/// newest first.
 pub fn list(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {
     let reader = database.reader().map_err(internal)?;
     let plans = ledger::plans(&reader, workspace).map_err(refusal)?;
     let runs = ledger::plan_runs(&reader, workspace).map_err(refusal)?;
     Ok(Message::PlanListing(PlanListing {
         plans: plans.iter().map(view).collect(),
-        runs: runs.iter().map(run_view).collect(),
+        runs: runs.iter().take(SHOWN_MAX).map(run_view).collect(),
     }))
 }
 
-/// `plan.get`: every version of one plan and its runs, newest first.
+/// `plan.get`: the latest [`SHOWN_MAX`] versions of one plan, oldest first, and its latest
+/// [`SHOWN_MAX`] runs, newest first.
 pub fn show(
     database: &Database,
     workspace: WorkspaceId,
@@ -447,11 +467,13 @@ pub fn show(
     let versions = versions(database, workspace, &get.plan_id)?;
     let reader = database.reader().map_err(internal)?;
     let runs = ledger::plan_runs(&reader, workspace).map_err(refusal)?;
+    let older = versions.len().saturating_sub(SHOWN_MAX);
     Ok(Message::PlanShown(PlanShown {
-        versions: versions.iter().map(view).collect(),
+        versions: versions.iter().skip(older).map(view).collect(),
         runs: runs
             .iter()
             .filter(|run| run.plan_id == get.plan_id)
+            .take(SHOWN_MAX)
             .map(run_view)
             .collect(),
     }))
@@ -459,8 +481,8 @@ pub fn show(
 
 /// `plan.run.get` (fourth independent review, 28 Nov 2026): one plan run of the workspace with
 /// its notes, issues and moves, as recorded. Invariant: one run's answer fits a frame, since the
-/// ledger bounds its notes and issues (`the_largest_plan_run_shown_fits_one_frame`); `plan.get`
-/// stays small however many runs a plan had.
+/// ledger bounds its notes, issues and moves (`the_largest_plan_run_shown_fits_one_frame`);
+/// `plan.get` gives at most [`SHOWN_MAX`] runs, without them.
 pub fn run_detail(
     database: &Database,
     workspace: WorkspaceId,
@@ -665,6 +687,7 @@ fn fit(pinned: &mut Value, left: &Left) {
 pub fn retry(
     database: &Database,
     workspace: WorkspaceId,
+    maker: &dyn TaskMaker,
     retry: &PlanRetry,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
@@ -700,6 +723,17 @@ pub fn retry(
         .into_iter()
         .find(|plan| plan.version == record.version)
         .ok_or_else(|| internal("the plan run's version"))?;
+    // Fifth independent review (finding 1): tried again only with the agent and the tools the
+    // version recorded, which the person approved.
+    let definition = plan
+        .fields
+        .steps
+        .iter()
+        .find(|definition| definition.key == retry.step)
+        .ok_or_else(|| internal("the step's definition"))?;
+    if let Some(reason) = changed_since_written(maker, definition) {
+        return Err((ErrorCode::Conflict, reason));
+    }
     let last: RunId = step
         .runs
         .last()
@@ -1364,6 +1398,7 @@ enum Again {
 fn run_again(
     database: &Database,
     workspace: WorkspaceId,
+    maker: &dyn TaskMaker,
     plan: &PlanRecord,
     record: &PlanRunRecord,
     run_id: PlanRunId,
@@ -1373,6 +1408,13 @@ fn run_again(
 ) -> Result<bool, String> {
     let left = left(database, record, &plan.fields.limits)?;
     if let Some(reason) = spent(&left, &plan.fields.limits) {
+        ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
+            .map_err(|error| error.to_string())?;
+        return Ok(false);
+    }
+    // Fifth independent review, 28 Nov 2026 (finding 1): a run started again uses the agent and
+    // the tools the version recorded, as the step's first run did; otherwise the plan waits.
+    if let Some(reason) = changed_since_written(maker, step) {
         ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
             .map_err(|error| error.to_string())?;
         return Ok(false);
@@ -1527,7 +1569,9 @@ fn advance(
         return Ok(false);
     }
     if let Some((step, how)) = to_run_again(plan, &record) {
-        return run_again(database, workspace, plan, &record, run_id, step, how, now);
+        return run_again(
+            database, workspace, maker, plan, &record, run_id, step, how, now,
+        );
     }
     match next_ready(plan, &record) {
         Some(step) => start_next(database, workspace, maker, plan, &record, run_id, step, now),
@@ -1873,6 +1917,27 @@ mod tests {
                 });
             }
         }
+        // As many moves as a plan run records (fifth independent review, 28 Nov 2026), the last
+        // a stop with its longest reason.
+        while moves.len() < ledger::PLAN_MOVES_MAX - 1 {
+            moves.push(PlanMoveView {
+                seq: moves.len() as i64 + 1,
+                by_step: "step-0".to_string(),
+                kind: "MARK".to_string(),
+                target: Some("step-11-3-10".to_string()),
+                detail: json!({"resolved": moves.len() % 2 == 0}),
+            });
+        }
+        moves.push(PlanMoveView {
+            seq: moves.len() as i64 + 1,
+            by_step: "step-0".to_string(),
+            kind: "STOP".to_string(),
+            target: None,
+            detail: json!({"reason": long(1_000), "runs_to_cancel": (0..steps)
+                .map(|n| format!("01a222e4-6e1c-721a-9ad2-1845775420{n:02}"))
+                .collect::<Vec<_>>()}),
+        });
+        assert_eq!(moves.len(), ledger::PLAN_MOVES_MAX);
         let (_, mut record) = fixture();
         record.steps = (0..steps)
             .map(|step| {
@@ -2166,6 +2231,76 @@ mod tests {
         (dir, database, workspace, run)
     }
 
+    /// Fifth independent review, 28 Nov 2026 (finding 2): `plan.get` and `plan.list` give the
+    /// latest [`SHOWN_MAX`] versions and runs, so their answers stay bounded however long a plan
+    /// is used and the window never loses a plan's Stop; `plan.run.get` reads any one run.
+    #[test]
+    fn a_plans_answer_gives_its_latest_versions_and_runs() {
+        let (dir, database, workspace, _) = one_step_plan("shown-max");
+        let now = Timestamp::from_unix_millis(1_000);
+        let reader = database.reader().expect("reader");
+        let plan = ledger::plans(&reader, workspace).expect("plans")[0].clone();
+        drop(reader);
+        for _ in 0..SHOWN_MAX {
+            ledger::update_plan(
+                &database,
+                workspace,
+                &plan.id,
+                plan.fields.clone(),
+                event(),
+                now,
+            )
+            .expect("a version");
+        }
+        let latest = u32::try_from(SHOWN_MAX).expect("small") + 1;
+        let mut runs = Vec::new();
+        for _ in 0..SHOWN_MAX {
+            let run = PlanRunId::new(&mut SystemIds);
+            ledger::start_plan_run(
+                &database,
+                workspace,
+                &plan.id,
+                latest,
+                "test",
+                run,
+                event(),
+                now,
+            )
+            .expect("a run");
+            runs.push(run.to_string());
+        }
+        let get = PlanGet {
+            plan_id: plan.id.clone(),
+        };
+        let Message::PlanShown(shown) = show(&database, workspace, &get).expect("shown") else {
+            panic!("not a plan");
+        };
+        assert_eq!(shown.versions.len(), SHOWN_MAX);
+        assert_eq!(
+            shown.versions.last().map(|v| v.version),
+            Some(latest),
+            "the latest"
+        );
+        assert_eq!(shown.versions[0].version, 2, "the oldest left out");
+        assert_eq!(shown.runs.len(), SHOWN_MAX);
+        let ids: Vec<&str> = shown
+            .runs
+            .iter()
+            .map(|run| run.plan_run_id.as_str())
+            .collect();
+        assert_eq!(ids[0], runs[SHOWN_MAX - 1].as_str(), "newest first");
+        assert!(ids.contains(&runs[0].as_str()));
+        let Message::PlanListing(listing) = list(&database, workspace).expect("listing") else {
+            panic!("not a listing");
+        };
+        assert_eq!(
+            listing.runs.len(),
+            SHOWN_MAX,
+            "the plan run of one_step_plan left out"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn end_the_runs(dir: &std::path::Path, status: &str) {
         delego_storage::rusqlite::Connection::open(dir.join("delego.db"))
             .expect("raw")
@@ -2196,10 +2331,29 @@ mod tests {
         );
         drop(reader);
 
+        /// Resolves every step's task as its version recorded it: agent version 1, no tool.
+        struct AsRecorded;
+        impl TaskMaker for AsRecorded {
+            fn make(
+                &self,
+                _goal: &str,
+                config: &Value,
+                acceptance: &Value,
+            ) -> Result<Made, Refusal> {
+                Ok(Made {
+                    pinned_config: config.clone(),
+                    acceptance: acceptance.clone(),
+                    max_class: "R2".to_string(),
+                    agent_version: Some(1),
+                    tools: Vec::new(),
+                })
+            }
+        }
         let retry = |at: i64| {
             super::retry(
                 &database,
                 workspace,
+                &AsRecorded,
                 &PlanRetry {
                     plan_run_id: run.to_string(),
                     step: "a".to_string(),

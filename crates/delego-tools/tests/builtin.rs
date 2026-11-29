@@ -15,7 +15,9 @@ use delego_testkit::MemoryCredentials;
 use delego_tools::builtin::{
     ArtifactRead, ArtifactWrite, Builtins, InboxRead, READ_MAX_BYTES, SourceRead, WorkspaceSearch,
 };
-use delego_tools::{CallError, Dispatcher, Limits, Outcome, ProposedCall, Registry, RunContext};
+use delego_tools::{
+    CallError, Dispatcher, Limits, Outcome, PinnedTool, ProposedCall, Registry, RunContext,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -159,6 +161,7 @@ fn world(name: &str, limits: Limits, hold_first_write: bool) -> World {
         data_class: DataClass::Internal,
         connections: BTreeMap::new(),
         owned_outputs: None,
+        pinned_tools: None,
     };
     World {
         dir,
@@ -1098,4 +1101,96 @@ async fn q24_artifact_read_refuses_an_output_its_coordinator_has_not_checked_yet
         .dispatch("u3", ArtifactRead::ID, &json!({"artifact_id": written}))
         .await;
     assert!(failed_definitely(&outcome), "{outcome:?}");
+}
+
+/// Fifth independent review, 28 Nov 2026 (finding 1): a run calls a tool only as it was when
+/// Core created the run (its version, class and egress). Another tool under the same id (a
+/// re-review, another server's tool) or a tool the run was not created with is refused before
+/// any operation exists, and the refusal is in the run's record.
+#[tokio::test]
+async fn a_run_calls_a_tool_only_as_it_was_pinned_when_the_run_was_created() {
+    let mut world = world("pinned", Limits::default(), false);
+    let descriptor = world
+        .dispatcher
+        .registry()
+        .descriptor(ArtifactWrite::ID)
+        .expect("artifact.write")
+        .clone();
+    let pin = |version: &str, class: SideEffectClass, egress: bool| {
+        Some(BTreeMap::from([(
+            ArtifactWrite::ID.to_string(),
+            PinnedTool {
+                version: version.to_string(),
+                class,
+                egress,
+            },
+        )]))
+    };
+    // As pinned: it runs.
+    world.run.pinned_tools = pin(&descriptor.version, descriptor.class, descriptor.egress);
+    receipt(
+        world
+            .dispatch("p1", ArtifactWrite::ID, &write_of("notes/a.md", "x"))
+            .await,
+    );
+    let operations = world.count("SELECT count(*) FROM operations");
+    // Another version, class or egress under the same id; a tool the run was not created with.
+    for (step, pinned) in [
+        ("p2", pin("0-another", descriptor.class, descriptor.egress)),
+        (
+            "p3",
+            pin(&descriptor.version, SideEffectClass::R1, descriptor.egress),
+        ),
+        (
+            "p4",
+            pin(&descriptor.version, descriptor.class, !descriptor.egress),
+        ),
+        ("p5", Some(BTreeMap::new())),
+    ] {
+        world.run.pinned_tools = pinned;
+        let outcome = world
+            .dispatch(step, ArtifactWrite::ID, &write_of("notes/b.md", "y"))
+            .await;
+        assert!(
+            matches!(&outcome, Outcome::Rejected(CallError::ToolChanged(_))),
+            "{step}: {outcome:?}"
+        );
+    }
+    assert_eq!(
+        world.count("SELECT count(*) FROM operations"),
+        operations,
+        "refused before any operation exists"
+    );
+    assert_eq!(
+        world.count("SELECT count(*) FROM events WHERE kind = 'tool.refused'"),
+        4,
+        "each refusal is in the run's record"
+    );
+    assert_eq!(
+        world.count("SELECT count(*) FROM artifacts WHERE path_id = 'notes/b.md'"),
+        0
+    );
+    // A run created before Delego pinned its tools is not concerned.
+    world.run.pinned_tools = None;
+    receipt(
+        world
+            .dispatch("p6", ArtifactWrite::ID, &write_of("notes/b.md", "y"))
+            .await,
+    );
+    // A tool outside the run's envelope is the policy's to deny, its operation recorded: the
+    // pins do not hide it from the audit.
+    world.run.pinned_tools = Some(BTreeMap::new());
+    world
+        .run
+        .envelope
+        .tools
+        .retain(|tool| tool != ArtifactWrite::ID);
+    let outcome = world
+        .dispatch("p7", ArtifactWrite::ID, &write_of("notes/c.md", "z"))
+        .await;
+    assert!(matches!(outcome, Outcome::Denied { .. }), "{outcome:?}");
+    assert_eq!(
+        world.count("SELECT count(*) FROM operations WHERE status = 'DENIED'"),
+        1
+    );
 }

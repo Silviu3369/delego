@@ -343,6 +343,7 @@ fn world(name: &str, limits: Limits) -> World {
         data_class: DataClass::Internal,
         connections,
         owned_outputs: None,
+        pinned_tools: None,
     };
     World {
         database,

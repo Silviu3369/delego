@@ -98,6 +98,9 @@ pub struct ToolInvocation<'a> {
     /// The artifacts the arguments name, at the exact versions whose hashes the action digest
     /// binds (M2 lesson 7): a tool that publishes an artifact sends these bytes and no others.
     pub artifacts: &'a [ArtifactRecord],
+    /// The account or tool server the run's connection for this tool names, as Core pinned it:
+    /// a tool that acts on one acts only on its own (fifth independent review, 28 Nov 2026).
+    pub connection: Option<delego_domain::ConnectionId>,
 }
 
 /// A tool call that completed.

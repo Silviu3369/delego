@@ -18,6 +18,11 @@ pub struct RunConfig {
     /// Tool id → the account it uses.
     #[serde(default)]
     pub connections: BTreeMap<String, ConnectionConfig>,
+    /// Each tool as it was when Core created the run (fifth independent review, 28 Nov 2026):
+    /// the dispatcher refuses a call to a tool that is no longer this one. Empty for a run
+    /// created before Delego pinned them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_pins: Vec<ToolPin>,
     pub budgets: Budgets,
     /// Whether the model may ask the user a question (`delego.ask_user`).
     #[serde(default)]
@@ -233,6 +238,17 @@ pub struct ConnectionConfig {
     /// The account's one destination (M4), pinned with the account when the run is created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
+}
+
+/// A tool as a run pinned it: its id, its version (an MCP tool's reviewed digest), its class
+/// (`R0`…`R4`) and whether its request leaves this computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolPin {
+    pub tool_id: String,
+    pub version: String,
+    pub class: String,
+    pub egress: bool,
 }
 
 /// Budgets enforced before each model call and each dispatch (§8.7). Wall-clock time is the

@@ -90,6 +90,8 @@ pub fn descriptor(
 
 pub struct McpTool {
     descriptor: ToolDescriptor,
+    /// Its server's connection id.
+    server: String,
     url: String,
     reviewed: Reviewed,
     http: Arc<HttpClient>,
@@ -110,6 +112,7 @@ impl McpTool {
                 digest: descriptor.version.clone(),
             },
             descriptor,
+            server: server.id.clone(),
             url: server.url.clone(),
             http: Arc::new(http),
         })
@@ -161,7 +164,11 @@ impl Tool for McpTool {
         _token: &'a DispatchToken,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
         Box::pin(async move {
-            if invocation.destination != Some(self.url.as_str()) {
+            // Its own server by address and by id (fifth independent review, 28 Nov 2026):
+            // a server removed and added again under the same name and address is another.
+            let own_server =
+                invocation.connection.map(|id| id.to_string()) == Some(self.server.clone());
+            if invocation.destination != Some(self.url.as_str()) || !own_server {
                 return Err(ToolFailure::Definite(
                     "this tool acts only on its own tool server".to_string(),
                 ));

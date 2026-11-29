@@ -777,6 +777,7 @@ fn retry_due(
     database: &Database,
     workspace: WorkspaceId,
     tools: &Tools,
+    maker: &dyn TaskMaker,
     routine: &RoutineRecord,
     clock_now: i64,
     now: Timestamp,
@@ -816,6 +817,25 @@ fn retry_due(
             let agent =
                 crate::agents::current(database, workspace, tools, &routine.fields.agent_id);
             if agent.map(|agent| agent.version).ok() != Some(routine.fields.agent_version) {
+                return Ok(false);
+            }
+            // Fifth independent review, 28 Nov 2026 (finding 1): tried again only with the tools
+            // the version recorded; otherwise the routine is held, as a firing would be.
+            let changed = match task_now(maker, &routine.fields, &routine.fields.goal) {
+                Ok(made) => tools_changed(&routine.fields, &made),
+                Err((_, reason)) => Some(reason),
+            };
+            if let Some(reason) = changed {
+                ledger::hold_routine(
+                    database,
+                    workspace,
+                    &routine.id,
+                    routine.version,
+                    &reason,
+                    event(),
+                    now,
+                )
+                .map_err(|error| error.to_string())?;
                 return Ok(false);
             }
             ledger::retry_firing(
@@ -859,7 +879,7 @@ pub fn tick(
             Ok(made) => created |= made,
             Err(error) => tracing::warn!(routine = %routine.id, %error, "routine not fired"),
         }
-        match retry_due(database, workspace, tools, &routine, clock_now, now) {
+        match retry_due(database, workspace, tools, maker, &routine, clock_now, now) {
             Ok(made) => created |= made,
             Err(error) => tracing::warn!(routine = %routine.id, %error, "routine task not retried"),
         }
