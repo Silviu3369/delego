@@ -363,6 +363,43 @@ pub fn close_unapproved(
     })
 }
 
+/// Closes an operation still PROPOSED or AWAITING_APPROVAL whose call is refused when checked
+/// again (its tool changed or is gone, its arguments no longer fit): DENIED with the reason
+/// TOOL_CHANGED, and `shown`, the refusal itself, in the event payload. Invariant (eighth
+/// independent review, 30 Nov 2026): what it was proposed or waited for can no longer run as
+/// it was checked, so it never runs; the record says why in Delego's own words.
+pub fn deny_refused(
+    database: &Database,
+    fence: Fence,
+    operation: OperationId,
+    shown: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<OperationRecord, LedgerError> {
+    let mut payload = decision_json(&Decision::Deny {
+        reason: DenyReason::ToolChanged,
+        policy_version: POLICY_VERSION,
+    });
+    payload["shown"] = Value::String(shown.to_string());
+    database.writer().transact(move |tx| {
+        let mut record = owned_operation(tx, fence, operation)?;
+        if !matches!(
+            record.status,
+            OperationStatus::Proposed | OperationStatus::AwaitingApproval
+        ) {
+            return Err(LedgerError::InvalidOperation(format!(
+                "operation is {}, not proposed or awaiting approval",
+                record.status.as_str()
+            )));
+        }
+        set_status(tx, &mut record, OperationStatus::Denied)?;
+        let kind = status_event_kind(OperationStatus::Denied);
+        let payload = for_operation(&record.id, payload);
+        append_with_payload(tx, event_id, StreamId::Run(fence.run), &kind, &payload, now)?;
+        Ok(record)
+    })
+}
+
 /// Consumes the approval `id` of `record` inside the transaction, or explains why it cannot be.
 fn consume_approval(
     tx: &Transaction<'_>,

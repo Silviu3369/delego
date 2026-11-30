@@ -186,6 +186,9 @@ pub enum CallError {
     /// egress (a re-review, or another server's tool under the same id). Recorded as
     /// `tool.refused` on the run's stream.
     ToolChanged(String),
+    /// The store could not be read while the call was checked: no refusal of the call. The
+    /// drive fails and the run is driven again (eighth independent review, 30 Nov 2026).
+    Storage(String),
 }
 
 /// Where the step's operation stands after this call.
@@ -519,7 +522,7 @@ impl Dispatcher {
                     artifacts.push(record)
                 }
                 Ok(_) => return Err(CallError::UnknownArtifact(id)),
-                Err(reason) => return Err(CallError::UnknownArtifact(format!("{id}: {reason}"))),
+                Err(reason) => return Err(CallError::Storage(format!("{id}: {reason}"))),
             }
         }
         let hashes: Vec<[u8; 32]> = artifacts.iter().map(|artifact| artifact.sha256).collect();
@@ -627,6 +630,13 @@ impl Dispatcher {
         call: ProposedCall<'_>,
         error: CallError,
     ) -> Result<Outcome, DispatchError> {
+        // A store that could not be read decides nothing about the call: no operation is
+        // closed and nothing is recorded; the drive fails and the run is driven again.
+        if let CallError::Storage(reason) = &error {
+            return Err(DispatchError::Corrupt(format!(
+                "the store could not be read while checking the call: {reason}"
+            )));
+        }
         // A tool the run was created with that has vanished (a server removed, a review
         // withdrawn) may come back; a name the run never had is refused alike at every drive.
         let vanished = matches!(error, CallError::UnknownTool(_))
@@ -650,16 +660,13 @@ impl Dispatcher {
                     .map_err(|_| DispatchError::Corrupt("operation id".to_string()))?;
                 return match record.status {
                     OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
-                        let decision = Decision::Deny {
-                            reason: DenyReason::ToolChanged,
-                            policy_version: delego_policy::POLICY_VERSION,
-                        };
-                        ledger::record_decision(
+                        // The denial's reason is TOOL_CHANGED for every such refusal; its record
+                        // keeps the refusal itself (eighth independent review, 30 Nov 2026).
+                        ledger::deny_refused(
                             &self.database,
                             run.fence,
                             operation,
-                            decision,
-                            None,
+                            &format!("{error:?}"),
                             event_id(),
                             self.now(),
                         )?;

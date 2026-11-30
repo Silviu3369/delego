@@ -282,9 +282,9 @@ fn checked_rerun(maker: &dyn TaskMaker, step: &PlanStep) -> Result<Made, Rerun> 
     Ok(made)
 }
 
-/// How long a step whose task cannot be made now is tried again before its plan waits with the
-/// reason (seventh independent review, 30 Nov 2026): long enough for a provider switched off
-/// for a while, short enough that a cause that does not pass is shown.
+/// How long a step whose task cannot be made now is tried again before its plan run shows the
+/// reason (seventh and eighth independent reviews, 30 Nov 2026): long enough for a provider
+/// switched off for a moment, short enough that a cause that does not pass is shown.
 pub const NOT_NOW_GRACE_MS: i64 = 15 * 60 * 1_000;
 
 /// Whether nothing moved in the plan run for [`NOT_NOW_GRACE_MS`]: no step started or ended.
@@ -296,6 +296,27 @@ fn waited_too_long(record: &PlanRunRecord, now: Timestamp) -> bool {
         .flatten()
         .fold(record.started_at, i64::max);
     now.unix_millis() - last >= NOT_NOW_GRACE_MS
+}
+
+/// A step whose task Core cannot make now (`reason`: a provider disabled, an agent retired) is
+/// tried again at the next look. Once nothing moved in the plan run for [`NOT_NOW_GRACE_MS`],
+/// the plan run shows why while it stays RUNNING (`ledger::delay_plan_run`), and its next step
+/// started clears it. Invariant (eighth independent review, 30 Nov 2026): a cause that passes
+/// never ends the plan run's progress, and one that does not is shown, never silent; the
+/// person can stop it, and its deadline ends it. Returns `false`: no task was created.
+fn not_now(
+    database: &Database,
+    workspace: WorkspaceId,
+    record: &PlanRunRecord,
+    run_id: PlanRunId,
+    reason: &str,
+    now: Timestamp,
+) -> Result<bool, String> {
+    if waited_too_long(record, now) {
+        ledger::delay_plan_run(database, workspace, run_id, reason, event(), now)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(false)
 }
 
 /// A run started again from a step's last configuration takes the tools and connections just
@@ -1398,8 +1419,9 @@ fn pin_step(
 }
 
 /// Starts `step`: its task resolved now, its budgets within what the plan has left, its inputs
-/// pinned. Holds the plan, with the reason, when the step cannot start. Returns whether a task
-/// was created.
+/// pinned. Holds the plan, with the reason, when the step cannot start as its version recorded
+/// it; a task Core cannot make now is tried again (`not_now`). Returns whether a task was
+/// created.
 #[allow(clippy::too_many_arguments)]
 fn start_next(
     database: &Database,
@@ -1422,7 +1444,10 @@ fn start_next(
     }
     let made = match step_task(maker, step) {
         Ok(made) => made,
-        Err((_, reason)) => return hold(format!("step `{}` cannot start: {reason}", step.key)),
+        Err((_, reason)) => {
+            let reason = format!("step `{}` cannot start now: {reason}", step.key);
+            return not_now(database, workspace, record, run_id, &reason, now);
+        }
     };
     if made.agent_version != Some(step.agent_version) {
         return hold(agent_changed(step, made.agent_version.unwrap_or_default()));
@@ -1526,14 +1551,8 @@ fn run_again(
                 .map_err(|error| error.to_string())?;
             return Ok(false);
         }
-        // Tried again at the next look; once nothing moved for a while, the plan waits with the
-        // reason (seventh independent review, 30 Nov 2026).
         Err(Rerun::NotNow(reason)) => {
-            if waited_too_long(record, now) {
-                ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
-                    .map_err(|error| error.to_string())?;
-            }
-            return Ok(false);
+            return not_now(database, workspace, record, run_id, &reason, now);
         }
     };
     let last: RunId = record
@@ -2363,7 +2382,7 @@ mod tests {
 
     /// Seventh independent review, 30 Nov 2026 (finding 4): a step whose task cannot be made now
     /// is tried again at each look, but once nothing moved in its plan run for
-    /// [`NOT_NOW_GRACE_MS`] the plan waits with the reason, so a cause that does not pass (an
+    /// [`NOT_NOW_GRACE_MS`] the plan run shows the reason, so a cause that does not pass (an
     /// agent retired, an account removed) is shown to the person instead of waiting silently.
     #[test]
     fn a_step_that_cannot_be_made_for_long_holds_its_plan_with_the_reason() {
@@ -2612,41 +2631,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Sixth independent review, 29 Nov 2026 (finding 7): a coordinator that would check again
-    /// after the step it sent back succeeded is held, never run, once its tools changed since
-    /// its version was written.
-    #[test]
-    fn a_coordinator_whose_tools_changed_is_held_not_run_again() {
+    /// A plan run whose coordinator `check` is due to run again at 1,000 ms: `read` succeeded,
+    /// `check` sent it back and ended, and `read` ran again and succeeded. Its directory, its
+    /// database, its workspace and run, its plan's versions and its record.
+    fn coordinator_due(
+        name: &str,
+    ) -> (
+        std::path::PathBuf,
+        Database,
+        WorkspaceId,
+        PlanRunId,
+        Vec<PlanRecord>,
+        PlanRunRecord,
+    ) {
         struct At;
         impl delego_domain::Clock for At {
             fn now(&self) -> Timestamp {
                 Timestamp::from_unix_millis(1_000)
             }
         }
-        /// Its task now resolves to a tool its version did not record.
-        struct Changed;
-        impl TaskMaker for Changed {
-            fn make(&self, _: &str, config: &Value, _: &Value) -> Result<Made, Refusal> {
-                Ok(Made {
-                    pinned_config: json!({"data_class": config["data_class"], "connections": {}}),
-                    acceptance: json!({}),
-                    max_class: "R1".to_string(),
-                    agent_version: Some(1),
-                    tools: vec![StepTool {
-                        tool_id: "workspace.search".to_string(),
-                        version: "2".to_string(),
-                        class: "R1".to_string(),
-                        egress: false,
-                        connection: None,
-                        destination: None,
-                    }],
-                })
-            }
-        }
-        let dir = std::env::temp_dir().join(format!(
-            "delego-plans-unit-coordinator-again-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("delego-plans-unit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let database = Database::open(&dir.join("delego.db"), &At).expect("open");
@@ -2662,7 +2667,7 @@ mod tests {
                 model_calls: 10,
                 total_tokens: 10_000,
                 rework_rounds: 1,
-                deadline_ms: 60_000,
+                deadline_ms: 3_600_000,
             },
         };
         let plan_id = PlanId::new(&mut SystemIds);
@@ -2687,7 +2692,7 @@ mod tests {
             goal: "Do it.".to_string(),
             acceptance: json!({}),
             pinned_config: json!({"data_class": "INTERNAL"}),
-            deadline_at: Some(Timestamp::from_unix_millis(61_000)),
+            deadline_at: Some(Timestamp::from_unix_millis(3_601_000)),
             follows: None,
         };
         let recorded = || {
@@ -2790,6 +2795,36 @@ mod tests {
         let plans =
             ledger::plan_versions(&reader, workspace, &plan_id.to_string()).expect("versions");
         drop(reader);
+        (dir, database, workspace, run, plans, record)
+    }
+
+    /// Sixth independent review, 29 Nov 2026 (finding 7): a coordinator that would check again
+    /// after the step it sent back succeeded is held, never run, once its tools changed since
+    /// its version was written.
+    #[test]
+    fn a_coordinator_whose_tools_changed_is_held_not_run_again() {
+        /// Its task now resolves to a tool its version did not record.
+        struct Changed;
+        impl TaskMaker for Changed {
+            fn make(&self, _: &str, config: &Value, _: &Value) -> Result<Made, Refusal> {
+                Ok(Made {
+                    pinned_config: json!({"data_class": config["data_class"], "connections": {}}),
+                    acceptance: json!({}),
+                    max_class: "R1".to_string(),
+                    agent_version: Some(1),
+                    tools: vec![StepTool {
+                        tool_id: "workspace.search".to_string(),
+                        version: "2".to_string(),
+                        class: "R1".to_string(),
+                        egress: false,
+                        connection: None,
+                        destination: None,
+                    }],
+                })
+            }
+        }
+        let (dir, database, workspace, run, plans, record) = coordinator_due("coordinator-again");
+        let now = Timestamp::from_unix_millis(1_000);
         let (step, how) = to_run_again(&plans[0], &record).expect("the coordinator runs again");
         assert_eq!((step.key.as_str(), how), ("check", Again::Coordinator));
         let made = run_again(
@@ -2815,6 +2850,100 @@ mod tests {
             .runs
             .len();
         assert_eq!(check_runs, 1, "the coordinator was not run again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Eighth independent review, 30 Nov 2026 (finding 2): a step whose task cannot be made is
+    /// tried at each look; once nothing moved for [`NOT_NOW_GRACE_MS`] its plan run shows why,
+    /// once, and stays RUNNING. When its task can be made again it runs, and the reason clears:
+    /// a cause that passes (a provider disabled for lunch) never ends the plan run's progress.
+    #[test]
+    fn a_step_that_cannot_be_made_for_long_shows_why_and_runs_once_it_can() {
+        struct Unavailable;
+        impl TaskMaker for Unavailable {
+            fn make(&self, _: &str, _: &Value, _: &Value) -> Result<Made, Refusal> {
+                Err((
+                    ErrorCode::Refused,
+                    "the provider `remote` is disabled".to_string(),
+                ))
+            }
+        }
+        /// Resolves every step's task as its version recorded it: agent version 1, no tool.
+        struct AsRecorded;
+        impl TaskMaker for AsRecorded {
+            fn make(&self, _: &str, config: &Value, acceptance: &Value) -> Result<Made, Refusal> {
+                Ok(Made {
+                    pinned_config: config.clone(),
+                    acceptance: acceptance.clone(),
+                    max_class: "R1".to_string(),
+                    agent_version: Some(1),
+                    tools: Vec::new(),
+                })
+            }
+        }
+        let (dir, database, workspace, run, plans, record) = coordinator_due("coordinator-delayed");
+        let (step, how) = to_run_again(&plans[0], &record).expect("the coordinator runs again");
+        let look = |maker: &dyn TaskMaker, at: i64| {
+            let reader = database.reader().expect("reader");
+            let record = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+            drop(reader);
+            let at = Timestamp::from_unix_millis(at);
+            let made = run_again(
+                &database, workspace, maker, &plans[0], &record, run, step, how, at,
+            )
+            .expect("looked");
+            let reader = database.reader().expect("reader");
+            let after = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+            (made, after)
+        };
+        let delayed = || -> i64 {
+            delego_storage::rusqlite::Connection::open(dir.join("delego.db"))
+                .expect("raw")
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind = 'plan.delayed'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count")
+        };
+
+        // Within the grace: tried, nothing shown.
+        let (made, after) = look(&Unavailable, 1_000 + NOT_NOW_GRACE_MS - 1);
+        assert!(!made);
+        assert_eq!(
+            (after.status, after.status_reason.clone()),
+            (PlanRunStatus::Running, None)
+        );
+        // Past it: shown, once, while the plan run stays RUNNING.
+        for _ in 0..2 {
+            let (made, after) = look(&Unavailable, 1_000 + NOT_NOW_GRACE_MS);
+            assert!(!made);
+            assert_eq!(after.status, PlanRunStatus::Running);
+            assert!(
+                after
+                    .status_reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("the provider `remote` is disabled")),
+                "{:?}",
+                after.status_reason
+            );
+        }
+        assert_eq!(delayed(), 1, "shown once");
+        // The provider is back: the coordinator runs again, and the reason clears.
+        let (made, after) = look(&AsRecorded, 1_000 + NOT_NOW_GRACE_MS + 1);
+        assert!(made, "the coordinator ran again");
+        assert_eq!(
+            (after.status, after.status_reason.clone()),
+            (PlanRunStatus::Running, None)
+        );
+        let check_runs = after
+            .steps
+            .iter()
+            .find(|stored| stored.key == "check")
+            .expect("check")
+            .runs
+            .len();
+        assert_eq!(check_runs, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

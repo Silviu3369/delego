@@ -18,7 +18,11 @@ import { dataClassText, describe, effectText, localTime, localitiesText, plural 
 export function planRunWords(run: Pick<PlanRunView, "status" | "status_reason">): { words: string; tone: Tone } {
   switch (run.status) {
     case "RUNNING":
-      return { words: "Running", tone: "live" };
+      // Eighth independent review (30 Nov 2026): a step Core cannot start for a while is shown,
+      // and the plan goes on by itself once it can.
+      return run.status_reason
+        ? { words: `Running, trying again by itself: ${run.status_reason}`, tone: "warn" }
+        : { words: "Running", tone: "live" };
     case "WAITING":
       return { words: `Waiting for you: ${run.status_reason ?? "a step needs your decision"}`, tone: "warn" };
     case "STOPPED":

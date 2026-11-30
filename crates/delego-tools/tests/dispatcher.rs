@@ -2051,3 +2051,46 @@ async fn a_refusal_recorded_before_its_text_was_kept_still_reads_back() {
         Some("ToolChanged(\"it changed\")".to_string())
     );
 }
+
+/// Eighth independent review, 30 Nov 2026 (finding 3): a step whose operation waits for the
+/// person, refused later for another reason than a changed pin (its tool no longer registered,
+/// in a run created before pins), is closed for good: what it waited for can no longer run.
+#[tokio::test]
+async fn a_waiting_operation_whose_tool_is_gone_is_closed_for_good() {
+    let w = world("waiting-gone", Limits::default());
+    let Outcome::AwaitingApproval { operation, .. } =
+        w.dispatch("send", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("an R3 write needs approval");
+    };
+    assert_eq!(
+        w.dispatch("send", "nope.gone", WRITE).await,
+        Outcome::Denied {
+            operation,
+            reason: "tool_changed".to_string()
+        }
+    );
+    assert!(
+        delego_ledger::pending_approvals(&w.raw(), w.now())
+            .expect("pending")
+            .is_empty()
+    );
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 0);
+    // The denial's record names the real cause, and the step has no refusal of its own.
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind = 'tool.refused'"),
+        0
+    );
+    let shown: String = w
+        .raw()
+        .query_row(
+            "SELECT json_extract(CAST(p.body AS TEXT), '$.shown') FROM events e
+             JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'operation.denied'
+               AND json_extract(CAST(p.body AS TEXT), '$.operation_id') = ?1",
+            [operation.to_string()],
+            |row| row.get(0),
+        )
+        .expect("the refusal's cause is recorded");
+    assert!(shown.starts_with("UnknownTool("), "{shown}");
+}

@@ -119,15 +119,10 @@ pub fn revoke(
     }))
 }
 
-/// Whether an approval may make a standing permission for any question (M5 T5.12): its tool
-/// only reads (R1) and sends its request off the machine (`tool`, the tool as this build
-/// registers it now), the run holds only `PUBLIC` data, and the approval fixes the tool's
-/// server and its address. Only such a grant can ever be used (`delego_policy`'s
-/// `covers_public_read`), so nothing else is offered.
 /// Whether the tool an approval was asked for is still the tool as registered now: the same
 /// version (an MCP tool's reviewed digest), class and egress. Invariant (seventh independent
 /// review, 30 Nov 2026): a standing permission is made only for the tool the person looked at,
-/// never for one approved again as another since.
+/// never for one approved again as another since. A tool no longer registered is not the same.
 pub fn same_tool_now(subject: &Value, now: Option<&delego_tools::ToolDescriptor>) -> bool {
     let Some(descriptor) = now else {
         return false;
@@ -137,6 +132,11 @@ pub fn same_tool_now(subject: &Value, now: Option<&delego_tools::ToolDescriptor>
         && subject["egress"].as_bool() == Some(descriptor.egress)
 }
 
+/// Whether an approval may make a standing permission for any question (M5 T5.12): its tool
+/// only reads (R1) and sends its request off the machine (`tool`, the tool as this build
+/// registers it now), the run holds only `PUBLIC` data, and the approval fixes the tool's
+/// server and its address. Only such a grant can ever be used (`delego_policy`'s
+/// `covers_public_read`), so nothing else is offered.
 pub fn offers_any_question(
     subject: &Value,
     data_class: DataClass,

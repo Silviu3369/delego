@@ -2099,6 +2099,10 @@ impl CoreState {
                     .find(|pending| pending.approval_id == decide.approval_id)
                     .ok_or_else(not_found)?;
                 let data_class = self.run_data_class(&reader, &pending.run_id)?;
+                // Checked, answered and granted in separate transactions: no review or removal
+                // falls between them, as Core handles those and this decision one at a time on
+                // its single thread. A review before it withdraws the approval; one after it
+                // ends the grant (eighth independent review, 30 Nov 2026).
                 let tools = self.tools_now();
                 let tool_now = pending.subject["tool"]
                     .as_str()

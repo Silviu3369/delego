@@ -12,8 +12,8 @@ use delego_domain::{
 use delego_ledger::{
     LedgerError, Move, NewMove, NewNote, NewRun, NoteKind, PLAN_MOVES_MAX, PLAN_VERSION_MAX_BYTES,
     PlanFields, PlanLimits, PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus,
-    StreamId, add_plan, close_step, hidden_from_run, hold_plan_run, plan_issues, plan_moves,
-    plan_notes, plan_run, plan_runs, plan_versions, post_note, record_move, retry_step,
+    StreamId, add_plan, close_step, delay_plan_run, hidden_from_run, hold_plan_run, plan_issues,
+    plan_moves, plan_notes, plan_run, plan_runs, plan_versions, post_note, record_move, retry_step,
     rework_step, run_coordinator_again, start_plan_run, start_step, stop_plan_run, update_plan,
     verify_chain,
 };
@@ -2728,4 +2728,47 @@ fn a_plan_version_is_bounded_in_size() {
         NOW,
     )
     .expect("a plan as people write them");
+}
+
+/// Eighth independent review, 30 Nov 2026 (finding 2): a RUNNING plan run that cannot go on
+/// for now shows why, once, and stays RUNNING; its next step started clears the reason. A plan
+/// run that waits for the person is left as it is.
+#[test]
+fn a_delayed_plan_run_stays_running_shows_why_once_and_clears_when_a_step_starts() {
+    let (database, path, workspace) = workspace("delayed");
+    let (_, run) = running(&database, workspace, two_steps());
+    let reason = "step `read` cannot start now: the provider `remote` is disabled";
+    let shown = || {
+        let reader = database.reader().expect("reader");
+        let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+        (record.status, record.status_reason)
+    };
+    assert!(delay_plan_run(&database, workspace, run, reason, event(), NOW).expect("delay"));
+    assert!(
+        !delay_plan_run(&database, workspace, run, reason, event(), NOW).expect("again"),
+        "already shown"
+    );
+    assert_eq!(shown(), (PlanRunStatus::Running, Some(reason.to_string())));
+    assert_eq!(
+        kinds(&path, &run.to_string(), "plan.delayed"),
+        ["plan.delayed"]
+    );
+    assert!(
+        start_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            false,
+            new_run(workspace),
+            events(),
+            NOW,
+        )
+        .expect("read starts")
+    );
+    assert_eq!(shown(), (PlanRunStatus::Running, None));
+    // A plan run that waits for the person keeps its own reason.
+    assert!(hold_plan_run(&database, workspace, run, "held", event(), NOW).expect("hold"));
+    assert!(!delay_plan_run(&database, workspace, run, reason, event(), NOW).expect("waiting"));
+    assert_eq!(shown(), (PlanRunStatus::Waiting, Some("held".to_string())));
 }

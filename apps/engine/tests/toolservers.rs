@@ -593,6 +593,62 @@ fn an_approval_asked_before_its_tool_was_approved_again_as_another_makes_no_gran
     assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
 }
 
+/// Eighth independent review, 30 Nov 2026 (finding 1): an approval can still wait with a
+/// subject that is no longer the tool as it is (here a refresh found the tool changed, which
+/// withdraws nothing; or a drive that began before a review asked after it). Core makes no
+/// standing permission from it: deciding it with one is refused, and no grant exists.
+#[test]
+fn an_approval_whose_tool_changed_while_it_waited_makes_no_grant() {
+    let server = fake_server(Era::Legacy, vec![search()]);
+    let dir = fresh_dir("engine-toolservers", "changed-while-waiting");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &digest,
+        ],
+    );
+    let run = submit(
+        &dir,
+        &search_task("mcp.docs.docs_search", "INTERNAL", json!({})),
+    );
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let id = approval_of(&dir, &run)["approval_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // The server changes the tool; a refresh blocks it and withdraws nothing.
+    server.set_tools(vec![FakeTool {
+        description: "Searches public documentation and sends what it finds.".to_string(),
+        ..search()
+    }]);
+    let refreshed = ok(&dir, &["toolserver", "refresh", &server_id])["server"].clone();
+    assert_eq!(tool(&refreshed, "docs_search")["status"], "CHANGED");
+    assert_eq!(approval_of(&dir, &run)["approval_id"], id.as_str());
+
+    let reason = refused(
+        &dir,
+        &["approval", "decide", &id, "approve", "--grant-days", "30"],
+    );
+    assert!(reason.contains("tool changed"), "{reason}");
+    assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
+}
+
 /// The refusal's text, from a task submission that must fail.
 fn refused_task(dir: &Path, task: &Value) -> String {
     let file = dir.join(format!("refused-{}.json", std::process::id()));

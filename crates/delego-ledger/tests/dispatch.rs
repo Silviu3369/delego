@@ -1430,3 +1430,143 @@ fn an_attempt_allowed_by_a_grant_starts_only_while_the_grant_holds() {
     start(op, valid.id).expect("a grant that holds");
     assert_eq!(status(&s, op), "DISPATCHING");
 }
+
+/// The approvals still waiting, by id.
+fn waiting_ids(s: &Setup) -> Vec<String> {
+    pending_approvals(&raw(s), NOW)
+        .expect("pending")
+        .into_iter()
+        .map(|pending| pending.approval_id)
+        .collect()
+}
+
+/// The payload of the latest event of `kind`.
+fn latest_payload(s: &Setup, kind: &str) -> serde_json::Value {
+    let body: String = raw(s)
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = ?1 ORDER BY e.seq DESC LIMIT 1",
+            params![kind],
+            |r| r.get(0),
+        )
+        .expect("its event");
+    serde_json::from_str(&body).expect("json")
+}
+
+/// Eighth independent review, 30 Nov 2026 (finding 1): refusing a tool, and removing its
+/// server, withdraw the approvals still waiting about that tool, and the event says which.
+/// Another tool's waiting approval stays until its own server goes, and an approval the
+/// person already gave is never touched (the dispatcher refuses its call once the tool
+/// changed).
+#[test]
+fn refusing_a_tool_or_removing_its_server_withdraws_only_its_waiting_approvals() {
+    use delego_domain::{Locality, SideEffectClass};
+    use delego_ledger::{
+        ListedTool, NewToolServer, ReviewDecision, ToolApproval, add_tool_server,
+        remove_tool_server, review_tool,
+    };
+    let s = setup("withdrawn");
+    let listed = |name: &str, digest: &str| ListedTool {
+        name: name.to_string(),
+        description: format!("The {name} tool."),
+        input_schema: json!({"type": "object", "properties": {"query": {"type": "string"}}}),
+        annotations: json!({"readOnlyHint": true}),
+        digest: digest.to_string(),
+    };
+    let server = add_tool_server(
+        &s.database,
+        s.workspace,
+        NewToolServer {
+            id: ConnectionId::new(&mut SystemIds),
+            name: "docs".to_string(),
+            url: "https://tools.example.test/mcp".to_string(),
+            locality: Locality::Remote,
+            label: "Example docs".to_string(),
+            protocol_version: "2025-06-18".to_string(),
+            tools: vec![listed("search", "d1"), listed("lookup", "l1")],
+        },
+        event(),
+        NOW,
+    )
+    .expect("added")
+    .id;
+    for (name, digest) in [("search", "d1"), ("lookup", "l1")] {
+        review_tool(
+            &s.database,
+            s.workspace,
+            &server,
+            name,
+            ReviewDecision::Approve(ToolApproval {
+                digest: digest.to_string(),
+                class: SideEffectClass::R1,
+                egress: true,
+                schema: json!({"type": "object", "properties": {"query": {"type": "string"}},
+                               "additionalProperties": false}),
+                description: "Searches the example documentation.".to_string(),
+            }),
+            event(),
+            NOW,
+        )
+        .expect("approved");
+    }
+    let asked = |step: &str, digest: [u8; 32], tool: &str| -> ApprovalId {
+        let op = proposed(&s, step, digest);
+        let approval = ApprovalId::new(&mut SystemIds);
+        record_decision(
+            &s.database,
+            s.fence,
+            op,
+            require(),
+            Some(NewApproval {
+                id: approval,
+                expires_at: LATER,
+                subject: json!({ "tool": tool, "step": step }),
+            }),
+            event(),
+            NOW,
+        )
+        .expect("asked");
+        approval
+    };
+    let given = asked("given", [1; 32], "mcp.docs.search");
+    approve(&s, given);
+    let waiting = asked("waiting", [2; 32], "mcp.docs.search");
+    let other = asked("other", [3; 32], "mcp.docs.lookup");
+    assert_eq!(waiting_ids(&s), [waiting.to_string(), other.to_string()]);
+    let given_expiry = || -> i64 {
+        raw(&s)
+            .query_row(
+                "SELECT expires_at FROM approvals WHERE id = ?1 AND decision = 'APPROVED'",
+                params![given.to_string()],
+                |r| r.get(0),
+            )
+            .expect("the given approval, as it was")
+    };
+
+    // Refused: only its waiting approval leaves the queue.
+    review_tool(
+        &s.database,
+        s.workspace,
+        &server,
+        "search",
+        ReviewDecision::Refuse,
+        event(),
+        NOW,
+    )
+    .expect("refused");
+    assert_eq!(waiting_ids(&s), [other.to_string()]);
+    assert_eq!(
+        latest_payload(&s, "tool.reviewed")["approvals_withdrawn"],
+        json!([waiting.to_string()])
+    );
+    assert_eq!(given_expiry(), LATER.unix_millis());
+
+    // Its server removed: the other tool's waiting approval leaves too.
+    remove_tool_server(&s.database, s.workspace, &server, event(), NOW).expect("removed");
+    assert_eq!(waiting_ids(&s), Vec::<String>::new());
+    assert_eq!(
+        latest_payload(&s, "tool_server.removed")["approvals_withdrawn"],
+        json!([other.to_string()])
+    );
+    assert_eq!(given_expiry(), LATER.unix_millis());
+}

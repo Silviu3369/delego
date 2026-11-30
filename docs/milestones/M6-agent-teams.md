@@ -481,6 +481,28 @@ Found sound by the seventh reviewer:
 - the stop past the bound;
 - every SQL value bound.
 
+**The eighth review (30 Nov 2026), of `082ee2b` (the seventh review's fixes)**, by a new reviewer that did not write them. It found no critical and no important issue, and four minor ones. Each was checked against the code and found real, and each is fixed; every new test fails without its fix and passes with it:
+1. **Only Core's check stopped a grant from an approval nothing withdrew, and no test covered it.** The review withdraws only the approvals that exist when it commits. A drive that began before it can still ask about the tool as it was, and a refresh that finds the tool changed withdraws nothing. Refusal and removal had no withdrawal test.
+   - **Fix:** the tests, and `withdraw_approvals`' comment now says what it covers. Core's decision states why no review falls between its check and the grant (one thread handles both).
+   - **Tests:** `an_approval_whose_tool_changed_while_it_waited_makes_no_grant` (a grant is made when `same_tool_now` is skipped) and `refusing_a_tool_or_removing_its_server_withdraws_only_its_waiting_approvals` (another tool's approval stays until its own server goes; an approval already given is never touched).
+2. **A plan held after 15 minutes of a step that could not be made could never go on.** It was WAITING with no failed step, so neither a retry nor anything else moved it again.
+   - **Fix:** the plan run stays RUNNING and shows the reason (`ledger::delay_plan_run`, `plan.delayed`). Its executor tries again at each look, and its next step started clears the reason. A step's first start is treated the same way. The window says "Running, trying again by itself: …". The person can stop it, and its deadline ends it.
+   - **Tests:** `a_step_that_cannot_be_made_for_long_shows_why_and_runs_once_it_can` (shown once, still RUNNING, the coordinator runs again once its provider is back, the reason clears) and the window's words.
+3. **A store that could not be read while a call was checked counted as a refusal.** It closed a waiting operation as `TOOL_CHANGED`, or told the model "rejected" without a record.
+   - **Fix:** such an error is `CallError::Storage`. It fails the drive, which is driven again, and it closes and records nothing. A waiting operation closed by any refusal now keeps the refusal itself in its DENIED event (`ledger::deny_refused`, `shown`).
+   - **Tests:** `a_storage_error_while_checking_a_call_is_not_a_refusal` and `a_waiting_operation_whose_tool_is_gone_is_closed_for_good` (a refusal other than a changed pin, with its cause recorded).
+4. **A doc comment had moved to the wrong function** in `grants.rs`. It was put back.
+
+Found sound by the eighth reviewer:
+- the withdrawal's SQL (fields set in one place, every value bound, only undecided, unexpired approvals of waiting operations);
+- no run stuck or allowed by an expired approval;
+- the check against the grant's insertion;
+- `same_tool_now` failing closed;
+- `end_grants` without the workspace filter;
+- every refusal looking up the operation;
+- `refusal_for` across drives;
+- the grace and `with_checked_tools`.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

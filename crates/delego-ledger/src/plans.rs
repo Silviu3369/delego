@@ -1155,6 +1155,7 @@ pub fn start_step(
             "UPDATE plan_runs SET next_step = NULL WHERE id = ?1 AND next_step = ?2",
             params![run_text, key],
         )?;
+        moves_again(tx, &run_text)?;
         let body = json!({
             "step": key,
             "task_id": new_run.task.to_string(),
@@ -1436,6 +1437,62 @@ pub fn hold_plan_run(
         append_with_payload(tx, event_id, StreamId::Plan(run), "plan.held", &body, now)?;
         Ok(true)
     })
+}
+
+/// Shows why a RUNNING plan run makes no progress now, with `plan.delayed`: a step whose task
+/// cannot be made for a while (a provider disabled). The plan run stays RUNNING and its
+/// executor tries the step again at each look; its next step started clears the reason.
+/// Invariant (eighth independent review, 30 Nov 2026): a cause that passes never ends a plan
+/// run's progress, and one that does not pass is shown, never silent; the deadline still ends
+/// it. Returns `false`, writing nothing, when the plan run is not running or already shows
+/// this reason.
+pub fn delay_plan_run(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    reason: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let reason = short(reason);
+    let run_text = run.to_string();
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Running {
+            return Ok(false);
+        }
+        let shown: Option<String> = tx.query_row(
+            "SELECT status_reason FROM plan_runs WHERE id = ?1",
+            params![run_text],
+            |row| row.get(0),
+        )?;
+        if shown.as_deref() == Some(reason.as_str()) {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE plan_runs SET status_reason = ?2 WHERE id = ?1",
+            params![run_text, reason],
+        )?;
+        let body = json!({"reason": reason});
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Plan(run),
+            "plan.delayed",
+            &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// A step of the RUNNING plan run `run` started: whatever delayed it (`delay_plan_run`) no
+/// longer shows. A RUNNING plan run has a reason only while it is delayed.
+fn moves_again(tx: &Transaction<'_>, run: &str) -> Result<(), LedgerError> {
+    tx.execute(
+        "UPDATE plan_runs SET status_reason = NULL WHERE id = ?1 AND status = 'RUNNING'",
+        params![run],
+    )?;
+    Ok(())
 }
 
 /// Stops a plan run that has not ended, for `by`, with the reason and `plan.stopped`: its running
@@ -2260,6 +2317,7 @@ fn new_run_of_step(
          WHERE plan_run_id = ?1 AND step_key = ?2",
         params![run, step],
     )?;
+    moves_again(tx, run)?;
     Ok(true)
 }
 

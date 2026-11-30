@@ -1194,3 +1194,44 @@ async fn a_run_calls_a_tool_only_as_it_was_pinned_when_the_run_was_created() {
         1
     );
 }
+
+/// Eighth independent review, 30 Nov 2026 (finding 3): a storage error while checking a call is
+/// no refusal of it: the drive fails and is driven again, nothing is recorded as refused, and
+/// no operation is closed for it.
+#[tokio::test]
+async fn a_storage_error_while_checking_a_call_is_not_a_refusal() {
+    let world = world("storage-error", Limits::default(), false);
+    let written = receipt(
+        world
+            .dispatch("w", ArtifactWrite::ID, &write_of("notes/a.md", "x"))
+            .await,
+    );
+    let id = written["artifact_id"].as_str().expect("id").to_string();
+    let operations = world.count("SELECT count(*) FROM operations");
+    Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .execute("ALTER TABLE artifacts RENAME TO artifacts_unreadable", [])
+        .expect("break the store");
+    let arguments = json!({"artifact_id": id}).to_string();
+    let result = world
+        .dispatcher
+        .dispatch(
+            &world.run,
+            ProposedCall {
+                step_key: "r",
+                tool: ArtifactRead::ID,
+                arguments: &arguments,
+            },
+        )
+        .await;
+    Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .execute("ALTER TABLE artifacts_unreadable RENAME TO artifacts", [])
+        .expect("mend the store");
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(world.count("SELECT count(*) FROM operations"), operations);
+    assert_eq!(
+        world.count("SELECT count(*) FROM events WHERE kind = 'tool.refused'"),
+        0
+    );
+}

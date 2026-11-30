@@ -28,9 +28,9 @@ pub use catalogue::{disable_tool, disabled_tools, enable_tool, tool_disabled};
 pub use dispatch::{
     AttemptRecord, AttemptResult, GrantRecord, NewApproval, PendingApproval, Settlement,
     account_ready, approvals_of, attempts_of, begin_attempt, close_unapproved, decide_approval,
-    decision_json, end_attempt, fail_awaiting_account, grant_records, grants_of, insert_grant,
-    last_payload_of, pending_approvals, receipt_of, record_decision, record_workspace_event,
-    revoke_grant, settle,
+    decision_json, deny_refused, end_attempt, fail_awaiting_account, grant_records, grants_of,
+    insert_grant, last_payload_of, pending_approvals, receipt_of, record_decision,
+    record_workspace_event, revoke_grant, settle,
 };
 pub use events::{
     BrokenLink, ChainCheck, Ledger, LedgerError, NewEvent, StoredEvent, StreamId, events_after,
@@ -53,10 +53,10 @@ pub use plans::{
     PLAN_TOKENS_MAX, PLAN_VERSION_MAX_BYTES, PlanFields, PlanLimits, PlanRecord, PlanRunRecord,
     PlanRunStatus, PlanStep, REWORK_ISSUES_MAX, STEP_GOAL_MAX_CHARS, STEP_INPUTS_MAX,
     STEP_OUTPUTS_MAX, StepClose, StepInput, StepOutput, StepRecord, StepStatus, StepTool, add_plan,
-    ancestors_of, check_plan, close_step, coordinator_in, hidden_from_run, hold_plan_run,
-    plan_issues, plan_moves, plan_notes, plan_run, plan_runs, plan_versions, plans, post_note,
-    record_move, retry_step, rework_step, run_coordinator_again, start_plan_run, start_step,
-    stop_plan_run, unchecked_for, update_plan,
+    ancestors_of, check_plan, close_step, coordinator_in, delay_plan_run, hidden_from_run,
+    hold_plan_run, plan_issues, plan_moves, plan_notes, plan_run, plan_runs, plan_versions, plans,
+    post_note, record_move, retry_step, rework_step, run_coordinator_again, start_plan_run,
+    start_step, stop_plan_run, unchecked_for, update_plan,
 };
 pub use preferences::{
     WATCH_KINDS, WATCHLIST_MAX, WatchItem, check_watchlist, set_watchlist, watchlist,

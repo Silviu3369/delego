@@ -172,6 +172,13 @@ describe("a plan's steps", () => {
 describe("the plan's words", () => {
   it("says statuses, limits and moves plainly", () => {
     expect(planRunWords({ status: "SUCCEEDED", status_reason: null }).words).toBe("Done: every step succeeded");
+    expect(planRunWords({ status: "RUNNING", status_reason: null })).toEqual({ words: "Running", tone: "live" });
+    expect(
+      planRunWords({ status: "RUNNING", status_reason: "step `check` cannot run now: the provider `remote` is disabled" }),
+    ).toEqual({
+      words: "Running, trying again by itself: step `check` cannot run now: the provider `remote` is disabled",
+      tone: "warn",
+    });
     expect(boardStepWords("REWORK", null).words).toBe("Sent back by its coordinator: runs again");
     expect(limitsWords(PLAN.limits)).toBe("40 model calls, 2,000,000 tokens, 1 rework round, 60 minutes");
     expect(moveWords({ seq: 1, by_step: "check", kind: "NEXT", target: "merge", detail: {} })).toBe("check chose merge to start next.");

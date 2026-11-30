@@ -498,11 +498,16 @@ fn end_grants(
     Ok(ids)
 }
 
-/// Withdraws in `tx` the approvals still waiting for the person about the tools `tool_ids`, and
-/// returns their ids. Invariant (seventh independent review, 30 Nov 2026): an approval asks
-/// about a tool as it was reviewed then; once the tool is approved again as another, refused,
-/// or its server removed, the person is never asked it again, and no standing permission can be
-/// made from it. It expires now; its run asks again, and a changed tool is then refused.
+/// Withdraws in `tx` the approvals already waiting for the person about the tools `tool_ids`,
+/// and returns their ids. An approval asks about a tool as it was reviewed then; once the tool
+/// is approved again as another, refused, or its server removed, these are not asked again
+/// (seventh independent review, 30 Nov 2026): each expires now, its run is driven again, and
+/// the call is then refused for its changed tool. Only the approvals that exist now are
+/// withdrawn: a drive that began before the review can still ask about the tool as it was, and
+/// a refresh that finds the tool changed withdraws nothing. Such an approval can still be
+/// given for that one action, which its run then refuses; Core never makes a standing
+/// permission from it, as it checks the tool as it is now (`grants::same_tool_now`; eighth
+/// independent review).
 fn withdraw_approvals(
     tx: &Transaction<'_>,
     tool_ids: &[String],
