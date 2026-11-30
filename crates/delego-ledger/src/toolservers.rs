@@ -468,14 +468,14 @@ pub fn refresh_tool_server(
     })
 }
 
-/// Ends in `tx` every active grant on the tool server `server_id`, of one tool (`tool_id`) or
-/// of all its tools, and returns their ids, oldest first. Invariant (sixth independent review,
+/// Ends in `tx` every active grant on the tool server `server_id` (its connection id, unique
+/// across workspaces), of one tool (`tool_id`) or of all its tools, and returns their ids,
+/// oldest first. Invariant (sixth independent review,
 /// 29 Nov 2026): a grant was made for a tool as it was reviewed, so it never covers that tool
 /// approved again as another (another digest, class or egress), refused, or a tool of a removed
 /// server. The event of the review or the removal names the grants it ended.
 fn end_grants(
     tx: &Transaction<'_>,
-    workspace: WorkspaceId,
     server_id: &str,
     tool_id: Option<&str>,
     now: Timestamp,
@@ -483,23 +483,58 @@ fn end_grants(
     let ids: Vec<String> = {
         let mut statement = tx.prepare(
             "SELECT id FROM grants
-             WHERE workspace_id = ?1 AND connection_id = ?2 AND (?3 IS NULL OR tool_id = ?3)
-               AND revoked_at IS NULL
+             WHERE connection_id = ?1 AND (?2 IS NULL OR tool_id = ?2) AND revoked_at IS NULL
              ORDER BY created_at, id",
         )?;
         statement
-            .query_map(params![workspace.to_string(), server_id, tool_id], |row| {
-                row.get(0)
-            })?
+            .query_map(params![server_id, tool_id], |row| row.get(0))?
             .collect::<Result<_, _>>()?
     };
     tx.execute(
-        "UPDATE grants SET revoked_at = ?4
-         WHERE workspace_id = ?1 AND connection_id = ?2 AND (?3 IS NULL OR tool_id = ?3)
-           AND revoked_at IS NULL",
-        params![workspace.to_string(), server_id, tool_id, now.unix_millis()],
+        "UPDATE grants SET revoked_at = ?3
+         WHERE connection_id = ?1 AND (?2 IS NULL OR tool_id = ?2) AND revoked_at IS NULL",
+        params![server_id, tool_id, now.unix_millis()],
     )?;
     Ok(ids)
+}
+
+/// Withdraws in `tx` the approvals still waiting for the person about the tools `tool_ids`, and
+/// returns their ids. Invariant (seventh independent review, 30 Nov 2026): an approval asks
+/// about a tool as it was reviewed then; once the tool is approved again as another, refused,
+/// or its server removed, the person is never asked it again, and no standing permission can be
+/// made from it. It expires now; its run asks again, and a changed tool is then refused.
+fn withdraw_approvals(
+    tx: &Transaction<'_>,
+    tool_ids: &[String],
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    let mut withdrawn = Vec::new();
+    for tool_id in tool_ids {
+        let ids: Vec<String> = {
+            let mut statement = tx.prepare(
+                "SELECT a.id FROM approvals a
+                 JOIN operations o ON o.id = a.operation_id
+                 JOIN events e ON e.kind = 'operation.awaiting_approval'
+                 JOIN payloads p ON p.id = e.payload_ref
+                 WHERE a.decision IS NULL AND a.expires_at > ?2
+                   AND o.status = 'AWAITING_APPROVAL'
+                   AND json_extract(CAST(p.body AS TEXT), '$.approval_id') = a.id
+                   AND json_extract(CAST(p.body AS TEXT), '$.subject.tool') = ?1
+                 ORDER BY a.created_at, a.id",
+            )?;
+            statement
+                .query_map(params![tool_id, now.unix_millis()], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for id in &ids {
+            tx.execute(
+                "UPDATE approvals SET expires_at = ?2 WHERE id = ?1 AND decision IS NULL",
+                params![id, now.unix_millis()],
+            )?;
+        }
+        withdrawn.extend(ids);
+    }
+    Ok(withdrawn)
 }
 
 /// Records the person's review of one tool of an active server, with the event
@@ -544,11 +579,14 @@ pub fn review_tool(
                         && before.class == approval.class
                         && before.egress == approval.egress
                 });
-                let ended = if same {
-                    Vec::new()
+                let (ended, withdrawn) = if same {
+                    (Vec::new(), Vec::new())
                 } else {
                     let tool_id = mcp_tool_id(&server.name, &tool);
-                    end_grants(tx, workspace, &server_id, Some(&tool_id), now)?
+                    (
+                        end_grants(tx, &server_id, Some(&tool_id), now)?,
+                        withdraw_approvals(tx, &[tool_id], now)?,
+                    )
                 };
                 tx.execute(
                     "UPDATE server_tools SET decision = 'APPROVED', approved_digest = ?3,
@@ -574,11 +612,13 @@ pub fn review_tool(
                     "class": class_name(approval.class),
                     "egress": approval.egress,
                     "grants_revoked": ended,
+                    "approvals_withdrawn": withdrawn,
                 })
             }
             ReviewDecision::Refuse => {
                 let tool_id = mcp_tool_id(&server.name, &tool);
-                let ended = end_grants(tx, workspace, &server_id, Some(&tool_id), now)?;
+                let ended = end_grants(tx, &server_id, Some(&tool_id), now)?;
+                let withdrawn = withdraw_approvals(tx, &[tool_id], now)?;
                 tx.execute(
                     "UPDATE server_tools SET decision = 'REFUSED', approved_digest = NULL,
                             class = NULL, egress = NULL, approved_schema_json = NULL,
@@ -592,6 +632,7 @@ pub fn review_tool(
                     "decision": "REFUSE",
                     "digest": current.digest,
                     "grants_revoked": ended,
+                    "approvals_withdrawn": withdrawn,
                 })
             }
         };
@@ -616,8 +657,15 @@ pub fn remove_tool_server(
             "UPDATE tool_servers SET removed_at = ?2 WHERE id = ?1",
             params![id, now.unix_millis()],
         )?;
-        let ended = end_grants(tx, workspace, &id, None, now)?;
-        let payload = json!({"server_id": id, "name": current.name, "grants_revoked": ended});
+        let ended = end_grants(tx, &id, None, now)?;
+        let tool_ids: Vec<String> = current
+            .tools
+            .iter()
+            .map(|tool| mcp_tool_id(&current.name, &tool.name))
+            .collect();
+        let withdrawn = withdraw_approvals(tx, &tool_ids, now)?;
+        let payload = json!({"server_id": id, "name": current.name, "grants_revoked": ended,
+                             "approvals_withdrawn": withdrawn});
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "tool_server.removed", &payload, now)?;
         server_in(tx, &id)?.ok_or(LedgerError::UnknownToolServer)

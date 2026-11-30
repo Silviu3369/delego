@@ -451,6 +451,36 @@ Found sound by the sixth reviewer:
 - the move bound and the refusal of moves that change nothing;
 - `SHOWN_MAX`, old plan versions, and bound SQL.
 
+**The seventh review (30 Nov 2026), of `632f765` (the sixth review's fixes)**, by a new reviewer that did not write them. It found no critical issue, one important and five minor. Each was checked against the code and found real, and each is fixed with a test that fails without its fix and passes with it:
+1. **Important: an approval asked before its tool was approved again as another could still make a standing permission** for the tool as it is now. It stayed in the queue, and Core made the grant from its recorded subject.
+   - **Fix:** the review (or refusal, or removal) withdraws, in the same transaction, the approvals still waiting about that tool; they expire. Core makes a grant from an approval only while the tool's version, class and egress are those the approval asked about (`grants::same_tool_now`).
+   - **Tests:** `an_approval_asked_before_its_tool_was_approved_again_as_another_makes_no_grant` (the approval leaves the queue and no grant can be made) and `a_grant_is_made_only_for_the_tool_as_it_was_when_the_action_was_asked_for`.
+2. **Minor: only a changed or vanished pinned tool looked at the step's operation.** Any other refusal of a step that has an operation (a tool gone in a run from before pins, a schema changed across builds) still told the model "rejected".
+   - **Fix:** every refusal of a step that has an operation leaves that operation answering.
+   - **Test:** `any_refusal_of_a_step_that_has_an_operation_leaves_that_operation_as_it_is`.
+3. **Minor: a refusal recorded before its text was kept was not read back.**
+   - **Fix:** `refusal_for` takes the oldest refusal with what it showed, else an older refusal's reason, so its call is never sent. Read errors are passed on, not skipped.
+   - **Test:** `a_refusal_recorded_before_its_text_was_kept_still_reads_back`.
+4. **Minor: a step whose task could never be made again waited in silence until the deadline.**
+   - **Fix:** it is tried at each look, and once nothing moved in its plan run for 15 minutes (`NOT_NOW_GRACE_MS`), the plan waits with the reason.
+   - **Test:** `a_step_that_cannot_be_made_for_long_holds_its_plan_with_the_reason`.
+5. **Minor: a rerun whose checked configuration had no pins lost its pins.** It then counted as "before pins".
+   - **Fix:** it gets an empty list, so every call is refused.
+   - **Test:** the rerun test's added case.
+6. **Minor: `end_grants` filtered by workspace, and tested one tool only.**
+   - **Fix:** it matches the server's id alone.
+   - **Test:** `ending_a_tools_grants_keeps_every_other_tools_and_servers` (two tools, two servers).
+
+Found sound by the seventh reviewer:
+- no race between closing an operation and consuming an approval (writer transaction and fence);
+- `settled_outcome` for every status;
+- the rebuild's message history identical across drives;
+- `end_grants` in the review's own transaction;
+- `checked_rerun` and the connections a rerun takes;
+- the pins as an option, the answer budget and the plan list's summaries;
+- the stop past the bound;
+- every SQL value bound.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

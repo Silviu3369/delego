@@ -634,8 +634,10 @@ impl Dispatcher {
                 .pinned_tools
                 .as_ref()
                 .is_some_and(|pinned| pinned.contains_key(call.tool));
-        let in_time = matches!(error, CallError::ToolChanged(_)) || vanished;
-        if in_time {
+        // An operation exists only once a call was checked, so any later refusal of its step
+        // depends on when it is asked: whatever the refusal, the operation answers (seventh
+        // independent review, 30 Nov 2026).
+        {
             let reader = self.database.reader()?;
             let existing = ledger::operations_of(&reader, run.fence.run)?
                 .into_iter()

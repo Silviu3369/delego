@@ -566,3 +566,105 @@ fn a_tools_grants_end_when_it_is_approved_again_as_another_refused_or_its_server
     assert_eq!(active(), 0);
     assert_eq!(last_review()["grants_revoked"], json!([last.to_string()]));
 }
+
+/// Seventh independent review, 30 Nov 2026 (finding 6): a tool's re-review ends only that
+/// tool's grants on its server, and a server's removal only that server's; every other grant
+/// stays.
+#[test]
+fn ending_a_tools_grants_keeps_every_other_tools_and_servers() {
+    let (database, path, workspace) = workspace("grants-scope");
+    let docs = add_tool_server(
+        &database,
+        workspace,
+        server("docs", vec![listed("search", "d1"), listed("lookup", "l1")]),
+        event(),
+        NOW,
+    )
+    .expect("docs")
+    .id;
+    let notes = add_tool_server(
+        &database,
+        workspace,
+        server("notes", vec![listed("search", "n1")]),
+        event(),
+        NOW,
+    )
+    .expect("notes")
+    .id;
+    for (id, tool, digest) in [
+        (&docs, "search", "d1"),
+        (&docs, "lookup", "l1"),
+        (&notes, "search", "n1"),
+    ] {
+        review_tool(
+            &database,
+            workspace,
+            id,
+            tool,
+            ReviewDecision::Approve(approval(digest)),
+            event(),
+            LATER,
+        )
+        .expect("approved");
+    }
+    let grant = |server: &str, tool_id: &str| {
+        delego_ledger::insert_grant(
+            &database,
+            delego_policy::Grant {
+                id: delego_domain::GrantId::new(&mut SystemIds),
+                workspace,
+                tool_id: tool_id.to_string(),
+                operation: "call".to_string(),
+                connection: Some(server.parse().expect("server id")),
+                destination: Some("https://tools.example.test/mcp".to_string()),
+                param_bounds: Vec::new(),
+                data_class: delego_domain::DataClass::Public,
+                expires_at: Timestamp::from_unix_millis(LATER.unix_millis() + 3_600_000),
+                revoked_at: None,
+            },
+            event(),
+            NOW,
+        )
+        .expect("grant");
+    };
+    grant(&docs, "mcp.docs.search");
+    grant(&docs, "mcp.docs.lookup");
+    grant(&notes, "mcp.notes.search");
+    let active = |tool_id: &str| -> i64 {
+        Connection::open(&path)
+            .expect("raw")
+            .query_row(
+                "SELECT count(*) FROM grants WHERE tool_id = ?1 AND revoked_at IS NULL",
+                [tool_id],
+                |row| row.get(0),
+            )
+            .expect("count")
+    };
+    review_tool(
+        &database,
+        workspace,
+        &docs,
+        "search",
+        ReviewDecision::Approve(ToolApproval {
+            class: SideEffectClass::R2,
+            ..approval("d1")
+        }),
+        event(),
+        LATER,
+    )
+    .expect("approved again as another");
+    assert_eq!(
+        (
+            active("mcp.docs.search"),
+            active("mcp.docs.lookup"),
+            active("mcp.notes.search")
+        ),
+        (0, 1, 1)
+    );
+    remove_tool_server(&database, workspace, &docs, event(), LATER).expect("removed");
+    assert_eq!(
+        (active("mcp.docs.lookup"), active("mcp.notes.search")),
+        (0, 1),
+        "only the removed server's grants end"
+    );
+}

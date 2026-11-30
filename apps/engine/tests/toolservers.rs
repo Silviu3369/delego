@@ -535,6 +535,64 @@ fn a_permission_for_any_question_lets_public_searches_to_that_server_run_without
     assert_eq!(waiting["waiting_reason"], "APPROVAL", "{waiting}");
 }
 
+/// Seventh independent review, 30 Nov 2026 (finding 1): an approval asked for a tool that has
+/// since been approved again as another can make no standing permission. The review withdraws
+/// it (it leaves the queue), so deciding it with a permission is refused and no grant exists.
+#[test]
+fn an_approval_asked_before_its_tool_was_approved_again_as_another_makes_no_grant() {
+    let server = fake_server(Era::Legacy, vec![search()]);
+    let dir = fresh_dir("engine-toolservers", "stale-approval");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    let approve = |class: &str| {
+        ok(
+            &dir,
+            &[
+                "toolserver",
+                "review",
+                &server_id,
+                "docs_search",
+                "approve",
+                "--class",
+                class,
+                "--digest",
+                &digest,
+            ],
+        )
+    };
+    approve("R1");
+    let tool_id = "mcp.docs.docs_search";
+    let run = submit(&dir, &search_task(tool_id, "INTERNAL", json!({})));
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let id = approval_of(&dir, &run)["approval_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // Approved again as another: writing inside Delego.
+    approve("R2");
+    let pending = ok(&dir, &["approval", "list"])["approvals"].clone();
+    assert!(
+        pending
+            .as_array()
+            .expect("approvals")
+            .iter()
+            .all(|approval| approval["approval_id"] != id.as_str()),
+        "its approval left the queue: {pending}"
+    );
+    let reason = refused(
+        &dir,
+        &["approval", "decide", &id, "approve", "--grant-days", "30"],
+    );
+    assert!(!reason.is_empty());
+    assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
+}
+
 /// The refusal's text, from a task submission that must fail.
 fn refused_task(dir: &Path, task: &Value) -> String {
     let file = dir.join(format!("refused-{}.json", std::process::id()));

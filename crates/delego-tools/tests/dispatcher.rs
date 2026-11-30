@@ -1991,3 +1991,63 @@ async fn a_refused_call_is_recorded_with_what_the_model_is_told() {
     let told = delego_ledger::refusal_for(&w.raw(), w.run.fence.run, "made-up").expect("read");
     assert_eq!(told, None);
 }
+
+/// Seventh independent review, 30 Nov 2026 (finding 2): an operation exists only once a call
+/// was checked, so any later refusal of that step depends on when it is asked: whatever the
+/// refusal (here a tool no longer there, in a run created before pins), the step's operation
+/// answers. An UNKNOWN one stays for the person; the model is never told it was rejected.
+#[tokio::test]
+async fn any_refusal_of_a_step_that_has_an_operation_leaves_that_operation_as_it_is() {
+    let w = world("refused-any", Limits::default());
+    w.grant("fake.write_nonidempotent");
+    w.write_once.inject(Fault::LoseResponse);
+    let Outcome::Unknown { operation } =
+        w.dispatch("send", "fake.write_nonidempotent", WRITE).await
+    else {
+        panic!("a lost response is an unknown outcome");
+    };
+    assert!(w.run.pinned_tools.is_none(), "a run created before pins");
+    assert_eq!(
+        w.dispatch("send", "nope.gone", WRITE).await,
+        Outcome::Unknown { operation }
+    );
+    assert_eq!(
+        w.reconcile("send", "nope.gone", WRITE).await,
+        Outcome::Unknown { operation }
+    );
+}
+
+/// Seventh independent review (finding 3): a refusal recorded before Delego recorded what the
+/// model was told still reads back, so its call is never sent; a refusal with what it showed
+/// comes first.
+#[tokio::test]
+async fn a_refusal_recorded_before_its_text_was_kept_still_reads_back() {
+    let w = world("refused-legacy", Limits::default());
+    delego_ledger::record_run_event(
+        &w.database,
+        w.run.fence,
+        "tool.refused",
+        json!({"tool": "fake.read", "step_key": "old", "reason": "it changed"}),
+        event(),
+        w.now(),
+    )
+    .expect("a refusal as recorded before");
+    assert_eq!(
+        delego_ledger::refusal_for(&w.raw(), w.run.fence.run, "old").expect("read"),
+        Some("it changed".to_string())
+    );
+    delego_ledger::record_run_event(
+        &w.database,
+        w.run.fence,
+        "tool.refused",
+        json!({"tool": "fake.read", "step_key": "old", "reason": "it changed",
+               "shown": "ToolChanged(\"it changed\")"}),
+        event(),
+        w.now(),
+    )
+    .expect("a refusal as recorded now");
+    assert_eq!(
+        delego_ledger::refusal_for(&w.raw(), w.run.fence.run, "old").expect("read"),
+        Some("ToolChanged(\"it changed\")".to_string())
+    );
+}

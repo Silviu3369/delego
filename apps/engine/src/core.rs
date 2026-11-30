@@ -2100,6 +2100,18 @@ impl CoreState {
                     .ok_or_else(not_found)?;
                 let data_class = self.run_data_class(&reader, &pending.run_id)?;
                 let tools = self.tools_now();
+                let tool_now = pending.subject["tool"]
+                    .as_str()
+                    .and_then(|tool| tools.get(tool));
+                if !crate::grants::same_tool_now(&pending.subject, tool_now) {
+                    return Err((
+                        ErrorCode::Conflict,
+                        "this tool changed since the action was asked for: no standing \
+                         permission is made from it; approve the action alone, or let the task \
+                         ask again"
+                            .to_string(),
+                    ));
+                }
                 // M5 T5.12: offered exactly as `approval.pending` says, from Core's own record.
                 let any_question = crate::grants::offers_any_question(
                     &pending.subject,

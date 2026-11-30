@@ -124,6 +124,19 @@ pub fn revoke(
 /// registers it now), the run holds only `PUBLIC` data, and the approval fixes the tool's
 /// server and its address. Only such a grant can ever be used (`delego_policy`'s
 /// `covers_public_read`), so nothing else is offered.
+/// Whether the tool an approval was asked for is still the tool as registered now: the same
+/// version (an MCP tool's reviewed digest), class and egress. Invariant (seventh independent
+/// review, 30 Nov 2026): a standing permission is made only for the tool the person looked at,
+/// never for one approved again as another since.
+pub fn same_tool_now(subject: &Value, now: Option<&delego_tools::ToolDescriptor>) -> bool {
+    let Some(descriptor) = now else {
+        return false;
+    };
+    subject["version"].as_str() == Some(descriptor.version.as_str())
+        && subject["class"].as_str() == Some(format!("{:?}", descriptor.class).as_str())
+        && subject["egress"].as_bool() == Some(descriptor.egress)
+}
+
 pub fn offers_any_question(
     subject: &Value,
     data_class: DataClass,
@@ -242,6 +255,41 @@ pub fn from_approval(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seventh independent review, 30 Nov 2026 (finding 1): a standing permission is made only
+    /// for the tool the approval was asked for, as it is registered now.
+    #[test]
+    fn a_grant_is_made_only_for_the_tool_as_it_was_when_the_action_was_asked_for() {
+        let asked =
+            json!({"tool": "mcp.docs.post", "version": "d1", "class": "R2", "egress": true});
+        let now =
+            |version: &str, class: SideEffectClass, egress: bool| delego_tools::ToolDescriptor {
+                id: "mcp.docs.post".to_string(),
+                version: version.to_string(),
+                operation: "call".to_string(),
+                description: "Posts a note.".to_string(),
+                class,
+                egress,
+                destination_argument: None,
+                schema: json!({"type": "object"}),
+                idempotent: false,
+                queryable: false,
+                artifact_arguments: Vec::new(),
+                artifact_path_argument: None,
+            };
+        assert!(same_tool_now(
+            &asked,
+            Some(&now("d1", SideEffectClass::R2, true))
+        ));
+        for changed in [
+            now("d2", SideEffectClass::R2, true),
+            now("d1", SideEffectClass::R3, true),
+            now("d1", SideEffectClass::R2, false),
+        ] {
+            assert!(!same_tool_now(&asked, Some(&changed)), "{changed:?}");
+        }
+        assert!(!same_tool_now(&asked, None), "a tool no longer there");
+    }
 
     fn subject() -> Value {
         json!({

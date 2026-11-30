@@ -128,7 +128,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 
 Narrowing and disabling need no confirmation.
 
-Since M5 T5.11 (Silviu, 17 Nov 2026) the same holds for adding a tool server (a new destination for data) and approving one of its tools for use; refusing a tool and removing a server need none. Since 29 Nov 2026 (sixth independent review, Silviu's choice): approving a tool again as another version or class, refusing it, or removing its server ends the standing permissions made for it.
+Since M5 T5.11 (Silviu, 17 Nov 2026) the same holds for adding a tool server (a new destination for data) and approving one of its tools for use; refusing a tool and removing a server need none. Since 29 Nov 2026 (sixth independent review, Silviu's choice): approving a tool again as another version or class, refusing it, or removing its server ends the standing permissions made for it, and withdraws the approvals still waiting about it; a grant is made from an approval only while the tool is as it was when the action was asked for (seventh independent review, 30 Nov 2026).
 
 Such a change is the person's own request, not an action Core holds, so Core has no record of it to show. Instead:
 - The shell shows, in the native dialog, the exact change it will send, and sends it with what the dialog showed (`confirmed`).

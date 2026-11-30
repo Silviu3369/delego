@@ -606,27 +606,43 @@ pub fn input_for(
 
 /// What the model was told when the dispatcher refused the call of step `step_key` before any
 /// operation existed (`tool.refused`, its `shown`; sixth independent review, 29 Nov 2026), so a
-/// later drive of the run tells it the same and never sends the call. `None` when no refusal
-/// was recorded, or one recorded without what it showed (before then): such a refusal is
-/// computed again.
+/// later drive of the run tells it the same and never sends the call. The oldest refusal with
+/// what it showed comes first; one recorded before Delego kept that (seventh independent
+/// review, 30 Nov 2026) still holds, told by its reason. `None` when no refusal was recorded.
 pub fn refusal_for(
     connection: &Connection,
     run: RunId,
     step_key: &str,
 ) -> Result<Option<String>, LedgerError> {
-    let body: Option<String> = connection
-        .query_row(
+    let refusals: Vec<Value> = {
+        let mut statement = connection.prepare(
             "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
              WHERE e.stream_id = ?1 AND e.kind = 'tool.refused'
                AND json_extract(CAST(p.body AS TEXT), '$.step_key') = ?2
-             ORDER BY e.gseq LIMIT 1",
-            params![run.to_string(), step_key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(body
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|payload| payload["shown"].as_str().map(str::to_string)))
+             ORDER BY e.gseq",
+        )?;
+        let texts: Vec<String> = statement
+            .query_map(params![run.to_string(), step_key], |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut refusals = Vec::new();
+        for text in texts {
+            refusals.push(
+                serde_json::from_str::<Value>(&text)
+                    .map_err(|_| LedgerError::InvalidOperation("a stored refusal".to_string()))?,
+            );
+        }
+        refusals
+    };
+    let shown = refusals
+        .iter()
+        .find_map(|payload| payload["shown"].as_str().map(str::to_string));
+    Ok(shown.or_else(|| {
+        refusals
+            .iter()
+            .find_map(|payload| payload["reason"].as_str().map(str::to_string))
+    }))
 }
 
 /// Runs a worker should drive now: queued, active (their worker may have stopped; the lease

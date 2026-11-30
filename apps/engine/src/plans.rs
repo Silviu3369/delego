@@ -282,20 +282,37 @@ fn checked_rerun(maker: &dyn TaskMaker, step: &PlanStep) -> Result<Made, Rerun> 
     Ok(made)
 }
 
+/// How long a step whose task cannot be made now is tried again before its plan waits with the
+/// reason (seventh independent review, 30 Nov 2026): long enough for a provider switched off
+/// for a while, short enough that a cause that does not pass is shown.
+pub const NOT_NOW_GRACE_MS: i64 = 15 * 60 * 1_000;
+
+/// Whether nothing moved in the plan run for [`NOT_NOW_GRACE_MS`]: no step started or ended.
+fn waited_too_long(record: &PlanRunRecord, now: Timestamp) -> bool {
+    let last = record
+        .steps
+        .iter()
+        .flat_map(|step| [step.started_at, step.ended_at])
+        .flatten()
+        .fold(record.started_at, i64::max);
+    now.unix_millis() - last >= NOT_NOW_GRACE_MS
+}
+
 /// A run started again from a step's last configuration takes the tools and connections just
 /// checked (sixth independent review, 29 Nov 2026, finding 4), never the last run's pins.
 fn with_checked_tools(pinned: &mut Value, checked: &Made) {
     let Some(fields) = pinned.as_object_mut() else {
         return;
     };
-    match checked.pinned_config.get("tool_pins") {
-        Some(pins) => {
-            fields.insert("tool_pins".to_string(), pins.clone());
-        }
-        None => {
-            fields.remove("tool_pins");
-        }
-    }
+    // Without pins in what was checked, none: every tool call of the run is refused (seventh
+    // independent review, 30 Nov 2026: never the absence that means "before pins").
+    let pins = checked
+        .pinned_config
+        .get("tool_pins")
+        .filter(|pins| pins.is_array())
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    fields.insert("tool_pins".to_string(), pins);
     if let Some(connections) = checked.pinned_config.get("connections") {
         fields.insert("connections".to_string(), connections.clone());
     }
@@ -1509,7 +1526,15 @@ fn run_again(
                 .map_err(|error| error.to_string())?;
             return Ok(false);
         }
-        Err(Rerun::NotNow(_)) => return Ok(false),
+        // Tried again at the next look; once nothing moved for a while, the plan waits with the
+        // reason (seventh independent review, 30 Nov 2026).
+        Err(Rerun::NotNow(reason)) => {
+            if waited_too_long(record, now) {
+                ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
+                    .map_err(|error| error.to_string())?;
+            }
+            return Ok(false);
+        }
     };
     let last: RunId = record
         .steps
@@ -2336,6 +2361,26 @@ mod tests {
         (dir, database, workspace, run)
     }
 
+    /// Seventh independent review, 30 Nov 2026 (finding 4): a step whose task cannot be made now
+    /// is tried again at each look, but once nothing moved in its plan run for
+    /// [`NOT_NOW_GRACE_MS`] the plan waits with the reason, so a cause that does not pass (an
+    /// agent retired, an account removed) is shown to the person instead of waiting silently.
+    #[test]
+    fn a_step_that_cannot_be_made_for_long_holds_its_plan_with_the_reason() {
+        let (_, mut record) = fixture();
+        record.started_at = 1_000;
+        for stored in &mut record.steps {
+            stored.started_at = Some(2_000);
+            stored.ended_at = Some(3_000);
+        }
+        let at = |ms: i64| Timestamp::from_unix_millis(ms);
+        assert!(!waited_too_long(&record, at(3_000 + NOT_NOW_GRACE_MS - 1)));
+        assert!(waited_too_long(&record, at(3_000 + NOT_NOW_GRACE_MS)));
+        // Something moved since: it is tried again for as long again.
+        record.steps[0].ended_at = Some(3_000 + NOT_NOW_GRACE_MS);
+        assert!(!waited_too_long(&record, at(3_000 + NOT_NOW_GRACE_MS)));
+    }
+
     /// Sixth independent review, 29 Nov 2026 (findings 2 and 4): a run started again whose task
     /// cannot be made now (a provider disabled for a while) is tried again later, never held;
     /// one whose agent or tools changed is held. It takes the tools and connections just
@@ -2407,6 +2452,17 @@ mod tests {
         with_checked_tools(&mut pinned, &checked);
         assert_eq!(pinned["tool_pins"][0]["version"], "2");
         assert_eq!(pinned["connections"], json!({}));
+        // Checked without pins: none, so every call is refused; never "before pins" (seventh
+        // independent review, 30 Nov 2026, finding 5).
+        let unpinned = Made {
+            pinned_config: json!({"data_class": "INTERNAL", "connections": {}}),
+            acceptance: json!({}),
+            max_class: "R1".to_string(),
+            agent_version: Some(1),
+            tools: Vec::new(),
+        };
+        with_checked_tools(&mut pinned, &unpinned);
+        assert_eq!(pinned["tool_pins"], json!([]));
     }
 
     /// Fifth independent review, 28 Nov 2026 (finding 2): `plan.get` and `plan.list` give the
