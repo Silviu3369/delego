@@ -1053,6 +1053,11 @@ async fn a_reconciliation_does_no_work_and_closes_a_cancelled_run() {
     assert_eq!(w.status(), RunStatus::Cancelled);
     assert_eq!(w.count(models), before, "no model call");
     assert_eq!(w.effects(FakeWriteNonIdempotent::ID), 1);
+    assert_eq!(
+        w.count("SELECT count(*) FROM operations WHERE kind = 'TOOL' AND status = 'UNKNOWN'"),
+        1,
+        "the unknown outcome stays for the person"
+    );
 }
 
 #[tokio::test]

@@ -598,12 +598,12 @@ fn a_listed_run_says_its_phase_its_last_activity_and_its_steps_so_far() {
     assert_eq!((working.model_calls, working.tool_calls), (1, 2));
 }
 
-/// Eleventh and twelfth independent reviews, 30 Nov 2026: a run's cancellation is never
+/// Eleventh to fourteenth independent reviews, 30 Nov 2026: a run's cancellation is never
 /// withdrawn, by any kind of write: an UPDATE to 0, an UPDATE OR REPLACE to NULL (stored as the
 /// default, 0), an INSERT OR REPLACE or REPLACE INTO of the same run (the new row takes the
-/// default), or a DELETE (then a new INSERT). The worker closes a cancelled run with tools it may
-/// not have read (the engine closes such a run before any step), which is safe only while the
-/// flag stays set.
+/// default), a DELETE (then a new INSERT), or another run taking its id or its rowid. The worker
+/// closes a cancelled run with tools it may not have read (the engine closes such a run before
+/// any step), which is safe only while the flag stays set.
 #[test]
 fn a_cancellation_once_asked_for_is_never_withdrawn() {
     let (database, path, fence) = claimed_run("cancel-final");
@@ -637,15 +637,32 @@ fn a_cancellation_once_asked_for_is_never_withdrawn() {
         [fence.run.to_string()],
     )
     .expect("another run of the same task");
-    for write in [
-        "UPDATE OR REPLACE runs SET id = ?1 WHERE id = 'another-run'",
-        "UPDATE runs SET id = 'moved' WHERE id = ?1",
+    // Fourteenth review: nor by its rowid, which is unique too (migration 0027).
+    let by_rowid = format!(
+        "INSERT OR REPLACE INTO runs (rowid, {columns}) SELECT rowid, 'fresh-run', task_id,
+         status, phase, pinned_config_json, taint, created_at FROM runs WHERE id = ?1"
+    );
+    for (write, refusal) in [
+        (
+            "UPDATE OR REPLACE runs SET id = ?1 WHERE id = 'another-run'",
+            "never changes",
+        ),
+        (
+            "UPDATE runs SET id = 'moved' WHERE id = ?1",
+            "never changes",
+        ),
+        (
+            "UPDATE OR REPLACE runs SET rowid = (SELECT rowid FROM runs WHERE id = ?1)
+             WHERE id = 'another-run'",
+            "rowid never changes",
+        ),
+        (by_rowid.as_str(), "never withdrawn"),
     ] {
         let error = raw
             .execute(write, [fence.run.to_string()])
             .expect_err(write)
             .to_string();
-        assert!(error.contains("never changes"), "{write}: {error}");
+        assert!(error.contains(refusal), "{write}: {error}");
         let record = run(&database.reader().expect("reader"), fence.run)
             .expect("read")
             .expect("run");

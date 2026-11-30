@@ -612,3 +612,109 @@ fn a_store_that_cannot_be_read_when_a_routine_is_due_decides_nothing() {
     assert!(!decided[0]["task_id"].is_null(), "{decided:?}");
     assert_eq!(status(), "ENABLED");
 }
+
+/// A routine of a Scout agent, enabled at 07:00 UTC and due at 08:00 UTC, with `table` made
+/// unreadable just before it is due: its Core (kept alive), its directory and its id.
+fn due_with_unreadable(name: &str, table: &str) -> (Core, PathBuf, String) {
+    use delego_storage::rusqlite::Connection;
+    let dir = fresh_dir("engine-routines", name);
+    let core = Core::start(&dir);
+    import_and_enable(&dir, &scout_skill(&dir, "1.0.0", &[]));
+    let agent = ctl_ok(&dir, &["agent", "add", "Scout", "--skill", "test/scout"])["agent"].clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let routine = add_and_enable_routine(&dir, &of_agent(&agent_id));
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("busy timeout");
+    db.execute(
+        &format!("ALTER TABLE {table} RENAME TO {table}_unreadable"),
+        [],
+    )
+    .expect("break the store");
+    (core, dir, routine)
+}
+
+/// The routine's status (its version 1) and its firings, read from the store directly.
+fn status_and_firings(dir: &Path, routine: &str) -> (String, Vec<(String, String)>) {
+    use delego_storage::rusqlite::Connection;
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("busy timeout");
+    let status: String = db
+        .query_row(
+            "SELECT status FROM routines WHERE id = ?1 AND version = 1",
+            [routine],
+            |row| row.get(0),
+        )
+        .expect("its status");
+    let mut statement = db
+        .prepare(
+            "SELECT outcome, COALESCE(reason, '') FROM routine_firings WHERE routine_id = ?1
+             ORDER BY scheduled_at",
+        )
+        .expect("query");
+    let firings = statement
+        .query_map([routine], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("firings");
+    (status, firings)
+}
+
+/// Fourteenth independent review, 30 Nov 2026 (finding 1): an internal error making a due
+/// firing's task (here the skills cannot be read) is decided again for a while, then shown:
+/// within five minutes of its time nothing is recorded; past them the firing is refused with
+/// that reason, never later recorded as missed, and the routine stays enabled.
+#[test]
+fn a_firing_whose_task_meets_an_internal_error_waits_a_while_then_is_refused_with_it() {
+    let (_core, dir, routine) = due_with_unreadable("internal-make", "skills");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let_the_scheduler_look();
+    assert_eq!(
+        status_and_firings(&dir, &routine),
+        ("ENABLED".to_string(), Vec::new()),
+        "decided again while it may pass"
+    );
+    set_clock(&dir, instant("2027-01-11T08:05:01Z"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let (status, firings) = loop {
+        let (status, firings) = status_and_firings(&dir, &routine);
+        if !firings.is_empty() {
+            break (status, firings);
+        }
+        assert!(std::time::Instant::now() < deadline, "never decided");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(status, "ENABLED", "refused, not held");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
+    assert!(
+        firings[0].1.contains("skills"),
+        "its own reason: {firings:?}"
+    );
+}
+
+/// Fourteenth independent review (finding 1): an internal error reading the routine's agent is
+/// decided again for a while, then holds the routine with that reason, as before the thirteenth
+/// review's change.
+#[test]
+fn a_routine_whose_agent_cannot_be_read_for_long_is_held_with_the_reason() {
+    let (_core, dir, routine) = due_with_unreadable("internal-agent", "agents");
+    set_clock(&dir, instant("2027-01-11T08:05:01Z"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let (status, firings) = loop {
+        let (status, firings) = status_and_firings(&dir, &routine);
+        if !firings.is_empty() {
+            break (status, firings);
+        }
+        assert!(std::time::Instant::now() < deadline, "never decided");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(status, "NEEDS_REVIEW", "held");
+    assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
+    assert!(
+        firings[0].1.contains("agents"),
+        "its own reason: {firings:?}"
+    );
+}

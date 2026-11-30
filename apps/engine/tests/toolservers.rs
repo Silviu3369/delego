@@ -1316,7 +1316,7 @@ fn only_what_narrows_works_while_the_approved_tools_cannot_be_read() {
     let approval = approval_of(&dir, &public);
     assert_eq!(approval["any_question"], false, "{approval}");
     let id = approval["approval_id"].as_str().expect("id").to_string();
-    refused(
+    let reason = refused(
         &dir,
         &[
             "approval",
@@ -1328,6 +1328,7 @@ fn only_what_narrows_works_while_the_approved_tools_cannot_be_read() {
             "--any-question",
         ],
     );
+    assert!(reason.contains("could not be read now"), "{reason}");
     assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
 
     // The store reads again: the offer is back.

@@ -588,6 +588,22 @@ Found sound by the thirteenth reviewer:
 - the triggers against every legitimate write and the upgrades;
 - the changed runtime test's new expectation.
 
+**The fourteenth review (30 Nov 2026), of `5c3b036` (the thirteenth review's fixes)**, by a new reviewer that did not write them. It found no critical issue, one important and three minor. Each was checked against the code and found real, and each is fixed; every new test fails without its fix and passes with it:
+1. **Important: the thirteenth review's routine change deferred every internal error, not only a store that could not be read.** A lasting fault (a skill that no longer validates, an agent's stored limits that no longer parse, a provider family this build no longer has) was then decided again every second, never shown. It ended recorded as missed with a false reason ("Delego was not running"); under LATEST_ONCE it was retried forever.
+   - **Fix:** an internal error defers a due firing only within five minutes of its time (`INTERNAL_WAIT_MS`, inside the ten minutes a firing is on time). Past them the firing is refused, or the routine held when its agent could not be read, with that reason, as before. A late firing is decided at once.
+   - **Tests:** `a_firing_whose_task_meets_an_internal_error_waits_a_while_then_is_refused_with_it` (the skills unreadable: nothing recorded at 08:00:01, refused with its reason at 08:05:01, the routine still enabled; it also reaches the task's branch, which no test did) and `a_routine_whose_agent_cannot_be_read_for_long_is_held_with_the_reason`. With an endless wait the first test fails.
+2. **A REPLACE on the rowid could still remove a cancelled run.** `runs` has a rowid besides its id, unique too.
+   - **Fix:** migration 0027: a run's rowid never changes, and no INSERT takes a cancelled run's rowid.
+   - **Test:** `a_cancellation_once_asked_for_is_never_withdrawn` also tries both writes. Without 0027 the first went through.
+3. **Tests that proved less than they said.** The reconciliation test now checks that the unknown outcome stays UNKNOWN once the cancelled run is closed. The narrowing test checks why the decision with a permission for any question was refused.
+4. **The doc comments of `tools_now` and `tools_or_builtins` were mixed up.** Each now has its own, and both use one `builtins` helper. The milestone's claim above, that `tools_now` had one summary, was wrong until this fix.
+
+Found sound by the fourteenth reviewer:
+- `tools_or_builtins` widens nothing (no built-in tool is R1 with egress, a tool server's tool is never disabled without its tools, a decision with a permission still needs them);
+- a look that ends early leaves the firings and the mark consistent;
+- migration 0026 blocks no legitimate write;
+- the new tests' timings.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

@@ -52,6 +52,13 @@ type Tools = BTreeMap<String, ToolDescriptor>;
 /// How long after a failed run its task is tried again (Silviu, 21 Nov 2026).
 pub const RETRY_DELAY_MS: i64 = 15 * 60 * 1000;
 
+/// How long after its scheduled time a due firing is decided again when Core met an internal
+/// error making its task (most often a store that could not be read for a moment), before it is
+/// refused, or its routine held, with that reason (fourteenth independent review, 30 Nov 2026).
+/// Less than the window in which a firing is on time, so a lasting fault is shown with its own
+/// reason and never recorded later as missed.
+pub const INTERNAL_WAIT_MS: i64 = 5 * 60 * 1000;
+
 /// The most firings `routine.get` shows.
 const FIRINGS_SHOWN: u32 = 100;
 
@@ -596,6 +603,12 @@ enum TaskFor {
     Refused(String),
     /// No task, and the routine is held until the person enables it again.
     Hold(String),
+    /// Core met an internal error: decided again at the next look while the firing is within
+    /// [`INTERNAL_WAIT_MS`] of its time, then refused, or the routine held (`holds`), with it.
+    NotNow {
+        reason: String,
+        holds: bool,
+    },
 }
 
 fn task_for(
@@ -607,11 +620,16 @@ fn task_for(
     routine: &RoutineRecord,
 ) -> Result<TaskFor, String> {
     let fields = &routine.fields;
-    // A store that could not be read decides nothing: no firing is recorded and the mark stays,
-    // so the next look decides this one again (thirteenth independent review, 30 Nov 2026).
+    // An internal error (most often a store that could not be read) may pass: the firing is
+    // decided again for a while (thirteenth and fourteenth independent reviews, 30 Nov 2026).
     let agent = match crate::agents::current(database, workspace, tools, &fields.agent_id) {
         Ok(agent) => agent,
-        Err((ErrorCode::Internal, reason)) => return Err(reason),
+        Err((ErrorCode::Internal, reason)) => {
+            return Ok(TaskFor::NotNow {
+                reason,
+                holds: true,
+            });
+        }
         Err((_, reason)) => return Ok(TaskFor::Hold(reason)),
     };
     if agent.version != fields.agent_version {
@@ -637,7 +655,12 @@ fn task_for(
     };
     let made = match task_now(maker, fields, &goal) {
         Ok(made) => made,
-        Err((ErrorCode::Internal, reason)) => return Err(reason),
+        Err((ErrorCode::Internal, reason)) => {
+            return Ok(TaskFor::NotNow {
+                reason,
+                holds: false,
+            });
+        }
         Err((_, reason)) => return Ok(TaskFor::Refused(reason)),
     };
     if made.agent_version != Some(fields.agent_version) {
@@ -742,6 +765,17 @@ fn fire_due(
                     }
                     TaskFor::Hold(reason) => {
                         hold = Some(reason.clone());
+                        (firing(FiringOutcome::Refused, Some(reason)), None)
+                    }
+                    // Within the wait nothing is recorded and the mark stays: the next look
+                    // decides this firing again. Past it, its reason is shown as any other.
+                    TaskFor::NotNow { reason, .. } if clock_now - instant < INTERNAL_WAIT_MS => {
+                        return Err(reason);
+                    }
+                    TaskFor::NotNow { reason, holds } => {
+                        if holds {
+                            hold = Some(reason.clone());
+                        }
                         (firing(FiringOutcome::Refused, Some(reason)), None)
                     }
                 }

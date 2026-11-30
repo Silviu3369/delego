@@ -962,13 +962,6 @@ impl CoreState {
         answer
     }
 
-    /// This build's tools as they are now: the ones fixed at start-up, and the MCP tools the
-    /// person has approved on active tool servers, read from the record (M5 T5.11).
-    /// The tools of this build and the approved tools of the tool servers, as they are now; a
-    /// refusal when the store cannot read the latter. Invariant (tenth and eleventh independent
-    /// reviews, 30 Nov 2026): a store that cannot be read is never taken for "no tool server
-    /// tools", so no task is made without the pin of its tool, no routine is held and no grant
-    /// refused for a tool that only looked gone; the request is refused, and can be sent again.
     /// The tools a request that only narrows authority, or only shows, sees (the catalogue,
     /// disabling a built-in tool, the approval queue): the tool servers' tools when the store can
     /// read them, else this build's own tools (thirteenth independent review, 30 Nov 2026). Then
@@ -981,24 +974,30 @@ impl CoreState {
             Ok(tools) => tools,
             Err((_, reason)) => {
                 tracing::warn!(%reason, "this build's own tools only");
-                self.tools
-                    .iter()
-                    .filter(|(id, _)| !id.starts_with(delego_tools::mcp::ID_PREFIX))
-                    .map(|(id, descriptor)| (id.clone(), descriptor.clone()))
-                    .collect()
+                self.builtins()
             }
         }
     }
 
-    fn tools_now(
-        &self,
-    ) -> Result<std::collections::BTreeMap<String, delego_tools::ToolDescriptor>, Refusal> {
-        let mut tools: std::collections::BTreeMap<_, _> = self
-            .tools
+    /// The tools fixed at start-up, without the tool servers' (read from the record each time).
+    fn builtins(&self) -> std::collections::BTreeMap<String, delego_tools::ToolDescriptor> {
+        self.tools
             .iter()
             .filter(|(id, _)| !id.starts_with(delego_tools::mcp::ID_PREFIX))
             .map(|(id, descriptor)| (id.clone(), descriptor.clone()))
-            .collect();
+            .collect()
+    }
+
+    /// This build's tools and the MCP tools the person has approved on active tool servers, as
+    /// they are now (M5 T5.11); a refusal when the store cannot read the latter. Invariant
+    /// (tenth and eleventh independent reviews, 30 Nov 2026): a store that cannot be read is
+    /// never taken for "no tool server tools", so no task is made without the pin of its tool,
+    /// no routine is held and no grant refused for a tool that only looked gone; the request is
+    /// refused, and can be sent again.
+    fn tools_now(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, delego_tools::ToolDescriptor>, Refusal> {
+        let mut tools = self.builtins();
         let approved = crate::tools::mcp_descriptors(&self.database).map_err(|error| {
             (
                 ErrorCode::Internal,
