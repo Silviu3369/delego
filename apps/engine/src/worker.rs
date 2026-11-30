@@ -19,7 +19,7 @@
 //! (`dev-fakes`) also accept a model script.
 
 use crate::clock::SystemClock;
-use crate::lanes::{Backoff, Lane, Lanes};
+use crate::lanes::{Backoff, Lane, Lanes, Purpose};
 use crate::paths::Paths;
 use delego_client::wire::{read_envelope, request, write_envelope};
 use delego_domain::{Clock, RunId, WaitingReason, WorkspaceId};
@@ -384,7 +384,12 @@ impl Driver {
     /// failed drive's pause is over; when it stops, its room is freed and the worker looks for
     /// runs again at once.
     fn start(&self, run: String, lane: Lane, reconcile: bool) {
-        if !self.backoff.borrow().allows(&run, Instant::now()) {
+        let purpose = match (lane, reconcile) {
+            (_, true) => Purpose::Reconcile,
+            (Lane::Checks, false) => Purpose::Close,
+            (Lane::Runs, false) => Purpose::Work,
+        };
+        if !self.backoff.borrow().allows(&run, purpose, Instant::now()) {
             return;
         }
         if !self.lanes.borrow_mut().start(&run, lane) {
@@ -411,7 +416,7 @@ impl Driver {
             driver
                 .backoff
                 .borrow_mut()
-                .ended(&run, well, Instant::now());
+                .ended(&run, purpose, well, Instant::now());
         });
     }
 }
@@ -456,9 +461,9 @@ async fn drive(
                 .map_err(|_| "workspace id unreadable".to_string())?;
             let config = serde_json::from_value::<RunConfig>(record.pinned_config)
                 .map_err(|e| e.to_string())?;
-            Ok((config, workspace))
+            Ok((config, workspace, record.cancel_requested))
         });
-    let (config, workspace) = match config {
+    let (config, workspace, cancel_requested) = match config {
         Ok(found) => found,
         Err(error) => {
             tracing::error!(%run, %error, "run configuration unreadable");
@@ -471,12 +476,16 @@ async fn drive(
     }
     // Ninth independent review, 30 Nov 2026: a run that uses a tool server's tool is not driven
     // while the approved tools cannot be read, before its lease is claimed: none of its calls is
-    // refused, and none of its operations closed, for a tool that only looks gone.
-    let uses_mcp = config
-        .tools
-        .iter()
-        .chain(config.tool_pins.iter().flatten().map(|pin| &pin.tool_id))
-        .any(|tool| tool.starts_with(delego_tools::mcp::ID_PREFIX));
+    // refused, and none of its operations closed, for a tool that only looks gone. A run whose
+    // cancellation was asked for is closed without them (tenth independent review): the flag is
+    // never cleared once set, and the engine closes such a run before any step, so no call of
+    // it reaches the dispatcher.
+    let uses_mcp = !cancel_requested
+        && config
+            .tools
+            .iter()
+            .chain(config.tool_pins.iter().flatten().map(|pin| &pin.tool_id))
+            .any(|tool| tool.starts_with(delego_tools::mcp::ID_PREFIX));
     let registry = match crate::tools::registry(paths, database, clock, uses_mcp) {
         Ok(registry) => registry,
         Err(error) => {

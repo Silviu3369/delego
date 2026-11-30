@@ -87,39 +87,56 @@ pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 /// The longest pause before a run whose drives keep failing is driven again.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
-/// When a run whose drive failed may be driven again (ninth independent review, 30 Nov 2026).
-/// Invariant: a drive that fails (the store cannot be read, its tools cannot be read) is tried
-/// again after a pause that doubles at each failure in a row, from [`BACKOFF_FIRST`] to
-/// [`BACKOFF_MAX`], never at once: a cause that does not pass costs a bounded number of drives,
-/// and so of lease events and log lines, a minute. A drive that ends well forgets its failures.
+/// Why a run is driven. Each has its own pause after it failed (tenth independent review,
+/// 30 Nov 2026): closing a cancelled run never waits out the pause its failed work built up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Purpose {
+    /// The run's own work: its model and tool calls.
+    Work,
+    /// Reconciling an outcome that is unknown.
+    Reconcile,
+    /// Closing a run whose cancellation was asked for.
+    Close,
+}
+
+/// When a run whose drive failed may be driven again for the same purpose (ninth independent
+/// review, 30 Nov 2026). Invariant: a drive that fails (the store cannot be read, its tools
+/// cannot be read) is tried again after a pause that doubles at each failure in a row, from
+/// [`BACKOFF_FIRST`] to [`BACKOFF_MAX`], never at once: a cause that does not pass costs a
+/// bounded number of drives, and so of lease events and log lines, a minute. A drive that ends
+/// well forgets its failures. Another purpose has its own pause, so a run whose work keeps
+/// failing is closed at once when its cancellation is asked for.
 #[derive(Debug, Default)]
 pub struct Backoff {
-    /// For each run whose last drive failed: its failures in a row, and its next drive's time.
-    failed: BTreeMap<String, (u32, Instant)>,
+    /// For each run and purpose whose last drive failed: its failures in a row, and when it may
+    /// be driven again.
+    failed: BTreeMap<(String, Purpose), (u32, Instant)>,
 }
 
 impl Backoff {
-    /// Whether `run` may be driven at `now`.
-    pub fn allows(&self, run: &str, now: Instant) -> bool {
-        self.failed.get(run).is_none_or(|(_, next)| now >= *next)
+    /// Whether `run` may be driven for `purpose` at `now`.
+    pub fn allows(&self, run: &str, purpose: Purpose, now: Instant) -> bool {
+        self.failed
+            .get(&(run.to_string(), purpose))
+            .is_none_or(|(_, next)| now >= *next)
     }
 
-    /// `run`'s drive ended at `now`, `well` or not.
-    pub fn ended(&mut self, run: &str, well: bool, now: Instant) {
+    /// `run`'s drive for `purpose` ended at `now`, `well` or not.
+    pub fn ended(&mut self, run: &str, purpose: Purpose, well: bool, now: Instant) {
         // A run not driven for long after its pause is no longer to be driven (it ended).
         self.failed
             .retain(|_, (_, next)| now.saturating_duration_since(*next) < BACKOFF_MAX * 10);
+        let key = (run.to_string(), purpose);
         if well {
-            self.failed.remove(run);
+            self.failed.remove(&key);
             return;
         }
         let failures = self
             .failed
-            .get(run)
+            .get(&key)
             .map_or(0, |(failures, _)| *failures)
             .saturating_add(1);
-        self.failed
-            .insert(run.to_string(), (failures, now + pause(failures)));
+        self.failed.insert(key, (failures, now + pause(failures)));
     }
 }
 
@@ -145,26 +162,46 @@ mod tests {
         let mut drives = Vec::new();
         for second in 0..300u64 {
             let now = start + Duration::from_secs(second);
-            if backoff.allows("r1", now) {
+            if backoff.allows("r1", Purpose::Work, now) {
                 drives.push(second);
-                backoff.ended("r1", false, now);
+                backoff.ended("r1", Purpose::Work, false, now);
             }
         }
         assert_eq!(drives[..6], [0, 1, 3, 7, 15, 31]);
         assert_eq!(drives[6..], [63, 123, 183, 243]);
         // Another run is not held by r1's failures.
-        assert!(backoff.allows("r2", start));
+        assert!(backoff.allows("r2", Purpose::Work, start));
         // A drive that ends well: driven again at the next look.
         let later = start + Duration::from_secs(303);
-        assert!(backoff.allows("r1", later));
-        backoff.ended("r1", true, later);
-        assert!(backoff.allows("r1", later));
-        backoff.ended("r1", false, later);
-        assert!(!backoff.allows("r1", later));
+        assert!(backoff.allows("r1", Purpose::Work, later));
+        backoff.ended("r1", Purpose::Work, true, later);
+        assert!(backoff.allows("r1", Purpose::Work, later));
+        backoff.ended("r1", Purpose::Work, false, later);
+        assert!(!backoff.allows("r1", Purpose::Work, later));
         assert!(
-            backoff.allows("r1", later + BACKOFF_FIRST),
+            backoff.allows("r1", Purpose::Work, later + BACKOFF_FIRST),
             "counted afresh"
         );
+    }
+
+    /// Tenth independent review, 30 Nov 2026 (finding 2): a run whose work keeps failing is
+    /// closed at once when its cancellation is asked for, and reconciled when due; a close that
+    /// fails waits its own pause.
+    #[test]
+    fn closing_or_reconciling_a_run_never_waits_out_its_failed_works_pause() {
+        let start = Instant::now();
+        let mut backoff = Backoff::default();
+        for second in [0u64, 1, 3, 7] {
+            let at = start + Duration::from_secs(second);
+            backoff.ended("r1", Purpose::Work, false, at);
+        }
+        let now = start + Duration::from_secs(8);
+        assert!(!backoff.allows("r1", Purpose::Work, now), "a pause of 8 s");
+        assert!(backoff.allows("r1", Purpose::Close, now));
+        assert!(backoff.allows("r1", Purpose::Reconcile, now));
+        backoff.ended("r1", Purpose::Close, false, now);
+        assert!(!backoff.allows("r1", Purpose::Close, now));
+        assert!(backoff.allows("r1", Purpose::Close, now + BACKOFF_FIRST));
     }
 
     #[test]

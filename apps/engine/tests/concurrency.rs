@@ -238,3 +238,58 @@ fn a_run_whose_drives_keep_failing_is_driven_again_after_growing_pauses() {
     let ended = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
     assert_eq!(ended["status"], "SUCCEEDED");
 }
+
+/// Tenth independent review, 30 Nov 2026 (finding 2): a run whose work has failed four times in
+/// a row (its next drive 8 s away) is closed within seconds when its cancellation is asked for:
+/// closing never waits out the pause of its failed work.
+#[test]
+fn a_cancelled_run_whose_work_keeps_failing_closes_at_once() {
+    let dir = fresh_dir("engine-concurrency", "backoff-cancel");
+    let _core = Core::start(&dir);
+    let writable = || {
+        let db = Connection::open(dir.join("delego.db")).expect("database");
+        db.busy_timeout(Duration::from_secs(10))
+            .expect("busy timeout");
+        db
+    };
+    writable()
+        .execute("ALTER TABLE artifacts RENAME TO artifacts_unreadable", [])
+        .expect("break the store");
+    let run = submit(
+        &dir,
+        &task(
+            "Read an earlier part",
+            json!([
+                {"tool_calls": [{"name": "artifact.read", "arguments": {"artifact_id": "01a00000-0000-7000-8000-000000000000"}}]},
+                {"text": "Done."}
+            ]),
+            json!(["artifact.read"]),
+        ),
+    );
+    let claims = || {
+        lease_events(&dir)
+            .iter()
+            .filter(|(stream, kind)| stream == &run && kind == "run.lease_claimed")
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while claims() < 4 {
+        assert!(Instant::now() < deadline, "four failed drives");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let (code, _, stderr) = ctl(&dir, &["run", "cancel", &run]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let asked = Instant::now();
+    let deadline = asked + Duration::from_secs(5);
+    while status(&dir, &run) != "CANCELLED" {
+        assert!(
+            Instant::now() < deadline,
+            "not closed within 5 s of its cancellation"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    writable()
+        .execute("ALTER TABLE artifacts_unreadable RENAME TO artifacts", [])
+        .expect("mend the store");
+}

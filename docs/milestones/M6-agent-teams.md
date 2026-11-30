@@ -526,6 +526,24 @@ Found sound by the ninth reviewer:
 - Core's grant comment;
 - `withdraw_approvals` and its tests.
 
+**The tenth review (30 Nov 2026), of `0b58201` (the ninth review's fixes)**, by a new reviewer that did not write them. It found no critical issue, one important and one minor. Each was checked against the code and found real, and each is fixed; every new test fails without its fix and passes with it:
+1. **Important: a cancelled run that uses a tool server's tool could not close while the approved tools could not be read.** The ninth review's check ran before every drive, the closing of a cancelled run included, although closing calls no tool. The run stayed WAITING with its approval in the queue for as long as the read failed.
+   - **Fix:** the check is skipped for a run whose cancellation was asked for. The flag is never cleared once set, and the engine closes such a run before any step, so no call of it reaches the dispatcher. A run past its deadline still waits for the read, since nothing of it runs meanwhile and a clock read in the worker could disagree with the engine's.
+   - **Test:** `a_cancelled_run_closes_while_the_approved_tools_cannot_be_read`: CANCELLED within seconds, its operation CANCELLED, its approval out of the queue, nothing denied, refused or sent. Without the fix the run stayed WAITING.
+2. **Minor: the pause after failed work delayed the closing of a cancelled run by up to a minute.**
+   - **Fix:** the pause is kept per purpose (work, reconciliation, closing; `lanes::Purpose`), so closing a run never waits out its failed work's pause, and a close that fails waits its own.
+   - **Tests:** the unit test `closing_or_reconciling_a_run_never_waits_out_its_failed_works_pause`, and the end-to-end `a_cancelled_run_whose_work_keeps_failing_closes_at_once`. After four failed drives the run closes within 5 s of its cancellation; without the fix it waited about 8 s.
+
+Found sound by the tenth reviewer:
+- every MCP tool a run can call is in its tools list, whatever made the run (plan step, routine, skill, agent);
+- `descriptors` with `false` hides nothing;
+- each drive's outcome classified as it should be;
+- the pause's map bounded;
+- a run Core woke on purpose (an approval given, a new token) not delayed;
+- the new tests deterministic or bounded with a wide margin.
+
+Open, older than these reviews (recorded by the tenth reviewer, not fixed here): Core reads the approved MCP tools with `mcp_descriptors`, which treats a store that cannot be read as "no such tools". It always refuses, never allows. An agent's task is refused as "not in this build"; a plan step is tried again later. In one narrow case it lasts: a read that fails between the class check and `pin_tools` gives the task no pin for its MCP tool, and every call to that tool in that run is then refused. Making it a `Result` touches about twenty callers in Core; it is left for a change of its own.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

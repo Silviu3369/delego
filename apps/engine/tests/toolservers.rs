@@ -760,6 +760,95 @@ fn a_run_is_not_driven_while_the_approved_tools_cannot_be_read() {
     );
 }
 
+/// Tenth independent review, 30 Nov 2026 (finding 1): a run that uses a tool server's tool and
+/// whose cancellation was asked for is closed even while the approved tools cannot be read:
+/// closing calls no tool. It ends CANCELLED, its waiting operation with it, its approval leaves
+/// the queue, and nothing is denied, refused or sent.
+#[test]
+fn a_cancelled_run_closes_while_the_approved_tools_cannot_be_read() {
+    use delego_storage::rusqlite::Connection;
+    let server = fake_server(Era::Legacy, vec![search()]);
+    let dir = fresh_dir("engine-toolservers", "cancelled-unreadable");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &digest,
+        ],
+    );
+    let run = submit(
+        &dir,
+        &search_task("mcp.docs.docs_search", "INTERNAL", json!({})),
+    );
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let raw = || {
+        let db = Connection::open(dir.join("delego.db")).expect("db");
+        db.busy_timeout(std::time::Duration::from_secs(10))
+            .expect("busy timeout");
+        db
+    };
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers RENAME TO tool_servers_unreadable",
+            [],
+        )
+        .expect("break the store");
+
+    ok(&dir, &["run", "cancel", &run]);
+    let ended =
+        common::wait_for_run_up_to(&dir, &run, std::time::Duration::from_secs(20), |body| {
+            body["status"] == "CANCELLED"
+        });
+    assert_eq!(ended["status"], "CANCELLED");
+    let status: String = raw()
+        .query_row(
+            "SELECT status FROM operations WHERE run_id = ?1 AND kind = 'TOOL'",
+            [run.as_str()],
+            |row| row.get(0),
+        )
+        .expect("its operation");
+    assert_eq!(status, "CANCELLED");
+    let pending = ok(&dir, &["approval", "list"])["approvals"].clone();
+    assert!(
+        pending
+            .as_array()
+            .expect("approvals")
+            .iter()
+            .all(|approval| approval["run_id"] != run.as_str()),
+        "its approval left the queue: {pending}"
+    );
+    let bad: i64 = raw()
+        .query_row(
+            "SELECT count(*) FROM events WHERE stream_id = ?1
+             AND kind IN ('operation.denied', 'tool.refused')",
+            [run.as_str()],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(bad, 0, "nothing denied or refused");
+    assert!(!server.methods().iter().any(|m| m == "tools/call"));
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers_unreadable RENAME TO tool_servers",
+            [],
+        )
+        .expect("mend the store");
+}
+
 /// The refusal's text, from a task submission that must fail.
 fn refused_task(dir: &Path, task: &Value) -> String {
     let file = dir.join(format!("refused-{}.json", std::process::id()));
