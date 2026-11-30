@@ -1248,3 +1248,94 @@ fn a_routine_using_a_tool_servers_tool_is_not_held_while_the_tools_cannot_be_rea
     let shown = ok(&dir, &["routine", "show", &routine]);
     assert_eq!(shown["versions"][0]["status"], "ENABLED", "{shown}");
 }
+
+/// Thirteenth independent review, 30 Nov 2026 (findings 1 and 4): while the store cannot read
+/// the tool servers' tools, what only narrows or shows keeps working, and nothing widens. The
+/// catalogue lists this build's tools and a built-in tool can be disabled; a tool server's tool
+/// cannot be, until they read again. A public search's approval stays in the queue but offers no
+/// permission for any question, and deciding it with one is refused; once the store reads again,
+/// the offer is back.
+#[test]
+fn only_what_narrows_works_while_the_approved_tools_cannot_be_read() {
+    use delego_storage::rusqlite::Connection;
+    let server = fake_server(Era::Legacy, vec![search()]);
+    let dir = fresh_dir("engine-toolservers", "narrowing-unreadable");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &digest,
+        ],
+    );
+    let tool_id = "mcp.docs.docs_search";
+    let public = submit(&dir, &search_task(tool_id, "PUBLIC", json!({})));
+    wait_for_run(&dir, &public, |body| body["status"] == "WAITING");
+    assert_eq!(approval_of(&dir, &public)["any_question"], true);
+    let raw = || {
+        let db = Connection::open(dir.join("delego.db")).expect("db");
+        db.busy_timeout(std::time::Duration::from_secs(10))
+            .expect("busy timeout");
+        db
+    };
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers RENAME TO tool_servers_unreadable",
+            [],
+        )
+        .expect("break the store");
+
+    // The catalogue lists this build's tools; a built-in tool is disabled.
+    let listed = ok(&dir, &["tool", "list"])["tools"].clone();
+    let ids: Vec<&str> = listed
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["tool_id"].as_str())
+        .collect();
+    assert!(ids.contains(&"artifact.read"), "{ids:?}");
+    assert!(!ids.contains(&tool_id), "{ids:?}");
+    ok(&dir, &["tool", "disable", "artifact.read"]);
+    let reason = refused(&dir, &["tool", "disable", tool_id]);
+    assert!(reason.contains("could not be read now"), "{reason}");
+
+    // The approval stays, offering no permission for any question; one is refused.
+    let approval = approval_of(&dir, &public);
+    assert_eq!(approval["any_question"], false, "{approval}");
+    let id = approval["approval_id"].as_str().expect("id").to_string();
+    refused(
+        &dir,
+        &[
+            "approval",
+            "decide",
+            &id,
+            "approve",
+            "--grant-days",
+            "30",
+            "--any-question",
+        ],
+    );
+    assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
+
+    // The store reads again: the offer is back.
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers_unreadable RENAME TO tool_servers",
+            [],
+        )
+        .expect("mend the store");
+    assert_eq!(approval_of(&dir, &public)["any_question"], true);
+}

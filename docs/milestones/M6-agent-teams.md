@@ -569,6 +569,25 @@ Fixed: `Engine::reconcile` now ends with `Drive::Reconciled` once the run is que
 
 Found sound by the twelfth reviewer: every legitimate write to a run (closing, requeue, leases, taint, new runs, a plan stop, recovery) untouched by the trigger; the upgrade from version 23; the worker's refactor identical in behaviour for every caller.
 
+**The thirteenth review (30 Nov 2026), of `b7e2703` (the twelfth review's fix and the two older gaps)**, by a new reviewer that did not write them. It found no critical and no important issue, and four minor ones. Each was checked against the code and found real, and each is fixed; every new test fails without its fix and passes with it:
+1. **A built-in tool could not be disabled while the tool servers' tools could not be read**, and the catalogue was refused too. Disabling only narrows.
+   - **Fix:** the catalogue, disabling a built-in tool and the approval queue use this build's own tools when the tool servers' cannot be read (`tools_or_builtins`); disabling a tool server's tool still waits until they read.
+   - **Test:** `only_what_narrows_works_while_the_approved_tools_cannot_be_read`. The catalogue lists, `artifact.read` is disabled, the tool server's tool is not. A public search's approval offers no permission for any question, and one is refused; the offer is back once the store reads.
+2. **A firing could still be lost when a second read of the store failed** within the same look: it was recorded as refused, and an agent record that could not be read held the routine.
+   - **Fix:** a store error (`Internal`) from the agent or from making the task decides nothing. No firing is recorded, the mark stays, and the next look decides again; the other routines are looked at as usual.
+   - **Test:** `a_store_that_cannot_be_read_when_a_routine_is_due_decides_nothing` (the agents unreadable when the routine is due). Before, the routine was held (NEEDS_REVIEW).
+3. **One write could still replace a cancelled run:** an UPDATE OR REPLACE giving another run its id.
+   - **Fix:** migration 0026: a run's id never changes.
+   - **Test:** `a_cancellation_once_asked_for_is_never_withdrawn` also tries that write and moving the cancelled run's id. Without 0026 the first went through.
+4. **Untested branches.** `a_reconciliation_does_no_work_and_closes_a_cancelled_run` covers a reconciliation of a run no longer waiting for one (nothing done, no model call) and of a cancelled run (closed, the write not sent again). The narrowing test above covers the queue's public approval. The doc comment of `tools_now` now has one summary.
+
+Found sound by the thirteenth reviewer:
+- recovery around `Drive::Reconciled`: an outcome settled exactly once, a crash at any point, a lost lease, a deadline, a cancellation;
+- `respond` answering every request as before (idempotency, remembered answers, widening confirmations);
+- every request that stops, cancels, denies, revokes or removes still works while the tool servers cannot be read;
+- the triggers against every legitimate write and the upgrades;
+- the changed runtime test's new expectation.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

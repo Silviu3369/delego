@@ -548,3 +548,67 @@ fn a_routines_failed_task_is_not_tried_again_once_its_tools_changed() {
         "not tried again"
     );
 }
+
+/// Thirteenth independent review, 30 Nov 2026 (finding 2): a store that cannot be read when a
+/// routine is due decides nothing. Its firing is neither refused nor held (before, an agent
+/// record that could not be read held the routine, which then needed the native confirmation
+/// to be enabled again); the next look decides it again, and once the store reads again the
+/// routine fires as written.
+#[test]
+fn a_store_that_cannot_be_read_when_a_routine_is_due_decides_nothing() {
+    use delego_storage::rusqlite::Connection;
+    let dir = fresh_dir("engine-routines", "store-unreadable");
+    let _core = Core::start(&dir);
+    import_and_enable(&dir, &scout_skill(&dir, "1.0.0", &[]));
+    let agent = ctl_ok(&dir, &["agent", "add", "Scout", "--skill", "test/scout"])["agent"].clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let routine = add_and_enable_routine(&dir, &of_agent(&agent_id));
+    let raw = || {
+        let db = Connection::open(dir.join("delego.db")).expect("db");
+        db.busy_timeout(std::time::Duration::from_secs(10))
+            .expect("busy timeout");
+        db
+    };
+    let status = || -> String {
+        raw()
+            .query_row(
+                "SELECT status FROM routines WHERE id = ?1 AND version = 1",
+                [routine.as_str()],
+                |row| row.get(0),
+            )
+            .expect("its status")
+    };
+    let firings = || -> i64 {
+        raw()
+            .query_row(
+                "SELECT count(*) FROM routine_firings WHERE routine_id = ?1",
+                [routine.as_str()],
+                |row| row.get(0),
+            )
+            .expect("its firings")
+    };
+
+    // The store cannot read the agents when the routine is due.
+    raw()
+        .execute("ALTER TABLE agents RENAME TO agents_unreadable", [])
+        .expect("break the store");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let_the_scheduler_look();
+    assert_eq!(status(), "ENABLED", "not held");
+    assert_eq!(firings(), 0, "nothing decided");
+    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+    assert!(
+        log.contains("no such table: agents"),
+        "the scheduler looked and met the unreadable store"
+    );
+
+    // The store reads again: the routine fires as written.
+    raw()
+        .execute("ALTER TABLE agents_unreadable RENAME TO agents", [])
+        .expect("mend the store");
+    let decided = wait_for_firings(&dir, &routine, 1);
+    assert_ne!(decided[0]["outcome"], "REFUSED", "{decided:?}");
+    assert!(!decided[0]["task_id"].is_null(), "{decided:?}");
+    assert_eq!(status(), "ENABLED");
+}

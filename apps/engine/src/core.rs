@@ -693,7 +693,7 @@ impl CoreState {
                 crate::catalogue::tools(
                     &reader,
                     self.workspace,
-                    &self.tools_now()?,
+                    &self.tools_or_builtins(),
                     &self.builtin_tools,
                 )
             }),
@@ -842,14 +842,23 @@ impl CoreState {
             ),
             // M5 T5.13: disabling narrows; enabling again is checked, then completed only in
             // the native confirmation (or ctl in development builds).
-            Message::ToolDisable(disable) => crate::catalogue::disable(
-                &self.database,
-                self.workspace,
-                &self.tools_now()?,
-                disable,
-                client,
-                self.now(),
-            ),
+            Message::ToolDisable(disable) => {
+                // Disabling narrows: a built-in tool can be disabled while the tool servers'
+                // tools cannot be read; one of theirs waits until they read again.
+                let tools = if disable.tool_id.starts_with(delego_tools::mcp::ID_PREFIX) {
+                    self.tools_now()?
+                } else {
+                    self.tools_or_builtins()
+                };
+                crate::catalogue::disable(
+                    &self.database,
+                    self.workspace,
+                    &tools,
+                    disable,
+                    client,
+                    self.now(),
+                )
+            }
             Message::ToolEnable(enable) => {
                 crate::catalogue::check_enable(&self.database, self.workspace, enable)
                     .and_then(|()| self.widening(&request.message, client))
@@ -955,11 +964,32 @@ impl CoreState {
 
     /// This build's tools as they are now: the ones fixed at start-up, and the MCP tools the
     /// person has approved on active tool servers, read from the record (M5 T5.11).
-    /// The tools of this build and the approved tools of the tool servers, as they are now.
-    /// Refused when the store cannot read the latter. Invariant (tenth and eleventh independent
+    /// The tools of this build and the approved tools of the tool servers, as they are now; a
+    /// refusal when the store cannot read the latter. Invariant (tenth and eleventh independent
     /// reviews, 30 Nov 2026): a store that cannot be read is never taken for "no tool server
     /// tools", so no task is made without the pin of its tool, no routine is held and no grant
     /// refused for a tool that only looked gone; the request is refused, and can be sent again.
+    /// The tools a request that only narrows authority, or only shows, sees (the catalogue,
+    /// disabling a built-in tool, the approval queue): the tool servers' tools when the store can
+    /// read them, else this build's own tools (thirteenth independent review, 30 Nov 2026). Then
+    /// a tool server's tool is not listed, nothing about it can be disabled, and no permission
+    /// for any question is offered, until they read again; nothing is widened.
+    fn tools_or_builtins(
+        &self,
+    ) -> std::collections::BTreeMap<String, delego_tools::ToolDescriptor> {
+        match self.tools_now() {
+            Ok(tools) => tools,
+            Err((_, reason)) => {
+                tracing::warn!(%reason, "this build's own tools only");
+                self.tools
+                    .iter()
+                    .filter(|(id, _)| !id.starts_with(delego_tools::mcp::ID_PREFIX))
+                    .map(|(id, descriptor)| (id.clone(), descriptor.clone()))
+                    .collect()
+            }
+        }
+    }
+
     fn tools_now(
         &self,
     ) -> Result<std::collections::BTreeMap<String, delego_tools::ToolDescriptor>, Refusal> {
@@ -2037,13 +2067,7 @@ impl CoreState {
         // The queue stays readable while the tool servers' tools cannot be read, so the person
         // can still deny or approve each action; no permission for any question is offered
         // then, as it needs the tool as it is now (and deciding with one is refused).
-        let tools = match self.tools_now() {
-            Ok(tools) => tools,
-            Err((_, reason)) => {
-                tracing::warn!(%reason, "no permission for any question offered");
-                std::collections::BTreeMap::new()
-            }
-        };
+        let tools = self.tools_or_builtins();
         let mut approvals = Vec::new();
         for pending in ledger::pending_approvals(&reader, self.now()).map_err(ledger_refusal)? {
             let data_class = self.run_data_class(&reader, &pending.run_id)?;

@@ -1003,6 +1003,58 @@ async fn an_unknown_outcome_waits_for_reconciliation_then_the_run_continues() {
     assert_eq!(w.effects(FakeWriteNonIdempotent::ID), 1);
 }
 
+/// Thirteenth independent review, 30 Nov 2026 (finding 4): the other two ways a reconciliation
+/// ends. Of a run no longer waiting for one, it does nothing: no model call, the run left as it
+/// is for its next drive. Of a run whose cancellation was asked for, it closes the run without
+/// sending the write again; the unknown outcome stays for the person.
+#[tokio::test]
+async fn a_reconciliation_does_no_work_and_closes_a_cancelled_run() {
+    let waiting_for_reconciliation = |name: &'static str| async move {
+        let w = scripted(
+            name,
+            receipts(&["fake.write_nonidempotent"]),
+            vec![
+                ok(scripts::tool_call("c1", "fake.write_nonidempotent", WRITE)),
+                ok(scripts::text("sent")),
+            ],
+        );
+        let Drive::Waiting { detail, .. } = w.drive().await else {
+            panic!("approval");
+        };
+        w.approve(&detail, ApprovalDecision::Approved);
+        w.write_once.inject(Fault::LoseResponse);
+        let Drive::Waiting { reason, .. } = w.drive().await else {
+            panic!("waiting");
+        };
+        assert_eq!(reason, WaitingReason::Reconciliation);
+        w
+    };
+    let models = "SELECT count(*) FROM operations WHERE kind = 'MODEL'";
+
+    // No longer waiting for a reconciliation (queued again elsewhere): nothing is done.
+    let w = waiting_for_reconciliation("reconcile-settled").await;
+    ledger::requeue(&w.database, w.run, event(), w.clock.now()).expect("requeue");
+    let before = w.count(models);
+    assert_eq!(
+        w.engine.reconcile(w.run).await.expect("reconcile"),
+        Drive::NotRunnable(RunStatus::Queued)
+    );
+    assert_eq!(w.status(), RunStatus::Queued);
+    assert_eq!(w.count(models), before, "no model call");
+    assert_eq!(w.effects(FakeWriteNonIdempotent::ID), 1);
+
+    // Its cancellation asked for: closed, the write not sent again.
+    let w = waiting_for_reconciliation("reconcile-cancelled").await;
+    ledger::request_cancel(&w.database, w.run, event(), w.clock.now()).expect("cancel");
+    let before = w.count(models);
+    let Drive::Cancelled(_) = w.engine.reconcile(w.run).await.expect("reconcile") else {
+        panic!("closed as cancelled");
+    };
+    assert_eq!(w.status(), RunStatus::Cancelled);
+    assert_eq!(w.count(models), before, "no model call");
+    assert_eq!(w.effects(FakeWriteNonIdempotent::ID), 1);
+}
+
 #[tokio::test]
 async fn a_transient_model_failure_waits_then_retries_the_same_call() {
     let w = scripted(

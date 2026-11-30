@@ -626,6 +626,31 @@ fn a_cancellation_once_asked_for_is_never_withdrawn() {
             .expect("run");
         assert!(record.cancel_requested, "{write}");
     }
+    // Thirteenth review: another run given the cancelled run's id would replace it, and the
+    // cancelled run cannot be moved to another id either (migration 0026).
+    let raw = Connection::open(&path).expect("raw");
+    raw.execute(
+        &format!(
+            "INSERT INTO runs ({columns}) SELECT 'another-run', task_id, status, phase,
+             pinned_config_json, taint, created_at FROM runs WHERE id = ?1"
+        ),
+        [fence.run.to_string()],
+    )
+    .expect("another run of the same task");
+    for write in [
+        "UPDATE OR REPLACE runs SET id = ?1 WHERE id = 'another-run'",
+        "UPDATE runs SET id = 'moved' WHERE id = ?1",
+    ] {
+        let error = raw
+            .execute(write, [fence.run.to_string()])
+            .expect_err(write)
+            .to_string();
+        assert!(error.contains("never changes"), "{write}: {error}");
+        let record = run(&database.reader().expect("reader"), fence.run)
+            .expect("read")
+            .expect("run");
+        assert!(record.cancel_requested, "{write}");
+    }
     // A run whose cancellation was not asked for is written as before.
     let (other, other_path, other_fence) = claimed_run("cancel-not-asked");
     Connection::open(&other_path)

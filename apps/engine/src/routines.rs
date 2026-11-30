@@ -607,8 +607,11 @@ fn task_for(
     routine: &RoutineRecord,
 ) -> Result<TaskFor, String> {
     let fields = &routine.fields;
+    // A store that could not be read decides nothing: no firing is recorded and the mark stays,
+    // so the next look decides this one again (thirteenth independent review, 30 Nov 2026).
     let agent = match crate::agents::current(database, workspace, tools, &fields.agent_id) {
         Ok(agent) => agent,
+        Err((ErrorCode::Internal, reason)) => return Err(reason),
         Err((_, reason)) => return Ok(TaskFor::Hold(reason)),
     };
     if agent.version != fields.agent_version {
@@ -634,6 +637,7 @@ fn task_for(
     };
     let made = match task_now(maker, fields, &goal) {
         Ok(made) => made,
+        Err((ErrorCode::Internal, reason)) => return Err(reason),
         Err((_, reason)) => return Ok(TaskFor::Refused(reason)),
     };
     if made.agent_version != Some(fields.agent_version) {
