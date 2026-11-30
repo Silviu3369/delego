@@ -1148,3 +1148,103 @@ fn a_skill_naming_a_tool_servers_tool_is_enabled_only_once_that_tool_is_approved
     let enabled = ok(&dir, &["skill", "enable", &digest])["skill"].clone();
     assert_eq!(enabled["status"], "ENABLED", "{enabled}");
 }
+
+/// Eleventh independent review, 30 Nov 2026 (an older gap, fixed on Silviu's decision): Core
+/// never takes a store that cannot read the tool servers' tools for "no such tools". A routine
+/// whose agent uses one is then not refused its firing for a tool that only looked gone (before,
+/// that day's firing was lost as "not in this build"), nor held, nor fired without it: the
+/// scheduler's look is refused and tried again, and once the store reads again the routine fires
+/// as it was written.
+#[test]
+fn a_routine_using_a_tool_servers_tool_is_not_held_while_the_tools_cannot_be_read() {
+    use common::{add_and_enable_routine, instant, routine_definition, set_clock};
+    use delego_storage::rusqlite::Connection;
+    let server = fake_server(
+        Era::Legacy,
+        vec![
+            docs_tool("microsoft_docs_search", "query"),
+            docs_tool("microsoft_docs_fetch", "url"),
+        ],
+    );
+    let dir = fresh_dir("engine-toolservers", "routine-unreadable");
+    let _core = Core::start(&dir);
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/skills/docs-answer");
+    let imported = ok(&dir, &["skill", "import", folder.to_str().expect("path")])["skill"].clone();
+    let skill_digest = imported["digest"].as_str().expect("digest").to_string();
+    let added = ok(&dir, &["toolserver", "add", "learn", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let search_digest = tool(&added, "microsoft_docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "microsoft_docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &search_digest,
+        ],
+    );
+    ok(&dir, &["skill", "enable", &skill_digest]);
+    let agent = ok(
+        &dir,
+        &["agent", "add", "Docs", "--skill", "example/docs-answer"],
+    )["agent"]
+        .clone();
+    let agent_id = agent["agent_id"].as_str().expect("id").to_string();
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let mut definition = routine_definition(
+        "Daily docs",
+        json!({"every": "day", "at": "09:00"}),
+        "Europe/Brussels",
+        json!([{"text": "Nothing new."}]),
+    );
+    definition["agent_id"] = json!(agent_id);
+    let routine = add_and_enable_routine(&dir, &definition);
+
+    // The store cannot read the tool servers when the routine is due.
+    let raw = || {
+        let db = Connection::open(dir.join("delego.db")).expect("db");
+        db.busy_timeout(std::time::Duration::from_secs(10))
+            .expect("busy timeout");
+        db
+    };
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers RENAME TO tool_servers_unreadable",
+            [],
+        )
+        .expect("break the store");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    common::let_the_scheduler_look();
+    let shown = ok(&dir, &["routine", "show", &routine]);
+    assert_eq!(
+        shown["versions"][0]["status"], "ENABLED",
+        "not held: {shown}"
+    );
+    assert_eq!(shown["firings"], json!([]), "nothing fired: {shown}");
+    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+    assert!(
+        log.contains("no such table: tool_servers"),
+        "the scheduler looked and met the unreadable store"
+    );
+
+    // The store reads again: the routine fires as written, with its agent's task.
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers_unreadable RENAME TO tool_servers",
+            [],
+        )
+        .expect("mend the store");
+    let firings = common::wait_for_firings(&dir, &routine, 1);
+    assert_ne!(firings[0]["outcome"], "REFUSED", "{firings:?}");
+    assert!(!firings[0]["task_id"].is_null(), "{firings:?}");
+    let shown = ok(&dir, &["routine", "show", &routine]);
+    assert_eq!(shown["versions"][0]["status"], "ENABLED", "{shown}");
+}

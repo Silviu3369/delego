@@ -544,7 +544,7 @@ impl CoreState {
         crate::routines::tick(
             &self.database,
             self.workspace,
-            &self.tools_now(),
+            &self.tools_now().map_err(|(_, reason)| reason)?,
             self,
             &self.data.join("inbox"),
             self.routine_now(),
@@ -598,7 +598,19 @@ impl CoreState {
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
         }
-        let result = match &request.message {
+        let result = self.respond(request, client);
+        let message =
+            result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
+        let answer = reply(request, message);
+        if idempotent {
+            self.remember(request, &answer);
+        }
+        answer
+    }
+
+    /// The answer to one request of `handle`, or why it is refused.
+    fn respond(&self, request: &Envelope, client: Client) -> Result<Message, Refusal> {
+        match &request.message {
             Message::HealthGet(_) => Ok(Message::HealthStatus(HealthStatus {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             })),
@@ -655,7 +667,7 @@ impl CoreState {
                 crate::library::enable_skill(
                     &self.database,
                     self.workspace,
-                    &self.tools_now(),
+                    &self.tools_now()?,
                     enable,
                     self.now(),
                 )
@@ -664,7 +676,7 @@ impl CoreState {
             Message::SkillWrite(write) => crate::studio::write_skill(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 write,
                 self.now(),
             ),
@@ -681,7 +693,7 @@ impl CoreState {
                 crate::catalogue::tools(
                     &reader,
                     self.workspace,
-                    &self.tools_now(),
+                    &self.tools_now()?,
                     &self.builtin_tools,
                 )
             }),
@@ -760,16 +772,16 @@ impl CoreState {
             Message::AgentAdd(add) => crate::agents::add(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 add,
                 self.now(),
             ),
-            Message::AgentList(_) => crate::agents::list(&self.database, &self.tools_now()),
-            Message::AgentGet(get) => crate::agents::get(&self.database, &self.tools_now(), get),
+            Message::AgentList(_) => crate::agents::list(&self.database, &self.tools_now()?),
+            Message::AgentGet(get) => crate::agents::get(&self.database, &self.tools_now()?, get),
             Message::AgentUpdate(update) => crate::agents::update(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 update,
                 self.now(),
             ),
@@ -787,7 +799,7 @@ impl CoreState {
             Message::RoutineAdd(add) => crate::routines::add(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 self,
                 add,
                 self.routine_now(),
@@ -796,7 +808,7 @@ impl CoreState {
             Message::RoutineUpdate(update) => crate::routines::update(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 self,
                 update,
                 self.routine_now(),
@@ -805,7 +817,7 @@ impl CoreState {
             Message::RoutineEnable(enable) => crate::routines::check_enable(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 self,
                 enable,
             )
@@ -833,7 +845,7 @@ impl CoreState {
             Message::ToolDisable(disable) => crate::catalogue::disable(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 disable,
                 client,
                 self.now(),
@@ -860,7 +872,7 @@ impl CoreState {
             Message::PlanAdd(add) => crate::plans::add(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 self,
                 add,
                 self.now(),
@@ -868,7 +880,7 @@ impl CoreState {
             Message::PlanUpdate(update) => crate::plans::update(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 self,
                 update,
                 self.now(),
@@ -881,7 +893,7 @@ impl CoreState {
             Message::PlanStart(start) => crate::plans::check_start(
                 &self.database,
                 self.workspace,
-                &self.tools_now(),
+                &self.tools_now()?,
                 self,
                 start,
             )
@@ -905,14 +917,7 @@ impl CoreState {
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),
             )),
-        };
-        let message =
-            result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
-        let answer = reply(request, message);
-        if idempotent {
-            self.remember(request, &answer);
         }
-        answer
     }
 
     /// `tool_server.add` and `tool_server.refresh` (M5 T5.11): each discovers the server over
@@ -950,15 +955,31 @@ impl CoreState {
 
     /// This build's tools as they are now: the ones fixed at start-up, and the MCP tools the
     /// person has approved on active tool servers, read from the record (M5 T5.11).
-    fn tools_now(&self) -> std::collections::BTreeMap<String, delego_tools::ToolDescriptor> {
+    /// The tools of this build and the approved tools of the tool servers, as they are now.
+    /// Refused when the store cannot read the latter. Invariant (tenth and eleventh independent
+    /// reviews, 30 Nov 2026): a store that cannot be read is never taken for "no tool server
+    /// tools", so no task is made without the pin of its tool, no routine is held and no grant
+    /// refused for a tool that only looked gone; the request is refused, and can be sent again.
+    fn tools_now(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, delego_tools::ToolDescriptor>, Refusal> {
         let mut tools: std::collections::BTreeMap<_, _> = self
             .tools
             .iter()
             .filter(|(id, _)| !id.starts_with(delego_tools::mcp::ID_PREFIX))
             .map(|(id, descriptor)| (id.clone(), descriptor.clone()))
             .collect();
-        tools.extend(crate::tools::mcp_descriptors(&self.database));
-        tools
+        let approved = crate::tools::mcp_descriptors(&self.database).map_err(|error| {
+            (
+                ErrorCode::Internal,
+                format!(
+                    "the approved tools of the tool servers could not be read now ({error}); \
+                     try again"
+                ),
+            )
+        })?;
+        tools.extend(approved);
+        Ok(tools)
     }
 
     fn remembered(&self, request: Uuid) -> Option<Envelope> {
@@ -1089,8 +1110,10 @@ impl CoreState {
             return Err(invalid("a trial names the model it uses"));
         }
         crate::library::pin_package(&self.database, skill, digest, &mut config)?;
-        config.max_class = crate::studio::highest_class(&self.tools_now(), &config.tools)?;
-        pin_tools(&self.tools_now(), &mut config)?;
+        // One reading of the tools for both, so the class and the pins agree.
+        let tools = self.tools_now()?;
+        config.max_class = crate::studio::highest_class(&tools, &config.tools)?;
+        pin_tools(&tools, &mut config)?;
         if let Some(choice) = &config.model {
             config.model = Some(self.pin(choice, &config.requires)?);
         }
@@ -1232,8 +1255,10 @@ impl CoreState {
         // highest class, from the tools both left.
         crate::agents::pin_agent(&self.database, self.workspace, &mut config)?;
         crate::library::pin_skill(&self.database, &mut config)?;
-        crate::agents::cap_class(&self.tools_now(), &mut config)?;
-        pin_tools(&self.tools_now(), &mut config)?;
+        // One reading of the tools for both, so the class and the pins agree.
+        let tools = self.tools_now()?;
+        crate::agents::cap_class(&tools, &mut config)?;
+        pin_tools(&tools, &mut config)?;
         if let Some(choice) = &config.model {
             if config.model_script.is_some() {
                 return Err(invalid(
@@ -1297,7 +1322,7 @@ impl CoreState {
             &reader,
             self.workspace,
             self.now(),
-            &self.tools_now(),
+            &self.tools_now()?,
             crate::brief::Task {
                 goal: &task.goal,
                 config: &config,
@@ -2009,7 +2034,16 @@ impl CoreState {
 
     fn pending(&self) -> Result<Message, Refusal> {
         let reader = self.database.reader().map_err(internal)?;
-        let tools = self.tools_now();
+        // The queue stays readable while the tool servers' tools cannot be read, so the person
+        // can still deny or approve each action; no permission for any question is offered
+        // then, as it needs the tool as it is now (and deciding with one is refused).
+        let tools = match self.tools_now() {
+            Ok(tools) => tools,
+            Err((_, reason)) => {
+                tracing::warn!(%reason, "no permission for any question offered");
+                std::collections::BTreeMap::new()
+            }
+        };
         let mut approvals = Vec::new();
         for pending in ledger::pending_approvals(&reader, self.now()).map_err(ledger_refusal)? {
             let data_class = self.run_data_class(&reader, &pending.run_id)?;
@@ -2103,7 +2137,7 @@ impl CoreState {
                 // falls between them, as Core handles those and this decision one at a time on
                 // its single thread. A review before it withdraws the approval; one after it
                 // ends the grant (eighth independent review, 30 Nov 2026).
-                let tools = self.tools_now();
+                let tools = self.tools_now()?;
                 let tool_now = pending.subject["tool"]
                     .as_str()
                     .and_then(|tool| tools.get(tool));

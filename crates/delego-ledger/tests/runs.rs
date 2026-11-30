@@ -598,21 +598,48 @@ fn a_listed_run_says_its_phase_its_last_activity_and_its_steps_so_far() {
     assert_eq!((working.model_calls, working.tool_calls), (1, 2));
 }
 
-/// Eleventh independent review, 30 Nov 2026 (finding 1): a run's cancellation is never
-/// withdrawn, by any writer. The worker closes a cancelled run with tools it may not have read
-/// (the engine closes such a run before any step), which is safe only while the flag stays set.
+/// Eleventh and twelfth independent reviews, 30 Nov 2026: a run's cancellation is never
+/// withdrawn, by any kind of write: an UPDATE to 0, an UPDATE OR REPLACE to NULL (stored as the
+/// default, 0), an INSERT OR REPLACE or REPLACE INTO of the same run (the new row takes the
+/// default), or a DELETE (then a new INSERT). The worker closes a cancelled run with tools it may
+/// not have read (the engine closes such a run before any step), which is safe only while the
+/// flag stays set.
 #[test]
 fn a_cancellation_once_asked_for_is_never_withdrawn() {
     let (database, path, fence) = claimed_run("cancel-final");
     request_cancel(&database, fence.run, event(), NOW).expect("request");
-    let cleared = Connection::open(&path).expect("raw").execute(
-        "UPDATE runs SET cancel_requested = 0 WHERE id = ?1",
-        [fence.run.to_string()],
+    let columns = "id, task_id, status, phase, pinned_config_json, taint, created_at";
+    for write in [
+        "UPDATE runs SET cancel_requested = 0 WHERE id = ?1".to_string(),
+        "UPDATE OR REPLACE runs SET cancel_requested = NULL WHERE id = ?1".to_string(),
+        format!("INSERT OR REPLACE INTO runs ({columns}) SELECT {columns} FROM runs WHERE id = ?1"),
+        format!("REPLACE INTO runs ({columns}) SELECT {columns} FROM runs WHERE id = ?1"),
+        "DELETE FROM runs WHERE id = ?1".to_string(),
+    ] {
+        let cleared = Connection::open(&path)
+            .expect("raw")
+            .execute(&write, [fence.run.to_string()]);
+        let error = cleared.expect_err(&write).to_string();
+        assert!(error.contains("never withdrawn"), "{write}: {error}");
+        let record = run(&database.reader().expect("reader"), fence.run)
+            .expect("read")
+            .expect("run");
+        assert!(record.cancel_requested, "{write}");
+    }
+    // A run whose cancellation was not asked for is written as before.
+    let (other, other_path, other_fence) = claimed_run("cancel-not-asked");
+    Connection::open(&other_path)
+        .expect("raw")
+        .execute(
+            &format!(
+                "INSERT OR REPLACE INTO runs ({columns}) SELECT {columns} FROM runs WHERE id = ?1"
+            ),
+            [other_fence.run.to_string()],
+        )
+        .expect("a run not cancelled is replaced");
+    assert!(
+        run(&other.reader().expect("reader"), other_fence.run)
+            .expect("read")
+            .is_some()
     );
-    let error = cleared.expect_err("the flag stays set").to_string();
-    assert!(error.contains("never withdrawn"), "{error}");
-    let record = run(&database.reader().expect("reader"), fence.run)
-        .expect("read")
-        .expect("run");
-    assert!(record.cancel_requested);
 }

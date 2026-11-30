@@ -989,10 +989,17 @@ async fn an_unknown_outcome_waits_for_reconciliation_then_the_run_continues() {
         Drive::NotRunnable(RunStatus::Waiting),
         "no blind retry"
     );
+    // Eleventh independent review, 30 Nov 2026: the reconciliation finds the outcome and queues
+    // the run; it never goes on with the run's work, which its next drive does.
     assert_eq!(
         w.engine.reconcile(w.run).await.expect("reconcile"),
-        Drive::Succeeded
+        Drive::Reconciled
     );
+    let record = delego_ledger::run(&w.database.reader().expect("reader"), w.run)
+        .expect("read")
+        .expect("run");
+    assert_eq!(record.status, RunStatus::Queued, "queued, not driven on");
+    assert_eq!(w.drive().await, Drive::Succeeded);
     assert_eq!(w.effects(FakeWriteNonIdempotent::ID), 1);
 }
 

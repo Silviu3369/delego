@@ -182,6 +182,9 @@ pub enum Drive {
     },
     Cancelled(Summary),
     Expired(Summary),
+    /// A reconciliation found the unknown outcome: the run is QUEUED again, and its work goes on
+    /// at its next drive (eleventh independent review, 30 Nov 2026).
+    Reconciled,
 }
 
 #[derive(Debug)]
@@ -448,7 +451,10 @@ impl<G: ModelGateway> Engine<G> {
     }
 
     /// For a run waiting with RECONCILIATION: tries to establish the unknown outcome
-    /// (dispatcher reconciliation) and, if it is known now, continues the run.
+    /// (dispatcher reconciliation) and, if it is known now, queues the run again. Invariant
+    /// (eleventh independent review, 30 Nov 2026): a reconciliation never goes on with the run's
+    /// work (its model and tool calls); the worker drives that in its runs lane, within its limit
+    /// of runs at once. A run whose cancellation was asked for is closed.
     pub async fn reconcile(&self, run: RunId) -> Result<Drive, EngineError> {
         let Some(mut lease) = ledger::claim(
             &self.database,
@@ -482,8 +488,15 @@ impl<G: ModelGateway> Engine<G> {
     async fn reconcile_leased(&self, lease: &mut Lease) -> Result<Drive, EngineError> {
         let fence = lease.fence();
         let record = self.record(fence.run)?;
-        if record.cancel_requested || record.waiting_reason != Some(WaitingReason::Reconciliation) {
+        if record.cancel_requested {
+            // Closed before any step: no call is made.
             return self.run_loop(lease).await;
+        }
+        if record.status != RunStatus::Waiting
+            || record.waiting_reason != Some(WaitingReason::Reconciliation)
+        {
+            // Settled since it was listed: its work is for its next drive.
+            return Ok(Drive::NotRunnable(record.status));
         }
         let config = Self::config(&record)?;
         let state = self.rebuild(&record, &BTreeMap::new())?;
@@ -508,7 +521,7 @@ impl<G: ModelGateway> Engine<G> {
             });
         }
         ledger::requeue(&self.database, fence.run, event(), self.now())?;
-        self.run_loop(lease).await
+        Ok(Drive::Reconciled)
     }
 
     /// Awaits `call`, a step that calls a model or a tool, while keeping the run's lease

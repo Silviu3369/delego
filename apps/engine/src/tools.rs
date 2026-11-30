@@ -102,19 +102,17 @@ fn mcp_tools(database: &Arc<Database>) -> Result<Vec<Arc<dyn delego_tools::Tool>
 }
 
 /// The descriptors of the approved MCP tools as they are now (Core reads them for every
-/// request: a review takes effect at once).
-pub fn mcp_descriptors(database: &Database) -> BTreeMap<String, ToolDescriptor> {
-    let Ok(reader) = database.reader() else {
-        return BTreeMap::new();
-    };
-    let Ok(approved) = delego_ledger::approved_tools(&reader) else {
-        return BTreeMap::new();
-    };
-    approved
+/// request: a review takes effect at once); an error when the store cannot be read, never an
+/// empty list (eleventh independent review, 30 Nov 2026). A tool whose descriptor cannot be
+/// built from its record is left out, as the worker leaves it out.
+pub fn mcp_descriptors(database: &Database) -> Result<BTreeMap<String, ToolDescriptor>, String> {
+    let reader = database.reader().map_err(|error| error.to_string())?;
+    let approved = delego_ledger::approved_tools(&reader).map_err(|error| error.to_string())?;
+    Ok(approved
         .iter()
         .filter_map(|(server, tool)| delego_tools::mcp::descriptor(server, tool).ok())
         .map(|descriptor| (descriptor.id.clone(), descriptor))
-        .collect()
+        .collect())
 }
 
 /// The environment variable a development build reads for a fake repository API on loopback
