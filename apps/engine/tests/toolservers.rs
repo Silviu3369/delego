@@ -649,6 +649,117 @@ fn an_approval_whose_tool_changed_while_it_waited_makes_no_grant() {
     assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
 }
 
+/// Ninth independent review, 30 Nov 2026 (finding 1): while the approved tools of the tool
+/// servers cannot be read, a run that uses one is not driven, rather than its tool looking gone
+/// for that drive. The person's approval is kept: the operation still waits to run, nothing is
+/// denied or refused, and once the store reads again the run uses it and the call is sent.
+#[test]
+fn a_run_is_not_driven_while_the_approved_tools_cannot_be_read() {
+    use delego_storage::rusqlite::Connection;
+    let server = fake_server(Era::Legacy, vec![search()]);
+    server.answer_calls_with("Windows Credential Manager keeps them.");
+    let dir = fresh_dir("engine-toolservers", "unreadable-tools");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    ok(
+        &dir,
+        &[
+            "toolserver",
+            "review",
+            &server_id,
+            "docs_search",
+            "approve",
+            "--class",
+            "R1",
+            "--digest",
+            &digest,
+        ],
+    );
+    let run = submit(
+        &dir,
+        &search_task("mcp.docs.docs_search", "INTERNAL", json!({})),
+    );
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let id = approval_of(&dir, &run)["approval_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let raw = || {
+        let db = Connection::open(dir.join("delego.db")).expect("db");
+        db.busy_timeout(std::time::Duration::from_secs(10))
+            .expect("busy timeout");
+        db
+    };
+    let count = |sql: &str| -> i64 {
+        raw()
+            .query_row(sql, [run.as_str()], |row| row.get(0))
+            .expect("count")
+    };
+
+    // The store cannot read the tool servers; the person approves the action.
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers RENAME TO tool_servers_unreadable",
+            [],
+        )
+        .expect("break the store");
+    ok(&dir, &["approval", "decide", &id, "approve"]);
+    let log = dir.join("logs").join("worker.log");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("no such table: tool_servers")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker never met the unreadable store"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+    let status: String = raw()
+        .query_row(
+            "SELECT status FROM operations WHERE run_id = ?1 AND kind = 'TOOL'",
+            [run.as_str()],
+            |row| row.get(0),
+        )
+        .expect("its operation");
+    assert_eq!(
+        status, "AWAITING_APPROVAL",
+        "the approved action still waits"
+    );
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM events WHERE stream_id = ?1
+             AND kind IN ('operation.denied', 'tool.refused')"
+        ),
+        0,
+        "nothing denied or refused"
+    );
+
+    // The store reads again: the run uses the approval and the call reaches the server.
+    raw()
+        .execute(
+            "ALTER TABLE tool_servers_unreadable RENAME TO tool_servers",
+            [],
+        )
+        .expect("mend the store");
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|m| *m == "tools/call")
+            .count(),
+        1
+    );
+}
+
 /// The refusal's text, from a task submission that must fail.
 fn refused_task(dir: &Path, task: &Value) -> String {
     let file = dir.join(format!("refused-{}.json", std::process::id()));

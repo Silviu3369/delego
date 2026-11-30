@@ -9,9 +9,18 @@ use delego_tools::{Registry, ToolDescriptor};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// The tools a run's dispatcher may call: the built-in tools (T2.14), and in development
-/// builds the fake tools.
-pub fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>) -> Registry {
+/// The tools a run's dispatcher may call: the built-in tools (T2.14), the approved tools of the
+/// tool servers, and in development builds the fake tools. Fails when a run that uses a tool
+/// server's tool (`uses_mcp`) cannot have them because the store cannot be read. Invariant
+/// (ninth independent review, 30 Nov 2026): a store that cannot be read never makes a tool look
+/// gone, so no call of such a run is refused and no operation of it closed for that reason; the
+/// run is not driven, and is driven again later.
+pub fn registry(
+    paths: &Paths,
+    database: &Arc<Database>,
+    clock: &Arc<dyn Clock>,
+    uses_mcp: bool,
+) -> Result<Registry, String> {
     let mut registry = Registry::new();
     let builtins = delego_tools::builtin::Builtins {
         database: database.clone(),
@@ -35,10 +44,21 @@ pub fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>)
     }
     // MCP tools (M5 T5.11): every tool the person approved on an active tool server, read now,
     // so a review, a refresh or a removal holds from the next run on.
-    for tool in mcp_tools(database) {
-        if let Err(error) = registry.register(tool) {
-            tracing::error!(%error, "MCP tool not registered");
+    match mcp_tools(database) {
+        Ok(tools) => {
+            for tool in tools {
+                if let Err(error) = registry.register(tool) {
+                    tracing::error!(%error, "MCP tool not registered");
+                }
+            }
         }
+        Err(error) if uses_mcp => {
+            return Err(format!(
+                "the approved tools of the tool servers could not be read: {error}"
+            ));
+        }
+        // A run without a tool server's tool needs none of them.
+        Err(error) => tracing::error!(%error, "approved MCP tools not read"),
     }
     #[cfg(feature = "dev-fakes")]
     {
@@ -58,25 +78,16 @@ pub fn registry(paths: &Paths, database: &Arc<Database>, clock: &Arc<dyn Clock>)
             }
         }
     }
-    registry
+    Ok(registry)
 }
 
-/// The approved tools of the active tool servers, as tools of this run.
-fn mcp_tools(database: &Arc<Database>) -> Vec<Arc<dyn delego_tools::Tool>> {
-    let approved = database
-        .reader()
-        .map_err(|error| error.to_string())
-        .and_then(|reader| {
-            delego_ledger::approved_tools(&reader).map_err(|error| error.to_string())
-        });
-    let approved = match approved {
-        Ok(approved) => approved,
-        Err(error) => {
-            tracing::error!(%error, "approved MCP tools not read");
-            return Vec::new();
-        }
-    };
-    approved
+/// The approved tools of the active tool servers, as tools of this run; an error when the store
+/// cannot be read. A tool that cannot be built from its record is left out, as Core leaves it
+/// out of the tools it offers (`mcp_descriptors`).
+fn mcp_tools(database: &Arc<Database>) -> Result<Vec<Arc<dyn delego_tools::Tool>>, String> {
+    let reader = database.reader().map_err(|error| error.to_string())?;
+    let approved = delego_ledger::approved_tools(&reader).map_err(|error| error.to_string())?;
+    Ok(approved
         .iter()
         .filter_map(
             |(server, tool)| match delego_tools::mcp::McpTool::new(server, tool) {
@@ -87,7 +98,7 @@ fn mcp_tools(database: &Arc<Database>) -> Vec<Arc<dyn delego_tools::Tool>> {
                 }
             },
         )
-        .collect()
+        .collect())
 }
 
 /// The descriptors of the approved MCP tools as they are now (Core reads them for every
@@ -136,7 +147,14 @@ pub fn descriptors(
     database: &Arc<Database>,
     clock: &Arc<dyn Clock>,
 ) -> BTreeMap<String, ToolDescriptor> {
-    let registry = registry(paths, database, clock);
+    // Core's view: without the tool servers' tools when the store cannot read them now.
+    let registry = match registry(paths, database, clock, false) {
+        Ok(registry) => registry,
+        Err(error) => {
+            tracing::error!(%error, "tools not read");
+            return BTreeMap::new();
+        }
+    };
     registry
         .ids()
         .filter_map(|id| registry.descriptor(id))
@@ -216,7 +234,7 @@ mod tests {
             data: dir.clone(),
             logs: dir.join("logs"),
         };
-        let registry = registry(&paths, &database, &clock);
+        let registry = registry(&paths, &database, &clock, true).expect("the tools");
 
         // Every tool is there: one the registry refused would be missing, not silent.
         #[allow(unused_mut)]

@@ -312,7 +312,7 @@ fn not_now(
     reason: &str,
     now: Timestamp,
 ) -> Result<bool, String> {
-    if waited_too_long(record, now) {
+    if waited_too_long(record, now) && record.status_reason.as_deref() != Some(reason) {
         ledger::delay_plan_run(database, workspace, run_id, reason, event(), now)
             .map_err(|error| error.to_string())?;
     }
@@ -2385,7 +2385,7 @@ mod tests {
     /// [`NOT_NOW_GRACE_MS`] the plan run shows the reason, so a cause that does not pass (an
     /// agent retired, an account removed) is shown to the person instead of waiting silently.
     #[test]
-    fn a_step_that_cannot_be_made_for_long_holds_its_plan_with_the_reason() {
+    fn a_step_that_cannot_be_made_is_shown_only_once_nothing_moved_for_the_grace() {
         let (_, mut record) = fixture();
         record.started_at = 1_000;
         for stored in &mut record.steps {
@@ -2944,6 +2944,123 @@ mod tests {
             .runs
             .len();
         assert_eq!(check_runs, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ninth independent review, 30 Nov 2026 (finding 3): a step's first start is treated as a
+    /// run started again. A task Core cannot make now is tried at each look; once nothing moved
+    /// for [`NOT_NOW_GRACE_MS`] the plan run shows why and stays RUNNING; the step starts once
+    /// its task can be made, and the reason clears.
+    #[test]
+    fn a_first_step_whose_task_cannot_be_made_waits_running_and_starts_once_it_can() {
+        struct At;
+        impl delego_domain::Clock for At {
+            fn now(&self) -> Timestamp {
+                Timestamp::from_unix_millis(1_000)
+            }
+        }
+        struct Unavailable;
+        impl TaskMaker for Unavailable {
+            fn make(&self, _: &str, _: &Value, _: &Value) -> Result<Made, Refusal> {
+                Err((
+                    ErrorCode::Refused,
+                    "the provider `remote` is disabled".to_string(),
+                ))
+            }
+        }
+        /// Resolves every step's task as its version recorded it: agent version 1, no tool.
+        struct AsRecorded;
+        impl TaskMaker for AsRecorded {
+            fn make(&self, _: &str, config: &Value, acceptance: &Value) -> Result<Made, Refusal> {
+                Ok(Made {
+                    pinned_config: config.clone(),
+                    acceptance: acceptance.clone(),
+                    max_class: "R1".to_string(),
+                    agent_version: Some(1),
+                    tools: Vec::new(),
+                })
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "delego-plans-unit-first-start-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let database = Database::open(&dir.join("delego.db"), &At).expect("open");
+        let workspace = WorkspaceId::new(&mut SystemIds);
+        let now = Timestamp::from_unix_millis(1_000);
+        ledger::create_workspace(&database, workspace, "w", event(), now).expect("workspace");
+        let fields = PlanFields {
+            name: "One step".to_string(),
+            steps: vec![step("a", "INTERNAL", &[], &[])],
+            limits: PlanLimits {
+                model_calls: 10,
+                total_tokens: 10_000,
+                rework_rounds: 0,
+                deadline_ms: 3_600_000,
+            },
+        };
+        let plan_id = PlanId::new(&mut SystemIds);
+        ledger::add_plan(&database, workspace, plan_id, fields, event(), now).expect("plan");
+        let run = PlanRunId::new(&mut SystemIds);
+        ledger::start_plan_run(
+            &database,
+            workspace,
+            &plan_id.to_string(),
+            1,
+            "test",
+            run,
+            event(),
+            now,
+        )
+        .expect("run");
+        let reader = database.reader().expect("reader");
+        let plans =
+            ledger::plan_versions(&reader, workspace, &plan_id.to_string()).expect("versions");
+        drop(reader);
+        let look = |maker: &dyn TaskMaker, at: i64| {
+            let reader = database.reader().expect("reader");
+            let record = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+            drop(reader);
+            let first = &plans[0].fields.steps[0];
+            let at = Timestamp::from_unix_millis(at);
+            let made = start_next(
+                &database, workspace, maker, &plans[0], &record, run, first, at,
+            )
+            .expect("looked");
+            let reader = database.reader().expect("reader");
+            let after = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+            (made, after)
+        };
+
+        // Within the grace: tried, nothing shown, nothing held.
+        let (made, after) = look(&Unavailable, 1_000);
+        assert!(!made);
+        assert_eq!(
+            (after.status, after.status_reason.clone()),
+            (PlanRunStatus::Running, None)
+        );
+        // Past it: shown while the plan run stays RUNNING.
+        let (made, after) = look(&Unavailable, 1_000 + NOT_NOW_GRACE_MS);
+        assert!(!made);
+        assert_eq!(after.status, PlanRunStatus::Running);
+        assert!(
+            after.status_reason.as_deref().is_some_and(|reason| {
+                reason.contains("step `a` cannot start now")
+                    && reason.contains("the provider `remote` is disabled")
+            }),
+            "{:?}",
+            after.status_reason
+        );
+        // The provider is back: the step starts, and the reason clears.
+        let (made, after) = look(&AsRecorded, 1_000 + NOT_NOW_GRACE_MS + 1);
+        assert!(made, "the step started");
+        assert_eq!(
+            (after.status, after.status_reason.clone()),
+            (PlanRunStatus::Running, None)
+        );
+        assert_eq!(after.steps[0].status, StepStatus::Running);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

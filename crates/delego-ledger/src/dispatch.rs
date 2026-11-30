@@ -367,7 +367,9 @@ pub fn close_unapproved(
 /// again (its tool changed or is gone, its arguments no longer fit): DENIED with the reason
 /// TOOL_CHANGED, and `shown`, the refusal itself, in the event payload. Invariant (eighth
 /// independent review, 30 Nov 2026): what it was proposed or waited for can no longer run as
-/// it was checked, so it never runs; the record says why in Delego's own words.
+/// it was checked, so it never runs; the record says why. `shown` is the dispatcher's
+/// refusal as it was formatted, and may hold names the model chose (an argument's key): a
+/// reader that ever shows it treats it as untrusted text (ninth independent review).
 pub fn deny_refused(
     database: &Database,
     fence: Fence,

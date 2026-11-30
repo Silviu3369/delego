@@ -10,8 +10,11 @@
 //! Invariant: a run is driven by at most one task of this worker at a time, whatever its lane.
 //! Between workers, the run's lease does the same (`delego_ledger::claim` takes only a free or
 //! expired lease); this keeps a worker from even asking for a lease it already holds.
+//!
+//! A run whose drive failed waits before it is driven again ([`Backoff`]).
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 /// Runs driven at once, in the runs lane.
 pub const RUNS_AT_ONCE: usize = 4;
@@ -77,9 +80,92 @@ impl Lanes {
     }
 }
 
+/// The pause before a run whose drive failed is driven again; it doubles at each failure in a
+/// row, up to [`BACKOFF_MAX`].
+pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+
+/// The longest pause before a run whose drives keep failing is driven again.
+pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// When a run whose drive failed may be driven again (ninth independent review, 30 Nov 2026).
+/// Invariant: a drive that fails (the store cannot be read, its tools cannot be read) is tried
+/// again after a pause that doubles at each failure in a row, from [`BACKOFF_FIRST`] to
+/// [`BACKOFF_MAX`], never at once: a cause that does not pass costs a bounded number of drives,
+/// and so of lease events and log lines, a minute. A drive that ends well forgets its failures.
+#[derive(Debug, Default)]
+pub struct Backoff {
+    /// For each run whose last drive failed: its failures in a row, and its next drive's time.
+    failed: BTreeMap<String, (u32, Instant)>,
+}
+
+impl Backoff {
+    /// Whether `run` may be driven at `now`.
+    pub fn allows(&self, run: &str, now: Instant) -> bool {
+        self.failed.get(run).is_none_or(|(_, next)| now >= *next)
+    }
+
+    /// `run`'s drive ended at `now`, `well` or not.
+    pub fn ended(&mut self, run: &str, well: bool, now: Instant) {
+        // A run not driven for long after its pause is no longer to be driven (it ended).
+        self.failed
+            .retain(|_, (_, next)| now.saturating_duration_since(*next) < BACKOFF_MAX * 10);
+        if well {
+            self.failed.remove(run);
+            return;
+        }
+        let failures = self
+            .failed
+            .get(run)
+            .map_or(0, |(failures, _)| *failures)
+            .saturating_add(1);
+        self.failed
+            .insert(run.to_string(), (failures, now + pause(failures)));
+    }
+}
+
+/// The pause after `failures` drives of a run failed in a row.
+fn pause(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    BACKOFF_FIRST
+        .saturating_mul(1u32 << doublings)
+        .min(BACKOFF_MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ninth independent review, 30 Nov 2026 (finding 2): a run whose drive keeps failing is
+    /// driven at most six times in its first minute and once a minute after that, looked at
+    /// every second; a drive that ends well forgets the failures.
+    #[test]
+    fn a_run_whose_drive_keeps_failing_is_driven_again_after_pauses_that_grow_to_a_minute() {
+        let start = Instant::now();
+        let mut backoff = Backoff::default();
+        let mut drives = Vec::new();
+        for second in 0..300u64 {
+            let now = start + Duration::from_secs(second);
+            if backoff.allows("r1", now) {
+                drives.push(second);
+                backoff.ended("r1", false, now);
+            }
+        }
+        assert_eq!(drives[..6], [0, 1, 3, 7, 15, 31]);
+        assert_eq!(drives[6..], [63, 123, 183, 243]);
+        // Another run is not held by r1's failures.
+        assert!(backoff.allows("r2", start));
+        // A drive that ends well: driven again at the next look.
+        let later = start + Duration::from_secs(303);
+        assert!(backoff.allows("r1", later));
+        backoff.ended("r1", true, later);
+        assert!(backoff.allows("r1", later));
+        backoff.ended("r1", false, later);
+        assert!(!backoff.allows("r1", later));
+        assert!(
+            backoff.allows("r1", later + BACKOFF_FIRST),
+            "counted afresh"
+        );
+    }
 
     #[test]
     fn a_run_driven_now_is_never_started_again_in_either_lane() {

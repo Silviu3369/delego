@@ -19,7 +19,7 @@
 //! (`dev-fakes`) also accept a model script.
 
 use crate::clock::SystemClock;
-use crate::lanes::{Lane, Lanes};
+use crate::lanes::{Backoff, Lane, Lanes};
 use crate::paths::Paths;
 use delego_client::wire::{read_envelope, request, write_envelope};
 use delego_domain::{Clock, RunId, WaitingReason, WorkspaceId};
@@ -324,6 +324,7 @@ pub async fn run(paths: Paths) -> Result<(), String> {
         paths,
         worker,
         lanes: Rc::new(RefCell::new(Lanes::default())),
+        backoff: Rc::new(RefCell::new(Backoff::default())),
         wake,
     };
     tokio::task::LocalSet::new()
@@ -339,6 +340,8 @@ struct Driver {
     paths: Paths,
     worker: String,
     lanes: Rc<RefCell<Lanes>>,
+    /// The runs whose last drive failed, and when each may be driven again.
+    backoff: Rc<RefCell<Backoff>>,
     wake: Arc<Notify>,
 }
 
@@ -377,9 +380,13 @@ impl Driver {
         }
     }
 
-    /// Drives `run` as its own task, if no task drives it now and `lane` has room; when it
-    /// stops, its room is freed and the worker looks for runs again at once.
+    /// Drives `run` as its own task, if no task drives it now, `lane` has room and its last
+    /// failed drive's pause is over; when it stops, its room is freed and the worker looks for
+    /// runs again at once.
     fn start(&self, run: String, lane: Lane, reconcile: bool) {
+        if !self.backoff.borrow().allows(&run, Instant::now()) {
+            return;
+        }
         if !self.lanes.borrow_mut().start(&run, lane) {
             return;
         }
@@ -392,7 +399,7 @@ impl Driver {
                 run: run.clone(),
                 wake: driver.wake.clone(),
             };
-            drive(
+            let well = drive(
                 &driver.database,
                 &driver.clock,
                 &driver.paths,
@@ -401,6 +408,10 @@ impl Driver {
                 reconcile,
             )
             .await;
+            driver
+                .backoff
+                .borrow_mut()
+                .ended(&run, well, Instant::now());
         });
     }
 }
@@ -420,6 +431,7 @@ impl Drop for Driving {
     }
 }
 
+/// Drives `run` once; whether the drive ended well (`false`: it is driven again after a pause).
 async fn drive(
     database: &Arc<Database>,
     clock: &Arc<dyn Clock>,
@@ -427,10 +439,10 @@ async fn drive(
     worker: &str,
     run: &str,
     reconcile: bool,
-) {
+) -> bool {
     let Ok(id) = run.parse::<RunId>() else {
         tracing::error!(%run, "stored run id unreadable");
-        return;
+        return false;
     };
     let config = database
         .reader()
@@ -450,16 +462,31 @@ async fn drive(
         Ok(found) => found,
         Err(error) => {
             tracing::error!(%run, %error, "run configuration unreadable");
-            return;
+            return false;
         }
     };
     let mut limits = Limits::default();
     if let Some(ttl) = config.approval_ttl_ms {
         limits.approval_ttl = Duration::from_millis(ttl);
     }
+    // Ninth independent review, 30 Nov 2026: a run that uses a tool server's tool is not driven
+    // while the approved tools cannot be read, before its lease is claimed: none of its calls is
+    // refused, and none of its operations closed, for a tool that only looks gone.
+    let uses_mcp = config
+        .tools
+        .iter()
+        .chain(config.tool_pins.iter().flatten().map(|pin| &pin.tool_id))
+        .any(|tool| tool.starts_with(delego_tools::mcp::ID_PREFIX));
+    let registry = match crate::tools::registry(paths, database, clock, uses_mcp) {
+        Ok(registry) => registry,
+        Err(error) => {
+            tracing::warn!(%run, %error, "run not driven");
+            return false;
+        }
+    };
     let dispatcher = Dispatcher::new(
         database.clone(),
-        crate::tools::registry(paths, database, clock),
+        registry,
         Arc::new(WindowsCredentials),
         clock.clone(),
         limits,
@@ -479,8 +506,14 @@ async fn drive(
         engine.drive(id).await
     };
     match result {
-        Ok(Drive::Busy) => {}
-        Ok(outcome) => tracing::info!(%run, ?outcome, "run driven"),
-        Err(error) => tracing::warn!(%run, %error, "run not driven"),
+        Ok(Drive::Busy) => true,
+        Ok(outcome) => {
+            tracing::info!(%run, ?outcome, "run driven");
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%run, %error, "run not driven");
+            false
+        }
     }
 }

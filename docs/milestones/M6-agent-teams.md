@@ -463,7 +463,7 @@ Found sound by the sixth reviewer:
    - **Test:** `a_refusal_recorded_before_its_text_was_kept_still_reads_back`.
 4. **Minor: a step whose task could never be made again waited in silence until the deadline.**
    - **Fix:** it is tried at each look, and once nothing moved in its plan run for 15 minutes (`NOT_NOW_GRACE_MS`), the plan waits with the reason.
-   - **Test:** `a_step_that_cannot_be_made_for_long_holds_its_plan_with_the_reason`.
+   - **Test:** `a_step_that_cannot_be_made_is_shown_only_once_nothing_moved_for_the_grace` (named `…_for_long_holds_its_plan_with_the_reason` until the ninth review).
 5. **Minor: a rerun whose checked configuration had no pins lost its pins.** It then counted as "before pins".
    - **Fix:** it gets an empty list, so every call is refused.
    - **Test:** the rerun test's added case.
@@ -502,6 +502,29 @@ Found sound by the eighth reviewer:
 - every refusal looking up the operation;
 - `refusal_for` across drives;
 - the grace and `with_checked_tools`.
+
+**The ninth review (30 Nov 2026), of `f50ce08` (the eighth review's fixes)**, by a new reviewer that did not write them. It found no critical issue, one important and two minor. Each was checked against the code and found real, and each is fixed; every new test fails without its fix and passes with it:
+1. **Important: a store that could not be read while the worker gathered a run's tools still made a tool server's tool look gone.** The worker left out the approved MCP tools when they could not be read. In that drive the dispatcher found the tool missing: it closed the person's approved operation as DENIED for good, or refused the call for every later drive.
+   - **Fix:** the worker does not drive a run that uses a tool server's tool while the approved tools cannot be read (`tools::registry` fails for it), before its lease is claimed. The run is driven again once they read.
+   - **Test:** `a_run_is_not_driven_while_the_approved_tools_cannot_be_read`. It makes the store unable to read the tool servers, approves the action and waits until the worker met the error. The operation still waits, nothing is denied or refused, and once the store reads again the call reaches the server. Before the fix the operation was DENIED.
+2. **Minor: a run whose drive failed was driven again at once, in a tight loop.** Each failed drive wrote two lease events. A cause that does not pass (a damaged artifact record) would spin without end.
+   - **Fix:** a run whose drive failed waits before it is driven again. The pause doubles at each failure in a row, from one second to a minute (`lanes::Backoff`). A drive that ends well forgets the failures.
+   - **Tests:** the unit test `a_run_whose_drive_keeps_failing_is_driven_again_after_pauses_that_grow_to_a_minute`, and the end-to-end `a_run_whose_drives_keep_failing_is_driven_again_after_growing_pauses`. In the end-to-end test the store cannot read artifacts: at most six lease claims in six seconds, then the run ends once the store reads again. Without the pause it made 155.
+3. **Minor: tests proved less than their names.**
+   - A step's first start had no test. `a_first_step_whose_task_cannot_be_made_waits_running_and_starts_once_it_can` fails with the old hold.
+   - The grace test was renamed `a_step_that_cannot_be_made_is_shown_only_once_nothing_moved_for_the_grace`.
+   - `a_waiting_operation_whose_tool_is_gone_is_closed_for_good` now replays the same call to a dispatcher whose registry lacks the tool, as a real drive does.
+   - `a_storage_error_leaves_a_waiting_operation_waiting` checks that a store error closes no waiting operation and that the same call still waits afterwards.
+   - `deny_refused`'s comment no longer calls `shown` Delego's own words: it may hold names the model chose. A delayed plan run's look writes nothing when it already shows the reason.
+
+Found sound by the ninth reviewer:
+- a plan run that stays RUNNING with a reason runs nothing it should not: deadline, limits, and agent and tool checks before any run;
+- `plan.delayed` written only when the reason changes, and the reason cleared wherever a step's run is made;
+- the readers of a RUNNING plan's reason (retry, stop, the window);
+- `CallError::Storage` reached by the only store read in the check, before any write;
+- `deny_refused`'s states, transaction and payload;
+- Core's grant comment;
+- `withdraw_approvals` and its tests.
 
 Found sound by the first reviewer:
 - who may move or post;

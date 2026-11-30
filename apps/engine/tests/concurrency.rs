@@ -181,3 +181,60 @@ fn at_most_four_runs_are_driven_at_once() {
     );
     assert_eq!(one_holder_at_a_time(&dir), 4, "at most four at once");
 }
+
+/// Ninth independent review, 30 Nov 2026 (finding 2): a run whose every drive fails (here the
+/// store cannot read the artifact its call names) is driven again after pauses that grow, never
+/// at once: a few lease claims in several seconds, not hundreds. Once the store reads again,
+/// the run goes on to its end.
+#[test]
+fn a_run_whose_drives_keep_failing_is_driven_again_after_growing_pauses() {
+    let dir = fresh_dir("engine-concurrency", "backoff");
+    let _core = Core::start(&dir);
+    let writable = || {
+        let db = Connection::open(dir.join("delego.db")).expect("database");
+        db.busy_timeout(Duration::from_secs(10))
+            .expect("busy timeout");
+        db
+    };
+    writable()
+        .execute("ALTER TABLE artifacts RENAME TO artifacts_unreadable", [])
+        .expect("break the store");
+    let run = submit(
+        &dir,
+        &task(
+            "Read an earlier part",
+            json!([
+                {"tool_calls": [{"name": "artifact.read", "arguments": {"artifact_id": "01a00000-0000-7000-8000-000000000000"}}]},
+                {"text": "Done."}
+            ]),
+            json!(["artifact.read"]),
+        ),
+    );
+    let log = dir.join("logs").join("worker.log");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("no such table: artifacts")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the worker never met the unreadable store"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(6));
+    let claims = lease_events(&dir)
+        .iter()
+        .filter(|(stream, kind)| stream == &run && kind == "run.lease_claimed")
+        .count();
+    assert!(
+        (1..=6).contains(&claims),
+        "{claims} drives in about six seconds"
+    );
+
+    writable()
+        .execute("ALTER TABLE artifacts_unreadable RENAME TO artifacts", [])
+        .expect("mend the store");
+    let ended = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(ended["status"], "SUCCEEDED");
+}

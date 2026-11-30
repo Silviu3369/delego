@@ -2052,19 +2052,111 @@ async fn a_refusal_recorded_before_its_text_was_kept_still_reads_back() {
     );
 }
 
+/// Ninth independent review, 30 Nov 2026 (finding 3): a store that cannot be read while the
+/// call of a waiting operation is checked again closes nothing: the drive fails, the operation
+/// still waits with its approval, and nothing is recorded as refused or denied. Once the store
+/// reads again, the same call goes on as before.
+#[tokio::test]
+async fn a_storage_error_leaves_a_waiting_operation_waiting() {
+    use delego_artifacts::store::{ContentStore, NewArtifact, create_artifact};
+    let w = world("storage-waiting", Limits::default());
+    let store = ContentStore::new(w.path.parent().expect("dir"));
+    let report = create_artifact(
+        &store,
+        &w.database,
+        NewArtifact {
+            id: delego_domain::ArtifactId::new(&mut SystemIds),
+            workspace: w.run.workspace,
+            run: None,
+            path_id: "reports/q3.md".to_string(),
+            media_type: "text/markdown".to_string(),
+            taint: false,
+        },
+        b"Q3: revenue grew.",
+        w.now(),
+    )
+    .expect("artifact");
+    let send = json!({"to": "ops@example.test", "attachment": report.id}).to_string();
+    let Outcome::AwaitingApproval {
+        operation,
+        approval,
+    } = w.dispatch("send", "test.attach", &send).await
+    else {
+        panic!("an R3 send needs approval");
+    };
+    w.raw()
+        .execute("ALTER TABLE artifacts RENAME TO artifacts_unreadable", [])
+        .expect("break the store");
+    let result = w
+        .dispatcher
+        .dispatch(
+            &w.run,
+            ProposedCall {
+                step_key: "send",
+                tool: "test.attach",
+                arguments: &send,
+            },
+        )
+        .await;
+    w.raw()
+        .execute("ALTER TABLE artifacts_unreadable RENAME TO artifacts", [])
+        .expect("mend the store");
+    assert!(result.is_err(), "{result:?}");
+    let status: String = w
+        .raw()
+        .query_row(
+            "SELECT status FROM operations WHERE id = ?1",
+            [operation.to_string()],
+            |row| row.get(0),
+        )
+        .expect("status");
+    assert_eq!(status, "AWAITING_APPROVAL");
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind IN ('tool.refused', 'operation.denied')"),
+        0
+    );
+    let pending = delego_ledger::pending_approvals(&w.raw(), w.now()).expect("pending");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].approval_id, approval.to_string());
+    assert_eq!(
+        w.dispatch("send", "test.attach", &send).await,
+        Outcome::AwaitingApproval {
+            operation,
+            approval
+        },
+        "the same call, still waiting for the person"
+    );
+}
+
 /// Eighth independent review, 30 Nov 2026 (finding 3): a step whose operation waits for the
-/// person, refused later for another reason than a changed pin (its tool no longer registered,
-/// in a run created before pins), is closed for good: what it waited for can no longer run.
+/// person, refused later for another reason than a changed pin (its own tool no longer
+/// registered at the next drive, in a run created before pins), is closed for good: what it
+/// waited for can no longer run. Since the ninth review the drive replays the same call, as a
+/// real one does, to a dispatcher whose registry lacks the tool.
 #[tokio::test]
 async fn a_waiting_operation_whose_tool_is_gone_is_closed_for_good() {
-    let w = world("waiting-gone", Limits::default());
+    let mut w = world("waiting-gone", Limits::default());
     let Outcome::AwaitingApproval { operation, .. } =
         w.dispatch("send", "fake.write_idempotent", WRITE).await
     else {
         panic!("an R3 write needs approval");
     };
+    // The next drive's tools: every one but the write.
+    let mut without = Registry::new();
+    let kept: [Arc<dyn Tool>; 2] = [w.read.clone(), w.write_once.clone()];
+    for tool in kept {
+        without.register(tool).expect("register");
+    }
+    w.dispatcher = Dispatcher::new(
+        w.database.clone(),
+        without,
+        w.credentials.clone(),
+        w.clock.clone(),
+        Limits::default(),
+    );
+    assert!(w.run.pinned_tools.is_none(), "a run created before pins");
     assert_eq!(
-        w.dispatch("send", "nope.gone", WRITE).await,
+        w.dispatch("send", "fake.write_idempotent", WRITE).await,
         Outcome::Denied {
             operation,
             reason: "tool_changed".to_string()
