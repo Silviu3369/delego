@@ -19,7 +19,7 @@
 //! (`dev-fakes`) also accept a model script.
 
 use crate::clock::SystemClock;
-use crate::lanes::{Backoff, Lane, Lanes, Purpose};
+use crate::lanes::{Backoff, Lanes, Purpose};
 use crate::paths::Paths;
 use delego_client::wire::{read_envelope, request, write_envelope};
 use delego_domain::{Clock, RunId, WaitingReason, WorkspaceId};
@@ -357,18 +357,18 @@ impl Driver {
                 .into_iter()
                 .collect();
             for run in ledger::runnable_runs(&reader).map_err(|e| e.to_string())? {
-                let lane = if closing.contains(&run) {
-                    Lane::Checks
+                let purpose = if closing.contains(&run) {
+                    Purpose::Close
                 } else {
-                    Lane::Runs
+                    Purpose::Work
                 };
-                self.start(run, lane, false);
+                self.start(run, purpose);
             }
             if last_reconcile.is_none_or(|at| at.elapsed() >= RECONCILE_EVERY) {
                 for run in ledger::runs_waiting(&reader, WaitingReason::Reconciliation)
                     .map_err(|e| e.to_string())?
                 {
-                    self.start(run, Lane::Checks, true);
+                    self.start(run, Purpose::Reconcile);
                 }
                 last_reconcile = Some(Instant::now());
             }
@@ -380,19 +380,14 @@ impl Driver {
         }
     }
 
-    /// Drives `run` as its own task, if no task drives it now, `lane` has room and its last
-    /// failed drive's pause is over; when it stops, its room is freed and the worker looks for
-    /// runs again at once.
-    fn start(&self, run: String, lane: Lane, reconcile: bool) {
-        let purpose = match (lane, reconcile) {
-            (_, true) => Purpose::Reconcile,
-            (Lane::Checks, false) => Purpose::Close,
-            (Lane::Runs, false) => Purpose::Work,
-        };
+    /// Drives `run` for `purpose` as its own task, if no task drives it now, the purpose's lane
+    /// has room and its last failed drive for that purpose has waited its pause; when it stops,
+    /// its room is freed and the worker looks for runs again at once.
+    fn start(&self, run: String, purpose: Purpose) {
         if !self.backoff.borrow().allows(&run, purpose, Instant::now()) {
             return;
         }
-        if !self.lanes.borrow_mut().start(&run, lane) {
+        if !self.lanes.borrow_mut().start(&run, purpose.lane()) {
             return;
         }
         let driver = self.clone();
@@ -410,7 +405,7 @@ impl Driver {
                 &driver.paths,
                 &driver.worker,
                 &run,
-                reconcile,
+                purpose == Purpose::Reconcile,
             )
             .await;
             driver

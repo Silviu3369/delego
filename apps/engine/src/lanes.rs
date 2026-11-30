@@ -99,6 +99,18 @@ pub enum Purpose {
     Close,
 }
 
+impl Purpose {
+    /// Where a drive for this purpose goes: a run's work in the runs lane; reconciling and
+    /// closing, which call no model, in the checks lane (eleventh independent review: the
+    /// purpose is given, and the lane follows from it).
+    pub fn lane(self) -> Lane {
+        match self {
+            Purpose::Work => Lane::Runs,
+            Purpose::Reconcile | Purpose::Close => Lane::Checks,
+        }
+    }
+}
+
 /// When a run whose drive failed may be driven again for the same purpose (ninth independent
 /// review, 30 Nov 2026). Invariant: a drive that fails (the store cannot be read, its tools
 /// cannot be read) is tried again after a pause that doubles at each failure in a row, from
@@ -182,6 +194,13 @@ mod tests {
             backoff.allows("r1", Purpose::Work, later + BACKOFF_FIRST),
             "counted afresh"
         );
+    }
+
+    #[test]
+    fn work_goes_in_the_runs_lane_and_reconciling_and_closing_in_the_checks_lane() {
+        assert_eq!(Purpose::Work.lane(), Lane::Runs);
+        assert_eq!(Purpose::Reconcile.lane(), Lane::Checks);
+        assert_eq!(Purpose::Close.lane(), Lane::Checks);
     }
 
     /// Tenth independent review, 30 Nov 2026 (finding 2): a run whose work keeps failing is

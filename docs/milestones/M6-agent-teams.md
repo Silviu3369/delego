@@ -542,7 +542,24 @@ Found sound by the tenth reviewer:
 - a run Core woke on purpose (an approval given, a new token) not delayed;
 - the new tests deterministic or bounded with a wide margin.
 
+**The eleventh review (30 Nov 2026), of `b065a41` (the tenth review's fixes)**, by a new reviewer that did not write them. It found no critical and no important issue, and three minor ones. Each was checked against the code and found real. The first two are fixed, each with a test; the third is older than these reviews and is recorded below as open:
+1. **The cancelled run's exemption relied on a flag that only the code's habit kept set.** Nothing stopped a later change from clearing it, which would let a run closed with tools it could not read go on to its next step.
+   - **Fix:** migration 0024 adds a trigger that refuses any change clearing `cancel_requested`.
+   - **Test:** `a_cancellation_once_asked_for_is_never_withdrawn` (the ledger).
+2. **The worker worked out a drive's purpose from its lane and a flag.** A later check put in the checks lane would have shared the closing's pause unnoticed.
+   - **Fix:** `start` takes the purpose (work, reconciliation, closing), and the lane follows from it (`Purpose::lane`).
+   - **Test:** `work_goes_in_the_runs_lane_and_reconciling_and_closing_in_the_checks_lane`.
+
+Found sound by the eleventh reviewer:
+- no path on which a cancelled run reaches the dispatcher (the engine reads the flag under the lease before every step, and closing uses only the ledger);
+- a flag set after the worker read it takes the strict path;
+- a run in both lists in one look is driven for one purpose at a time;
+- the pause is updated before the run's room is freed;
+- the new end-to-end tests pass with a wide margin (the reviewer ran them).
+
 Open, older than these reviews (recorded by the tenth reviewer, not fixed here): Core reads the approved MCP tools with `mcp_descriptors`, which treats a store that cannot be read as "no such tools". It always refuses, never allows. An agent's task is refused as "not in this build"; a plan step is tried again later. In one narrow case it lasts: a read that fails between the class check and `pin_tools` gives the task no pin for its MCP tool, and every call to that tool in that run is then refused. Making it a `Result` touches about twenty callers in Core; it is left for a change of its own.
+
+Open, older than these reviews (recorded by the eleventh reviewer, from M5 T5.19, not fixed here): a reconciliation that settles an unknown outcome goes on with the run's work in the same drive, in the checks lane (`Engine::reconcile_leased` requeues, then runs its loop). Up to eight runs can then work at once, four in each lane, where §8.7 says four, and closing a cancelled run can wait behind them. Nothing is allowed that should not be: every step is still checked. The fix ends the drive after the reconciliation (a new `Drive` outcome), so the next look drives the run's work in the runs lane; it changes the runtime and its recovery suite, so it waits for Silviu's decision.
 
 Found sound by the first reviewer:
 - who may move or post;

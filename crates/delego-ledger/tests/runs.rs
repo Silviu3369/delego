@@ -597,3 +597,22 @@ fn a_listed_run_says_its_phase_its_last_activity_and_its_steps_so_far() {
     assert_eq!(working.last_activity_at, Some(at(8)));
     assert_eq!((working.model_calls, working.tool_calls), (1, 2));
 }
+
+/// Eleventh independent review, 30 Nov 2026 (finding 1): a run's cancellation is never
+/// withdrawn, by any writer. The worker closes a cancelled run with tools it may not have read
+/// (the engine closes such a run before any step), which is safe only while the flag stays set.
+#[test]
+fn a_cancellation_once_asked_for_is_never_withdrawn() {
+    let (database, path, fence) = claimed_run("cancel-final");
+    request_cancel(&database, fence.run, event(), NOW).expect("request");
+    let cleared = Connection::open(&path).expect("raw").execute(
+        "UPDATE runs SET cancel_requested = 0 WHERE id = ?1",
+        [fence.run.to_string()],
+    );
+    let error = cleared.expect_err("the flag stays set").to_string();
+    assert!(error.contains("never withdrawn"), "{error}");
+    let record = run(&database.reader().expect("reader"), fence.run)
+        .expect("read")
+        .expect("run");
+    assert!(record.cancel_requested);
+}
