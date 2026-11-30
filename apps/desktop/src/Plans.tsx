@@ -1,7 +1,7 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { call, type CoreAgent, type PlanIssueView, type PlanMoveView, type PlanNoteView, type PlanRunView, type PlanStepView, type PlanView } from "./core";
+import { call, type CoreAgent, type PlanIssueView, type PlanMoveView, type PlanNoteView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
 import { usePolled } from "./poll";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
@@ -284,24 +284,29 @@ function PlanRunPart(props: Omit<Parameters<typeof PlanRunCard>[0], "run"> & { r
   );
 }
 
-/** A plan at its latest version, its steps and limits, and its latest runs. */
+/** A plan at its latest version, its steps and limits, and its latest runs: named by the list's
+ * summary, its steps and runs read with `plan_get` (the list stays small however many plans
+ * there are; sixth independent review). */
 function PlanCard({
-  versions,
+  summary,
   agents,
   onChanged,
   onOpenRun,
 }: {
-  versions: PlanView[];
+  summary: PlanSummaryView;
   agents: Map<string, CoreAgent>;
   onChanged: (outcome: string) => void;
   onOpenRun: (runId: string) => void;
 }) {
-  const latest = [...versions].sort((a, b) => b.version - a.version)[0];
-  const shown = usePolled<{ versions: PlanView[]; runs: PlanRunView[] }>("plan_get", { plan_id: latest.plan_id });
+  const shown = usePolled<{ versions: PlanView[]; runs: PlanRunView[] }>("plan_get", { plan_id: summary.plan_id });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const versions = shown.value?.versions ?? [];
+  const read = [...versions].sort((a, b) => b.version - a.version)[0];
+  const name = read?.name ?? summary.name;
+  const version = read?.version ?? summary.version;
   const runs = (shown.value?.runs ?? []).slice(0, 3);
-  const byVersion = new Map((shown.value?.versions ?? versions).map((version) => [version.version, version]));
+  const byVersion = new Map(versions.map((each) => [each.version, each]));
   const running = runs.some((run) => run.status === "RUNNING" || run.status === "WAITING");
   const act = (command: "plan_start" | "plan_stop" | "plan_retry", args: Record<string, unknown>, done: string) => {
     setBusy(true);
@@ -315,23 +320,29 @@ function PlanCard({
       .finally(() => setBusy(false));
   };
   return (
-    <section className="card" aria-label={`Plan ${latest.name}`}>
+    <section className="card" aria-label={`Plan ${name}`}>
       <div className="model-head">
         <span className="agent-icon" aria-hidden="true">
           <Glyph icon={Workflow} size={18} />
         </span>
-        <h4 className="grow">{`${latest.name}, version ${latest.version}`}</h4>
+        <h4 className="grow">{`${name}, version ${version}`}</h4>
         <Pill tone={running ? "live" : "plain"}>{running ? "A run is in progress" : "Not running"}</Pill>
       </div>
-      <PlanSteps plan={latest} agents={agents} />
-      <Facts rows={[["Limits across its steps", limitsWords(latest.limits)]]} />
+      {read ? (
+        <>
+          <PlanSteps plan={read} agents={agents} />
+          <Facts rows={[["Limits across its steps", limitsWords(read.limits)]]} />
+        </>
+      ) : (
+        <p className="small muted">{`${summary.steps === 1 ? "1 step" : `${summary.steps} steps`}; reading them…`}</p>
+      )}
       <div className="row form-foot">
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy}
-          onClick={() => act("plan_start", { plan_id: latest.plan_id, version: latest.version }, `Started: ${latest.name} runs its steps in order.`)}
-          aria-label={`Approve and run “${latest.name}”…`}
+          disabled={busy || !read}
+          onClick={() => act("plan_start", { plan_id: summary.plan_id, version }, `Started: ${name} runs its steps in order.`)}
+          aria-label={`Approve and run “${name}”…`}
         >
           Approve and run…
         </button>
@@ -345,7 +356,7 @@ function PlanCard({
           plan={byVersion.get(run.version)}
           run={run}
           busy={busy}
-          onStop={() => act("plan_stop", { plan_run_id: run.plan_run_id }, `Stopped: ${latest.name}; its steps' runs are cancelled.`)}
+          onStop={() => act("plan_stop", { plan_run_id: run.plan_run_id }, `Stopped: ${name}; its steps' runs are cancelled.`)}
           onRetry={(step) => act("plan_retry", { plan_run_id: run.plan_run_id, step }, `Tried again: ${step} runs again.`)}
           onOpenRun={onOpenRun}
         />
@@ -567,14 +578,11 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
 
 /** The plans part of Workflows: each plan at its latest version, with its latest runs. */
 export function PlansPart({ agents, onOpenRun }: { agents: CoreAgent[]; onOpenRun: (runId: string) => void }) {
-  const listing = usePolled<{ plans: PlanView[]; runs: PlanRunView[] }>("plan_list");
+  const listing = usePolled<{ plans: PlanSummaryView[]; runs: PlanRunView[] }>("plan_list");
   const [adding, setAdding] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
   const byId = new Map(agents.map((agent) => [agent.agent_id, agent]));
-  const byPlan = new Map<string, PlanView[]>();
-  for (const version of listing.value?.plans ?? []) {
-    byPlan.set(version.plan_id, [...(byPlan.get(version.plan_id) ?? []), version]);
-  }
+  const plans = listing.value?.plans ?? [];
   const changed = (text: string) => {
     setOutcome(text);
     setAdding(false);
@@ -598,9 +606,9 @@ export function PlansPart({ agents, onOpenRun }: { agents: CoreAgent[]; onOpenRu
         </p>
       )}
       {adding && agents.length > 0 && <PlanForm agents={agents} onAdded={changed} />}
-      {listing.value && byPlan.size === 0 && !adding && <p className="muted">No plan yet.</p>}
-      {[...byPlan.values()].map((versions) => (
-        <PlanCard key={versions[0].plan_id} versions={versions} agents={byId} onChanged={(text) => setOutcome(text)} onOpenRun={onOpenRun} />
+      {listing.value && plans.length === 0 && !adding && <p className="muted">No plan yet.</p>}
+      {plans.map((summary) => (
+        <PlanCard key={summary.plan_id} summary={summary} agents={byId} onChanged={(text) => setOutcome(text)} onOpenRun={onOpenRun} />
       ))}
     </section>
   );

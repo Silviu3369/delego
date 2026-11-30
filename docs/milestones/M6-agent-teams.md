@@ -415,6 +415,42 @@ Found sound by the fifth reviewer:
 - migration 0023 on an existing data folder;
 - every SQL value bound.
 
+**The sixth review (29 Nov 2026), of `3e0b9d3` (the fifth review's fixes)**, by a new reviewer that did not write them. It found no critical issue, one important and six minor. Each was checked against the code and found real. Silviu chose to fix the two that went beyond the change (A and B) on M6's branch too. Each is fixed with a test that fails without its fix and passes with it:
+1. **Important: a tool that changed or vanished rewrote an operation that already existed.** An UNKNOWN operation's step was told "nothing was done", so the person was never asked to reconcile. An operation waiting for approval stayed open with its approval pending. A call refused once could be sent at a later drive, once the tool was back.
+   - **Fix:** the dispatcher sends every refusal of its check through `refused`. A refusal that depends on when it is asked (a changed tool, or a pinned tool that vanished) first looks at the step's operation:
+     - one that may have run keeps its outcome: UNKNOWN stays UNKNOWN, a DISPATCHING one becomes UNKNOWN;
+     - one waiting to run is closed for good as DENIED (`TOOL_CHANGED`, a new reason the policy never decides), so its approval leaves the queue.
+
+     Only a step with no operation is refused. It is recorded with what the model is told (`tool.refused` with `shown`), and a later drive reads it back (`ledger::refusal_for`), tells the model the same and never sends the call. A name the run never had is refused alike at every drive and leaves no record, as before.
+   - **Tests:** `a_tool_that_changed_closes_an_operation_that_waits_for_approval`, `a_tool_that_changed_leaves_an_unknown_operation_unknown`, `a_refused_call_is_recorded_with_what_the_model_is_told` and the runtime's `a_call_refused_at_one_drive_is_never_sent_at_a_later_one`.
+2. **Minor: a refusal that passes on its own, met when a step ran again, held the plan for good.** An example is a provider disabled for a while.
+   - **Fix:** a run started again is held only when its agent or its tools changed. When its task cannot be made now, it is tried again at the next look. A retry is refused for now, and a routine's retry waits.
+   - **Test:** `a_rerun_is_held_only_when_its_agent_or_tools_changed_and_takes_the_checked_tools`.
+3. **Minor (A, from M5): a standing permission covered a tool re-reviewed as another,** even one now acting outside Delego.
+   - **Fix:** approving a tool again as another (another digest, class or egress), refusing it, or removing its server ends its grants in the same transaction. The review's event names them, and the tool's confirmation says so.
+   - **Tests:** `a_tools_grants_end_when_it_is_approved_again_as_another_refused_or_its_server_removed` and the shell's `a_tools_approval_shows_*`.
+4. **Minor: pins said "none" and "before pins" the same way, and runs started again copied the last run's pins.**
+   - **Fix:** `RunConfig.tool_pins` is an `Option`: absent before pins, `Some([])` when Core pinned none, in which case every tool call is refused. A run started again takes the tools and connections just checked. Core compares the tools from the pins it just wrote, in one read.
+   - **Tests:** `a_run_with_no_tool_pinned_calls_none` and the rerun test.
+5. **Minor: the 400-move bound could refuse a stop.**
+   - **Fix:** a stop is never refused by the bound. It ends the plan run, so a run holds at most one more.
+   - **Test:** the bounded-moves test ends with a stop after 400 moves, and the frame test counts 401.
+6. **Minor (B): `plan.get` and `plan.list` were bounded by count, not by size.**
+   - **Fix:** a plan version is at most 256 KiB of steps (`PLAN_VERSION_MAX_BYTES`). `plan.list` names each plan by its summary (`PlanSummaryView`), and each card reads its steps with `plan_get`. Both answers are built within half of one message's limit (`ANSWER_BUDGET`), always with a plan's latest version and latest run.
+   - **Tests:** `a_plan_version_is_bounded_in_size` and `a_plans_answers_fit_far_below_one_message_and_keep_its_latest`.
+7. **Minor: claims without tests.** Each is covered now:
+   - a NEXT that changes nothing is refused;
+   - a coordinator whose tools changed is held, not run again (`a_coordinator_whose_tools_changed_is_held_not_run_again`);
+   - a tool recorded without a version matches no tool resolved now.
+
+Found sound by the sixth reviewer:
+- where the pin check runs, and leaving tools outside the envelope to the policy;
+- no client setting its own pins;
+- every way a run is created;
+- `ToolInvocation.connection`;
+- the move bound and the refusal of moves that change nothing;
+- `SHOWN_MAX`, old plan versions, and bound SQL.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

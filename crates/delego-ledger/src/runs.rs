@@ -604,6 +604,31 @@ pub fn input_for(
         .and_then(|payload| payload["answer"].as_str().map(str::to_string)))
 }
 
+/// What the model was told when the dispatcher refused the call of step `step_key` before any
+/// operation existed (`tool.refused`, its `shown`; sixth independent review, 29 Nov 2026), so a
+/// later drive of the run tells it the same and never sends the call. `None` when no refusal
+/// was recorded, or one recorded without what it showed (before then): such a refusal is
+/// computed again.
+pub fn refusal_for(
+    connection: &Connection,
+    run: RunId,
+    step_key: &str,
+) -> Result<Option<String>, LedgerError> {
+    let body: Option<String> = connection
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND e.kind = 'tool.refused'
+               AND json_extract(CAST(p.body AS TEXT), '$.step_key') = ?2
+             ORDER BY e.gseq LIMIT 1",
+            params![run.to_string(), step_key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(body
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|payload| payload["shown"].as_str().map(str::to_string)))
+}
+
 /// Runs a worker should drive now: queued, active (their worker may have stopped; the lease
 /// decides), or not finished with a cancel request.
 pub fn runnable_runs(connection: &Connection) -> Result<Vec<String>, LedgerError> {

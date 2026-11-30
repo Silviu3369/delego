@@ -502,6 +502,10 @@ export type PlanView = {
 /** The exact version of an output a step owns, recorded when the step succeeded. */
 export type PlanOutputView = { path: string; artifact_id: string; version: number; sha256: string; data_class: string };
 
+/** A plan as the list of plans names it (sixth independent review): its latest version's
+ * number, name and number of steps; its steps come with `plan_get`. */
+export type PlanSummaryView = { plan_id: string; version: number; name: string; steps: number; created_at_ms: number };
+
 /** A step of a plan run: PENDING, RUNNING, SUCCEEDED, FAILED, STOPPED, REWORK or AGAIN. */
 export type PlanRunStepView = {
   key: string;

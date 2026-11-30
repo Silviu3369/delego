@@ -283,7 +283,7 @@ struct World<G> {
 
 fn config() -> RunConfig {
     RunConfig {
-        tool_pins: Vec::new(),
+        tool_pins: None,
         system: vec!["You are a careful assistant.".to_string()],
         tools: [
             "fake.read",
@@ -1119,6 +1119,77 @@ async fn the_model_can_ask_the_user_and_gets_the_answer() {
         tool_results(&w.engine.gateway().requests()[1]),
         [r#"{"answer":"Q3"}"#]
     );
+}
+
+/// Sixth independent review, 29 Nov 2026 (finding 1): a call refused because its tool changed
+/// since the run was created is refused for good. A later drive of the run tells the model the
+/// same and never sends the call, even once the tool is again as the run pinned it.
+#[tokio::test]
+async fn a_call_refused_at_one_drive_is_never_sent_at_a_later_one() {
+    let w = scripted(
+        "refused-for-good",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a.txt"}"#)),
+            ok(scripts::tool_call(
+                "c2",
+                ASK_USER,
+                r#"{"question":"Go on?"}"#,
+            )),
+            ok(scripts::text("done")),
+        ],
+    );
+    // The run pinned `fake.read` at a version the build no longer has.
+    w.raw()
+        .execute(
+            "UPDATE runs SET pinned_config_json = json_set(pinned_config_json, '$.tool_pins',
+                 json('[{\"tool_id\":\"fake.read\",\"version\":\"0-another\",\"class\":\"R1\",\"egress\":false}]'))",
+            [],
+        )
+        .expect("pins");
+    let Drive::Waiting { detail, .. } = w.drive().await else {
+        panic!("waits for the user");
+    };
+    let refused = tool_results(&w.engine.gateway().requests()[1]);
+    assert!(refused[0].contains("ToolChanged"), "{refused:?}");
+    // The tool is as the run pinned it again (no pin is checked any more): the call is still not
+    // sent at the next drive, and the model is told the same.
+    w.raw()
+        .execute(
+            "UPDATE runs SET pinned_config_json = json_remove(pinned_config_json, '$.tool_pins')",
+            [],
+        )
+        .expect("pins gone");
+    let step = detail["step_key"].as_str().expect("step");
+    ledger::provide_input(&w.database, w.run, step, "yes", event(), w.clock.now()).expect("input");
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    assert_eq!(w.log.total(), 0, "the refused call was never sent");
+    let told = tool_results(&w.engine.gateway().requests()[2]);
+    assert_eq!(told[0], refused[0], "told the same");
+}
+
+/// Sixth independent review, 29 Nov 2026 (finding 4): a run Core created with no tool pinned
+/// at all is not one from before pins existed: every tool call of it is refused as not pinned.
+#[tokio::test]
+async fn a_run_with_no_tool_pinned_calls_none() {
+    let w = scripted(
+        "none-pinned",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a.txt"}"#)),
+            ok(scripts::text("done")),
+        ],
+    );
+    w.raw()
+        .execute(
+            "UPDATE runs SET pinned_config_json = json_set(pinned_config_json, '$.tool_pins', json('[]'))",
+            [],
+        )
+        .expect("no pin");
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let results = tool_results(&w.engine.gateway().requests()[1]);
+    assert!(results[0].contains("ToolChanged"), "{results:?}");
+    assert_eq!(w.log.total(), 0);
 }
 
 #[tokio::test]

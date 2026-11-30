@@ -823,7 +823,9 @@ fn retry_due(
             // the version recorded; otherwise the routine is held, as a firing would be.
             let changed = match task_now(maker, &routine.fields, &routine.fields.goal) {
                 Ok(made) => tools_changed(&routine.fields, &made),
-                Err((_, reason)) => Some(reason),
+                // Core cannot make its task now (a provider disabled for a while): tried again
+                // at a later look, nothing held (sixth independent review, 29 Nov 2026).
+                Err(_) => return Ok(false),
             };
             if let Some(reason) = changed {
                 ledger::hold_routine(

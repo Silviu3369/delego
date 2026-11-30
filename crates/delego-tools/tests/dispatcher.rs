@@ -1856,3 +1856,138 @@ async fn without_an_account_a_refused_credential_is_a_definite_failure() {
         "nothing a new token for an account could fix: {outcome:?}"
     );
 }
+
+/// The pin of `tool` with a version the build no longer has: the tool changed since the run was
+/// created (a re-review, another server's tool under the same id).
+fn changed(
+    tool: &str,
+    class: SideEffectClass,
+) -> Option<BTreeMap<String, delego_tools::PinnedTool>> {
+    Some(BTreeMap::from([(
+        tool.to_string(),
+        delego_tools::PinnedTool {
+            version: "0-another".to_string(),
+            class,
+            egress: false,
+        },
+    )]))
+}
+
+/// Sixth independent review, 29 Nov 2026 (finding 1): a tool that changed after a step's
+/// operation was made waiting for approval closes that operation for good (DENIED,
+/// TOOL_CHANGED): its approval is no longer pending and nothing runs, even if approved later.
+#[tokio::test]
+async fn a_tool_that_changed_closes_an_operation_that_waits_for_approval() {
+    let mut w = world("changed-waiting", Limits::default());
+    let Outcome::AwaitingApproval {
+        operation,
+        approval,
+    } = w.dispatch("send", "fake.write_idempotent", WRITE).await
+    else {
+        panic!("an R3 write needs approval");
+    };
+    w.run.pinned_tools = changed("fake.write_idempotent", SideEffectClass::R3);
+    let outcome = w.dispatch("send", "fake.write_idempotent", WRITE).await;
+    assert_eq!(
+        outcome,
+        Outcome::Denied {
+            operation,
+            reason: "tool_changed".to_string()
+        }
+    );
+    assert!(
+        delego_ledger::pending_approvals(&w.raw(), w.now())
+            .expect("pending")
+            .is_empty(),
+        "its approval is no longer asked for"
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind = 'tool.refused'"),
+        0,
+        "the step's operation answers, not a refusal"
+    );
+    // Approving it now runs nothing: the operation ended.
+    let _ = decide_approval(
+        &w.database,
+        approval,
+        ApprovalDecision::Approved,
+        "silviu",
+        event(),
+        w.now(),
+    );
+    w.run.pinned_tools = None;
+    assert_eq!(
+        w.dispatch("send", "fake.write_idempotent", WRITE).await,
+        outcome
+    );
+    assert_eq!(w.effects(FakeWriteIdempotent::ID), 0);
+}
+
+/// Finding 1 too: a tool that changed after a step's call may have happened leaves its UNKNOWN
+/// operation for the person to reconcile; the model is never told that nothing was done.
+#[tokio::test]
+async fn a_tool_that_changed_leaves_an_unknown_operation_unknown() {
+    let mut w = world("changed-unknown", Limits::default());
+    w.grant("fake.write_nonidempotent");
+    w.write_once.inject(Fault::LoseResponse);
+    let Outcome::Unknown { operation } =
+        w.dispatch("send", "fake.write_nonidempotent", WRITE).await
+    else {
+        panic!("a lost response is an unknown outcome");
+    };
+    w.run.pinned_tools = changed("fake.write_nonidempotent", SideEffectClass::R3);
+    assert_eq!(
+        w.dispatch("send", "fake.write_nonidempotent", WRITE).await,
+        Outcome::Unknown { operation }
+    );
+    assert_eq!(
+        w.reconcile("send", "fake.write_nonidempotent", WRITE).await,
+        Outcome::Unknown { operation }
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind = 'tool.refused'"),
+        0
+    );
+}
+
+/// Finding 1 too: a call refused before any operation exists is recorded with what the model
+/// was told, so a later drive of the run tells it the same and never sends the call, even once
+/// the tool is again as the run pinned it.
+#[tokio::test]
+async fn a_refused_call_is_recorded_with_what_the_model_is_told() {
+    let mut w = world("refused-recorded", Limits::default());
+    w.run.pinned_tools = changed("fake.read", SideEffectClass::R1);
+    let Outcome::Rejected(error) = w.dispatch("look", "fake.read", "{}").await else {
+        panic!("a changed tool is refused");
+    };
+    assert!(matches!(error, CallError::ToolChanged(_)), "{error:?}");
+    let told = delego_ledger::refusal_for(&w.raw(), w.run.fence.run, "look").expect("read");
+    assert_eq!(told, Some(format!("{error:?}")));
+    assert_eq!(w.count("SELECT count(*) FROM operations"), 0);
+    // A tool the run was created with that has vanished is recorded the same way; a name the
+    // run never had is refused alike at every drive, and leaves no record.
+    if let Some(pinned) = w.run.pinned_tools.as_mut() {
+        pinned.insert(
+            "fake.gone".to_string(),
+            delego_tools::PinnedTool {
+                version: "1".to_string(),
+                class: SideEffectClass::R1,
+                egress: false,
+            },
+        );
+    }
+    let Outcome::Rejected(vanished) = w.dispatch("gone", "fake.gone", "{}").await else {
+        panic!("a vanished tool is refused");
+    };
+    assert!(
+        matches!(vanished, CallError::UnknownTool(_)),
+        "{vanished:?}"
+    );
+    let told = delego_ledger::refusal_for(&w.raw(), w.run.fence.run, "gone").expect("read");
+    assert_eq!(told, Some(format!("{vanished:?}")));
+    let Outcome::Rejected(_) = w.dispatch("made-up", "nope.never", "{}").await else {
+        panic!("a name the run never had is refused");
+    };
+    let told = delego_ledger::refusal_for(&w.raw(), w.run.fence.run, "made-up").expect("read");
+    assert_eq!(told, None);
+}

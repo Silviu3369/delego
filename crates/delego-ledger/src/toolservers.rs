@@ -17,7 +17,7 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use delego_domain::{ConnectionId, EventId, Locality, SideEffectClass, Timestamp, WorkspaceId};
 use delego_storage::Database;
-use delego_storage::rusqlite::{Connection, OptionalExtension, Row, params};
+use delego_storage::rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -468,6 +468,40 @@ pub fn refresh_tool_server(
     })
 }
 
+/// Ends in `tx` every active grant on the tool server `server_id`, of one tool (`tool_id`) or
+/// of all its tools, and returns their ids, oldest first. Invariant (sixth independent review,
+/// 29 Nov 2026): a grant was made for a tool as it was reviewed, so it never covers that tool
+/// approved again as another (another digest, class or egress), refused, or a tool of a removed
+/// server. The event of the review or the removal names the grants it ended.
+fn end_grants(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    server_id: &str,
+    tool_id: Option<&str>,
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    let ids: Vec<String> = {
+        let mut statement = tx.prepare(
+            "SELECT id FROM grants
+             WHERE workspace_id = ?1 AND connection_id = ?2 AND (?3 IS NULL OR tool_id = ?3)
+               AND revoked_at IS NULL
+             ORDER BY created_at, id",
+        )?;
+        statement
+            .query_map(params![workspace.to_string(), server_id, tool_id], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<_, _>>()?
+    };
+    tx.execute(
+        "UPDATE grants SET revoked_at = ?4
+         WHERE workspace_id = ?1 AND connection_id = ?2 AND (?3 IS NULL OR tool_id = ?3)
+           AND revoked_at IS NULL",
+        params![workspace.to_string(), server_id, tool_id, now.unix_millis()],
+    )?;
+    Ok(ids)
+}
+
 /// Records the person's review of one tool of an active server, with the event
 /// `tool.reviewed`. An approval holds only for the digest the tool is listed with now, for a
 /// tool whose name can be a tool id, and for class R1 to R3.
@@ -504,6 +538,18 @@ pub fn review_tool(
                         class_name(approval.class)
                     )));
                 }
+                // Approved again as the same tool keeps its grants; as another, they end.
+                let same = current.approval.as_ref().is_some_and(|before| {
+                    before.digest == approval.digest
+                        && before.class == approval.class
+                        && before.egress == approval.egress
+                });
+                let ended = if same {
+                    Vec::new()
+                } else {
+                    let tool_id = mcp_tool_id(&server.name, &tool);
+                    end_grants(tx, workspace, &server_id, Some(&tool_id), now)?
+                };
                 tx.execute(
                     "UPDATE server_tools SET decision = 'APPROVED', approved_digest = ?3,
                             class = ?4, egress = ?5, approved_schema_json = ?6,
@@ -527,9 +573,12 @@ pub fn review_tool(
                     "digest": approval.digest,
                     "class": class_name(approval.class),
                     "egress": approval.egress,
+                    "grants_revoked": ended,
                 })
             }
             ReviewDecision::Refuse => {
+                let tool_id = mcp_tool_id(&server.name, &tool);
+                let ended = end_grants(tx, workspace, &server_id, Some(&tool_id), now)?;
                 tx.execute(
                     "UPDATE server_tools SET decision = 'REFUSED', approved_digest = NULL,
                             class = NULL, egress = NULL, approved_schema_json = NULL,
@@ -542,6 +591,7 @@ pub fn review_tool(
                     "tool": tool,
                     "decision": "REFUSE",
                     "digest": current.digest,
+                    "grants_revoked": ended,
                 })
             }
         };
@@ -566,7 +616,8 @@ pub fn remove_tool_server(
             "UPDATE tool_servers SET removed_at = ?2 WHERE id = ?1",
             params![id, now.unix_millis()],
         )?;
-        let payload = json!({"server_id": id, "name": current.name});
+        let ended = end_grants(tx, workspace, &id, None, now)?;
+        let payload = json!({"server_id": id, "name": current.name, "grants_revoked": ended});
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "tool_server.removed", &payload, now)?;
         server_in(tx, &id)?.ok_or(LedgerError::UnknownToolServer)

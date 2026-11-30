@@ -365,6 +365,7 @@ fn deny_reason(reason: DenyReason) -> &'static str {
         DenyReason::Revoked => "revoked",
         DenyReason::UserDenied => "user_denied",
         DenyReason::ToolDisabled => "tool_disabled",
+        DenyReason::ToolChanged => "tool_changed",
     }
 }
 
@@ -597,25 +598,7 @@ impl Dispatcher {
     ) -> Result<Outcome, DispatchError> {
         let checked = match self.check(run, call) {
             Ok(checked) => checked,
-            Err(error @ (CallError::NotOwned(_) | CallError::ToolChanged(_))) => {
-                // M6 T6.2: a write outside the step's own outputs, and (fifth independent
-                // review) a tool that changed since the run was created, are refused before any
-                // operation exists, and the refusal is in the run's record.
-                let reason = match &error {
-                    CallError::NotOwned(reason) | CallError::ToolChanged(reason) => reason.clone(),
-                    _ => String::new(),
-                };
-                ledger::record_run_event(
-                    &self.database,
-                    run.fence,
-                    "tool.refused",
-                    json!({"tool": call.tool, "step_key": call.step_key, "reason": reason}),
-                    event_id(),
-                    self.now(),
-                )?;
-                return Ok(Outcome::Rejected(error));
-            }
-            Err(error) => return Ok(Outcome::Rejected(error)),
+            Err(error) => return self.refused(run, call, error),
         };
         let (operation, record) = self.intent(run, call, &checked)?;
         match record.status {
@@ -628,6 +611,82 @@ impl Dispatcher {
             }
             _ => self.settled_outcome(run, operation, &record),
         }
+    }
+
+    /// A call [`Self::check`] refused. Invariant (sixth independent review, 29 Nov 2026): a
+    /// refusal that depends on when it is asked, not on the call (its tool changed or vanished
+    /// since the run was created), never rewrites what the step's operation already is. One
+    /// that may have run keeps its outcome (UNKNOWN stays for the person to reconcile); one
+    /// waiting to run (PROPOSED, AWAITING_APPROVAL) is closed for good as DENIED (TOOL_CHANGED),
+    /// so its approval is no longer pending. Only a step with no operation is refused, and the
+    /// refusal is recorded (`tool.refused`) with what the model is told, so a later drive of the
+    /// run tells it the same and never sends the call.
+    fn refused(
+        &self,
+        run: &RunContext,
+        call: ProposedCall<'_>,
+        error: CallError,
+    ) -> Result<Outcome, DispatchError> {
+        // A tool the run was created with that has vanished (a server removed, a review
+        // withdrawn) may come back; a name the run never had is refused alike at every drive.
+        let vanished = matches!(error, CallError::UnknownTool(_))
+            && run
+                .pinned_tools
+                .as_ref()
+                .is_some_and(|pinned| pinned.contains_key(call.tool));
+        let in_time = matches!(error, CallError::ToolChanged(_)) || vanished;
+        if in_time {
+            let reader = self.database.reader()?;
+            let existing = ledger::operations_of(&reader, run.fence.run)?
+                .into_iter()
+                .find(|operation| operation.step_key == call.step_key);
+            drop(reader);
+            if let Some(record) = existing {
+                let operation: OperationId = record
+                    .id
+                    .parse()
+                    .map_err(|_| DispatchError::Corrupt("operation id".to_string()))?;
+                return match record.status {
+                    OperationStatus::Proposed | OperationStatus::AwaitingApproval => {
+                        let decision = Decision::Deny {
+                            reason: DenyReason::ToolChanged,
+                            policy_version: delego_policy::POLICY_VERSION,
+                        };
+                        ledger::record_decision(
+                            &self.database,
+                            run.fence,
+                            operation,
+                            decision,
+                            None,
+                            event_id(),
+                            self.now(),
+                        )?;
+                        Ok(Outcome::Denied {
+                            operation,
+                            reason: deny_reason(DenyReason::ToolChanged).to_string(),
+                        })
+                    }
+                    _ => self.settled_outcome(run, operation, &record),
+                };
+            }
+        }
+        let reason = match &error {
+            CallError::NotOwned(reason) | CallError::ToolChanged(reason) => Some(reason.clone()),
+            CallError::UnknownTool(reason) if vanished => Some(reason.clone()),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            ledger::record_run_event(
+                &self.database,
+                run.fence,
+                "tool.refused",
+                json!({"tool": call.tool, "step_key": call.step_key, "reason": reason,
+                       "shown": format!("{error:?}")}),
+                event_id(),
+                self.now(),
+            )?;
+        }
+        Ok(Outcome::Rejected(error))
     }
 
     /// An operation found waiting for its account (ADR-033). Invariant: it is never dispatched
@@ -1167,7 +1226,7 @@ impl Dispatcher {
     ) -> Result<Outcome, DispatchError> {
         let checked = match self.check(run, call) {
             Ok(checked) => checked,
-            Err(error) => return Ok(Outcome::Rejected(error)),
+            Err(error) => return self.refused(run, call, error),
         };
         let (operation, record) = self.intent(run, call, &checked)?;
         match record.status {

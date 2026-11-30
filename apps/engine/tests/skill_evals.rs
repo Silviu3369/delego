@@ -239,7 +239,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
     );
     let limits = &skill.limits;
     let config = RunConfig {
-        tool_pins: Vec::new(),
+        tool_pins: None,
         system: Vec::new(),
         tools: skill.tools.clone(),
         max_class: "R2".to_string(),

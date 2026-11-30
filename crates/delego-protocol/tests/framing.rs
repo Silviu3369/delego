@@ -902,7 +902,13 @@ fn round_trip_of_every_message_kind() {
         Message::PlanUpdated(PlanUpdated { plan: plan_view() }),
         Message::PlanList(PlanList {}),
         Message::PlanListing(PlanListing {
-            plans: vec![plan_view()],
+            plans: vec![PlanSummaryView {
+                plan_id: "p".to_string(),
+                version: 1,
+                name: "Read then merge".to_string(),
+                steps: 1,
+                created_at_ms: 1_796_025_600_000,
+            }],
             runs: vec![plan_run_view()],
         }),
         Message::PlanGet(PlanGet {

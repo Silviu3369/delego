@@ -1766,7 +1766,8 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      Its arguments: sent to {address}, off this computer, on every call\n\
                      What it means: agents whose skill or role lists this tool may call it, each \
                      call decided by your rules and data classes; if the server changes the tool, it \
-                     is blocked until you look at it again.",
+                     is blocked until you look at it again. Approving it again as another version \
+                     or class ends every standing permission made for it.",
                     id = shown(&tool.tool_id),
                     class = class_words(review.class.as_deref()),
                     told = shown_up_to(&told, MAX_TOOL_DESCRIPTION_CHARS),
@@ -3682,6 +3683,12 @@ mod tests {
         );
         assert!(!text.content.contains('\u{202E}'));
         assert_eq!(text.confirm_label, "Allow search");
+        // Sixth independent review, 29 Nov 2026 (finding A): the person is told that approving
+        // the tool again as another ends the standing permissions made for it.
+        assert!(text.content.contains(
+            "Approving it again as another version or class ends every standing permission made \
+             for it."
+        ));
 
         let own = render_change(
             &approving(Some("Finds articles by their words."), &digest),

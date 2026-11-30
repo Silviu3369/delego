@@ -190,6 +190,9 @@ pub enum DenyReason {
     UserDenied,
     /// The person disabled the tool in the catalogue (M5 T5.13).
     ToolDisabled,
+    /// Not decided by the policy: the dispatcher closes with it an operation waiting to run
+    /// whose tool changed since its run was created (sixth independent review, 29 Nov 2026).
+    ToolChanged,
 }
 
 fn allow(basis: Basis) -> Decision {

@@ -54,6 +54,10 @@ pub const PLAN_TOKENS_MAX: u64 = 10_000_000;
 pub const PLAN_REWORK_ROUNDS_MAX: u32 = 3;
 pub const PLAN_DEADLINE_MAX_MS: i64 = 7 * 24 * 3_600_000;
 
+/// The most bytes a plan version's steps take, as JSON (sixth independent review, 29 Nov
+/// 2026): a plan as people write them is a few KiB.
+pub const PLAN_VERSION_MAX_BYTES: usize = 256 * 1024;
+
 /// The longest reason a step or plan run records, in characters.
 const REASON_MAX_CHARS: usize = 1_000;
 
@@ -434,6 +438,18 @@ fn check_no_cycle(waits: &BTreeMap<&str, Vec<&str>>) -> Result<(), LedgerError> 
 /// explain a refusal before it writes.
 pub fn check_plan(fields: &PlanFields) -> Result<(), LedgerError> {
     text_field("name", &fields.name, PLAN_NAME_MAX_CHARS, false)?;
+    // Sixth independent review, 29 Nov 2026 (finding B): its answers stay far below one
+    // message's limit, whatever its steps say.
+    let size = serde_json::to_vec(&fields.steps)
+        .map_err(|_| invalid("a plan's steps"))?
+        .len();
+    if size > PLAN_VERSION_MAX_BYTES {
+        return Err(invalid(format!(
+            "a plan version is at most {} KiB of steps, not {} KiB",
+            PLAN_VERSION_MAX_BYTES / 1024,
+            size.div_ceil(1024)
+        )));
+    }
     check_limits(&fields.limits)?;
     if fields.steps.is_empty() {
         return Err(invalid("a plan has at least one step"));
@@ -1720,7 +1736,8 @@ pub fn plan_notes(
 
 /// The most moves one plan run records (fifth independent review, 28 Nov 2026): every rework
 /// round of every coordinated step, each of its issues marked once and room to spare. A move
-/// that changes nothing is refused, so its record stays bounded whatever a model tries.
+/// that changes nothing is refused, so its record stays bounded whatever a model tries. A stop
+/// is never refused by it and ends the run, so a run holds at most one more.
 pub const PLAN_MOVES_MAX: usize = 400;
 
 /// The most issues one rework names, and the longest issue, in characters.
@@ -2086,7 +2103,10 @@ pub fn record_move(
             params![plan_run],
             |row| row.get(0),
         )?;
-        if usize::try_from(recorded).unwrap_or(usize::MAX) >= PLAN_MOVES_MAX {
+        // A stop is never refused by the bound (sixth independent review, 29 Nov 2026): it ends
+        // the plan run, so no move is recorded after it and the bound is at most one more.
+        let stops = matches!(new.action, Move::Stop { .. });
+        if !stops && usize::try_from(recorded).unwrap_or(usize::MAX) >= PLAN_MOVES_MAX {
             return Err(invalid(format!(
                 "a plan run records at most {PLAN_MOVES_MAX} moves"
             )));

@@ -235,11 +235,11 @@ impl std::error::Error for EngineError {}
 fn pinned_tools(
     config: &RunConfig,
 ) -> Result<Option<BTreeMap<String, delego_tools::PinnedTool>>, EngineError> {
-    if config.tool_pins.is_empty() {
+    let Some(pins) = &config.tool_pins else {
         return Ok(None);
-    }
+    };
     let mut pinned = BTreeMap::new();
-    for pin in &config.tool_pins {
+    for pin in pins {
         let class = side_effect_class(&pin.class)
             .ok_or_else(|| EngineError::Config(format!("a pinned tool's class `{}`", pin.class)))?;
         pinned.insert(
@@ -562,8 +562,9 @@ impl<G: ModelGateway> Engine<G> {
 
     async fn run_loop(&self, lease: &mut Lease) -> Result<Drive, EngineError> {
         let fence = lease.fence();
-        // Tool calls refused before any operation existed, by step; their result is
-        // recomputed (and identical) if the run is driven again after a stop.
+        // Tool calls refused before any operation existed, by step, in this drive; the
+        // dispatcher records each (`tool.refused`), and a later drive reads it back
+        // (`ledger::refusal_for`), so the model is told the same and the call is never sent.
         let mut rejected: BTreeMap<String, String> = BTreeMap::new();
         loop {
             *lease = ledger::renew(&self.database, lease, self.now(), self.lease_ms)?;
@@ -754,6 +755,14 @@ impl<G: ModelGateway> Engine<G> {
                 } else {
                     match by_step.get(step.as_str()) {
                         Some(op) if op.status.is_terminal() => tool_result(&reader, op)?,
+                        // Refused before any operation existed, at an earlier drive: the model
+                        // is told the same, and the call is never sent (sixth independent
+                        // review, 29 Nov 2026: a refusal can depend on when it is asked).
+                        None if ledger::refusal_for(&reader, run, &step)?.is_some() => {
+                            let shown =
+                                ledger::refusal_for(&reader, run, &step)?.unwrap_or_default();
+                            json!({ "rejected": shown }).to_string()
+                        }
                         _ => {
                             pending = Some(Next::Tool {
                                 step,

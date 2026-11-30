@@ -346,7 +346,7 @@ fn pin_tools(
             egress: descriptor.egress,
         });
     }
-    config.tool_pins = pins;
+    config.tool_pins = Some(pins);
     Ok(())
 }
 
@@ -360,18 +360,16 @@ impl crate::routines::TaskMaker for CoreState {
         acceptance: &Value,
     ) -> Result<crate::routines::Made, Refusal> {
         let (config, acceptance) = self.resolve(goal, config, acceptance, Client::Desktop)?;
-        let descriptors = self.tools_now();
+        // From the pins `resolve` just wrote, so what is compared is what the run pins (one
+        // read of the tools; sixth independent review, 29 Nov 2026).
         let mut tools = Vec::new();
-        for tool in &config.tools {
-            let descriptor = descriptors
-                .get(tool)
-                .ok_or_else(|| internal(format!("tool `{tool}` is not in this build")))?;
-            let binding = config.connections.get(tool);
+        for pin in config.tool_pins.iter().flatten() {
+            let binding = config.connections.get(&pin.tool_id);
             tools.push(ledger::StepTool {
-                tool_id: tool.clone(),
-                version: descriptor.version.clone(),
-                class: format!("{:?}", descriptor.class),
-                egress: descriptor.egress,
+                tool_id: pin.tool_id.clone(),
+                version: pin.version.clone(),
+                class: pin.class.clone(),
+                egress: pin.egress,
                 connection: binding.map(|binding| binding.connection_id.clone()),
                 destination: binding.and_then(|binding| binding.destination.clone()),
             });

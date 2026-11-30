@@ -10,11 +10,12 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    LedgerError, Move, NewMove, NewNote, NewRun, NoteKind, PLAN_MOVES_MAX, PlanFields, PlanLimits,
-    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StreamId, add_plan,
-    close_step, hidden_from_run, hold_plan_run, plan_issues, plan_moves, plan_notes, plan_run,
-    plan_runs, plan_versions, post_note, record_move, retry_step, rework_step,
-    run_coordinator_again, start_plan_run, start_step, stop_plan_run, update_plan, verify_chain,
+    LedgerError, Move, NewMove, NewNote, NewRun, NoteKind, PLAN_MOVES_MAX, PLAN_VERSION_MAX_BYTES,
+    PlanFields, PlanLimits, PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus,
+    StreamId, add_plan, close_step, hidden_from_run, hold_plan_run, plan_issues, plan_moves,
+    plan_notes, plan_run, plan_runs, plan_versions, post_note, record_move, retry_step,
+    rework_step, run_coordinator_again, start_plan_run, start_step, stop_plan_run, update_plan,
+    verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -1649,7 +1650,25 @@ fn the_step_the_coordinator_chooses_starts_first() {
         NOW,
     )
     .expect("next");
+    // Choosing it again changes nothing, and is refused (sixth independent review, 29 Nov
+    // 2026, finding 7).
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_run,
+                Move::Next {
+                    step: "side".to_string(),
+                },
+            ),
+            event(),
+            NOW,
+        ),
+        "already chosen",
+    );
     let reader = database.reader().expect("reader");
+    assert_eq!(plan_moves(&reader, workspace, run).expect("moves").len(), 1);
     assert_eq!(
         plan_run(&reader, workspace, run)
             .unwrap()
@@ -2616,6 +2635,29 @@ fn a_move_that_changes_nothing_is_refused_and_a_plan_run_holds_a_bounded_number(
         plan_moves(&reader, workspace, run).expect("moves").len(),
         PLAN_MOVES_MAX
     );
+    drop(reader);
+    // A recommendation to stop is never refused by the bound (sixth independent review, 29 Nov
+    // 2026): it ends the plan run, and no move is recorded after it.
+    record_move(
+        &database,
+        workspace,
+        a_move(
+            check_run,
+            Move::Stop {
+                reason: "The source contradicts itself.".to_string(),
+            },
+        ),
+        event(),
+        NOW,
+    )
+    .expect("a stop after the bound");
+    let reader = database.reader().expect("reader");
+    let record = plan_run(&reader, workspace, run).unwrap().unwrap();
+    assert_eq!(record.status, PlanRunStatus::Stopped);
+    assert_eq!(
+        plan_moves(&reader, workspace, run).expect("moves").len(),
+        PLAN_MOVES_MAX + 1
+    );
 }
 
 /// Fifth independent review, 28 Nov 2026 (finding 3): a version written when a step's tools
@@ -2652,4 +2694,38 @@ fn a_version_whose_tools_were_recorded_by_id_and_class_only_still_reads() {
             .len(),
         1
     );
+}
+
+/// Sixth independent review, 29 Nov 2026 (finding B): a plan version is at most
+/// [`PLAN_VERSION_MAX_BYTES`] of steps, so a plan's answers stay far below one message's limit
+/// whatever its steps say; a plan as people write them is far smaller.
+#[test]
+fn a_plan_version_is_bounded_in_size() {
+    let (database, _path, workspace) = workspace("version-size");
+    let mut fields = two_steps();
+    let wide = char::from_u32(0x1F600).expect("a four-byte character");
+    for step in &mut fields.steps {
+        step.task["config"]["notes"] =
+            json!(std::iter::repeat_n(wide, PLAN_VERSION_MAX_BYTES / 4).collect::<String>());
+    }
+    refused(
+        add_plan(
+            &database,
+            workspace,
+            PlanId::new(&mut SystemIds),
+            fields,
+            event(),
+            NOW,
+        ),
+        "at most",
+    );
+    add_plan(
+        &database,
+        workspace,
+        PlanId::new(&mut SystemIds),
+        two_steps(),
+        event(),
+        NOW,
+    )
+    .expect("a plan as people write them");
 }

@@ -1959,13 +1959,26 @@ pub struct PlanUpdated {
 #[serde(deny_unknown_fields)]
 pub struct PlanList {}
 
-/// Body of `plan.listing`: the latest version of every plan, and the latest 20 plan runs, newest
-/// first (fifth independent review, 28 Nov 2026: bounded however long plans are used).
+/// Body of `plan.listing`: every plan's summary, and the latest plan runs, newest first, as
+/// many as fit far below one message's limit (fifth and sixth independent reviews).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanListing {
-    pub plans: Vec<PlanView>,
+    pub plans: Vec<PlanSummaryView>,
     pub runs: Vec<PlanRunView>,
+}
+
+/// A plan as the list of plans names it (sixth independent review, 29 Nov 2026): its latest
+/// version's number, name and number of steps; its steps come with `plan.get`, so the list stays
+/// small however many plans there are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSummaryView {
+    pub plan_id: String,
+    pub version: u32,
+    pub name: String,
+    pub steps: u32,
+    pub created_at_ms: i64,
 }
 
 /// Body of `plan.get`.
@@ -1975,8 +1988,9 @@ pub struct PlanGet {
     pub plan_id: String,
 }
 
-/// Body of `plan.shown`: the plan's latest 20 versions, oldest first, and its latest 20 runs,
-/// newest first; a run's notes, issues and moves come with `plan.run.get`, which reads any run.
+/// Body of `plan.shown`: the plan's latest versions, oldest first, and its latest runs, newest
+/// first, as many as fit far below one message's limit (its latest version and latest run
+/// always); a run's notes, issues and moves come with `plan.run.get`, which reads any run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanShown {

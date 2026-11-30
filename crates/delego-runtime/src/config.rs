@@ -19,10 +19,11 @@ pub struct RunConfig {
     #[serde(default)]
     pub connections: BTreeMap<String, ConnectionConfig>,
     /// Each tool as it was when Core created the run (fifth independent review, 28 Nov 2026):
-    /// the dispatcher refuses a call to a tool that is no longer this one. Empty for a run
-    /// created before Delego pinned them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_pins: Vec<ToolPin>,
+    /// the dispatcher refuses a call to a tool that is no longer this one. `None` only for a run
+    /// created before Delego pinned them; `Some([])` when Core pinned none (sixth independent
+    /// review, 29 Nov 2026), so every tool of that run is refused as not pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_pins: Option<Vec<ToolPin>>,
     pub budgets: Budgets,
     /// Whether the model may ask the user a question (`delego.ask_user`).
     #[serde(default)]

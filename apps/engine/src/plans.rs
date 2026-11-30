@@ -30,8 +30,8 @@ use delego_protocol::{
     ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanGet, PlanInput, PlanIssueView,
     PlanLimitsView, PlanListing, PlanMoveView, PlanNoteView, PlanOutputView, PlanRetried,
     PlanRetry, PlanRunGet, PlanRunShown, PlanRunStepView, PlanRunView, PlanShown, PlanStart,
-    PlanStarted, PlanStepView, PlanStop, PlanStopped, PlanToolView, PlanUpdate, PlanUpdated,
-    PlanView,
+    PlanStarted, PlanStepView, PlanStop, PlanStopped, PlanSummaryView, PlanToolView, PlanUpdate,
+    PlanUpdated, PlanView,
 };
 use delego_runtime::{Handover, IssuePin, NotePin, PlanPin};
 use delego_storage::Database;
@@ -254,17 +254,51 @@ fn tools_of(made: &Made) -> Vec<StepTool> {
     made.tools.clone()
 }
 
-/// Why a step may not run with the task it resolves to now: its agent or its tools are no
-/// longer those its version recorded, or Core no longer accepts its task.
-fn changed_since_written(maker: &dyn TaskMaker, step: &PlanStep) -> Option<String> {
-    let made = match step_task(maker, step) {
-        Ok(made) => made,
-        Err((_, reason)) => return Some(format!("step `{}` cannot run: {reason}", step.key)),
-    };
+/// Why a step's run may not start again now (fifth and sixth independent reviews).
+enum Rerun {
+    /// Its agent or its tools are no longer those its version recorded: the plan waits for the
+    /// person.
+    Changed(String),
+    /// Core cannot make its task now (a provider disabled for a while): it is tried again at
+    /// the next look, and nothing is held (sixth independent review, 29 Nov 2026, finding 2).
+    NotNow(String),
+}
+
+/// The task a step's run started again resolves to now, checked as its first run was: its agent
+/// and its tools are those its version recorded.
+fn checked_rerun(maker: &dyn TaskMaker, step: &PlanStep) -> Result<Made, Rerun> {
+    let made = step_task(maker, step).map_err(|(_, reason)| {
+        Rerun::NotNow(format!("step `{}` cannot run now: {reason}", step.key))
+    })?;
     if made.agent_version != Some(step.agent_version) {
-        return Some(agent_changed(step, made.agent_version.unwrap_or_default()));
+        return Err(Rerun::Changed(agent_changed(
+            step,
+            made.agent_version.unwrap_or_default(),
+        )));
     }
-    tools_changed(step, &made)
+    if let Some(reason) = tools_changed(step, &made) {
+        return Err(Rerun::Changed(reason));
+    }
+    Ok(made)
+}
+
+/// A run started again from a step's last configuration takes the tools and connections just
+/// checked (sixth independent review, 29 Nov 2026, finding 4), never the last run's pins.
+fn with_checked_tools(pinned: &mut Value, checked: &Made) {
+    let Some(fields) = pinned.as_object_mut() else {
+        return;
+    };
+    match checked.pinned_config.get("tool_pins") {
+        Some(pins) => {
+            fields.insert("tool_pins".to_string(), pins.clone());
+        }
+        None => {
+            fields.remove("tool_pins");
+        }
+    }
+    if let Some(connections) = checked.pinned_config.get("connections") {
+        fields.insert("connections".to_string(), connections.clone());
+    }
 }
 
 /// Why a step may not start with the task it resolves to now: the tools differ from those its
@@ -445,20 +479,58 @@ pub fn update(
 /// a plan is used, and the window never loses a plan's Stop. `plan.run.get` reads any one run.
 pub const SHOWN_MAX: usize = 20;
 
-/// `plan.list`: the latest version of every plan, and the latest [`SHOWN_MAX`] plan runs,
-/// newest first.
+/// The most bytes of JSON `plan.get` and `plan.list` give (sixth independent review, 29 Nov
+/// 2026): half of one message's limit. A version is at most `PLAN_VERSION_MAX_BYTES` of steps,
+/// so the latest version and the latest run always fit; older ones come while they do.
+pub const ANSWER_BUDGET: usize = delego_protocol::MAX_PAYLOAD_BYTES / 2;
+
+/// The first `max` of `items`, in order, while their JSON fits in `budget` (which they use up);
+/// the first one always, so a plan's latest version and latest run are never left out.
+fn within<T>(items: Vec<T>, max: usize, budget: &mut usize, size: impl Fn(&T) -> usize) -> Vec<T> {
+    let mut kept = Vec::new();
+    for item in items.into_iter().take(max) {
+        let size = size(&item);
+        if size > *budget && !kept.is_empty() {
+            break;
+        }
+        *budget = budget.saturating_sub(size);
+        kept.push(item);
+    }
+    kept
+}
+
+/// `plan.list`: every plan's summary (its latest version's number, name and number of steps),
+/// and the latest plan runs, newest first, within [`ANSWER_BUDGET`].
 pub fn list(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {
     let reader = database.reader().map_err(internal)?;
     let plans = ledger::plans(&reader, workspace).map_err(refusal)?;
     let runs = ledger::plan_runs(&reader, workspace).map_err(refusal)?;
-    Ok(Message::PlanListing(PlanListing {
-        plans: plans.iter().map(view).collect(),
-        runs: runs.iter().take(SHOWN_MAX).map(run_view).collect(),
-    }))
+    let summaries: Vec<PlanSummaryView> = plans
+        .iter()
+        .map(|plan| PlanSummaryView {
+            plan_id: plan.id.clone(),
+            version: plan.version,
+            name: plan.fields.name.clone(),
+            steps: u32::try_from(plan.fields.steps.len()).unwrap_or(u32::MAX),
+            created_at_ms: plan.created_at.unix_millis(),
+        })
+        .collect();
+    let mut budget = ANSWER_BUDGET;
+    let plans = within(summaries, usize::MAX, &mut budget, |item| {
+        serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len())
+    });
+    let runs = within(
+        runs.iter().map(run_view).collect(),
+        SHOWN_MAX,
+        &mut budget,
+        |item| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len()),
+    );
+    Ok(Message::PlanListing(PlanListing { plans, runs }))
 }
 
-/// `plan.get`: the latest [`SHOWN_MAX`] versions of one plan, oldest first, and its latest
-/// [`SHOWN_MAX`] runs, newest first.
+/// `plan.get`: the latest versions of one plan, oldest first, and its latest runs, newest first,
+/// at most [`SHOWN_MAX`] of each, within [`ANSWER_BUDGET`]: its latest version and its latest
+/// run always.
 pub fn show(
     database: &Database,
     workspace: WorkspaceId,
@@ -467,15 +539,28 @@ pub fn show(
     let versions = versions(database, workspace, &get.plan_id)?;
     let reader = database.reader().map_err(internal)?;
     let runs = ledger::plan_runs(&reader, workspace).map_err(refusal)?;
-    let older = versions.len().saturating_sub(SHOWN_MAX);
-    Ok(Message::PlanShown(PlanShown {
-        versions: versions.iter().skip(older).map(view).collect(),
-        runs: runs
-            .iter()
+    // Half the budget for versions, newest first; the rest for runs.
+    let mut budget = ANSWER_BUDGET / 2;
+    let mut shown = within(
+        versions.iter().rev().map(view).collect(),
+        SHOWN_MAX,
+        &mut budget,
+        |item| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len()),
+    );
+    shown.reverse();
+    budget += ANSWER_BUDGET / 2;
+    let runs = within(
+        runs.iter()
             .filter(|run| run.plan_id == get.plan_id)
-            .take(SHOWN_MAX)
             .map(run_view)
             .collect(),
+        SHOWN_MAX,
+        &mut budget,
+        |item| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len()),
+    );
+    Ok(Message::PlanShown(PlanShown {
+        versions: shown,
+        runs,
     }))
 }
 
@@ -731,9 +816,11 @@ pub fn retry(
         .iter()
         .find(|definition| definition.key == retry.step)
         .ok_or_else(|| internal("the step's definition"))?;
-    if let Some(reason) = changed_since_written(maker, definition) {
-        return Err((ErrorCode::Conflict, reason));
-    }
+    let checked = match checked_rerun(maker, definition) {
+        Ok(checked) => checked,
+        Err(Rerun::Changed(reason)) => return Err((ErrorCode::Conflict, reason)),
+        Err(Rerun::NotNow(reason)) => return Err((ErrorCode::Refused, reason)),
+    };
     let last: RunId = step
         .runs
         .last()
@@ -746,6 +833,7 @@ pub fn retry(
         .ok_or_else(|| internal("the step's last run"))?
         .pinned_config;
     drop(reader);
+    with_checked_tools(&mut pinned, &checked);
     let left = left(database, &record, &plan.fields.limits).map_err(internal)?;
     if let Some(reason) = spent(&left, &plan.fields.limits) {
         return Err((ErrorCode::Refused, reason));
@@ -1414,11 +1502,15 @@ fn run_again(
     }
     // Fifth independent review, 28 Nov 2026 (finding 1): a run started again uses the agent and
     // the tools the version recorded, as the step's first run did; otherwise the plan waits.
-    if let Some(reason) = changed_since_written(maker, step) {
-        ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
-            .map_err(|error| error.to_string())?;
-        return Ok(false);
-    }
+    let checked = match checked_rerun(maker, step) {
+        Ok(checked) => checked,
+        Err(Rerun::Changed(reason)) => {
+            ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
+                .map_err(|error| error.to_string())?;
+            return Ok(false);
+        }
+        Err(Rerun::NotNow(_)) => return Ok(false),
+    };
     let last: RunId = record
         .steps
         .iter()
@@ -1434,6 +1526,7 @@ fn run_again(
             .ok_or_else(|| format!("step `{}`'s last run", step.key))?
             .pinned_config
     };
+    with_checked_tools(&mut pinned, &checked);
     let reader_class = pinned["data_class"]
         .as_str()
         .and_then(DataClass::parse)
@@ -1856,6 +1949,14 @@ mod tests {
                 "{changed:?}: {reason}"
             );
         }
+        // A version written when tools were recorded by id and class only (its version empty)
+        // never matches a tool resolved now: its step is held (sixth independent review).
+        read.tools = vec![StepTool {
+            version: String::new(),
+            egress: false,
+            ..recorded.clone()
+        }];
+        assert!(tools_changed(&read, &made(recorded.clone())).is_some());
     }
 
     /// Fourth independent review, 28 Nov 2026 (finding 1): `plan.get` attached every run's notes
@@ -1919,7 +2020,7 @@ mod tests {
         }
         // As many moves as a plan run records (fifth independent review, 28 Nov 2026), the last
         // a stop with its longest reason.
-        while moves.len() < ledger::PLAN_MOVES_MAX - 1 {
+        while moves.len() < ledger::PLAN_MOVES_MAX {
             moves.push(PlanMoveView {
                 seq: moves.len() as i64 + 1,
                 by_step: "step-0".to_string(),
@@ -1937,7 +2038,11 @@ mod tests {
                 .map(|n| format!("01a222e4-6e1c-721a-9ad2-1845775420{n:02}"))
                 .collect::<Vec<_>>()}),
         });
-        assert_eq!(moves.len(), ledger::PLAN_MOVES_MAX);
+        assert_eq!(
+            moves.len(),
+            ledger::PLAN_MOVES_MAX + 1,
+            "the bound, then a stop"
+        );
         let (_, mut record) = fixture();
         record.steps = (0..steps)
             .map(|step| {
@@ -2231,6 +2336,79 @@ mod tests {
         (dir, database, workspace, run)
     }
 
+    /// Sixth independent review, 29 Nov 2026 (findings 2 and 4): a run started again whose task
+    /// cannot be made now (a provider disabled for a while) is tried again later, never held;
+    /// one whose agent or tools changed is held. It takes the tools and connections just
+    /// checked, never the last run's.
+    #[test]
+    fn a_rerun_is_held_only_when_its_agent_or_tools_changed_and_takes_the_checked_tools() {
+        struct Unavailable;
+        impl TaskMaker for Unavailable {
+            fn make(&self, _: &str, _: &Value, _: &Value) -> Result<Made, Refusal> {
+                Err((
+                    ErrorCode::Refused,
+                    "the provider `remote` is disabled".to_string(),
+                ))
+            }
+        }
+        struct Resolves(u32, Vec<StepTool>);
+        impl TaskMaker for Resolves {
+            fn make(&self, _: &str, config: &Value, _: &Value) -> Result<Made, Refusal> {
+                Ok(Made {
+                    pinned_config: json!({
+                        "data_class": config["data_class"],
+                        "tool_pins": [{"tool_id": "workspace.search", "version": "2",
+                                       "class": "R1", "egress": false}],
+                        "connections": {}
+                    }),
+                    acceptance: json!({}),
+                    max_class: "R1".to_string(),
+                    agent_version: Some(self.0),
+                    tools: self.1.clone(),
+                })
+            }
+        }
+        let tool = StepTool {
+            tool_id: "workspace.search".to_string(),
+            version: "2".to_string(),
+            class: "R1".to_string(),
+            egress: false,
+            connection: None,
+            destination: None,
+        };
+        let mut read = step("read", "INTERNAL", &[], &[]);
+        read.tools = vec![tool.clone()];
+        assert!(matches!(
+            checked_rerun(&Unavailable, &read),
+            Err(Rerun::NotNow(_))
+        ));
+        assert!(matches!(
+            checked_rerun(&Resolves(2, vec![tool.clone()]), &read),
+            Err(Rerun::Changed(_))
+        ));
+        let other = StepTool {
+            version: "3".to_string(),
+            ..tool.clone()
+        };
+        assert!(matches!(
+            checked_rerun(&Resolves(1, vec![other]), &read),
+            Err(Rerun::Changed(_))
+        ));
+        let Ok(checked) = checked_rerun(&Resolves(1, vec![tool]), &read) else {
+            panic!("as recorded");
+        };
+        // The last run's pins are replaced by those just checked.
+        let mut pinned = json!({
+            "data_class": "INTERNAL",
+            "tool_pins": [{"tool_id": "workspace.search", "version": "1", "class": "R1",
+                           "egress": false}],
+            "connections": {"workspace.search": {"connection_id": "old"}}
+        });
+        with_checked_tools(&mut pinned, &checked);
+        assert_eq!(pinned["tool_pins"][0]["version"], "2");
+        assert_eq!(pinned["connections"], json!({}));
+    }
+
     /// Fifth independent review, 28 Nov 2026 (finding 2): `plan.get` and `plan.list` give the
     /// latest [`SHOWN_MAX`] versions and runs, so their answers stay bounded however long a plan
     /// is used and the window never loses a plan's Stop; `plan.run.get` reads any one run.
@@ -2298,6 +2476,289 @@ mod tests {
             SHOWN_MAX,
             "the plan run of one_step_plan left out"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sixth independent review, 29 Nov 2026 (finding B): `plan.get` and `plan.list` stay far
+    /// below one message's limit however large and many a plan's versions and runs are, and
+    /// keep its latest version and its latest run; the list names every plan by its summary.
+    #[test]
+    fn a_plans_answers_fit_far_below_one_message_and_keep_its_latest() {
+        let (dir, database, workspace, _) = one_step_plan("answers-fit");
+        let now = Timestamp::from_unix_millis(1_000);
+        let reader = database.reader().expect("reader");
+        let plan = ledger::plans(&reader, workspace).expect("plans")[0].clone();
+        drop(reader);
+        // Versions as large as the ledger lets them be.
+        let mut large = plan.fields.clone();
+        let wide = char::from_u32(0x1F600).expect("a four-byte character");
+        large.steps[0].task["config"]["notes"] = json!(
+            std::iter::repeat_n(wide, (ledger::PLAN_VERSION_MAX_BYTES - 4_096) / 4)
+                .collect::<String>()
+        );
+        for _ in 0..SHOWN_MAX {
+            ledger::update_plan(&database, workspace, &plan.id, large.clone(), event(), now)
+                .expect("a large version");
+        }
+        let latest = u32::try_from(SHOWN_MAX).expect("small") + 1;
+        let mut last_run = String::new();
+        for _ in 0..SHOWN_MAX {
+            let run = PlanRunId::new(&mut SystemIds);
+            ledger::start_plan_run(
+                &database,
+                workspace,
+                &plan.id,
+                latest,
+                "test",
+                run,
+                event(),
+                now,
+            )
+            .expect("a run");
+            last_run = run.to_string();
+        }
+        let get = PlanGet {
+            plan_id: plan.id.clone(),
+        };
+        let shown = show(&database, workspace, &get).expect("shown");
+        let Message::PlanShown(body) = &shown else {
+            panic!("not a plan");
+        };
+        assert_eq!(
+            body.versions.last().map(|v| v.version),
+            Some(latest),
+            "its latest version"
+        );
+        assert_eq!(body.runs[0].plan_run_id, last_run, "its latest run");
+        assert!(
+            body.versions.len() < SHOWN_MAX,
+            "older versions left out to fit"
+        );
+        for message in [shown, list(&database, workspace).expect("listing")] {
+            let frame = delego_protocol::encode_frame(&delego_protocol::Envelope {
+                id: uuid::Uuid::from_u128(1),
+                corr: uuid::Uuid::from_u128(2),
+                message,
+            })
+            .expect("fits one message");
+            assert!(
+                frame.len() <= ANSWER_BUDGET + 4_096,
+                "{} bytes",
+                frame.len()
+            );
+        }
+        let Message::PlanListing(listing) = list(&database, workspace).expect("listing") else {
+            panic!("not a listing");
+        };
+        assert_eq!(listing.plans.len(), 1);
+        assert_eq!(listing.plans[0].version, latest);
+        assert_eq!(listing.plans[0].steps, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sixth independent review, 29 Nov 2026 (finding 7): a coordinator that would check again
+    /// after the step it sent back succeeded is held, never run, once its tools changed since
+    /// its version was written.
+    #[test]
+    fn a_coordinator_whose_tools_changed_is_held_not_run_again() {
+        struct At;
+        impl delego_domain::Clock for At {
+            fn now(&self) -> Timestamp {
+                Timestamp::from_unix_millis(1_000)
+            }
+        }
+        /// Its task now resolves to a tool its version did not record.
+        struct Changed;
+        impl TaskMaker for Changed {
+            fn make(&self, _: &str, config: &Value, _: &Value) -> Result<Made, Refusal> {
+                Ok(Made {
+                    pinned_config: json!({"data_class": config["data_class"], "connections": {}}),
+                    acceptance: json!({}),
+                    max_class: "R1".to_string(),
+                    agent_version: Some(1),
+                    tools: vec![StepTool {
+                        tool_id: "workspace.search".to_string(),
+                        version: "2".to_string(),
+                        class: "R1".to_string(),
+                        egress: false,
+                        connection: None,
+                        destination: None,
+                    }],
+                })
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "delego-plans-unit-coordinator-again-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let database = Database::open(&dir.join("delego.db"), &At).expect("open");
+        let workspace = WorkspaceId::new(&mut SystemIds);
+        let now = Timestamp::from_unix_millis(1_000);
+        ledger::create_workspace(&database, workspace, "w", event(), now).expect("workspace");
+        let mut check = step("check", "INTERNAL", &["read"], &[]);
+        check.coordinates = vec!["read".to_string()];
+        let fields = PlanFields {
+            name: "Read then check".to_string(),
+            steps: vec![step("read", "INTERNAL", &[], &["notes/read.md"]), check],
+            limits: PlanLimits {
+                model_calls: 10,
+                total_tokens: 10_000,
+                rework_rounds: 1,
+                deadline_ms: 60_000,
+            },
+        };
+        let plan_id = PlanId::new(&mut SystemIds);
+        ledger::add_plan(&database, workspace, plan_id, fields, event(), now).expect("plan");
+        let run = PlanRunId::new(&mut SystemIds);
+        ledger::start_plan_run(
+            &database,
+            workspace,
+            &plan_id.to_string(),
+            1,
+            "test",
+            run,
+            event(),
+            now,
+        )
+        .expect("run");
+        let new_run = || NewRun {
+            workspace,
+            task: TaskId::new(&mut SystemIds),
+            run: RunId::new(&mut SystemIds),
+            owner: "plan".to_string(),
+            goal: "Do it.".to_string(),
+            acceptance: json!({}),
+            pinned_config: json!({"data_class": "INTERNAL"}),
+            deadline_at: Some(Timestamp::from_unix_millis(61_000)),
+            follows: None,
+        };
+        let recorded = || {
+            vec![StepOutput {
+                path: "notes/read.md".to_string(),
+                artifact_id: "a1".to_string(),
+                version: 1,
+                sha256: "ab".repeat(32),
+                data_class: "INTERNAL".to_string(),
+            }]
+        };
+        // `read` succeeds; `check` sends it back and ends; `read` runs again and succeeds.
+        ledger::start_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            false,
+            new_run(),
+            [event(), event()],
+            now,
+        )
+        .expect("read");
+        end_the_runs(&dir, "SUCCEEDED");
+        ledger::close_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            StepClose::Succeeded(recorded()),
+            [event(), event()],
+            now,
+        )
+        .expect("read closes");
+        let check_run = new_run();
+        let check_id = check_run.run;
+        ledger::start_step(
+            &database,
+            workspace,
+            run,
+            "check",
+            false,
+            check_run,
+            [event(), event()],
+            now,
+        )
+        .expect("check");
+        ledger::record_move(
+            &database,
+            workspace,
+            ledger::NewMove {
+                run: check_id,
+                action: ledger::Move::Rework {
+                    step: "read".to_string(),
+                    issues: vec!["Cite the passage.".to_string()],
+                },
+                idempotency_key: "delego-op-rework".to_string(),
+                data_class: "INTERNAL".to_string(),
+            },
+            event(),
+            now,
+        )
+        .expect("rework");
+        end_the_runs(&dir, "SUCCEEDED");
+        ledger::close_step(
+            &database,
+            workspace,
+            run,
+            "check",
+            StepClose::Succeeded(Vec::new()),
+            [event(), event()],
+            now,
+        )
+        .expect("check closes");
+        ledger::rework_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            RunId::new(&mut SystemIds),
+            json!({"data_class": "INTERNAL"}),
+            [event(), event()],
+            now,
+        )
+        .expect("read again");
+        end_the_runs(&dir, "SUCCEEDED");
+        ledger::close_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            StepClose::Succeeded(recorded()),
+            [event(), event()],
+            now,
+        )
+        .expect("read closes again");
+
+        let reader = database.reader().expect("reader");
+        let record = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+        let plans =
+            ledger::plan_versions(&reader, workspace, &plan_id.to_string()).expect("versions");
+        drop(reader);
+        let (step, how) = to_run_again(&plans[0], &record).expect("the coordinator runs again");
+        assert_eq!((step.key.as_str(), how), ("check", Again::Coordinator));
+        let made = run_again(
+            &database, workspace, &Changed, &plans[0], &record, run, step, how, now,
+        )
+        .expect("looked");
+        assert!(!made, "no run made");
+        let reader = database.reader().expect("reader");
+        let held = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
+        assert_eq!(held.status, PlanRunStatus::Waiting);
+        assert!(
+            held.status_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("the tools of step `check` changed")),
+            "{:?}",
+            held.status_reason
+        );
+        let check_runs = held
+            .steps
+            .iter()
+            .find(|stored| stored.key == "check")
+            .expect("check")
+            .runs
+            .len();
+        assert_eq!(check_runs, 1, "the coordinator was not run again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

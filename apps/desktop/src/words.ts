@@ -236,6 +236,7 @@ const DENY_WORDS: Record<string, string> = {
   REVOKED: "a permission was revoked",
   USER_DENIED: "you said no",
   TOOL_DISABLED: "you disabled this tool in the catalogue",
+  TOOL_CHANGED: "the tool changed after this task began",
 };
 
 /** Why the policy refuses, in words; Core's reason stays beside it. */

@@ -473,3 +473,96 @@ fn names_are_plain_and_unique_among_active_servers() {
         assert_eq!(status_of(&database, &id, name), ToolStatus::Unreviewed);
     }
 }
+
+/// Sixth independent review, 29 Nov 2026 (finding A): a standing permission was made for a
+/// tool as it was reviewed. Approving it again as another (another digest, class or egress),
+/// refusing it, or removing its server withdraws its grants, and the review says which;
+/// approving it again as the same keeps them.
+#[test]
+fn a_tools_grants_end_when_it_is_approved_again_as_another_refused_or_its_server_removed() {
+    let (database, path, workspace) = workspace("grants");
+    let id = add_tool_server(
+        &database,
+        workspace,
+        server("docs", vec![listed("search", "d1")]),
+        event(),
+        NOW,
+    )
+    .expect("added")
+    .id;
+    let review = |decision: ReviewDecision| {
+        review_tool(
+            &database,
+            workspace,
+            &id,
+            "search",
+            decision,
+            event(),
+            LATER,
+        )
+        .expect("review")
+    };
+    review(ReviewDecision::Approve(approval("d1")));
+    let grant = || {
+        let grant = delego_domain::GrantId::new(&mut SystemIds);
+        delego_ledger::insert_grant(
+            &database,
+            delego_policy::Grant {
+                id: grant,
+                workspace,
+                tool_id: "mcp.docs.search".to_string(),
+                operation: "call".to_string(),
+                connection: Some(id.parse().expect("server id")),
+                destination: Some("https://tools.example.test/mcp".to_string()),
+                param_bounds: Vec::new(),
+                data_class: delego_domain::DataClass::Public,
+                expires_at: Timestamp::from_unix_millis(LATER.unix_millis() + 3_600_000),
+                revoked_at: None,
+            },
+            event(),
+            NOW,
+        )
+        .expect("grant");
+        grant
+    };
+    let active = || -> i64 {
+        Connection::open(&path)
+            .expect("raw")
+            .query_row(
+                "SELECT count(*) FROM grants WHERE revoked_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count")
+    };
+    let last_review = || {
+        workspace_events(&path, workspace)
+            .into_iter()
+            .rev()
+            .find(|(kind, _)| kind == "tool.reviewed" || kind == "tool_server.removed")
+            .expect("an event")
+            .1
+    };
+
+    // Approved again as the same: its grant holds.
+    let first = grant();
+    review(ReviewDecision::Approve(approval("d1")));
+    assert_eq!(active(), 1);
+    // Approved again as acting outside Delego: its grant ends, and the review says so.
+    review(ReviewDecision::Approve(ToolApproval {
+        class: SideEffectClass::R3,
+        ..approval("d1")
+    }));
+    assert_eq!(active(), 0);
+    assert_eq!(last_review()["grants_revoked"], json!([first.to_string()]));
+    // Refused: its grant ends.
+    grant();
+    review(ReviewDecision::Refuse);
+    assert_eq!(active(), 0);
+    // Its server removed: its grant ends.
+    review(ReviewDecision::Approve(approval("d1")));
+    let last = grant();
+    remove_tool_server(&database, workspace, &id, event(), LATER).expect("removed");
+    assert_eq!(active(), 0);
+    assert_eq!(last_review()["grants_revoked"], json!([last.to_string()]));
+}

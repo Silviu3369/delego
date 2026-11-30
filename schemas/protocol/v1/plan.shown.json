@@ -473,7 +473,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Body of `plan.shown`: the plan's latest 20 versions, oldest first, and its latest 20 runs,\nnewest first; a run's notes, issues and moves come with `plan.run.get`, which reads any run.",
+  "description": "Body of `plan.shown`: the plan's latest versions, oldest first, and its latest runs, newest\nfirst, as many as fit far below one message's limit (its latest version and latest run\nalways); a run's notes, issues and moves come with `plan.run.get`, which reads any run.",
   "properties": {
     "runs": {
       "items": {
