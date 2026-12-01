@@ -718,3 +718,95 @@ fn a_firing_that_names_inbox_files_makes_them_no_longer_new() {
         "nothing written"
     );
 }
+
+/// Fifteenth independent review, 30 Nov 2026 (finding 3): a retry Core could not make for long
+/// is given up with its reason and an event; it is never scheduled again, nor made late.
+#[test]
+fn a_retry_given_up_keeps_its_reason_and_is_never_scheduled_again() {
+    let (database, path, workspace) = workspace("retry-given-up");
+    let id = enabled(&database, workspace);
+    record_firing(
+        &database,
+        workspace,
+        on_time(&id, 1, MONDAY),
+        Some(new_run(workspace)),
+        events(),
+        NOW,
+    )
+    .expect("fire");
+    set_runs(&path, "FAILED");
+    let due = MONDAY + 15 * 60_000;
+    let reason = "its task could not be made: the provider `remote` is disabled";
+    // Nothing to give up before a retry is due.
+    assert!(
+        !delego_ledger::give_up_retry(
+            &database,
+            workspace,
+            &id,
+            1,
+            MONDAY,
+            1,
+            reason,
+            event(),
+            NOW
+        )
+        .expect("nothing due")
+    );
+    assert!(schedule_retry(&database, &id, 1, MONDAY, 1, due).expect("schedule"));
+    // Only for the attempt it was scheduled after.
+    assert!(
+        !delego_ledger::give_up_retry(
+            &database,
+            workspace,
+            &id,
+            1,
+            MONDAY,
+            2,
+            reason,
+            event(),
+            NOW
+        )
+        .expect("another attempt")
+    );
+    assert!(
+        delego_ledger::give_up_retry(
+            &database,
+            workspace,
+            &id,
+            1,
+            MONDAY,
+            1,
+            reason,
+            event(),
+            NOW
+        )
+        .expect("given up")
+    );
+    let (retry_at, kept): (Option<i64>, Option<String>) = Connection::open(&path)
+        .expect("raw")
+        .query_row(
+            "SELECT retry_at, reason FROM routine_firings WHERE routine_id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the firing");
+    assert_eq!((retry_at, kept.as_deref()), (None, Some(reason)));
+    assert!(kinds(&path, workspace).contains(&"routine.retry_given_up".to_string()));
+    // Never scheduled again, so never made.
+    assert!(!schedule_retry(&database, &id, 1, MONDAY, 1, due + 1).expect("not again"));
+    assert!(
+        !retry_firing(
+            &database,
+            workspace,
+            &id,
+            1,
+            MONDAY,
+            1,
+            due + DAY,
+            RunId::new(&mut SystemIds),
+            events(),
+            NOW,
+        )
+        .expect("not made")
+    );
+}

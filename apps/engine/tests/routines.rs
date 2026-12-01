@@ -676,6 +676,11 @@ fn a_firing_whose_task_meets_an_internal_error_waits_a_while_then_is_refused_wit
         ("ENABLED".to_string(), Vec::new()),
         "decided again while it may pass"
     );
+    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+    assert!(
+        log.contains("no such table: skills"),
+        "the scheduler looked and met the error"
+    );
     set_clock(&dir, instant("2027-01-11T08:05:01Z"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let (status, firings) = loop {
@@ -690,7 +695,7 @@ fn a_firing_whose_task_meets_an_internal_error_waits_a_while_then_is_refused_wit
     assert_eq!(firings.len(), 1, "{firings:?}");
     assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
     assert!(
-        firings[0].1.contains("skills"),
+        firings[0].1.contains("no such table: skills"),
         "its own reason: {firings:?}"
     );
 }
@@ -702,19 +707,119 @@ fn a_firing_whose_task_meets_an_internal_error_waits_a_while_then_is_refused_wit
 fn a_routine_whose_agent_cannot_be_read_for_long_is_held_with_the_reason() {
     let (_core, dir, routine) = due_with_unreadable("internal-agent", "agents");
     set_clock(&dir, instant("2027-01-11T08:05:01Z"));
+    // The firing is recorded, then the routine held, in two steps: wait for the hold.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let (status, firings) = loop {
+    let firings = loop {
         let (status, firings) = status_and_firings(&dir, &routine);
+        if status == "NEEDS_REVIEW" {
+            break firings;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never held: {status} {firings:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
+    assert!(
+        firings[0].1.contains("no such table: agents"),
+        "its own reason: {firings:?}"
+    );
+}
+
+/// An inbox routine of the Investigator, enabled at 07:00 UTC and due at 08:00 UTC, whose inbox
+/// folder is then replaced by a file, so it cannot be listed: its Core, directory and id.
+fn inbox_unreadable(name: &str) -> (Core, PathBuf, String) {
+    let dir = fresh_dir("engine-routines", name);
+    let core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let mut definition = routine_definition("Inbox", daily_nine(), "Europe/Brussels", answered());
+    definition["inbox"] = json!("NEW");
+    let routine = add_and_enable_routine(&dir, &definition);
+    let inbox = dir.join("inbox");
+    std::fs::remove_dir_all(&inbox).expect("the inbox folder");
+    std::fs::write(&inbox, "not a folder").expect("a file in its place");
+    (core, dir, routine)
+}
+
+/// Waits up to 30 s for the routine's first firing, read from the store directly.
+fn first_firing(dir: &Path, routine: &str) -> (String, Vec<(String, String)>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let (status, firings) = status_and_firings(dir, routine);
         if !firings.is_empty() {
-            break (status, firings);
+            return (status, firings);
         }
         assert!(std::time::Instant::now() < deadline, "never decided");
         std::thread::sleep(std::time::Duration::from_millis(100));
-    };
-    assert_eq!(status, "NEEDS_REVIEW", "held");
-    assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
-    assert!(
-        firings[0].1.contains("agents"),
-        "its own reason: {firings:?}"
+    }
+}
+
+/// Fifteenth independent review, 30 Nov 2026 (finding 1): every error that may pass meets the
+/// same wait, whatever its source; here the inbox cannot be listed. Within five minutes of its
+/// time nothing is recorded; past them the firing is refused with that error.
+#[test]
+fn an_inbox_that_cannot_be_listed_waits_a_while_then_refuses_the_firing_with_it() {
+    let (_core, dir, routine) = inbox_unreadable("inbox-unreadable");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let_the_scheduler_look();
+    assert_eq!(
+        status_and_firings(&dir, &routine),
+        ("ENABLED".to_string(), Vec::new()),
+        "decided again while it may pass"
     );
+    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+    assert!(
+        log.contains("the inbox:"),
+        "the scheduler looked and met the error"
+    );
+    set_clock(&dir, instant("2027-01-11T08:05:01Z"));
+    let (status, firings) = first_firing(&dir, &routine);
+    assert_eq!(status, "ENABLED");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
+    assert!(firings[0].1.starts_with("the inbox:"), "{firings:?}");
+}
+
+/// Fifteenth independent review (finding 2): a firing decided again for an error, then missed
+/// (the computer slept past its on-time window), is recorded with that error, never as "Delego
+/// was not running".
+#[test]
+fn a_firing_decided_again_then_missed_says_why_not_that_delego_was_off() {
+    let (_core, dir, routine) = inbox_unreadable("inbox-then-missed");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let_the_scheduler_look();
+    assert_eq!(status_and_firings(&dir, &routine).1, Vec::new());
+    set_clock(&dir, instant("2027-01-11T08:30:01Z"));
+    let (_, firings) = first_firing(&dir, &routine);
+    assert_eq!(firings[0].0, "MISSED", "{firings:?}");
+    assert!(
+        firings[0]
+            .1
+            .starts_with("it could not be decided while it was due: the inbox:"),
+        "{firings:?}"
+    );
+}
+
+/// Fifteenth independent review (finding 1): a routine that uses no tool server's tool does not
+/// wait for the tool servers' record: it fires on time while that record cannot be read.
+#[test]
+fn a_routine_without_tool_server_tools_fires_while_their_record_cannot_be_read() {
+    use delego_storage::rusqlite::Connection;
+    let dir = fresh_dir("engine-routines", "tool-servers-unreadable");
+    let _core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let routine = add_and_enable_routine(&dir, &of_agent("delego/investigator"));
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("busy timeout");
+    db.execute(
+        "ALTER TABLE tool_servers RENAME TO tool_servers_unreadable",
+        [],
+    )
+    .expect("break the store");
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let (status, firings) = first_firing(&dir, &routine);
+    assert_eq!(status, "ENABLED");
+    assert_eq!(firings[0].0, "ON_TIME", "{firings:?}");
 }

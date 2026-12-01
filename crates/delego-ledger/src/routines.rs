@@ -869,10 +869,12 @@ pub fn schedule_retry(
 ) -> Result<bool, LedgerError> {
     let id = id.to_string();
     database.writer().transact(move |tx| {
+        // A firing that created a task has a reason only once its retry was given up
+        // (`give_up_retry`): it is never scheduled again.
         let set = tx.execute(
             "UPDATE routine_firings SET retry_at = ?5
              WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3 AND attempts = ?4
-               AND retry_at IS NULL AND task_id IS NOT NULL
+               AND retry_at IS NULL AND task_id IS NOT NULL AND reason IS NULL
                AND (SELECT status FROM runs WHERE task_id = routine_firings.task_id
                     ORDER BY rowid DESC LIMIT 1) = 'FAILED'
                AND NOT EXISTS (SELECT 1 FROM routine_firings later
@@ -881,6 +883,58 @@ pub fn schedule_retry(
             params![id, version, scheduled_at, attempts, retry_at],
         )?;
         Ok(set == 1)
+    })
+}
+
+/// Gives up the retry of a firing whose task Core could not make again for long (fifteenth
+/// independent review, 30 Nov 2026): its retry is no longer due, the firing keeps `reason`, and
+/// the event `routine.retry_given_up` says so on the workspace stream. Only while the retry is
+/// due, after exactly `attempts` runs. Invariant: a retry is never made late, for a firing long
+/// past, and a cause that does not pass is shown rather than tried again forever. Returns
+/// whether it was given up.
+#[allow(clippy::too_many_arguments)]
+pub fn give_up_retry(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: &str,
+    version: u32,
+    scheduled_at: i64,
+    attempts: u32,
+    reason: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let id = id.to_string();
+    let reason = reason.to_string();
+    database.writer().transact(move |tx| {
+        let set = tx.execute(
+            "UPDATE routine_firings SET retry_at = NULL, reason = ?5
+             WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3 AND attempts = ?4
+               AND retry_at IS NOT NULL
+               AND EXISTS (SELECT 1 FROM routines r WHERE r.id = ?1 AND r.version = ?2
+                           AND r.workspace_id = ?6)",
+            params![
+                id,
+                version,
+                scheduled_at,
+                attempts,
+                reason,
+                workspace.to_string()
+            ],
+        )?;
+        if set != 1 {
+            return Ok(false);
+        }
+        let body = json!({
+            "routine_id": id,
+            "version": version,
+            "scheduled_at": scheduled_at,
+            "attempts": attempts,
+            "reason": reason,
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, event_id, stream, "routine.retry_given_up", &body, now)?;
+        Ok(true)
     })
 }
 

@@ -136,6 +136,9 @@ struct CoreState {
     tools: std::collections::BTreeMap<String, delego_tools::ToolDescriptor>,
     /// Which of them are built in; the others are development fakes.
     builtin_tools: std::collections::BTreeSet<String>,
+    /// The routines' due firings decided again for an error that may pass (fifteenth
+    /// independent review, 30 Nov 2026).
+    deferred: std::sync::Mutex<crate::routines::Deferred>,
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -205,6 +208,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         credentials: Arc::new(WindowsCredentials),
         tools,
         builtin_tools,
+        deferred: std::sync::Mutex::new(crate::routines::Deferred::default()),
     });
     let supervised = paths.clone();
     std::thread::spawn(move || supervise_worker(&supervised));
@@ -541,12 +545,23 @@ impl CoreState {
 
     /// One look of the scheduler at the enabled routines (M5 T5.9).
     fn tick_routines(&self) -> Result<bool, String> {
+        // The tool servers' tools are read once for the look; a routine that uses none of them
+        // is looked at with this build's own when they cannot be read (fifteenth independent
+        // review, 30 Nov 2026).
+        let tools = self.tools_now();
+        let builtins = self.builtins();
+        let mut deferred = self
+            .deferred
+            .lock()
+            .map_err(|_| "the routines' deferred firings".to_string())?;
         crate::routines::tick(
             &self.database,
             self.workspace,
-            &self.tools_now().map_err(|(_, reason)| reason)?,
+            tools.as_ref().map_err(|(_, reason)| reason.as_str()),
+            &builtins,
             self,
             &self.data.join("inbox"),
+            &mut deferred,
             self.routine_now(),
             self.now(),
         )
@@ -979,6 +994,23 @@ impl CoreState {
         }
     }
 
+    /// The tools a task's configuration naming `ids` needs: the tool servers' only when it names
+    /// one of their tools (fifteenth independent review, 30 Nov 2026), so a task that names none
+    /// is made whatever the state of their record.
+    fn tools_for(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, delego_tools::ToolDescriptor>, Refusal> {
+        if ids
+            .iter()
+            .any(|id| id.starts_with(delego_tools::mcp::ID_PREFIX))
+        {
+            self.tools_now()
+        } else {
+            Ok(self.builtins())
+        }
+    }
+
     /// The tools fixed at start-up, without the tool servers' (read from the record each time).
     fn builtins(&self) -> std::collections::BTreeMap<String, delego_tools::ToolDescriptor> {
         self.tools
@@ -1140,7 +1172,7 @@ impl CoreState {
         }
         crate::library::pin_package(&self.database, skill, digest, &mut config)?;
         // One reading of the tools for both, so the class and the pins agree.
-        let tools = self.tools_now()?;
+        let tools = self.tools_for(&config.tools)?;
         config.max_class = crate::studio::highest_class(&tools, &config.tools)?;
         pin_tools(&tools, &mut config)?;
         if let Some(choice) = &config.model {
@@ -1285,7 +1317,7 @@ impl CoreState {
         crate::agents::pin_agent(&self.database, self.workspace, &mut config)?;
         crate::library::pin_skill(&self.database, &mut config)?;
         // One reading of the tools for both, so the class and the pins agree.
-        let tools = self.tools_now()?;
+        let tools = self.tools_for(&config.tools)?;
         crate::agents::cap_class(&tools, &mut config)?;
         pin_tools(&tools, &mut config)?;
         if let Some(choice) = &config.model {

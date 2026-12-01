@@ -604,6 +604,25 @@ Found sound by the fourteenth reviewer:
 - migration 0026 blocks no legitimate write;
 - the new tests' timings.
 
+**The fifteenth review (1 Dec 2026), of `1f6a71c` (the fourteenth review's fixes)**, by a new reviewer that did not write them. It found no critical issue, one important and three minor. Each was checked against the code and found real. The routine's error handling had been fixed piece by piece in the thirteenth and fourteenth reviews, and each piece left another case open. Silviu's question was interrupted, and he said to go on, so the recommended option was taken: one design for every error met while a due firing or a due retry is decided. Every new test fails without its fix and passes with it:
+1. **Important: the five-minute bound covered only two of the errors that defer a firing.** An inbox that could not be listed, a store read inside the look, or the tool servers' tools unreadable (which stopped every routine's look) still deferred a firing without bound. It was then recorded as missed with "Delego was not running", or retried forever under LATEST_ONCE.
+   - **Fix:** `task_for` can no longer fail. Every error that may pass is "not now", whatever its source, and meets the same wait. The tool servers' tools are read once per look. A routine that uses none of them, and a task that names none (`tools_for` in Core), is made with this build's own tools whatever the state of their record. A schedule that can no longer be worked out holds the routine with the reason.
+   - **Tests:** `an_inbox_that_cannot_be_listed_waits_a_while_then_refuses_the_firing_with_it` (with the wait as long as the on-time window it is never decided), and `a_routine_without_tool_server_tools_fires_while_their_record_cannot_be_read` (before, never decided).
+2. **The wait was measured from the scheduled time, and a deferral left no trace.** A late firing under LATEST_ONCE had no wait at all. A deferred firing missed after a sleep was recorded as "Delego was not running".
+   - **Fix:** a late firing waits from when this Core first met the error, kept in memory (`Deferred`); an on-time one still from its own time, so it is decided while on time (a compile-time check keeps the wait under the on-time window). A deferred firing that is missed since is recorded with the error it met.
+   - **Tests:** the unit tests `a_firing_waits_from_its_time_when_on_time_and_from_the_first_error_when_late` (the boundaries) and `a_deferred_firing_keeps_its_first_error_time_and_its_latest_error`, and the end-to-end `a_firing_decided_again_then_missed_says_why_not_that_delego_was_off` (before: "Delego was not running").
+3. **A due retry was tried every second forever, unseen, and could be made days late.**
+   - **Fix:** a due retry whose task cannot be made is tried again for an hour (`RETRY_WAIT_MS`), then given up with the reason (`ledger::give_up_retry`, the event `routine.retry_given_up`, the reason on its firing). A given-up retry is never scheduled again.
+   - **Test:** the ledger's `a_retry_given_up_keeps_its_reason_and_is_never_scheduled_again`. The hour is checked in the scheduler's code; no end-to-end test makes a run fail and then waits out that hour.
+4. **Weaker tests.** The fourteenth review's tests now check that the scheduler met the error, and check the exact reason. The agent test waited for the firing but not for the hold, which follows it in a second transaction. It passed by timing until this change, and now waits for the hold.
+
+Found sound by the fifteenth reviewer:
+- the wait measured with the routine clock, never mixed with the real one;
+- several instants due at once recorded once each;
+- migration 0027 against every legitimate write, the upgrades and `VACUUM` (no code runs it);
+- `NEW.rowid` in a BEFORE INSERT trigger (-1 when not given);
+- the doc-comment change without any change of behaviour.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

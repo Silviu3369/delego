@@ -52,12 +52,93 @@ type Tools = BTreeMap<String, ToolDescriptor>;
 /// How long after a failed run its task is tried again (Silviu, 21 Nov 2026).
 pub const RETRY_DELAY_MS: i64 = 15 * 60 * 1000;
 
-/// How long after its scheduled time a due firing is decided again when Core met an internal
-/// error making its task (most often a store that could not be read for a moment), before it is
-/// refused, or its routine held, with that reason (fourteenth independent review, 30 Nov 2026).
-/// Less than the window in which a firing is on time, so a lasting fault is shown with its own
-/// reason and never recorded later as missed.
+/// How long a due firing is decided again when deciding it met an error that may pass (the
+/// store, the tool servers' tools or the inbox could not be read, Core met an internal error
+/// making its task), before it is refused, or its routine held when its agent could not be
+/// read, with that error (fourteenth and fifteenth independent reviews, 30 Nov 2026). An on-time
+/// firing waits from its own time; a late one from when this Core first met the error.
 pub const INTERNAL_WAIT_MS: i64 = 5 * 60 * 1000;
+
+// An on-time firing that waited is decided while it is still on time, never recorded later as
+// missed.
+const _: () = assert!(INTERNAL_WAIT_MS < crate::schedule::GRACE_MS);
+
+/// How long a due retry is tried again when its task cannot be made (a provider disabled for a
+/// while, its agent or the store unreadable), before it is given up with the reason (fifteenth
+/// independent review): never made late for a firing long past, never tried forever unseen.
+pub const RETRY_WAIT_MS: i64 = 60 * 60 * 1000;
+
+/// What a missed firing that was decided again for an error says, before that error.
+const DEFERRED_MISSED: &str = "it could not be decided while it was due: ";
+
+/// The due firings this Core decided again for an error that may pass, by routine, version and
+/// instant: when it first met an error for each, by the routine clock, and the latest error.
+/// Kept in memory (fifteenth independent review): a Core started again waits afresh.
+#[derive(Debug, Default)]
+pub struct Deferred {
+    met: BTreeMap<(String, u32, i64), (i64, String)>,
+}
+
+impl Deferred {
+    /// The firing `key` met `reason` at `clock_now`; when it first met an error.
+    fn met(&mut self, key: &(String, u32, i64), clock_now: i64, reason: &str) -> i64 {
+        let entry = self
+            .met
+            .entry(key.clone())
+            .or_insert_with(|| (clock_now, String::new()));
+        entry.1 = reason.to_string();
+        entry.0
+    }
+
+    /// The latest error the firing `key` met, if it was decided again for one.
+    fn reason(&self, key: &(String, u32, i64)) -> Option<&str> {
+        self.met.get(key).map(|(_, reason)| reason.as_str())
+    }
+
+    fn forget(&mut self, key: &(String, u32, i64)) {
+        self.met.remove(key);
+    }
+
+    /// Forgets the firings first met more than a day ago: decided since, or of a routine no
+    /// longer enabled.
+    fn prune(&mut self, clock_now: i64) {
+        self.met
+            .retain(|_, (first, _)| clock_now - *first < 24 * 60 * 60 * 1000);
+    }
+}
+
+/// Whether a due firing that met an error that may pass is decided again at a later look rather
+/// than now. An on-time firing waits from its own time, so it is decided while still on time; a
+/// late one waits from when this Core first met the error.
+fn wait_more(decision: Decision, instant: i64, first_met: i64, clock_now: i64) -> bool {
+    let from = if decision == Decision::OnTime {
+        instant
+    } else {
+        first_met
+    };
+    clock_now - from < INTERNAL_WAIT_MS
+}
+
+/// The tools a routine's look uses: the tool servers' as read; when they could not be read,
+/// this build's own for a routine that uses none of theirs, else why it cannot be decided now.
+fn tools_for<'a>(
+    tools: Result<&'a Tools, &str>,
+    builtins: &'a Tools,
+    fields: &RoutineFields,
+) -> Result<&'a Tools, String> {
+    match tools {
+        Ok(tools) => Ok(tools),
+        Err(reason)
+            if fields
+                .tools
+                .iter()
+                .any(|tool| tool.tool_id.starts_with(delego_tools::mcp::ID_PREFIX)) =>
+        {
+            Err(reason.to_string())
+        }
+        Err(_) => Ok(builtins),
+    }
+}
 
 /// The most firings `routine.get` shows.
 const FIRINGS_SHOWN: u32 = 100;
@@ -611,39 +692,60 @@ enum TaskFor {
     },
 }
 
+/// What a due firing of `routine` becomes now. Every error that may pass (the store, the tool
+/// servers' tools or the inbox could not be read, an internal error making the task) is "not
+/// now", whatever its source (thirteenth to fifteenth independent reviews, 30 Nov 2026): the
+/// firing is decided again for [`INTERNAL_WAIT_MS`], then shown with it.
+#[allow(clippy::too_many_arguments)]
 fn task_for(
     database: &Database,
     workspace: WorkspaceId,
-    tools: &Tools,
+    tools: Result<&Tools, &str>,
+    builtins: &Tools,
     maker: &dyn TaskMaker,
     inbox: &Path,
     routine: &RoutineRecord,
-) -> Result<TaskFor, String> {
+) -> TaskFor {
     let fields = &routine.fields;
-    // An internal error (most often a store that could not be read) may pass: the firing is
-    // decided again for a while (thirteenth and fourteenth independent reviews, 30 Nov 2026).
+    let not_now = |reason: String| TaskFor::NotNow {
+        reason,
+        holds: false,
+    };
+    let tools = match tools_for(tools, builtins, fields) {
+        Ok(tools) => tools,
+        Err(reason) => return not_now(reason),
+    };
     let agent = match crate::agents::current(database, workspace, tools, &fields.agent_id) {
         Ok(agent) => agent,
         Err((ErrorCode::Internal, reason)) => {
-            return Ok(TaskFor::NotNow {
+            return TaskFor::NotNow {
                 reason,
                 holds: true,
-            });
+            };
         }
-        Err((_, reason)) => return Ok(TaskFor::Hold(reason)),
+        Err((_, reason)) => return TaskFor::Hold(reason),
     };
     if agent.version != fields.agent_version {
-        return Ok(TaskFor::Hold(agent_changed(fields, agent.version)));
+        return TaskFor::Hold(agent_changed(fields, agent.version));
     }
-    let reader = database.reader().map_err(|error| error.to_string())?;
-    if ledger::routine_busy(&reader, &routine.id).map_err(|error| error.to_string())? {
-        return Ok(TaskFor::Overlap);
+    let busy = database
+        .reader()
+        .map_err(|error| error.to_string())
+        .and_then(|reader| {
+            ledger::routine_busy(&reader, &routine.id).map_err(|error| error.to_string())
+        });
+    match busy {
+        Ok(true) => return TaskFor::Overlap,
+        Ok(false) => {}
+        Err(reason) => return not_now(reason),
     }
-    drop(reader);
     let (goal, inputs) = if fields.inbox.is_some() {
-        let files = new_in_inbox(routine, inbox)?;
+        let files = match new_in_inbox(routine, inbox) {
+            Ok(files) => files,
+            Err(reason) => return not_now(reason),
+        };
         if files.is_empty() {
-            return Ok(TaskFor::NothingNew);
+            return TaskFor::NothingNew;
         }
         let inputs: Vec<Value> = files
             .iter()
@@ -655,25 +757,20 @@ fn task_for(
     };
     let made = match task_now(maker, fields, &goal) {
         Ok(made) => made,
-        Err((ErrorCode::Internal, reason)) => {
-            return Ok(TaskFor::NotNow {
-                reason,
-                holds: false,
-            });
-        }
-        Err((_, reason)) => return Ok(TaskFor::Refused(reason)),
+        Err((ErrorCode::Internal, reason)) => return not_now(reason),
+        Err((_, reason)) => return TaskFor::Refused(reason),
     };
     if made.agent_version != Some(fields.agent_version) {
         let now = made.agent_version.unwrap_or_default();
-        return Ok(TaskFor::Hold(agent_changed(fields, now)));
+        return TaskFor::Hold(agent_changed(fields, now));
     }
     if let Some(reason) = above_read_only(&made.max_class, &agent.name, None) {
-        return Ok(TaskFor::Hold(reason));
+        return TaskFor::Hold(reason);
     }
     if let Some(reason) = tools_changed(fields, &made) {
-        return Ok(TaskFor::Hold(reason));
+        return TaskFor::Hold(reason);
     }
-    Ok(TaskFor::Run(
+    TaskFor::Run(
         Box::new(NewRun {
             workspace,
             task: TaskId::new(&mut SystemIds),
@@ -686,7 +783,7 @@ fn task_for(
             follows: None,
         }),
         inputs,
-    ))
+    )
 }
 
 /// Decides every instant of `routine` that came due by `clock_now`, then moves its mark there.
@@ -695,17 +792,40 @@ fn task_for(
 fn fire_due(
     database: &Database,
     workspace: WorkspaceId,
-    tools: &Tools,
+    tools: Result<&Tools, &str>,
+    builtins: &Tools,
     maker: &dyn TaskMaker,
     inbox: &Path,
     routine: &RoutineRecord,
+    deferred: &mut Deferred,
     clock_now: i64,
     now: Timestamp,
 ) -> Result<bool, String> {
-    let trigger = Trigger::parse(&routine.fields.trigger)?;
-    let (zone, _) = schedule::zone(&routine.fields.time_zone)?;
+    // A schedule that no longer computes (its trigger or zone stored as this build cannot read)
+    // can never fire: the routine is held with the reason rather than looked at in vain
+    // (fifteenth independent review).
     let from = routine.considered_until.unwrap_or(clock_now);
-    let due = schedule::instants(trigger, &zone, from, clock_now)?;
+    let schedule = Trigger::parse(&routine.fields.trigger).and_then(|trigger| {
+        let (zone, _) = schedule::zone(&routine.fields.time_zone)?;
+        let due = schedule::instants(trigger, &zone, from, clock_now)?;
+        Ok((zone, due))
+    });
+    let (zone, due) = match schedule {
+        Ok(schedule) => schedule,
+        Err(reason) => {
+            ledger::hold_routine(
+                database,
+                workspace,
+                &routine.id,
+                routine.version,
+                &format!("its schedule cannot be worked out: {reason}"),
+                event(),
+                now,
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok(false);
+        }
+    };
     if due.is_empty() {
         return Ok(false);
     }
@@ -718,6 +838,12 @@ fn fire_due(
     let latest = decisions.last().map(|(instant, _)| *instant);
     let mut created = false;
     for (instant, decision) in decisions {
+        let key = (routine.id.clone(), routine.version, instant);
+        // A firing decided again for an error and missed since says so, not "not running".
+        let missed = |otherwise: &str| match deferred.reason(&key) {
+            Some(reason) => format!("{DEFERRED_MISSED}{reason}"),
+            None => otherwise.to_string(),
+        };
         let firing = |outcome: FiringOutcome, reason: Option<String>| Firing {
             routine_id: routine.id.clone(),
             version: routine.version,
@@ -730,21 +856,17 @@ fn fire_due(
         };
         let mut hold = None;
         let (decided, run) = match decision {
-            Decision::Missed if Some(instant) == latest => (
-                firing(FiringOutcome::Missed, Some(MISSED.to_string())),
-                None,
-            ),
-            Decision::Missed => (
-                firing(FiringOutcome::Missed, Some(EARLIER.to_string())),
-                None,
-            ),
+            Decision::Missed if Some(instant) == latest => {
+                (firing(FiringOutcome::Missed, Some(missed(MISSED))), None)
+            }
+            Decision::Missed => (firing(FiringOutcome::Missed, Some(missed(EARLIER))), None),
             Decision::OnTime | Decision::Late => {
                 let outcome = if decision == Decision::OnTime {
                     FiringOutcome::OnTime
                 } else {
                     FiringOutcome::Late
                 };
-                match task_for(database, workspace, tools, maker, inbox, routine)? {
+                match task_for(database, workspace, tools, builtins, maker, inbox, routine) {
                     TaskFor::Run(run, inputs) => (
                         Firing {
                             inputs,
@@ -769,10 +891,11 @@ fn fire_due(
                     }
                     // Within the wait nothing is recorded and the mark stays: the next look
                     // decides this firing again. Past it, its reason is shown as any other.
-                    TaskFor::NotNow { reason, .. } if clock_now - instant < INTERNAL_WAIT_MS => {
-                        return Err(reason);
-                    }
                     TaskFor::NotNow { reason, holds } => {
+                        let first = deferred.met(&key, clock_now, &reason);
+                        if wait_more(decision, instant, first, clock_now) {
+                            return Err(reason);
+                        }
                         if holds {
                             hold = Some(reason.clone());
                         }
@@ -787,6 +910,7 @@ fn fire_due(
             ledger::record_firing(database, workspace, decided, run, [event(), event()], now)
                 .map_err(|error| error.to_string())?;
         failpoint::hit(failpoints::AFTER_FIRING);
+        deferred.forget(&key);
         created |= recorded && creates;
         if let Some(reason) = hold {
             // The version is no longer enabled: its mark stays where it was.
@@ -811,10 +935,12 @@ fn fire_due(
 /// Tries the task of the routine's latest firing again when its last run failed: first sets
 /// when, [`RETRY_DELAY_MS`] later, then makes the new run once that time came, while the agent
 /// is still the version the person saw. Returns whether a run was created.
+#[allow(clippy::too_many_arguments)]
 fn retry_due(
     database: &Database,
     workspace: WorkspaceId,
-    tools: &Tools,
+    tools: Result<&Tools, &str>,
+    builtins: &Tools,
     maker: &dyn TaskMaker,
     routine: &RoutineRecord,
     clock_now: i64,
@@ -831,9 +957,11 @@ fn retry_due(
         return Ok(false);
     };
     let failed = latest.latest_run_status.as_deref() == Some("FAILED");
+    // A firing that created a task has a reason only once its retry was given up.
     if latest.firing.version != routine.version
         || !failed
         || latest.attempts > routine.fields.retries
+        || latest.firing.reason.is_some()
     {
         return Ok(false);
     }
@@ -852,18 +980,42 @@ fn retry_due(
             Ok(false)
         }
         Some(due) if due <= clock_now => {
-            let agent =
-                crate::agents::current(database, workspace, tools, &routine.fields.agent_id);
-            if agent.map(|agent| agent.version).ok() != Some(routine.fields.agent_version) {
-                return Ok(false);
+            // Its task cannot be made now (a provider disabled for a while, the store or its
+            // agent unreadable): tried again at a later look, nothing held (sixth independent
+            // review, 29 Nov 2026), for [`RETRY_WAIT_MS`]; then given up with the reason
+            // (fifteenth independent review, 30 Nov 2026).
+            let not_now = |reason: String| -> Result<bool, String> {
+                if clock_now - due < RETRY_WAIT_MS {
+                    return Ok(false);
+                }
+                ledger::give_up_retry(
+                    database,
+                    workspace,
+                    key.0,
+                    key.1,
+                    key.2,
+                    latest.attempts,
+                    &format!("its retry was given up: {reason}"),
+                    event(),
+                    now,
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(false)
+            };
+            let tools = match tools_for(tools, builtins, &routine.fields) {
+                Ok(tools) => tools,
+                Err(reason) => return not_now(reason),
+            };
+            match crate::agents::current(database, workspace, tools, &routine.fields.agent_id) {
+                Ok(agent) if agent.version == routine.fields.agent_version => {}
+                Ok(agent) => return not_now(agent_changed(&routine.fields, agent.version)),
+                Err((_, reason)) => return not_now(reason),
             }
             // Fifth independent review, 28 Nov 2026 (finding 1): tried again only with the tools
             // the version recorded; otherwise the routine is held, as a firing would be.
             let changed = match task_now(maker, &routine.fields, &routine.fields.goal) {
                 Ok(made) => tools_changed(&routine.fields, &made),
-                // Core cannot make its task now (a provider disabled for a while): tried again
-                // at a later look, nothing held (sixth independent review, 29 Nov 2026).
-                Err(_) => return Ok(false),
+                Err((_, reason)) => return not_now(reason),
             };
             if let Some(reason) = changed {
                 ledger::hold_routine(
@@ -898,15 +1050,19 @@ fn retry_due(
 
 /// One look of the scheduler at every enabled routine of the workspace, by the routine clock
 /// `clock_now`. Returns whether a run was created (the worker is then woken).
+#[allow(clippy::too_many_arguments)]
 pub fn tick(
     database: &Database,
     workspace: WorkspaceId,
-    tools: &Tools,
+    tools: Result<&Tools, &str>,
+    builtins: &Tools,
     maker: &dyn TaskMaker,
     inbox: &Path,
+    deferred: &mut Deferred,
     clock_now: i64,
     now: Timestamp,
 ) -> Result<bool, String> {
+    deferred.prune(clock_now);
     let reader = database.reader().map_err(|error| error.to_string())?;
     let enabled =
         ledger::enabled_routines(&reader, workspace).map_err(|error| error.to_string())?;
@@ -914,15 +1070,84 @@ pub fn tick(
     let mut created = false;
     for routine in enabled {
         match fire_due(
-            database, workspace, tools, maker, inbox, &routine, clock_now, now,
+            database, workspace, tools, builtins, maker, inbox, &routine, deferred, clock_now, now,
         ) {
             Ok(made) => created |= made,
             Err(error) => tracing::warn!(routine = %routine.id, %error, "routine not fired"),
         }
-        match retry_due(database, workspace, tools, maker, &routine, clock_now, now) {
+        match retry_due(
+            database, workspace, tools, builtins, maker, &routine, clock_now, now,
+        ) {
             Ok(made) => created |= made,
             Err(error) => tracing::warn!(routine = %routine.id, %error, "routine task not retried"),
         }
     }
     Ok(created)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: i64 = 60 * 1000;
+
+    /// Fifteenth independent review, 30 Nov 2026 (findings 1, 2 and 4): an on-time firing that
+    /// met an error that may pass waits from its own time, so it is decided while still on time;
+    /// a late one waits from when this Core first met the error, so one passing error never
+    /// costs the one catch-up run the person asked for.
+    #[test]
+    fn a_firing_waits_from_its_time_when_on_time_and_from_the_first_error_when_late() {
+        let at = 1_000 * MINUTE;
+        // On time: from its own time, whenever the error was first met.
+        assert!(wait_more(Decision::OnTime, at, at, at));
+        assert!(wait_more(
+            Decision::OnTime,
+            at,
+            at,
+            at + INTERNAL_WAIT_MS - 1
+        ));
+        assert!(!wait_more(Decision::OnTime, at, at, at + INTERNAL_WAIT_MS));
+        assert!(!wait_more(
+            Decision::OnTime,
+            at,
+            at + 4 * MINUTE,
+            at + INTERNAL_WAIT_MS
+        ));
+        // Late (a day after its time): from the first error.
+        let first = at + 24 * 60 * MINUTE;
+        assert!(wait_more(Decision::Late, at, first, first));
+        assert!(wait_more(
+            Decision::Late,
+            at,
+            first,
+            first + INTERNAL_WAIT_MS - 1
+        ));
+        assert!(!wait_more(
+            Decision::Late,
+            at,
+            first,
+            first + INTERNAL_WAIT_MS
+        ));
+        // Always decided while on time.
+        const { assert!(INTERNAL_WAIT_MS < crate::schedule::GRACE_MS) };
+    }
+
+    /// The deferred firings keep when each first met an error and its latest error; a decided
+    /// firing is forgotten, and so is one first met more than a day ago.
+    #[test]
+    fn a_deferred_firing_keeps_its_first_error_time_and_its_latest_error() {
+        let mut deferred = Deferred::default();
+        let key = ("r1".to_string(), 1, 1_000);
+        assert_eq!(deferred.reason(&key), None);
+        assert_eq!(deferred.met(&key, 2_000, "the inbox: denied"), 2_000);
+        assert_eq!(deferred.met(&key, 3_000, "the inbox: gone"), 2_000);
+        assert_eq!(deferred.reason(&key), Some("the inbox: gone"));
+        deferred.forget(&key);
+        assert_eq!(deferred.reason(&key), None);
+        deferred.met(&key, 2_000, "the inbox: denied");
+        deferred.prune(2_000 + 24 * 60 * MINUTE - 1);
+        assert!(deferred.reason(&key).is_some());
+        deferred.prune(2_000 + 24 * 60 * MINUTE);
+        assert_eq!(deferred.reason(&key), None);
+    }
 }
