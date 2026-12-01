@@ -623,6 +623,40 @@ Found sound by the fifteenth reviewer:
 - `NEW.rowid` in a BEFORE INSERT trigger (-1 when not given);
 - the doc-comment change without any change of behaviour.
 
+**The sixteenth review (1 Dec 2026), of `a299ae1` (the one design for a routine's errors)**, by a new reviewer that did not write it. It found no critical issue, two important and five minor. Each was checked against the code and found real. Every new test fails without its fix and passes with it, except where noted:
+1. **Important: a due retry was still made however late it was first seen** (days after a sleep, with the firing's old goal). A late retry was given up on its first error, with no wait.
+   - **Fix:** a retry first seen more than 10 minutes after its time (`RETRY_LATE_MS`) is given up as not tried in time. The hour of errors is counted from when this Core first met one (`Deferred`), not from the retry's time.
+   - **Test:** `a_retry_first_seen_long_after_its_time_is_given_up_not_made`. Without the bound the retry was made two days late.
+2. **Important: the window did not show the reasons this work records.** A missed firing always read "Missed: Delego was not running then", a given-up retry showed nothing, and a held routine's pill said "its agent changed" whatever the reason.
+   - **Fix:** a missed firing shows Core's reason, a run whose retry was given up shows why, and a held routine's pill says it needs review (its reason is in "Why it stopped").
+   - **Test:** `workflows.test.tsx`.
+3. **"Delego was not running" could still be recorded falsely,** after a Core restart or a failed write.
+   - **Fix:** the text says only what is known ("not decided in time: Delego was not running then, or could not record it"), and a failed write of a firing counts as an error it met.
+4. **A wait could begin before a sleep,** so a catch-up after waking was refused on its first error.
+   - **Fix:** a wait begins again when Core did not look for over a minute, or when an on-time firing became late.
+   - **Test:** `a_wait_begins_again_after_a_gap_in_the_looks_or_when_the_firing_became_late`.
+5. **On the retry path, another agent version or an agent no longer there was tried for an hour** and never held the routine.
+   - **Fix:** both hold the routine at once, as a firing does; only an internal error may pass.
+6. **`give_up_retry` gave up a retry not yet due, or of a version not enabled.**
+   - **Fix:** it takes the routine clock's time and gives up only a due retry of an enabled version.
+   - **Test:** the ledger test, now with a case not yet due.
+7. **Tests and docs.**
+   - `a_retry_whose_task_cannot_be_made_for_an_hour_is_given_up_with_the_reason` covers the hour end to end, with the test clock stepped under a minute so Core looks all along. It covers the fifteenth review's fix and passed before this change too.
+   - The tool-server test checks that a task naming a tool server's tool is refused while their record cannot be read.
+   - The missed-firing test checks that the scheduler looked.
+   - A brief reads only the tools its task needs, as submitting does.
+   - Architecture §14's scheduler and retries say all this.
+
+Found sound by the sixteenth reviewer:
+- authority widened nowhere, and every "not now" path makes no task;
+- each firing recorded once, and the mark kept on a deferral;
+- the on-time wait under the on-time window;
+- a routine changed while deferred is not looked at;
+- the clocks;
+- the classification in `task_for`;
+- Core's `tools_for` (a task naming no tool server's tool cannot reach one, and one naming one goes through their record);
+- `give_up_retry` in one transaction with its event, and `schedule_retry`'s new condition.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

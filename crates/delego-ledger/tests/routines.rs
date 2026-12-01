@@ -719,8 +719,9 @@ fn a_firing_that_names_inbox_files_makes_them_no_longer_new() {
     );
 }
 
-/// Fifteenth independent review, 30 Nov 2026 (finding 3): a retry Core could not make for long
-/// is given up with its reason and an event; it is never scheduled again, nor made late.
+/// Fifteenth and sixteenth independent reviews: a retry Core did not make (seen too late, or its
+/// task could not be made for long) is given up with its reason and an event, only once it is
+/// due; it is never scheduled again, nor made late.
 #[test]
 fn a_retry_given_up_keeps_its_reason_and_is_never_scheduled_again() {
     let (database, path, workspace) = workspace("retry-given-up");
@@ -737,51 +738,28 @@ fn a_retry_given_up_keeps_its_reason_and_is_never_scheduled_again() {
     set_runs(&path, "FAILED");
     let due = MONDAY + 15 * 60_000;
     let reason = "its task could not be made: the provider `remote` is disabled";
-    // Nothing to give up before a retry is due.
-    assert!(
-        !delego_ledger::give_up_retry(
-            &database,
-            workspace,
-            &id,
-            1,
-            MONDAY,
-            1,
-            reason,
-            event(),
-            NOW
-        )
-        .expect("nothing due")
-    );
-    assert!(schedule_retry(&database, &id, 1, MONDAY, 1, due).expect("schedule"));
-    // Only for the attempt it was scheduled after.
-    assert!(
-        !delego_ledger::give_up_retry(
-            &database,
-            workspace,
-            &id,
-            1,
-            MONDAY,
-            2,
-            reason,
-            event(),
-            NOW
-        )
-        .expect("another attempt")
-    );
-    assert!(
+    let give_up = |attempts: u32, due_by: i64| {
         delego_ledger::give_up_retry(
             &database,
             workspace,
             &id,
             1,
             MONDAY,
-            1,
+            attempts,
+            due_by,
             reason,
             event(),
-            NOW
+            NOW,
         )
-        .expect("given up")
-    );
+        .expect("give up")
+    };
+    // Nothing to give up before a retry is scheduled.
+    assert!(!give_up(1, due));
+    assert!(schedule_retry(&database, &id, 1, MONDAY, 1, due).expect("schedule"));
+    // Not before it is due, and only for the attempt it was scheduled after.
+    assert!(!give_up(1, due - 1), "not due yet");
+    assert!(!give_up(2, due), "another attempt");
+    assert!(give_up(1, due));
     let (retry_at, kept): (Option<i64>, Option<String>) = Connection::open(&path)
         .expect("raw")
         .query_row(

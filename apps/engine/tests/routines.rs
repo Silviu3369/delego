@@ -790,6 +790,11 @@ fn a_firing_decided_again_then_missed_says_why_not_that_delego_was_off() {
     set_clock(&dir, instant("2027-01-11T08:00:01Z"));
     let_the_scheduler_look();
     assert_eq!(status_and_firings(&dir, &routine).1, Vec::new());
+    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+    assert!(
+        log.contains("the inbox:"),
+        "the scheduler looked and met the error"
+    );
     set_clock(&dir, instant("2027-01-11T08:30:01Z"));
     let (_, firings) = first_firing(&dir, &routine);
     assert_eq!(firings[0].0, "MISSED", "{firings:?}");
@@ -822,4 +827,117 @@ fn a_routine_without_tool_server_tools_fires_while_their_record_cannot_be_read()
     let (status, firings) = first_firing(&dir, &routine);
     assert_eq!(status, "ENABLED");
     assert_eq!(firings[0].0, "ON_TIME", "{firings:?}");
+}
+
+/// An Investigator routine whose task fails its completion checks, with one retry declared,
+/// enabled at 07:00 UTC; its first firing at 08:00 UTC has failed and its retry is set (for
+/// 08:15:01 UTC). Its Core, directory and id.
+fn failed_with_a_retry_set(name: &str) -> (Core, PathBuf, String) {
+    let dir = fresh_dir("engine-routines", name);
+    let core = Core::start(&dir);
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let mut definition = of_agent("delego/investigator");
+    // The task needs a search it never makes: its run fails its completion checks.
+    definition["acceptance"] = json!({"required_receipts": ["workspace.search"]});
+    definition["retries"] = json!(1);
+    let routine = add_and_enable_routine(&dir, &definition);
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let firings = wait_for_firings(&dir, &routine, 1);
+    let run = firings[0]["runs"][0].as_str().expect("run").to_string();
+    wait_for_run(&dir, &run, |body| body["status"] == "FAILED");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while firings_of(&dir, &routine)[0]["retry_at_ms"].is_null() {
+        assert!(std::time::Instant::now() < deadline, "no retry set");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(
+        firings_of(&dir, &routine)[0]["retry_at_ms"],
+        instant("2027-01-11T08:15:01Z")
+    );
+    (core, dir, routine)
+}
+
+/// Waits up to 30 s for the latest firing that created a task to keep a reason (its retry given
+/// up); returns it.
+fn given_up(dir: &Path, routine: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let firing = firings_of(dir, routine)
+            .into_iter()
+            .find(|firing| !firing["task_id"].is_null())
+            .expect("the firing with its task");
+        if firing["reason"].is_string() {
+            return firing;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not given up: {firing}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Sixteenth independent review, 1 Dec 2026 (finding 1): a retry first seen long after its time
+/// (here two days: Delego was not running) is given up with that reason, never made late for a
+/// firing long past.
+#[test]
+fn a_retry_first_seen_long_after_its_time_is_given_up_not_made() {
+    let (_core, dir, routine) = failed_with_a_retry_set("retry-late");
+    set_clock(&dir, instant("2027-01-13T09:00:00Z"));
+    let firing = given_up(&dir, &routine);
+    assert_eq!(firing["runs"].as_array().map(Vec::len), Some(1), "not made");
+    assert_eq!(firing["retry_at_ms"], Value::Null);
+    let reason = firing["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.starts_with("its retry was given up: not tried in time"),
+        "{reason}"
+    );
+}
+
+/// Sixteenth independent review (findings 1 and 7): a due retry whose task cannot be made (here
+/// the skills cannot be read) is tried again for an hour from when Core first met that, looked at
+/// all along, then given up with the error; never made meanwhile.
+#[test]
+fn a_retry_whose_task_cannot_be_made_for_an_hour_is_given_up_with_the_reason() {
+    use delego_storage::rusqlite::Connection;
+    let (_core, dir, routine) = failed_with_a_retry_set("retry-error");
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("busy timeout");
+    db.execute("ALTER TABLE skills RENAME TO skills_unreadable", [])
+        .expect("break the store");
+    // The test clock moves 50 s at a time, so Core looks all along (no gap restarts the wait).
+    let due = instant("2027-01-11T08:15:01Z");
+    let mut at = due;
+    while at < due + 60 * 60 * 1000 - 50_000 {
+        set_clock(&dir, at);
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        at += 50_000;
+    }
+    let firing = firings_of(&dir, &routine)
+        .into_iter()
+        .find(|firing| !firing["task_id"].is_null())
+        .expect("the firing with its task");
+    assert!(
+        firing["reason"].is_null(),
+        "not given up within the hour: {firing}"
+    );
+    assert_eq!(firing["runs"].as_array().map(Vec::len), Some(1), "not made");
+    // Still 50 s at a time, past the hour.
+    while at <= due + 60 * 60 * 1000 + 50_000 {
+        set_clock(&dir, at);
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        at += 50_000;
+    }
+    let firing = given_up(&dir, &routine);
+    assert_eq!(
+        firing["runs"].as_array().map(Vec::len),
+        Some(1),
+        "never made"
+    );
+    let reason = firing["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.starts_with("its retry was given up:") && reason.contains("no such table: skills"),
+        "{reason}"
+    );
 }

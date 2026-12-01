@@ -1379,11 +1379,13 @@ impl CoreState {
             self.resolve(&task.goal, &task.config, &task.acceptance, client)?;
         let follows = self.followed(task.follows.as_deref())?;
         let reader = self.database.reader().map_err(internal)?;
+        // The tools its own configuration needs, as `resolve` read them (sixteenth independent
+        // review): a brief is refused only when submitting the task would be.
         crate::brief::compose(
             &reader,
             self.workspace,
             self.now(),
-            &self.tools_now()?,
+            &self.tools_for(&config.tools)?,
             crate::brief::Task {
                 goal: &task.goal,
                 config: &config,

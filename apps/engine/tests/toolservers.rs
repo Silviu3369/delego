@@ -1331,6 +1331,11 @@ fn only_what_narrows_works_while_the_approved_tools_cannot_be_read() {
     assert!(reason.contains("could not be read now"), "{reason}");
     assert_eq!(ok(&dir, &["grant", "list"])["grants"], json!([]));
 
+    // Sixteenth independent review (finding 7): a task naming a tool server's tool is refused,
+    // never made without that tool's pin.
+    let reason = refused_task(&dir, &search_task(tool_id, "PUBLIC", json!({})));
+    assert!(reason.contains("could not be read now"), "{reason}");
+
     // The store reads again: the offer is back.
     raw()
         .execute(

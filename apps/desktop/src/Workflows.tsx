@@ -35,14 +35,15 @@ function zoned(ms: number, zone: string): string {
   }
 }
 
-function statusWords(status: string): { words: string; tone: Tone } {
+export function statusWords(status: string): { words: string; tone: Tone } {
   switch (status) {
     case "ENABLED":
       return { words: "Enabled: runs on its own", tone: "live" };
     case "PAUSED":
       return { words: "Paused", tone: "plain" };
     case "NEEDS_REVIEW":
-      return { words: "Stopped: its agent changed", tone: "warn" };
+      // Its reason is Core's, in "Why it stopped" (sixteenth independent review, 1 Dec 2026).
+      return { words: "Stopped: it needs your review", tone: "warn" };
     case "SUPERSEDED":
       return { words: "Replaced by a newer version", tone: "plain" };
     default:
@@ -50,14 +51,18 @@ function statusWords(status: string): { words: string; tone: Tone } {
   }
 }
 
-function outcomeWords(firing: FiringView): { words: string; tone: Tone } {
+/**
+ * A firing's outcome in words, with Core's reason where it has one: why a firing was missed
+ * (sixteenth independent review, 1 Dec 2026: never a cause Delego does not know).
+ */
+export function outcomeWords(firing: Pick<FiringView, "outcome" | "reason">): { words: string; tone: Tone } {
   switch (firing.outcome) {
     case "ON_TIME":
       return { words: "Ran on time", tone: "ok" };
     case "LATE":
       return { words: "Missed, then run once when Delego ran again", tone: "ok" };
     case "MISSED":
-      return { words: "Missed: Delego was not running then", tone: "plain" };
+      return { words: `Missed: ${firing.reason ?? "not decided in time"}`, tone: "plain" };
     case "OVERLAP":
       return { words: "Skipped: its previous task was still running", tone: "plain" };
     case "NOTHING_NEW":
@@ -117,6 +122,10 @@ function Firings({ routineId, zone, onOpenRun }: { routineId: string; zone: stri
             <Pill tone={outcome.tone}>{outcome.words}</Pill>
             {firing.inputs.length > 0 && <span className="small">{`Read ${firing.inputs.join(", ")}`}</span>}
             {firing.runs.length > 1 && <span className="small">{`Tried ${firing.runs.length} times`}</span>}
+            {(firing.outcome === "ON_TIME" || firing.outcome === "LATE") && firing.reason && (
+              // A run whose retry was given up says why (sixteenth independent review).
+              <span className="small">{firing.reason}</span>
+            )}
             {run && (
               <button type="button" className="btn btn-quiet" onClick={() => onOpenRun(run)} aria-label={`Open the task of ${firing.local_time}`}>
                 Open the task

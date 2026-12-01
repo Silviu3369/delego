@@ -886,12 +886,13 @@ pub fn schedule_retry(
     })
 }
 
-/// Gives up the retry of a firing whose task Core could not make again for long (fifteenth
-/// independent review, 30 Nov 2026): its retry is no longer due, the firing keeps `reason`, and
-/// the event `routine.retry_given_up` says so on the workspace stream. Only while the retry is
-/// due, after exactly `attempts` runs. Invariant: a retry is never made late, for a firing long
-/// past, and a cause that does not pass is shown rather than tried again forever. Returns
-/// whether it was given up.
+/// Gives up the retry of a firing that Core did not make (fifteenth and sixteenth independent
+/// reviews): seen too late, or its task could not be made again for long. The retry is no
+/// longer due, the firing keeps `reason`, and the event `routine.retry_given_up` says so on the
+/// workspace stream. Only while the retry is due by `due_by` (the routine clock), after exactly
+/// `attempts` runs, the version still enabled. Invariant: a retry is never made late, for a
+/// firing long past, and a cause that does not pass is shown rather than tried again forever.
+/// Returns whether it was given up.
 #[allow(clippy::too_many_arguments)]
 pub fn give_up_retry(
     database: &Database,
@@ -900,6 +901,7 @@ pub fn give_up_retry(
     version: u32,
     scheduled_at: i64,
     attempts: u32,
+    due_by: i64,
     reason: &str,
     event_id: EventId,
     now: Timestamp,
@@ -910,16 +912,17 @@ pub fn give_up_retry(
         let set = tx.execute(
             "UPDATE routine_firings SET retry_at = NULL, reason = ?5
              WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3 AND attempts = ?4
-               AND retry_at IS NOT NULL
+               AND retry_at IS NOT NULL AND retry_at <= ?7
                AND EXISTS (SELECT 1 FROM routines r WHERE r.id = ?1 AND r.version = ?2
-                           AND r.workspace_id = ?6)",
+                           AND r.workspace_id = ?6 AND r.status = 'ENABLED')",
             params![
                 id,
                 version,
                 scheduled_at,
                 attempts,
                 reason,
-                workspace.to_string()
+                workspace.to_string(),
+                due_by
             ],
         )?;
         if set != 1 {

@@ -64,46 +64,116 @@ pub const INTERNAL_WAIT_MS: i64 = 5 * 60 * 1000;
 const _: () = assert!(INTERNAL_WAIT_MS < crate::schedule::GRACE_MS);
 
 /// How long a due retry is tried again when its task cannot be made (a provider disabled for a
-/// while, its agent or the store unreadable), before it is given up with the reason (fifteenth
-/// independent review): never made late for a firing long past, never tried forever unseen.
+/// while, the store unreadable), from when this Core first met that, before it is given up with
+/// the reason (fifteenth and sixteenth independent reviews): never tried forever unseen.
 pub const RETRY_WAIT_MS: i64 = 60 * 60 * 1000;
+
+/// How late after its time a retry may first be seen and still be made (sixteenth independent
+/// review, 1 Dec 2026). One seen later (Delego was not running, or could not look) is given up:
+/// a retry is never made late, for a firing long past, as no firing is caught up unasked.
+pub const RETRY_LATE_MS: i64 = crate::schedule::GRACE_MS;
+
+/// Why a retry seen too late was given up.
+const LATE_RETRY: &str = "not tried in time: Delego was not running when it was due (the PC off or asleep), or could not look";
+
+/// A gap between two looks longer than this means this Core did not look in between (asleep or
+/// stopped): a wait that began before it begins again (sixteenth independent review).
+const LOOK_GAP_MS: i64 = 60 * 1000;
 
 /// What a missed firing that was decided again for an error says, before that error.
 const DEFERRED_MISSED: &str = "it could not be decided while it was due: ";
 
-/// The due firings this Core decided again for an error that may pass, by routine, version and
-/// instant: when it first met an error for each, by the routine clock, and the latest error.
-/// Kept in memory (fifteenth independent review): a Core started again waits afresh.
+/// One firing's or retry's errors as this Core met them, by the routine clock.
+#[derive(Debug, Clone)]
+struct Met {
+    /// When the current wait began.
+    first: i64,
+    /// When it was last met.
+    last: i64,
+    /// Whether it was met as a late firing (the wait begins again when that changes).
+    late: bool,
+    /// The latest error.
+    reason: String,
+}
+
+impl Met {
+    /// Met `reason` at `clock_now`, as a late firing or not: the wait begins again when the
+    /// kind changed, or when this Core did not look for longer than [`LOOK_GAP_MS`].
+    fn again(&mut self, clock_now: i64, late: bool, reason: &str) {
+        if self.late != late || clock_now - self.last > LOOK_GAP_MS {
+            self.first = clock_now;
+        }
+        self.last = clock_now;
+        self.late = late;
+        self.reason = reason.to_string();
+    }
+}
+
+/// The due firings and retries this Core decided again for an error that may pass, and the
+/// retries it saw due: when each wait began, by the routine clock, and the latest error. Kept in
+/// memory (fifteenth and sixteenth independent reviews): a Core started again waits afresh.
 #[derive(Debug, Default)]
 pub struct Deferred {
-    met: BTreeMap<(String, u32, i64), (i64, String)>,
+    /// By routine, version and instant.
+    firings: BTreeMap<(String, u32, i64), Met>,
+    /// By routine, version, instant and attempts: when this Core first saw the retry due, and
+    /// the errors it met making it.
+    retries_seen: BTreeMap<(String, u32, i64, u32), i64>,
+    retries: BTreeMap<(String, u32, i64, u32), Met>,
 }
 
 impl Deferred {
-    /// The firing `key` met `reason` at `clock_now`; when it first met an error.
-    fn met(&mut self, key: &(String, u32, i64), clock_now: i64, reason: &str) -> i64 {
-        let entry = self
-            .met
-            .entry(key.clone())
-            .or_insert_with(|| (clock_now, String::new()));
-        entry.1 = reason.to_string();
-        entry.0
+    /// The firing `key` met `reason` at `clock_now` (as a late firing or not); when its wait
+    /// began.
+    fn met(&mut self, key: &(String, u32, i64), clock_now: i64, late: bool, reason: &str) -> i64 {
+        let entry = self.firings.entry(key.clone()).or_insert_with(|| Met {
+            first: clock_now,
+            last: clock_now,
+            late,
+            reason: String::new(),
+        });
+        entry.again(clock_now, late, reason);
+        entry.first
     }
 
     /// The latest error the firing `key` met, if it was decided again for one.
     fn reason(&self, key: &(String, u32, i64)) -> Option<&str> {
-        self.met.get(key).map(|(_, reason)| reason.as_str())
+        self.firings.get(key).map(|met| met.reason.as_str())
     }
 
     fn forget(&mut self, key: &(String, u32, i64)) {
-        self.met.remove(key);
+        self.firings.remove(key);
     }
 
-    /// Forgets the firings first met more than a day ago: decided since, or of a routine no
-    /// longer enabled.
+    /// When this Core first saw the retry `key` due.
+    fn retry_seen(&mut self, key: &(String, u32, i64, u32), clock_now: i64) -> i64 {
+        *self.retries_seen.entry(key.clone()).or_insert(clock_now)
+    }
+
+    /// The retry `key` met `reason` at `clock_now`; when its wait began.
+    fn retry_met(&mut self, key: &(String, u32, i64, u32), clock_now: i64, reason: &str) -> i64 {
+        let entry = self.retries.entry(key.clone()).or_insert_with(|| Met {
+            first: clock_now,
+            last: clock_now,
+            late: false,
+            reason: String::new(),
+        });
+        entry.again(clock_now, false, reason);
+        entry.first
+    }
+
+    fn forget_retry(&mut self, key: &(String, u32, i64, u32)) {
+        self.retries_seen.remove(key);
+        self.retries.remove(key);
+    }
+
+    /// Forgets what was last met, or first seen, more than a day ago: decided since, or of a
+    /// routine no longer enabled.
     fn prune(&mut self, clock_now: i64) {
-        self.met
-            .retain(|_, (first, _)| clock_now - *first < 24 * 60 * 60 * 1000);
+        let day = 24 * 60 * 60 * 1000;
+        self.firings.retain(|_, met| clock_now - met.last < day);
+        self.retries.retain(|_, met| clock_now - met.last < day);
+        self.retries_seen.retain(|_, seen| clock_now - *seen < day);
     }
 }
 
@@ -156,7 +226,9 @@ pub mod failpoints {
     pub const AFTER_FIRING: &str = "routine.after_firing";
 }
 
-const MISSED: &str = "Delego was not running at that time (the PC was off or asleep)";
+// Only what is known: Delego did not decide it in time (it was not running, the PC off or
+// asleep, or it could not record it); an error it met is said instead when it is known.
+const MISSED: &str = "not decided in time: Delego was not running then (the PC off or asleep), or could not record it";
 const EARLIER: &str = "a later firing came due at the same time; only the latest may run";
 const OVERLAP: &str = "the routine's previous task was still running";
 const NOTHING_NEW: &str = "nothing new in the inbox since the previous firing";
@@ -892,7 +964,8 @@ fn fire_due(
                     // Within the wait nothing is recorded and the mark stays: the next look
                     // decides this firing again. Past it, its reason is shown as any other.
                     TaskFor::NotNow { reason, holds } => {
-                        let first = deferred.met(&key, clock_now, &reason);
+                        let late = decision == Decision::Late;
+                        let first = deferred.met(&key, clock_now, late, &reason);
                         if wait_more(decision, instant, first, clock_now) {
                             return Err(reason);
                         }
@@ -907,8 +980,18 @@ fn fire_due(
         let creates = run.is_some();
         failpoint::hit(failpoints::BEFORE_FIRING);
         let recorded =
-            ledger::record_firing(database, workspace, decided, run, [event(), event()], now)
-                .map_err(|error| error.to_string())?;
+            match ledger::record_firing(database, workspace, decided, run, [event(), event()], now)
+            {
+                Ok(recorded) => recorded,
+                // Not recorded: decided again at the next look, and if it is missed meanwhile,
+                // it says so with this error (sixteenth independent review).
+                Err(error) => {
+                    let error = error.to_string();
+                    let late = decision == Decision::Late;
+                    deferred.met(&key, clock_now, late, &error);
+                    return Err(error);
+                }
+            };
         failpoint::hit(failpoints::AFTER_FIRING);
         deferred.forget(&key);
         created |= recorded && creates;
@@ -943,6 +1026,7 @@ fn retry_due(
     builtins: &Tools,
     maker: &dyn TaskMaker,
     routine: &RoutineRecord,
+    deferred: &mut Deferred,
     clock_now: i64,
     now: Timestamp,
 ) -> Result<bool, String> {
@@ -980,14 +1064,8 @@ fn retry_due(
             Ok(false)
         }
         Some(due) if due <= clock_now => {
-            // Its task cannot be made now (a provider disabled for a while, the store or its
-            // agent unreadable): tried again at a later look, nothing held (sixth independent
-            // review, 29 Nov 2026), for [`RETRY_WAIT_MS`]; then given up with the reason
-            // (fifteenth independent review, 30 Nov 2026).
-            let not_now = |reason: String| -> Result<bool, String> {
-                if clock_now - due < RETRY_WAIT_MS {
-                    return Ok(false);
-                }
+            let retry = (routine.id.clone(), routine.version, key.2, latest.attempts);
+            let give_up = |reason: &str| -> Result<bool, String> {
                 ledger::give_up_retry(
                     database,
                     workspace,
@@ -995,6 +1073,7 @@ fn retry_due(
                     key.1,
                     key.2,
                     latest.attempts,
+                    clock_now,
                     &format!("its retry was given up: {reason}"),
                     event(),
                     now,
@@ -1002,20 +1081,46 @@ fn retry_due(
                 .map_err(|error| error.to_string())?;
                 Ok(false)
             };
+            // First seen long after its time: never made late (sixteenth independent review).
+            if deferred.retry_seen(&retry, clock_now) - due > RETRY_LATE_MS {
+                deferred.forget_retry(&retry);
+                return give_up(LATE_RETRY);
+            }
+            // Its task cannot be made now (a provider disabled for a while, the store unreadable):
+            // tried again at a later look, nothing held (sixth independent review, 29 Nov 2026),
+            // for [`RETRY_WAIT_MS`] from when this Core first met that; then given up with the
+            // reason (fifteenth and sixteenth independent reviews).
+            let mut not_now = |reason: String| -> Result<bool, String> {
+                if clock_now - deferred.retry_met(&retry, clock_now, &reason) < RETRY_WAIT_MS {
+                    return Ok(false);
+                }
+                give_up(&reason)
+            };
             let tools = match tools_for(tools, builtins, &routine.fields) {
                 Ok(tools) => tools,
                 Err(reason) => return not_now(reason),
             };
-            match crate::agents::current(database, workspace, tools, &routine.fields.agent_id) {
-                Ok(agent) if agent.version == routine.fields.agent_version => {}
-                Ok(agent) => return not_now(agent_changed(&routine.fields, agent.version)),
-                Err((_, reason)) => return not_now(reason),
-            }
+            // Another agent version, or an agent that is no longer there, holds the routine at
+            // once, as a firing would (sixteenth independent review); an internal error may pass.
+            let held = match crate::agents::current(
+                database,
+                workspace,
+                tools,
+                &routine.fields.agent_id,
+            ) {
+                Ok(agent) if agent.version == routine.fields.agent_version => None,
+                Ok(agent) => Some(agent_changed(&routine.fields, agent.version)),
+                Err((ErrorCode::Internal, reason)) => return not_now(reason),
+                Err((_, reason)) => Some(reason),
+            };
             // Fifth independent review, 28 Nov 2026 (finding 1): tried again only with the tools
             // the version recorded; otherwise the routine is held, as a firing would be.
-            let changed = match task_now(maker, &routine.fields, &routine.fields.goal) {
-                Ok(made) => tools_changed(&routine.fields, &made),
-                Err((_, reason)) => return not_now(reason),
+            let changed = match held {
+                Some(reason) => Some(reason),
+                None => match task_now(maker, &routine.fields, &routine.fields.goal) {
+                    Ok(made) => tools_changed(&routine.fields, &made),
+                    Err((_, reason)) => return not_now(reason),
+                },
             };
             if let Some(reason) = changed {
                 ledger::hold_routine(
@@ -1030,7 +1135,7 @@ fn retry_due(
                 .map_err(|error| error.to_string())?;
                 return Ok(false);
             }
-            ledger::retry_firing(
+            let made = ledger::retry_firing(
                 database,
                 workspace,
                 key.0,
@@ -1042,7 +1147,9 @@ fn retry_due(
                 [event(), event()],
                 now,
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+            deferred.forget_retry(&retry);
+            Ok(made)
         }
         Some(_) => Ok(false),
     }
@@ -1076,7 +1183,7 @@ pub fn tick(
             Err(error) => tracing::warn!(routine = %routine.id, %error, "routine not fired"),
         }
         match retry_due(
-            database, workspace, tools, builtins, maker, &routine, clock_now, now,
+            database, workspace, tools, builtins, maker, &routine, deferred, clock_now, now,
         ) {
             Ok(made) => created |= made,
             Err(error) => tracing::warn!(routine = %routine.id, %error, "routine task not retried"),
@@ -1139,15 +1246,46 @@ mod tests {
         let mut deferred = Deferred::default();
         let key = ("r1".to_string(), 1, 1_000);
         assert_eq!(deferred.reason(&key), None);
-        assert_eq!(deferred.met(&key, 2_000, "the inbox: denied"), 2_000);
-        assert_eq!(deferred.met(&key, 3_000, "the inbox: gone"), 2_000);
+        assert_eq!(deferred.met(&key, 2_000, false, "the inbox: denied"), 2_000);
+        assert_eq!(deferred.met(&key, 3_000, false, "the inbox: gone"), 2_000);
         assert_eq!(deferred.reason(&key), Some("the inbox: gone"));
         deferred.forget(&key);
         assert_eq!(deferred.reason(&key), None);
-        deferred.met(&key, 2_000, "the inbox: denied");
+        deferred.met(&key, 2_000, false, "the inbox: denied");
         deferred.prune(2_000 + 24 * 60 * MINUTE - 1);
         assert!(deferred.reason(&key).is_some());
         deferred.prune(2_000 + 24 * 60 * MINUTE);
         assert_eq!(deferred.reason(&key), None);
+    }
+
+    /// Sixteenth independent review, 1 Dec 2026 (finding 4): a wait begins again when this Core
+    /// did not look for a while (asleep, stopped) and when an on-time firing became late, so one
+    /// passing error after a wake-up never costs the catch-up run.
+    #[test]
+    fn a_wait_begins_again_after_a_gap_in_the_looks_or_when_the_firing_became_late() {
+        let mut deferred = Deferred::default();
+        let key = ("r1".to_string(), 1, 0);
+        assert_eq!(deferred.met(&key, 1_000, false, "busy"), 1_000);
+        assert_eq!(
+            deferred.met(&key, 2_000, false, "busy"),
+            1_000,
+            "a look a second later"
+        );
+        let woke = 2_000 + LOOK_GAP_MS + 1;
+        assert_eq!(deferred.met(&key, woke, false, "busy"), woke, "after a gap");
+        assert_eq!(
+            deferred.met(&key, woke + 1_000, true, "busy"),
+            woke + 1_000,
+            "now late"
+        );
+        assert_eq!(deferred.met(&key, woke + 2_000, true, "busy"), woke + 1_000);
+        // A retry: first seen kept; its errors' wait begins again after a gap too.
+        let retry = ("r1".to_string(), 1, 0, 1);
+        assert_eq!(deferred.retry_seen(&retry, 5_000), 5_000);
+        assert_eq!(deferred.retry_seen(&retry, 9_000), 5_000);
+        assert_eq!(deferred.retry_met(&retry, 5_000, "busy"), 5_000);
+        assert_eq!(deferred.retry_met(&retry, 6_000, "busy"), 5_000);
+        deferred.forget_retry(&retry);
+        assert_eq!(deferred.retry_seen(&retry, 9_000), 9_000, "forgotten");
     }
 }
