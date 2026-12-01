@@ -788,3 +788,48 @@ fn a_retry_given_up_keeps_its_reason_and_is_never_scheduled_again() {
         .expect("not made")
     );
 }
+
+/// Seventeenth independent review, 1 Dec 2026 (finding 7): a retry of a version that is no
+/// longer enabled (paused, held, replaced) is never given up from the scheduler, nor made.
+#[test]
+fn a_retry_of_a_version_not_enabled_is_not_given_up() {
+    let (database, path, workspace) = workspace("retry-paused");
+    let id = enabled(&database, workspace);
+    record_firing(
+        &database,
+        workspace,
+        on_time(&id, 1, MONDAY),
+        Some(new_run(workspace)),
+        events(),
+        NOW,
+    )
+    .expect("fire");
+    set_runs(&path, "FAILED");
+    let due = MONDAY + 15 * 60_000;
+    assert!(schedule_retry(&database, &id, 1, MONDAY, 1, due).expect("schedule"));
+    disable_routine(&database, workspace, &id, event(), NOW).expect("pause");
+    assert!(
+        !delego_ledger::give_up_retry(
+            &database,
+            workspace,
+            &id,
+            1,
+            MONDAY,
+            1,
+            due,
+            "its retry was given up: not made within an hour of its time",
+            event(),
+            NOW,
+        )
+        .expect("not enabled")
+    );
+    let (retry_at, reason): (Option<i64>, Option<String>) = Connection::open(&path)
+        .expect("raw")
+        .query_row(
+            "SELECT retry_at, reason FROM routine_firings WHERE routine_id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the firing");
+    assert_eq!((retry_at, reason), (Some(due), None), "left as it was");
+}

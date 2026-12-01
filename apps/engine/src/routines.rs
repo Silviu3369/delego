@@ -52,88 +52,70 @@ type Tools = BTreeMap<String, ToolDescriptor>;
 /// How long after a failed run its task is tried again (Silviu, 21 Nov 2026).
 pub const RETRY_DELAY_MS: i64 = 15 * 60 * 1000;
 
-/// How long a due firing is decided again when deciding it met an error that may pass (the
-/// store, the tool servers' tools or the inbox could not be read, Core met an internal error
-/// making its task), before it is refused, or its routine held when its agent could not be
-/// read, with that error (fourteenth and fifteenth independent reviews, 30 Nov 2026). An on-time
-/// firing waits from its own time; a late one from when this Core first met the error.
+/// How long a late firing (`LATEST_ONCE`, after its on-time window) is decided again when
+/// deciding it met an error that may pass (the store, the tool servers' tools or the inbox could
+/// not be read, Core met an internal error making its task), from when this Core first met one as
+/// late, before it is refused, or its routine held when its agent could not be read, with that
+/// error. An on-time firing that meets one is decided again through its whole on-time window: it
+/// is then missed with that error, or late (seventeenth independent review, 1 Dec 2026).
 pub const INTERNAL_WAIT_MS: i64 = 5 * 60 * 1000;
 
-// An on-time firing that waited is decided while it is still on time, never recorded later as
-// missed.
-const _: () = assert!(INTERNAL_WAIT_MS < crate::schedule::GRACE_MS);
+/// How long after its time a retry may be made (seventeenth independent review, 1 Dec 2026),
+/// by the routine clock alone: past it the retry is given up, with the latest error it met or as
+/// not made in time. A retry is never made later, for a firing long past, whatever happened
+/// meanwhile (Delego off, the routine paused, its task not made).
+pub const RETRY_WINDOW_MS: i64 = 60 * 60 * 1000;
 
-/// How long a due retry is tried again when its task cannot be made (a provider disabled for a
-/// while, the store unreadable), from when this Core first met that, before it is given up with
-/// the reason (fifteenth and sixteenth independent reviews): never tried forever unseen.
-pub const RETRY_WAIT_MS: i64 = 60 * 60 * 1000;
-
-/// How late after its time a retry may first be seen and still be made (sixteenth independent
-/// review, 1 Dec 2026). One seen later (Delego was not running, or could not look) is given up:
-/// a retry is never made late, for a firing long past, as no firing is caught up unasked.
-pub const RETRY_LATE_MS: i64 = crate::schedule::GRACE_MS;
-
-/// Why a retry seen too late was given up.
-const LATE_RETRY: &str = "not tried in time: Delego was not running when it was due (the PC off or asleep), or could not look";
-
-/// A gap between two looks longer than this means this Core did not look in between (asleep or
-/// stopped): a wait that began before it begins again (sixteenth independent review).
-const LOOK_GAP_MS: i64 = 60 * 1000;
+/// Why a retry past its hour was given up when no error is known.
+const NOT_MADE_IN_TIME: &str = "not made within an hour of its time";
 
 /// What a missed firing that was decided again for an error says, before that error.
 const DEFERRED_MISSED: &str = "it could not be decided while it was due: ";
 
-/// One firing's or retry's errors as this Core met them, by the routine clock.
+/// One due firing's errors as this Core met them, by the routine clock.
 #[derive(Debug, Clone)]
 struct Met {
-    /// When the current wait began.
-    first: i64,
-    /// When it was last met.
+    /// When this Core first met an error for it as a late firing.
+    late_since: Option<i64>,
+    /// When it last met one.
     last: i64,
-    /// Whether it was met as a late firing (the wait begins again when that changes).
-    late: bool,
     /// The latest error.
     reason: String,
 }
 
-impl Met {
-    /// Met `reason` at `clock_now`, as a late firing or not: the wait begins again when the
-    /// kind changed, or when this Core did not look for longer than [`LOOK_GAP_MS`].
-    fn again(&mut self, clock_now: i64, late: bool, reason: &str) {
-        if self.late != late || clock_now - self.last > LOOK_GAP_MS {
-            self.first = clock_now;
-        }
-        self.last = clock_now;
-        self.late = late;
-        self.reason = reason.to_string();
-    }
-}
-
-/// The due firings and retries this Core decided again for an error that may pass, and the
-/// retries it saw due: when each wait began, by the routine clock, and the latest error. Kept in
-/// memory (fifteenth and sixteenth independent reviews): a Core started again waits afresh.
+/// The errors this Core met deciding due firings and making due retries (fifteenth to
+/// seventeenth independent reviews). Kept in memory, and used only for a late firing's wait and
+/// for the reason a firing or a retry is shown with: every other rule is by the routine clock
+/// alone, so a Core started again decides as before.
 #[derive(Debug, Default)]
 pub struct Deferred {
     /// By routine, version and instant.
     firings: BTreeMap<(String, u32, i64), Met>,
-    /// By routine, version, instant and attempts: when this Core first saw the retry due, and
-    /// the errors it met making it.
-    retries_seen: BTreeMap<(String, u32, i64, u32), i64>,
-    retries: BTreeMap<(String, u32, i64, u32), Met>,
+    /// By routine, version, instant and attempts: when last met, and the latest error.
+    retries: BTreeMap<(String, u32, i64, u32), (i64, String)>,
 }
 
 impl Deferred {
-    /// The firing `key` met `reason` at `clock_now` (as a late firing or not); when its wait
-    /// began.
-    fn met(&mut self, key: &(String, u32, i64), clock_now: i64, late: bool, reason: &str) -> i64 {
+    /// The firing `key` met `reason` at `clock_now`, as a late firing or not; when this Core
+    /// first met one for it as late (`None` while it is on time).
+    fn met(
+        &mut self,
+        key: &(String, u32, i64),
+        clock_now: i64,
+        late: bool,
+        reason: &str,
+    ) -> Option<i64> {
         let entry = self.firings.entry(key.clone()).or_insert_with(|| Met {
-            first: clock_now,
+            late_since: None,
             last: clock_now,
-            late,
             reason: String::new(),
         });
-        entry.again(clock_now, late, reason);
-        entry.first
+        if late && entry.late_since.is_none() {
+            entry.late_since = Some(clock_now);
+        }
+        entry.last = clock_now;
+        entry.reason = reason.to_string();
+        entry.late_since
     }
 
     /// The latest error the firing `key` met, if it was decided again for one.
@@ -145,48 +127,39 @@ impl Deferred {
         self.firings.remove(key);
     }
 
-    /// When this Core first saw the retry `key` due.
-    fn retry_seen(&mut self, key: &(String, u32, i64, u32), clock_now: i64) -> i64 {
-        *self.retries_seen.entry(key.clone()).or_insert(clock_now)
+    /// The retry `key` met `reason` at `clock_now`.
+    fn retry_met(&mut self, key: &(String, u32, i64, u32), clock_now: i64, reason: &str) {
+        self.retries
+            .insert(key.clone(), (clock_now, reason.to_string()));
     }
 
-    /// The retry `key` met `reason` at `clock_now`; when its wait began.
-    fn retry_met(&mut self, key: &(String, u32, i64, u32), clock_now: i64, reason: &str) -> i64 {
-        let entry = self.retries.entry(key.clone()).or_insert_with(|| Met {
-            first: clock_now,
-            last: clock_now,
-            late: false,
-            reason: String::new(),
-        });
-        entry.again(clock_now, false, reason);
-        entry.first
+    /// The latest error the retry `key` met, if any.
+    fn retry_reason(&self, key: &(String, u32, i64, u32)) -> Option<&str> {
+        self.retries.get(key).map(|(_, reason)| reason.as_str())
     }
 
     fn forget_retry(&mut self, key: &(String, u32, i64, u32)) {
-        self.retries_seen.remove(key);
         self.retries.remove(key);
     }
 
-    /// Forgets what was last met, or first seen, more than a day ago: decided since, or of a
-    /// routine no longer enabled.
+    /// Forgets what was last met more than a day ago: decided since, or of a routine no longer
+    /// enabled.
     fn prune(&mut self, clock_now: i64) {
         let day = 24 * 60 * 60 * 1000;
         self.firings.retain(|_, met| clock_now - met.last < day);
-        self.retries.retain(|_, met| clock_now - met.last < day);
-        self.retries_seen.retain(|_, seen| clock_now - *seen < day);
+        self.retries.retain(|_, (last, _)| clock_now - *last < day);
     }
 }
 
 /// Whether a due firing that met an error that may pass is decided again at a later look rather
-/// than now. An on-time firing waits from its own time, so it is decided while still on time; a
-/// late one waits from when this Core first met the error.
-fn wait_more(decision: Decision, instant: i64, first_met: i64, clock_now: i64) -> bool {
-    let from = if decision == Decision::OnTime {
-        instant
-    } else {
-        first_met
-    };
-    clock_now - from < INTERNAL_WAIT_MS
+/// than now: always while it is on time (its window then makes it missed or late); a late one
+/// for [`INTERNAL_WAIT_MS`] from when this Core first met one as late.
+fn wait_more(decision: Decision, late_since: Option<i64>, clock_now: i64) -> bool {
+    match (decision, late_since) {
+        (Decision::Late, Some(since)) => clock_now - since < INTERNAL_WAIT_MS,
+        // On time: its window decides it later. Late but never met as late: it begins now.
+        _ => true,
+    }
 }
 
 /// The tools a routine's look uses: the tool servers' as read; when they could not be read,
@@ -965,8 +938,8 @@ fn fire_due(
                     // decides this firing again. Past it, its reason is shown as any other.
                     TaskFor::NotNow { reason, holds } => {
                         let late = decision == Decision::Late;
-                        let first = deferred.met(&key, clock_now, late, &reason);
-                        if wait_more(decision, instant, first, clock_now) {
+                        let since = deferred.met(&key, clock_now, late, &reason);
+                        if wait_more(decision, since, clock_now) {
                             return Err(reason);
                         }
                         if holds {
@@ -987,8 +960,10 @@ fn fire_due(
                 // it says so with this error (sixteenth independent review).
                 Err(error) => {
                     let error = error.to_string();
-                    let late = decision == Decision::Late;
-                    deferred.met(&key, clock_now, late, &error);
+                    if decision != Decision::Missed {
+                        let late = decision == Decision::Late;
+                        deferred.met(&key, clock_now, late, &error);
+                    }
                     return Err(error);
                 }
             };
@@ -1081,20 +1056,22 @@ fn retry_due(
                 .map_err(|error| error.to_string())?;
                 Ok(false)
             };
-            // First seen long after its time: never made late (sixteenth independent review).
-            if deferred.retry_seen(&retry, clock_now) - due > RETRY_LATE_MS {
+            // Made only within its hour, by the routine clock alone (seventeenth independent
+            // review): past it, given up with the latest error it met, or as not made in time.
+            if clock_now - due >= RETRY_WINDOW_MS {
+                let reason = deferred
+                    .retry_reason(&retry)
+                    .unwrap_or(NOT_MADE_IN_TIME)
+                    .to_string();
                 deferred.forget_retry(&retry);
-                return give_up(LATE_RETRY);
+                return give_up(&reason);
             }
             // Its task cannot be made now (a provider disabled for a while, the store unreadable):
-            // tried again at a later look, nothing held (sixth independent review, 29 Nov 2026),
-            // for [`RETRY_WAIT_MS`] from when this Core first met that; then given up with the
-            // reason (fifteenth and sixteenth independent reviews).
+            // tried again at a later look within its hour, nothing held (sixth independent
+            // review, 29 Nov 2026).
             let mut not_now = |reason: String| -> Result<bool, String> {
-                if clock_now - deferred.retry_met(&retry, clock_now, &reason) < RETRY_WAIT_MS {
-                    return Ok(false);
-                }
-                give_up(&reason)
+                deferred.retry_met(&retry, clock_now, &reason);
+                Ok(false)
             };
             let tools = match tools_for(tools, builtins, &routine.fields) {
                 Ok(tools) => tools,
@@ -1198,56 +1175,44 @@ mod tests {
 
     const MINUTE: i64 = 60 * 1000;
 
-    /// Fifteenth independent review, 30 Nov 2026 (findings 1, 2 and 4): an on-time firing that
-    /// met an error that may pass waits from its own time, so it is decided while still on time;
-    /// a late one waits from when this Core first met the error, so one passing error never
-    /// costs the one catch-up run the person asked for.
+    /// Seventeenth independent review, 1 Dec 2026: an on-time firing that met an error that may
+    /// pass waits through its on-time window (it is then missed with the error, or late); a late
+    /// one waits from when this Core first met one as late.
     #[test]
-    fn a_firing_waits_from_its_time_when_on_time_and_from_the_first_error_when_late() {
-        let at = 1_000 * MINUTE;
-        // On time: from its own time, whenever the error was first met.
-        assert!(wait_more(Decision::OnTime, at, at, at));
-        assert!(wait_more(
-            Decision::OnTime,
-            at,
-            at,
-            at + INTERNAL_WAIT_MS - 1
-        ));
-        assert!(!wait_more(Decision::OnTime, at, at, at + INTERNAL_WAIT_MS));
-        assert!(!wait_more(
-            Decision::OnTime,
-            at,
-            at + 4 * MINUTE,
-            at + INTERNAL_WAIT_MS
-        ));
-        // Late (a day after its time): from the first error.
-        let first = at + 24 * 60 * MINUTE;
-        assert!(wait_more(Decision::Late, at, first, first));
+    fn an_on_time_firing_waits_through_its_window_and_a_late_one_from_its_first_late_error() {
+        assert!(wait_more(Decision::OnTime, None, 0));
+        assert!(wait_more(Decision::OnTime, None, 9 * MINUTE));
+        let since = 1_000 * MINUTE;
+        assert!(wait_more(Decision::Late, None, since));
         assert!(wait_more(
             Decision::Late,
-            at,
-            first,
-            first + INTERNAL_WAIT_MS - 1
+            Some(since),
+            since + INTERNAL_WAIT_MS - 1
         ));
         assert!(!wait_more(
             Decision::Late,
-            at,
-            first,
-            first + INTERNAL_WAIT_MS
+            Some(since),
+            since + INTERNAL_WAIT_MS
         ));
-        // Always decided while on time.
-        const { assert!(INTERNAL_WAIT_MS < crate::schedule::GRACE_MS) };
     }
 
-    /// The deferred firings keep when each first met an error and its latest error; a decided
-    /// firing is forgotten, and so is one first met more than a day ago.
+    /// A deferred firing keeps its latest error, and when it was first met as late; a decided
+    /// firing is forgotten, and so is one not met for a day. A retry keeps its latest error.
     #[test]
-    fn a_deferred_firing_keeps_its_first_error_time_and_its_latest_error() {
+    fn a_deferred_firing_keeps_its_latest_error_and_when_it_was_first_late() {
         let mut deferred = Deferred::default();
         let key = ("r1".to_string(), 1, 1_000);
         assert_eq!(deferred.reason(&key), None);
-        assert_eq!(deferred.met(&key, 2_000, false, "the inbox: denied"), 2_000);
-        assert_eq!(deferred.met(&key, 3_000, false, "the inbox: gone"), 2_000);
+        assert_eq!(deferred.met(&key, 2_000, false, "the inbox: denied"), None);
+        assert_eq!(deferred.reason(&key), Some("the inbox: denied"));
+        assert_eq!(
+            deferred.met(&key, 3_000, true, "the inbox: gone"),
+            Some(3_000)
+        );
+        assert_eq!(
+            deferred.met(&key, 9_000, true, "the inbox: gone"),
+            Some(3_000)
+        );
         assert_eq!(deferred.reason(&key), Some("the inbox: gone"));
         deferred.forget(&key);
         assert_eq!(deferred.reason(&key), None);
@@ -1256,36 +1221,12 @@ mod tests {
         assert!(deferred.reason(&key).is_some());
         deferred.prune(2_000 + 24 * 60 * MINUTE);
         assert_eq!(deferred.reason(&key), None);
-    }
-
-    /// Sixteenth independent review, 1 Dec 2026 (finding 4): a wait begins again when this Core
-    /// did not look for a while (asleep, stopped) and when an on-time firing became late, so one
-    /// passing error after a wake-up never costs the catch-up run.
-    #[test]
-    fn a_wait_begins_again_after_a_gap_in_the_looks_or_when_the_firing_became_late() {
-        let mut deferred = Deferred::default();
-        let key = ("r1".to_string(), 1, 0);
-        assert_eq!(deferred.met(&key, 1_000, false, "busy"), 1_000);
-        assert_eq!(
-            deferred.met(&key, 2_000, false, "busy"),
-            1_000,
-            "a look a second later"
-        );
-        let woke = 2_000 + LOOK_GAP_MS + 1;
-        assert_eq!(deferred.met(&key, woke, false, "busy"), woke, "after a gap");
-        assert_eq!(
-            deferred.met(&key, woke + 1_000, true, "busy"),
-            woke + 1_000,
-            "now late"
-        );
-        assert_eq!(deferred.met(&key, woke + 2_000, true, "busy"), woke + 1_000);
-        // A retry: first seen kept; its errors' wait begins again after a gap too.
         let retry = ("r1".to_string(), 1, 0, 1);
-        assert_eq!(deferred.retry_seen(&retry, 5_000), 5_000);
-        assert_eq!(deferred.retry_seen(&retry, 9_000), 5_000);
-        assert_eq!(deferred.retry_met(&retry, 5_000, "busy"), 5_000);
-        assert_eq!(deferred.retry_met(&retry, 6_000, "busy"), 5_000);
+        assert_eq!(deferred.retry_reason(&retry), None);
+        deferred.retry_met(&retry, 5_000, "busy");
+        deferred.retry_met(&retry, 6_000, "the skills: gone");
+        assert_eq!(deferred.retry_reason(&retry), Some("the skills: gone"));
         deferred.forget_retry(&retry);
-        assert_eq!(deferred.retry_seen(&retry, 9_000), 9_000, "forgotten");
+        assert_eq!(deferred.retry_reason(&retry), None);
     }
 }

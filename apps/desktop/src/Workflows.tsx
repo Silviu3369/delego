@@ -60,7 +60,7 @@ export function outcomeWords(firing: Pick<FiringView, "outcome" | "reason">): { 
     case "ON_TIME":
       return { words: "Ran on time", tone: "ok" };
     case "LATE":
-      return { words: "Missed, then run once when Delego ran again", tone: "ok" };
+      return { words: "Run once, after its time", tone: "ok" };
     case "MISSED":
       return { words: `Missed: ${firing.reason ?? "not decided in time"}`, tone: "plain" };
     case "OVERLAP":
@@ -70,6 +70,11 @@ export function outcomeWords(firing: Pick<FiringView, "outcome" | "reason">): { 
     default:
       return { words: `Refused: ${firing.reason ?? "no reason given"}`, tone: "bad" };
   }
+}
+
+/** What a firing that ran adds to its outcome: why its retry was given up, in Core's words. */
+export function firingNote(firing: Pick<FiringView, "outcome" | "reason">): string | null {
+  return firing.outcome === "ON_TIME" || firing.outcome === "LATE" ? firing.reason : null;
 }
 
 function missedWords(missed: string): string {
@@ -122,9 +127,9 @@ function Firings({ routineId, zone, onOpenRun }: { routineId: string; zone: stri
             <Pill tone={outcome.tone}>{outcome.words}</Pill>
             {firing.inputs.length > 0 && <span className="small">{`Read ${firing.inputs.join(", ")}`}</span>}
             {firing.runs.length > 1 && <span className="small">{`Tried ${firing.runs.length} times`}</span>}
-            {(firing.outcome === "ON_TIME" || firing.outcome === "LATE") && firing.reason && (
+            {firingNote(firing) && (
               // A run whose retry was given up says why (sixteenth independent review).
-              <span className="small">{firing.reason}</span>
+              <span className="small">{firingNote(firing)}</span>
             )}
             {run && (
               <button type="button" className="btn btn-quiet" onClick={() => onOpenRun(run)} aria-label={`Open the task of ${firing.local_time}`}>

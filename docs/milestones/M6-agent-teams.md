@@ -657,6 +657,35 @@ Found sound by the sixteenth reviewer:
 - Core's `tools_for` (a task naming no tool server's tool cannot reach one, and one naming one goes through their record);
 - `give_up_retry` in one transaction with its event, and `schedule_retry`'s new condition.
 
+**The seventeenth review (1 Dec 2026), of `88412b5` (the sixteenth review's fixes)**, by a new reviewer that did not write them. It found no critical issue, one important and six minor. Each was checked against the code and found real. Most came from what Core kept in memory to decide waits: first sightings, and a wait begun again after a gap. Each such rule left a case open, so the waits now follow the routine clock alone, and Core's memory holds only errors, for the reasons shown. Every new test fails without its rule and passes with it:
+1. **Important: a retry seen on time could still be made hours late.** Once seen within its time, a gap (a sleep, a pause) began its wait again, and it was made when the cause passed.
+   - **Fix:** a retry is made only within an hour of its time (`RETRY_WINDOW_MS`), by the routine clock alone. Past it, it is given up with the latest error it met, or as "not made within an hour of its time". The first sighting and the gap rule are gone.
+   - **Tests:** `a_retry_is_never_made_more_than_an_hour_after_its_time` (an error, then a three-hour jump after which the task can be made: given up with the error; without the hour rule it was made) and `a_retry_first_seen_long_after_its_time_is_given_up_not_made`.
+2. **The hour test stepped the test clock 50 s at a time and could fail on a slow machine.** It is gone. The hour is now tested with a few clock settings and no timing margin.
+3. **An on-time firing first looked at more than five minutes after its time never waited.**
+   - **Fix:** an on-time firing that meets an error that may pass waits through its whole on-time window. It is then missed with that error, or, under `LATEST_ONCE`, late, and waits five minutes from its first late error before it is refused (or the routine held when its agent could not be read).
+   - **Tests:** `a_firing_whose_task_meets_an_internal_error_waits_through_its_window_then_is_missed_with_it` (still undecided at 08:09, missed with the error at 08:10:01; with the old rule it was decided at once) and `a_late_firing_whose_agent_cannot_be_read_for_long_holds_the_routine_with_the_reason`. The inbox test now runs under `LATEST_ONCE` (`an_inbox_that_cannot_be_listed_waits_then_refuses_the_late_firing_with_it`).
+4. **Reasons that stated an unknown or a wrong cause.**
+   - A failed write of a missed firing is no longer taken as its cause.
+   - A retry past its hour says only that, or the error it met.
+   - A late firing reads "Run once, after its time".
+5. **Open, older than these reviews (from M5, outside this change):** a run that fails while its routine is paused gets a retry when the same version is enabled again days later. Enabling does not record a routine-clock mark the retry could be compared with. It is left for a change of its own, with Silviu's decision.
+6. **Waits begun again when Core looked slowly.** Gone with the gap rule. A late firing's wait counts from its first late error in this Core.
+7. **Tests.**
+   - The ledger's `a_retry_of_a_version_not_enabled_is_not_given_up`.
+   - `a_retry_whose_agent_changed_holds_the_routine_at_once` (the retry path).
+   - `firingNote` in `workflows.test.tsx` (the given-up reason).
+   - The `Deferred` unit test for retries.
+   - A failed write of a firing has no test: nothing short of a broken store makes `record_firing` fail.
+
+Found sound by the seventeenth reviewer:
+- `give_up_retry`'s narrowing conditions;
+- a given-up retry never made or scheduled again;
+- the hold on the retry path;
+- nothing widened, and no task made on any "not now" path;
+- the brief;
+- every reason the window shows is text Core wrote, shown as text.
+
 Found sound by the first reviewer:
 - who may move or post;
 - each move and note being one transaction with its event, and idempotent;

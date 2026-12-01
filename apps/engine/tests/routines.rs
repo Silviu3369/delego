@@ -613,9 +613,10 @@ fn a_store_that_cannot_be_read_when_a_routine_is_due_decides_nothing() {
     assert_eq!(status(), "ENABLED");
 }
 
-/// A routine of a Scout agent, enabled at 07:00 UTC and due at 08:00 UTC, with `table` made
-/// unreadable just before it is due: its Core (kept alive), its directory and its id.
-fn due_with_unreadable(name: &str, table: &str) -> (Core, PathBuf, String) {
+/// A routine of a Scout agent, enabled at 07:00 UTC and due at 08:00 UTC, with `missed` as its
+/// policy (`SKIP` or `LATEST_ONCE`) and `table` made unreadable just before it is due: its Core
+/// (kept alive), its directory and its id.
+fn due_with_unreadable(name: &str, missed: &str, table: &str) -> (Core, PathBuf, String) {
     use delego_storage::rusqlite::Connection;
     let dir = fresh_dir("engine-routines", name);
     let core = Core::start(&dir);
@@ -623,7 +624,9 @@ fn due_with_unreadable(name: &str, table: &str) -> (Core, PathBuf, String) {
     let agent = ctl_ok(&dir, &["agent", "add", "Scout", "--skill", "test/scout"])["agent"].clone();
     let agent_id = agent["agent_id"].as_str().expect("id").to_string();
     set_clock(&dir, instant("2027-01-11T07:00:00Z"));
-    let routine = add_and_enable_routine(&dir, &of_agent(&agent_id));
+    let mut definition = of_agent(&agent_id);
+    definition["missed"] = json!(missed);
+    let routine = add_and_enable_routine(&dir, &definition);
     let db = Connection::open(dir.join("delego.db")).expect("db");
     db.busy_timeout(std::time::Duration::from_secs(10))
         .expect("busy timeout");
@@ -662,51 +665,91 @@ fn status_and_firings(dir: &Path, routine: &str) -> (String, Vec<(String, String
     (status, firings)
 }
 
-/// Fourteenth independent review, 30 Nov 2026 (finding 1): an internal error making a due
-/// firing's task (here the skills cannot be read) is decided again for a while, then shown:
-/// within five minutes of its time nothing is recorded; past them the firing is refused with
-/// that reason, never later recorded as missed, and the routine stays enabled.
-#[test]
-fn a_firing_whose_task_meets_an_internal_error_waits_a_while_then_is_refused_with_it() {
-    let (_core, dir, routine) = due_with_unreadable("internal-make", "skills");
-    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+/// Sets the routine clock to `at`, lets the scheduler look, and checks that nothing of the
+/// routine was decided yet and that a look met `error` (it is in Core's log).
+fn still_undecided_at(dir: &Path, routine: &str, at: &str, error: &str) {
+    set_clock(dir, instant(at));
     let_the_scheduler_look();
     assert_eq!(
-        status_and_firings(&dir, &routine),
+        status_and_firings(dir, routine),
         ("ENABLED".to_string(), Vec::new()),
-        "decided again while it may pass"
+        "decided again at {at} while it may pass"
     );
     let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
-    assert!(
-        log.contains("no such table: skills"),
-        "the scheduler looked and met the error"
-    );
-    set_clock(&dir, instant("2027-01-11T08:05:01Z"));
+    assert!(log.contains(error), "the scheduler looked and met {error}");
+}
+
+/// Waits up to 30 s for the routine's first firing, read from the store directly.
+fn first_firing(dir: &Path, routine: &str) -> (String, Vec<(String, String)>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let (status, firings) = loop {
-        let (status, firings) = status_and_firings(&dir, &routine);
+    loop {
+        let (status, firings) = status_and_firings(dir, routine);
         if !firings.is_empty() {
-            break (status, firings);
+            return (status, firings);
         }
         assert!(std::time::Instant::now() < deadline, "never decided");
         std::thread::sleep(std::time::Duration::from_millis(100));
-    };
-    assert_eq!(status, "ENABLED", "refused, not held");
+    }
+}
+
+/// Seventeenth independent review, 1 Dec 2026: an on-time firing whose task meets an internal
+/// error (here the skills cannot be read) is decided again through its whole on-time window,
+/// however late in it Core first looked; then it is missed with that error, and the routine stays
+/// enabled. It also reaches the task's branch of the look, as the agent is read without its skill.
+#[test]
+fn a_firing_whose_task_meets_an_internal_error_waits_through_its_window_then_is_missed_with_it() {
+    let (_core, dir, routine) = due_with_unreadable("internal-make", "SKIP", "skills");
+    still_undecided_at(
+        &dir,
+        &routine,
+        "2027-01-11T08:00:01Z",
+        "no such table: skills",
+    );
+    still_undecided_at(
+        &dir,
+        &routine,
+        "2027-01-11T08:09:00Z",
+        "no such table: skills",
+    );
+    set_clock(&dir, instant("2027-01-11T08:10:01Z"));
+    let (status, firings) = first_firing(&dir, &routine);
+    assert_eq!(status, "ENABLED");
     assert_eq!(firings.len(), 1, "{firings:?}");
-    assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
+    assert_eq!(firings[0].0, "MISSED", "{firings:?}");
     assert!(
-        firings[0].1.contains("no such table: skills"),
+        firings[0]
+            .1
+            .starts_with("it could not be decided while it was due: ")
+            && firings[0].1.contains("no such table: skills"),
         "its own reason: {firings:?}"
     );
 }
 
-/// Fourteenth independent review (finding 1): an internal error reading the routine's agent is
-/// decided again for a while, then holds the routine with that reason, as before the thirteenth
-/// review's change.
+/// Seventeenth independent review: under `LATEST_ONCE`, a firing whose agent cannot be read is
+/// decided again through its on-time window, then late for five minutes from its first late
+/// error; then it is refused with that error and the routine held.
 #[test]
-fn a_routine_whose_agent_cannot_be_read_for_long_is_held_with_the_reason() {
-    let (_core, dir, routine) = due_with_unreadable("internal-agent", "agents");
-    set_clock(&dir, instant("2027-01-11T08:05:01Z"));
+fn a_late_firing_whose_agent_cannot_be_read_for_long_holds_the_routine_with_the_reason() {
+    let (_core, dir, routine) = due_with_unreadable("internal-agent", "LATEST_ONCE", "agents");
+    still_undecided_at(
+        &dir,
+        &routine,
+        "2027-01-11T08:00:01Z",
+        "no such table: agents",
+    );
+    still_undecided_at(
+        &dir,
+        &routine,
+        "2027-01-11T08:10:01Z",
+        "no such table: agents",
+    );
+    still_undecided_at(
+        &dir,
+        &routine,
+        "2027-01-11T08:14:30Z",
+        "no such table: agents",
+    );
+    set_clock(&dir, instant("2027-01-11T08:15:02Z"));
     // The firing is recorded, then the routine held, in two steps: wait for the hold.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let firings = loop {
@@ -727,14 +770,16 @@ fn a_routine_whose_agent_cannot_be_read_for_long_is_held_with_the_reason() {
     );
 }
 
-/// An inbox routine of the Investigator, enabled at 07:00 UTC and due at 08:00 UTC, whose inbox
-/// folder is then replaced by a file, so it cannot be listed: its Core, directory and id.
-fn inbox_unreadable(name: &str) -> (Core, PathBuf, String) {
+/// An inbox routine of the Investigator with `missed` as its policy, enabled at 07:00 UTC and due
+/// at 08:00 UTC, whose inbox folder is then replaced by a file, so it cannot be listed: its Core,
+/// directory and id.
+fn inbox_unreadable(name: &str, missed: &str) -> (Core, PathBuf, String) {
     let dir = fresh_dir("engine-routines", name);
     let core = Core::start(&dir);
     set_clock(&dir, instant("2027-01-11T07:00:00Z"));
     let mut definition = routine_definition("Inbox", daily_nine(), "Europe/Brussels", answered());
     definition["inbox"] = json!("NEW");
+    definition["missed"] = json!(missed);
     let routine = add_and_enable_routine(&dir, &definition);
     let inbox = dir.join("inbox");
     std::fs::remove_dir_all(&inbox).expect("the inbox folder");
@@ -742,38 +787,16 @@ fn inbox_unreadable(name: &str) -> (Core, PathBuf, String) {
     (core, dir, routine)
 }
 
-/// Waits up to 30 s for the routine's first firing, read from the store directly.
-fn first_firing(dir: &Path, routine: &str) -> (String, Vec<(String, String)>) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let (status, firings) = status_and_firings(dir, routine);
-        if !firings.is_empty() {
-            return (status, firings);
-        }
-        assert!(std::time::Instant::now() < deadline, "never decided");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
-/// Fifteenth independent review, 30 Nov 2026 (finding 1): every error that may pass meets the
-/// same wait, whatever its source; here the inbox cannot be listed. Within five minutes of its
-/// time nothing is recorded; past them the firing is refused with that error.
+/// Fifteenth and seventeenth independent reviews: every error that may pass meets the same
+/// waits, whatever its source; here the inbox cannot be listed. Under `LATEST_ONCE` nothing is
+/// recorded through the on-time window, nor for five minutes late; then the firing is refused
+/// with that error.
 #[test]
-fn an_inbox_that_cannot_be_listed_waits_a_while_then_refuses_the_firing_with_it() {
-    let (_core, dir, routine) = inbox_unreadable("inbox-unreadable");
-    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
-    let_the_scheduler_look();
-    assert_eq!(
-        status_and_firings(&dir, &routine),
-        ("ENABLED".to_string(), Vec::new()),
-        "decided again while it may pass"
-    );
-    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
-    assert!(
-        log.contains("the inbox:"),
-        "the scheduler looked and met the error"
-    );
-    set_clock(&dir, instant("2027-01-11T08:05:01Z"));
+fn an_inbox_that_cannot_be_listed_waits_then_refuses_the_late_firing_with_it() {
+    let (_core, dir, routine) = inbox_unreadable("inbox-unreadable", "LATEST_ONCE");
+    still_undecided_at(&dir, &routine, "2027-01-11T08:00:01Z", "the inbox:");
+    still_undecided_at(&dir, &routine, "2027-01-11T08:10:01Z", "the inbox:");
+    set_clock(&dir, instant("2027-01-11T08:15:02Z"));
     let (status, firings) = first_firing(&dir, &routine);
     assert_eq!(status, "ENABLED");
     assert_eq!(firings.len(), 1, "{firings:?}");
@@ -786,15 +809,8 @@ fn an_inbox_that_cannot_be_listed_waits_a_while_then_refuses_the_firing_with_it(
 /// was not running".
 #[test]
 fn a_firing_decided_again_then_missed_says_why_not_that_delego_was_off() {
-    let (_core, dir, routine) = inbox_unreadable("inbox-then-missed");
-    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
-    let_the_scheduler_look();
-    assert_eq!(status_and_firings(&dir, &routine).1, Vec::new());
-    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
-    assert!(
-        log.contains("the inbox:"),
-        "the scheduler looked and met the error"
-    );
+    let (_core, dir, routine) = inbox_unreadable("inbox-then-missed", "SKIP");
+    still_undecided_at(&dir, &routine, "2027-01-11T08:00:01Z", "the inbox:");
     set_clock(&dir, instant("2027-01-11T08:30:01Z"));
     let (_, firings) = first_firing(&dir, &routine);
     assert_eq!(firings[0].0, "MISSED", "{firings:?}");
@@ -829,14 +845,22 @@ fn a_routine_without_tool_server_tools_fires_while_their_record_cannot_be_read()
     assert_eq!(firings[0].0, "ON_TIME", "{firings:?}");
 }
 
-/// An Investigator routine whose task fails its completion checks, with one retry declared,
-/// enabled at 07:00 UTC; its first firing at 08:00 UTC has failed and its retry is set (for
-/// 08:15:01 UTC). Its Core, directory and id.
-fn failed_with_a_retry_set(name: &str) -> (Core, PathBuf, String) {
+/// A routine of `agent` whose task fails its completion checks, with one retry declared, enabled
+/// at 07:00 UTC; its first firing at 08:00 UTC has failed and its retry is set (for 08:15:01
+/// UTC). Its Core, directory and id.
+fn failed_with_a_retry_set(name: &str, agent: Option<&str>) -> (Core, PathBuf, String) {
     let dir = fresh_dir("engine-routines", name);
     let core = Core::start(&dir);
+    let agent_id = match agent {
+        Some(agent) => {
+            import_and_enable(&dir, &scout_skill(&dir, "1.0.0", &[]));
+            let added = ctl_ok(&dir, &["agent", "add", agent, "--skill", "test/scout"]);
+            added["agent"]["agent_id"].as_str().expect("id").to_string()
+        }
+        None => "delego/investigator".to_string(),
+    };
     set_clock(&dir, instant("2027-01-11T07:00:00Z"));
-    let mut definition = of_agent("delego/investigator");
+    let mut definition = of_agent(&agent_id);
     // The task needs a search it never makes: its run fails its completion checks.
     definition["acceptance"] = json!({"required_receipts": ["workspace.search"]});
     definition["retries"] = json!(1);
@@ -857,15 +881,20 @@ fn failed_with_a_retry_set(name: &str) -> (Core, PathBuf, String) {
     (core, dir, routine)
 }
 
-/// Waits up to 30 s for the latest firing that created a task to keep a reason (its retry given
-/// up); returns it.
+/// The firing that created a task.
+fn with_its_task(dir: &Path, routine: &str) -> Value {
+    firings_of(dir, routine)
+        .into_iter()
+        .find(|firing| !firing["task_id"].is_null())
+        .expect("the firing with its task")
+}
+
+/// Waits up to 30 s for the firing that created a task to keep a reason (its retry given up);
+/// returns it.
 fn given_up(dir: &Path, routine: &str) -> Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let firing = firings_of(dir, routine)
-            .into_iter()
-            .find(|firing| !firing["task_id"].is_null())
-            .expect("the firing with its task");
+        let firing = with_its_task(dir, routine);
         if firing["reason"].is_string() {
             return firing;
         }
@@ -877,58 +906,68 @@ fn given_up(dir: &Path, routine: &str) -> Value {
     }
 }
 
-/// Sixteenth independent review, 1 Dec 2026 (finding 1): a retry first seen long after its time
-/// (here two days: Delego was not running) is given up with that reason, never made late for a
-/// firing long past.
+/// Breaks the store: `table` cannot be read.
+fn unreadable(dir: &Path, table: &str) {
+    use delego_storage::rusqlite::Connection;
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("busy timeout");
+    db.execute(
+        &format!("ALTER TABLE {table} RENAME TO {table}_unreadable"),
+        [],
+    )
+    .expect("break the store");
+}
+
+/// Mends what [`unreadable`] broke.
+fn readable(dir: &Path, table: &str) {
+    use delego_storage::rusqlite::Connection;
+    let db = Connection::open(dir.join("delego.db")).expect("db");
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .expect("busy timeout");
+    db.execute(
+        &format!("ALTER TABLE {table}_unreadable RENAME TO {table}"),
+        [],
+    )
+    .expect("mend the store");
+}
+
+/// Sixteenth and seventeenth independent reviews: a retry first seen long after its time (here
+/// two days: Delego was not running) is given up, never made late for a firing long past.
 #[test]
 fn a_retry_first_seen_long_after_its_time_is_given_up_not_made() {
-    let (_core, dir, routine) = failed_with_a_retry_set("retry-late");
+    let (_core, dir, routine) = failed_with_a_retry_set("retry-late", None);
     set_clock(&dir, instant("2027-01-13T09:00:00Z"));
     let firing = given_up(&dir, &routine);
     assert_eq!(firing["runs"].as_array().map(Vec::len), Some(1), "not made");
     assert_eq!(firing["retry_at_ms"], Value::Null);
-    let reason = firing["reason"].as_str().unwrap_or("");
-    assert!(
-        reason.starts_with("its retry was given up: not tried in time"),
-        "{reason}"
+    assert_eq!(
+        firing["reason"],
+        "its retry was given up: not made within an hour of its time"
     );
 }
 
-/// Sixteenth independent review (findings 1 and 7): a due retry whose task cannot be made (here
-/// the skills cannot be read) is tried again for an hour from when Core first met that, looked at
-/// all along, then given up with the error; never made meanwhile.
+/// Seventeenth independent review (finding 1): a retry seen on time whose task cannot be made is
+/// never made more than an hour after its time, even when the cause has passed by then (here the
+/// test clock jumps three hours, as a sleeping computer would): it is given up with the error it
+/// met.
 #[test]
-fn a_retry_whose_task_cannot_be_made_for_an_hour_is_given_up_with_the_reason() {
-    use delego_storage::rusqlite::Connection;
-    let (_core, dir, routine) = failed_with_a_retry_set("retry-error");
-    let db = Connection::open(dir.join("delego.db")).expect("db");
-    db.busy_timeout(std::time::Duration::from_secs(10))
-        .expect("busy timeout");
-    db.execute("ALTER TABLE skills RENAME TO skills_unreadable", [])
-        .expect("break the store");
-    // The test clock moves 50 s at a time, so Core looks all along (no gap restarts the wait).
-    let due = instant("2027-01-11T08:15:01Z");
-    let mut at = due;
-    while at < due + 60 * 60 * 1000 - 50_000 {
-        set_clock(&dir, at);
-        std::thread::sleep(std::time::Duration::from_millis(1_100));
-        at += 50_000;
-    }
-    let firing = firings_of(&dir, &routine)
-        .into_iter()
-        .find(|firing| !firing["task_id"].is_null())
-        .expect("the firing with its task");
-    assert!(
-        firing["reason"].is_null(),
-        "not given up within the hour: {firing}"
+fn a_retry_is_never_made_more_than_an_hour_after_its_time() {
+    let (_core, dir, routine) = failed_with_a_retry_set("retry-error-then-late", None);
+    unreadable(&dir, "skills");
+    set_clock(&dir, instant("2027-01-11T08:15:01Z"));
+    let_the_scheduler_look();
+    set_clock(&dir, instant("2027-01-11T08:45:01Z"));
+    let_the_scheduler_look();
+    let waiting = with_its_task(&dir, &routine);
+    assert!(waiting["reason"].is_null(), "within its hour: {waiting}");
+    assert_eq!(
+        waiting["runs"].as_array().map(Vec::len),
+        Some(1),
+        "not made"
     );
-    assert_eq!(firing["runs"].as_array().map(Vec::len), Some(1), "not made");
-    // Still 50 s at a time, past the hour.
-    while at <= due + 60 * 60 * 1000 + 50_000 {
-        set_clock(&dir, at);
-        std::thread::sleep(std::time::Duration::from_millis(1_100));
-        at += 50_000;
-    }
+    readable(&dir, "skills");
+    set_clock(&dir, instant("2027-01-11T11:15:01Z"));
     let firing = given_up(&dir, &routine);
     assert_eq!(
         firing["runs"].as_array().map(Vec::len),
@@ -939,5 +978,54 @@ fn a_retry_whose_task_cannot_be_made_for_an_hour_is_given_up_with_the_reason() {
     assert!(
         reason.starts_with("its retry was given up:") && reason.contains("no such table: skills"),
         "{reason}"
+    );
+}
+
+/// Sixteenth independent review (finding 5): on the retry path, another version of the routine's
+/// agent holds the routine at once, as a firing would; the retry is not made.
+#[test]
+fn a_retry_whose_agent_changed_holds_the_routine_at_once() {
+    let (_core, dir, routine) = failed_with_a_retry_set("retry-agent-changed", Some("Scout"));
+    let agents = ctl_ok(&dir, &["agent", "list"]);
+    let agent_id = agents["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|agent| agent["name"] == "Scout")
+        .and_then(|agent| agent["agent_id"].as_str())
+        .expect("the Scout")
+        .to_string();
+    let updated = ctl_ok(
+        &dir,
+        &[
+            "agent",
+            "update",
+            &agent_id,
+            "--tools",
+            "workspace.search,source.read",
+        ],
+    );
+    assert_eq!(updated["agent"]["version"], 2);
+    set_clock(&dir, instant("2027-01-11T08:15:01Z"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let shown = loop {
+        let shown = ctl_ok(&dir, &["routine", "show", &routine]);
+        if shown["versions"][0]["status"] == "NEEDS_REVIEW" {
+            break shown;
+        }
+        assert!(std::time::Instant::now() < deadline, "not held: {shown}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let reason = shown["versions"][0]["status_reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("changed since this routine was written (version 1, now 2)"),
+        "{reason}"
+    );
+    assert_eq!(
+        with_its_task(&dir, &routine)["runs"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "not tried again"
     );
 }
