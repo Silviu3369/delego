@@ -16,8 +16,8 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M6 — `docs/milestones/M6-agent-teams.md`, on branch `m6`.** (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584.)
-Silviu started M6 on 27 Nov 2026, before M5's gate passed, on its own branch. M5's gate waits only for Windows CI on 1 Dec 2026 and his confirmation of M5's walkthrough; `main` keeps M5 as it is until then. M6's work is committed on `m6` and backed up with `git push -f origin m6:m6`, never pushed to `main` before M5's gate passes. A fix that M5's CI run needs is made on `main` and merged into `m6`.
+**Current milestone: M6 — `docs/milestones/M6-agent-teams.md`.** (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584; M5's on 1 Dec 2026, Windows CI run 46649720238, with Silviu's confirmation of its walkthrough.)
+Silviu started M6 on 27 Nov 2026 on its own branch `m6`, before M5's gate passed; on 1 Dec 2026, once it passed, `main` was moved forward to `m6`, and M6 goes on on `main` as usual.
 Update this line when a milestone gate passes.
 
 ## How to work

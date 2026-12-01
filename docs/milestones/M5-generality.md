@@ -671,20 +671,22 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - **The UI suite passed 20 consecutive runs** (`bash ci/ui-suite.sh 20`, 27 Nov 2026: the 18 window tests in each run, with the real window), and `ci/check-all.sh` passed after it.
 - **The walkthrough is written:** `docs/review/M5-generality.md`. Silviu reads it and confirms he can follow it.
 - **The reviews of `covers_public_read` (`delego-policy`, T5.11) and `origin_for_model` (`delego-tools`, 25 Nov 2026):** Reviewed on 27 Nov 2026 by Claude, at Silviu's request (he asked Claude to decide instead of reviewing it himself; a review by the code's own author is weaker than his, so the checks are written down). `origin_for_model`: every file origin is made in one place, as `file:<path>` (`delego-artifacts`' store); both separators are handled, and any other origin is given unchanged. Both approved as they are.
-- **Windows CI** runs with the push to `main` on 1 December.
+- **Windows CI** ran with the push to `main` on 1 December 2026: run 46649720238, every job passed.
 
 ---
 
 ## M5 exit gate
 
-- [ ] Q14 passes (routine reliability), on Windows CI
-- [ ] No report-specific logic in core: the architecture test of T5.5 passes and fails on a deliberate violation
-- [ ] W3 succeeds end to end from the window, and live (evidence)
-- [ ] Memory: an item is kept only on the person's yes, and a later run's manifest lists it
-- [ ] The first routine fired live and created exactly one task, which passed its check
-- [ ] A remote MCP server's tool, reviewed, was used in a run under the policy of T5.0 (evidence)
-- [ ] The recovery, network and UI suites each pass 20 consecutive local runs
-- [ ] `docs/review/M5-generality.md` written, and Silviu confirms he can follow it
+**Passed on 1 Dec 2026.** Windows CI run 46649720238 (push of `4401c1f` to `main`) passed every job; Silviu confirmed he can follow the walkthrough the same day.
+
+- [x] Q14 passes (routine reliability), on Windows CI: run 46649720238
+- [x] No report-specific logic in core: the architecture test of T5.5 passes and fails on a deliberate violation (`q22_no_workload_words_in_the_core_crates`, `q22_rule_workload_words_in_core_code_are_refused`; run 46649720238)
+- [x] W3 succeeds end to end from the window, and live (evidence): T5.5 and T5.6 (15 Nov 2026)
+- [x] Memory: an item is kept only on the person's yes, and a later run's manifest lists it: T5.7 and T5.8
+- [x] The first routine fired live and created exactly one task, which passed its check: T5.10 (23 Nov 2026). Silviu's own weekly routine is his to enable, as T5.10 records.
+- [x] A remote MCP server's tool, reviewed, was used in a run under the policy of T5.0 (evidence): T5.12 (21 Nov 2026)
+- [x] The recovery, network and UI suites each pass 20 consecutive local runs: T5.14 (27 Nov 2026)
+- [x] `docs/review/M5-generality.md` written, and Silviu confirms he can follow it (1 Dec 2026)
 
 Then the M6 task list (Agent teams; its draft is `M6-agent-teams.md`) is written in full, using what M5 taught us. It was written on 27 Nov 2026, on branch `m6`, when Silviu chose to start M6 before this gate passed (ADR-034).
 
