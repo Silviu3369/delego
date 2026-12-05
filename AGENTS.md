@@ -86,6 +86,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   (its token: "Enter the token…" in the desktop, or save-key.ps1 -Target delego/account/<name>; never on a command line)
 # routines (M5 T5.9): routine add <file> | update <id> <file> | list | show <id> | disable <id>; routine enable <id> <version> needs --features dev-approvals
 # plans (M6 T6.1): plan add <file> | update <id> <file> | list | show <id> | detail <run> (M6 T6.5: its notes, issues, moves) | stop <run> | retry <run> <step>; plan run <id> <version> needs --features dev-approvals
+#   plan propose <run> [--provider <p> --model <m>] (M6 T6.7: saves a planning agent's run's proposal as a draft; --model-script <file> with dev-fakes)
 #   (release builds start a plan in the desktop's native confirmation, M6 T6.5; events verify <plan-run> checks a plan run's own chain)
 #   (release builds enable in the desktop's native confirmation; a development Core reads a test clock from <data-dir>\dev-clock;
 #    "inbox": "NEW" in the file: each firing names the inbox files new since it last looked, no task when none is, M5 T5.10)
@@ -114,13 +115,14 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test memory   #
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test routines   # routines: checked when written, read-only only, held when the agent changes, paused (M5 T5.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test plans   # plans: checked when written, steps once in order, inputs as exact versions, limits shared, wait, retry, stop (M6 T6.1)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test fan_out   # fan-out: one task per item, at most 3 at once, merge takes each item's output, only failed items retried, R3 refused (M6 T6.6)
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test proposals   # plans proposed by an agent: saved by the person as a draft, refused from a run that could read (M6 T6.7)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test catalogue   # a disabled tool refused for every new call, also in a running task; enabled again (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test studio   # a skill written from a template: enabled only after its trial passed; an agent uses it (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test recovery q14_   # gate Q14 with Core's test clock (M5 T5.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)
-cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4)
+cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4, plan-proposal M6 T6.7)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

@@ -945,6 +945,10 @@ fn round_trip_of_every_message_kind() {
         Message::PlanRunShown(PlanRunShown {
             run: plan_run_view(),
         }),
+        Message::PlanPropose(PlanPropose {
+            run_id: "run".to_string(),
+            config: serde_json::json!({"model": {"provider": "local", "model": "m"}}),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1329,6 +1333,12 @@ fn plan_view() -> PlanView {
         }],
         limits: plan_definition().limits,
         created_at_ms: 1_796_025_600_000,
+        origin: Some(PlanOriginView {
+            by: "COORDINATOR".to_string(),
+            run_id: "run".to_string(),
+            plan_run_id: Some("r".to_string()),
+            step: Some("check".to_string()),
+        }),
     }
 }
 

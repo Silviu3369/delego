@@ -509,6 +509,19 @@ pub enum PlanCommand {
     Stop { run: String },
     /// Tries a failed step of a plan run that waits again: a new run of the step's task.
     Retry { run: String, step: String },
+    /// Saves a planning agent's run's proposal as a new plan, a draft (M6 T6.7), with the model
+    /// every step that names none uses.
+    Propose {
+        run: String,
+        #[arg(long, requires = "model")]
+        provider: Option<String>,
+        #[arg(long, requires = "provider")]
+        model: Option<String>,
+        /// A model script for every step, in a JSON file. Development builds only.
+        #[cfg(feature = "dev-fakes")]
+        #[arg(long)]
+        model_script: Option<PathBuf>,
+    },
 }
 
 /// Curated memory (M5 T5.7): what models proposed and the person decided.
@@ -544,6 +557,29 @@ fn definition_in(file: &std::path::Path) -> Result<delego_protocol::RoutineDefin
 }
 
 /// A plan's definition from a JSON file (M6 T6.1).
+/// The person's choices for a proposal's steps (M6 T6.7): a model, and in development builds a
+/// model script read from a JSON file.
+fn proposal_choices(
+    provider: &Option<String>,
+    model: &Option<String>,
+    script: Option<&std::path::Path>,
+) -> Result<serde_json::Value, String> {
+    let mut chosen = serde_json::Map::new();
+    if let (Some(provider), Some(model)) = (provider, model) {
+        chosen.insert(
+            "model".to_string(),
+            serde_json::json!({"provider": provider, "model": model}),
+        );
+    }
+    if let Some(file) = script {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let script: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        chosen.insert("model_script".to_string(), script);
+    }
+    Ok(serde_json::Value::Object(chosen))
+}
+
 fn plan_in(file: &std::path::Path) -> Result<delego_protocol::PlanDefinition, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))
@@ -782,6 +818,25 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
                 step: step.clone(),
             })
         }
+        #[cfg(feature = "dev-fakes")]
+        CtlCommand::Plan(PlanCommand::Propose {
+            run,
+            provider,
+            model,
+            model_script,
+        }) => Message::PlanPropose(delego_protocol::PlanPropose {
+            run_id: run.clone(),
+            config: proposal_choices(provider, model, model_script.as_deref())?,
+        }),
+        #[cfg(not(feature = "dev-fakes"))]
+        CtlCommand::Plan(PlanCommand::Propose {
+            run,
+            provider,
+            model,
+        }) => Message::PlanPropose(delego_protocol::PlanPropose {
+            run_id: run.clone(),
+            config: proposal_choices(provider, model, None)?,
+        }),
         CtlCommand::Memory(MemoryCommand::List) => {
             Message::MemoryList(delego_protocol::MemoryList {})
         }

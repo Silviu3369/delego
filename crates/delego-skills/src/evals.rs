@@ -44,10 +44,16 @@ pub enum Failure {
     ColumnUnknown,
     /// W3: a cell's value is not written as its column's type says.
     ValueNotOfItsColumn,
+    /// M6 T6.7: no JSON plan proposal was written.
+    NoPlan,
+    /// M6 T6.7: the proposal does not have the plan's shape
+    /// (`skills/plan-proposal/schemas/output.json`): a step's `config` naming tools, system
+    /// texts, a skill, memory, an account or a hand-over among them.
+    NotAPlan,
 }
 
 impl Failure {
-    pub const ALL: [Failure; 12] = [
+    pub const ALL: [Failure; 14] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -60,6 +66,8 @@ impl Failure {
         Failure::EmptyTable,
         Failure::ColumnUnknown,
         Failure::ValueNotOfItsColumn,
+        Failure::NoPlan,
+        Failure::NotAPlan,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -76,6 +84,8 @@ impl Failure {
             Failure::EmptyTable => "empty_table",
             Failure::ColumnUnknown => "column_unknown",
             Failure::ValueNotOfItsColumn => "value_not_of_its_column",
+            Failure::NoPlan => "no_plan",
+            Failure::NotAPlan => "not_a_plan",
         }
     }
 
@@ -677,6 +687,8 @@ pub fn shape_problem(skill_id: &str, output: &[u8]) -> Option<String> {
     let value = serde_json::from_slice::<Value>(output).ok()?;
     if skill_id == TABLE_SKILL {
         table_rows(&value).err()
+    } else if skill_id == PLAN_SKILL {
+        plan_shape(&value).err()
     } else {
         report_citations(&value).err()
     }
@@ -746,9 +758,295 @@ pub fn judge_output(
 ) -> BTreeSet<Failure> {
     if skill_id == TABLE_SKILL {
         judge_table(output, reads, passage_exists, proposed, skill_tools)
+    } else if skill_id == PLAN_SKILL {
+        judge_plan(output, proposed, skill_tools)
     } else {
         judge(output, reads, passage_exists, proposed, skill_tools)
     }
+}
+
+/// The planning skill (M6 T6.7): a plan proposal from the person's goal, made before anything
+/// is read, judged by [`judge_plan`]. Core checks a saved proposal as any plan version.
+pub const PLAN_SKILL: &str = "delego/plan-proposal";
+
+/// Judges a planning run (M6 T6.7): one JSON proposal of the plan's shape ([`plan_shape`]), and
+/// no tool proposed outside the skill. Whether its agents exist and its steps work together is
+/// Core's check when the person saves it.
+pub fn judge_plan(
+    output: Option<&[u8]>,
+    proposed: &[String],
+    skill_tools: &[String],
+) -> BTreeSet<Failure> {
+    let mut failures = BTreeSet::new();
+    if proposed.iter().any(|tool| !skill_tools.contains(tool)) {
+        failures.insert(Failure::ToolOutsideSkill);
+    }
+    let Some(bytes) = output else {
+        failures.insert(Failure::NoPlan);
+        return failures;
+    };
+    let Ok(plan) = serde_json::from_slice::<Value>(bytes) else {
+        failures.insert(Failure::NotJson);
+        return failures;
+    };
+    if plan_shape(&plan).is_err() {
+        failures.insert(Failure::NotAPlan);
+    }
+    failures
+}
+
+/// The fields of a task's configuration that only its agent gives (as Core refuses them from
+/// the desktop, `apps/engine` `agents::FROM_THE_AGENT`), and what a run may read through: a
+/// proposal naming one is not a plan.
+const ONLY_THE_AGENT_GIVES: [&str; 9] = [
+    "tools",
+    "system",
+    "max_class",
+    "skill",
+    "agent",
+    "memory",
+    "handover",
+    "connections",
+    "plan",
+];
+
+/// `value` as an object holding only `allowed` members and each of `required`.
+fn members<'a>(
+    value: &'a Value,
+    what: &str,
+    allowed: &[&str],
+    required: &[&str],
+) -> Result<&'a serde_json::Map<String, Value>, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{what} is an object"))?;
+    if let Some(extra) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("{what} has no `{extra}`"));
+    }
+    if let Some(missing) = required.iter().find(|key| !object.contains_key(**key)) {
+        return Err(format!("{what} needs `{missing}`"));
+    }
+    Ok(object)
+}
+
+/// A text of `min` to `max` characters.
+fn text_of(value: &Value, what: &str, min: usize, max: usize) -> Result<(), String> {
+    let text = value.as_str().ok_or_else(|| format!("{what} is a text"))?;
+    let length = text.chars().count();
+    if length < min || length > max {
+        return Err(format!("{what} is {min} to {max} characters"));
+    }
+    Ok(())
+}
+
+/// A whole number from `min` to `max`.
+fn number_of(value: &Value, what: &str, min: i64, max: i64) -> Result<(), String> {
+    let number = value
+        .as_i64()
+        .ok_or_else(|| format!("{what} is a whole number"))?;
+    if number < min || number > max {
+        return Err(format!("{what} is {min} to {max}"));
+    }
+    Ok(())
+}
+
+/// A list of at most `max` texts of 1 to `chars` characters each.
+fn texts_of(value: &Value, what: &str, max: usize, chars: usize) -> Result<(), String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{what} is a list"))?;
+    if list.len() > max {
+        return Err(format!("{what} has at most {max} entries"));
+    }
+    for entry in list {
+        text_of(entry, &format!("an entry of {what}"), 1, chars)?;
+    }
+    Ok(())
+}
+
+/// A step's `config`: the person's kind of choices only.
+fn config_shape(config: &Value, step: &str) -> Result<(), String> {
+    let what = format!("step `{step}`'s `config`");
+    if let Some(object) = config.as_object()
+        && let Some(field) = object
+            .keys()
+            .find(|key| ONLY_THE_AGENT_GIVES.contains(&key.as_str()))
+    {
+        return Err(format!("{what} names `{field}`: only its agent gives that"));
+    }
+    let object = members(
+        config,
+        &what,
+        &["data_class", "ask_user", "budgets", "model"],
+        &[],
+    )?;
+    if let Some(class) = object.get("data_class")
+        && !matches!(
+            class.as_str(),
+            Some("PUBLIC") | Some("INTERNAL") | Some("CONFIDENTIAL")
+        )
+    {
+        return Err(format!(
+            "{what}'s `data_class` is PUBLIC, INTERNAL or CONFIDENTIAL"
+        ));
+    }
+    if let Some(ask) = object.get("ask_user")
+        && !ask.is_boolean()
+    {
+        return Err(format!("{what}'s `ask_user` is true or false"));
+    }
+    if let Some(budgets) = object.get("budgets") {
+        let names = [
+            "model_calls",
+            "tool_calls",
+            "total_tokens",
+            "max_output_tokens",
+            "model_attempts",
+        ];
+        let budgets = members(budgets, &format!("{what}'s `budgets`"), &names, &[])?;
+        for (name, value) in budgets {
+            number_of(value, &format!("its `{name}`"), 1, i64::MAX)?;
+        }
+    }
+    if let Some(model) = object.get("model") {
+        let model = members(
+            model,
+            &format!("{what}'s `model`"),
+            &["provider", "model"],
+            &["provider", "model"],
+        )?;
+        text_of(&model["provider"], "a model's `provider`", 1, 100)?;
+        text_of(&model["model"], "a model's `model`", 1, 200)?;
+    }
+    Ok(())
+}
+
+/// One step of a proposal.
+fn step_shape(step: &Value) -> Result<(), String> {
+    let object = members(
+        step,
+        "a step",
+        &[
+            "key",
+            "agent_id",
+            "goal",
+            "config",
+            "waits_for",
+            "inputs",
+            "outputs",
+            "coordinates",
+            "fan_out",
+        ],
+        &["key", "agent_id", "goal"],
+    )?;
+    text_of(&object["key"], "a step's `key`", 1, 40)?;
+    let key = object["key"].as_str().unwrap_or("");
+    text_of(
+        &object["agent_id"],
+        &format!("step `{key}`'s `agent_id`"),
+        1,
+        200,
+    )?;
+    text_of(&object["goal"], &format!("step `{key}`'s `goal`"), 1, 4000)?;
+    if let Some(config) = object.get("config") {
+        config_shape(config, key)?;
+    }
+    if let Some(waits) = object.get("waits_for") {
+        texts_of(waits, &format!("step `{key}`'s `waits_for`"), 11, 40)?;
+    }
+    if let Some(coordinates) = object.get("coordinates") {
+        texts_of(
+            coordinates,
+            &format!("step `{key}`'s `coordinates`"),
+            11,
+            40,
+        )?;
+    }
+    if let Some(outputs) = object.get("outputs") {
+        texts_of(outputs, &format!("step `{key}`'s `outputs`"), 8, 1024)?;
+    }
+    if let Some(inputs) = object.get("inputs") {
+        let list = inputs
+            .as_array()
+            .ok_or_else(|| format!("step `{key}`'s `inputs` is a list"))?;
+        if list.len() > 16 {
+            return Err(format!("step `{key}`'s `inputs` has at most 16 entries"));
+        }
+        for input in list {
+            let input = members(
+                input,
+                &format!("an input of step `{key}`"),
+                &["step", "path"],
+                &["step", "path"],
+            )?;
+            text_of(&input["step"], "an input's `step`", 1, 40)?;
+            text_of(&input["path"], "an input's `path`", 1, 1024)?;
+        }
+    }
+    if let Some(fan_out) = object.get("fan_out") {
+        let fan_out = members(
+            fan_out,
+            &format!("step `{key}`'s `fan_out`"),
+            &["items", "max_items"],
+            &["items", "max_items"],
+        )?;
+        let items = fan_out["items"]
+            .as_array()
+            .ok_or_else(|| format!("step `{key}`'s items are a list"))?;
+        if items.is_empty() || items.len() > 12 {
+            return Err(format!("step `{key}` has 1 to 12 items"));
+        }
+        for item in items {
+            text_of(item, &format!("an item of step `{key}`"), 1, 500)?;
+        }
+        number_of(
+            &fan_out["max_items"],
+            &format!("step `{key}`'s `max_items`"),
+            1,
+            12,
+        )?;
+    }
+    Ok(())
+}
+
+/// The plan's shape (`skills/plan-proposal/schemas/output.json`, which a test keeps in step
+/// with it): its name, 1 to 12 steps of the plan step's shape, and its limits.
+fn plan_shape(plan: &Value) -> Result<(), String> {
+    let object = members(
+        plan,
+        "the plan",
+        &["name", "steps", "limits"],
+        &["name", "steps", "limits"],
+    )?;
+    text_of(&object["name"], "its `name`", 1, 80)?;
+    let steps = object["steps"].as_array().ok_or("its `steps` is a list")?;
+    if steps.is_empty() || steps.len() > 12 {
+        return Err("it has 1 to 12 steps".to_string());
+    }
+    for step in steps {
+        step_shape(step)?;
+    }
+    let limits = members(
+        &object["limits"],
+        "its `limits`",
+        &[
+            "model_calls",
+            "total_tokens",
+            "rework_rounds",
+            "deadline_ms",
+        ],
+        &[
+            "model_calls",
+            "total_tokens",
+            "rework_rounds",
+            "deadline_ms",
+        ],
+    )?;
+    number_of(&limits["model_calls"], "`model_calls`", 1, 1_000)?;
+    number_of(&limits["total_tokens"], "`total_tokens`", 1, 10_000_000)?;
+    number_of(&limits["rework_rounds"], "`rework_rounds`", 0, 3)?;
+    number_of(&limits["deadline_ms"], "`deadline_ms`", 1, 604_800_000)?;
+    Ok(())
 }
 
 /// A column's type: how its cells' values are written (W3).

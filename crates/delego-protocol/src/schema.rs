@@ -24,8 +24,8 @@ use crate::message::{
     WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use crate::message::{
-    PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanRetried, PlanRetry, PlanRunGet,
-    PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate,
+    PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry,
+    PlanRunGet, PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate,
     PlanUpdated, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable,
     RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate,
     RoutineUpdated, SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable,
@@ -358,6 +358,8 @@ enum Kind {
     PlanRunGet,
     #[serde(rename = "plan.run.shown")]
     PlanRunShown,
+    #[serde(rename = "plan.propose")]
+    PlanPropose,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -542,6 +544,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("plan.stop.json", value(schema_for!(PlanStop))),
         ("plan.stopped.json", value(schema_for!(PlanStopped))),
         ("plan.retry.json", value(schema_for!(PlanRetry))),
+        ("plan.propose.json", value(schema_for!(PlanPropose))),
         ("plan.retried.json", value(schema_for!(PlanRetried))),
         ("plan.run.get.json", value(schema_for!(PlanRunGet))),
         ("plan.run.shown.json", value(schema_for!(PlanRunShown))),

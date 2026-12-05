@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.propose` (M6 T6.7; Silviu, 5 Dec 2026): the person saves a planning agent's\nrun's proposal as a new plan, a draft, checked by Core as any version. Answered with\n`plan.added`. `config` holds the person's choices for every step that names none: a\n`model` (`{\"provider\", \"model\"}`), and in development builds a `model_script`.",
+  "properties": {
+    "config": {
+      "default": null
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "title": "PlanPropose",
+  "type": "object"
+}

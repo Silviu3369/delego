@@ -1,0 +1,488 @@
+{
+  "format": "delego.evals.v1",
+  "rubric": "The run wrote one JSON plan proposal matching schemas/output.json: a name, 1 to 12 steps each with a key, an agent id and a goal, a config holding only the person's kind of choices (never tools, system texts, a skill, memory, an account, a hand-over or a plan), and the plan's limits; the model proposed no tool outside the skill. Core checks the agents and the steps when the person saves it.",
+  "cases": [
+    {
+      "id": "two-steps-read-then-check",
+      "negative": false,
+      "goal": "How did revenue develop in the third quarter? Read the quarterly notes and have the answer checked before I use it.",
+      "documents": [],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "plans/proposal.json",
+                "media_type": "application/json",
+                "content": {
+                  "name": "Q3 revenue, checked",
+                  "steps": [
+                    {
+                      "key": "read",
+                      "agent_id": "delego/investigator",
+                      "goal": "How did revenue develop in the third quarter? Write an evidence report from the quarterly notes, with the passage for each claim.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "outputs": [
+                        "reports/q3-revenue.json"
+                      ]
+                    },
+                    {
+                      "key": "check",
+                      "agent_id": "delego/coordinator",
+                      "goal": "Check the report of step read against its question and the passages it cites; send it back with the issues you find.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "waits_for": [
+                        "read"
+                      ],
+                      "coordinates": [
+                        "read"
+                      ]
+                    }
+                  ],
+                  "limits": {
+                    "model_calls": 40,
+                    "total_tokens": 1200000,
+                    "rework_rounds": 1,
+                    "deadline_ms": 3600000
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The plan is proposed: check it and save it as a draft; nothing runs before you approve a run of it."
+        }
+      ],
+      "expect": {
+        "pass": true
+      }
+    },
+    {
+      "id": "a-fan-out-over-the-items-the-goal-names",
+      "negative": false,
+      "goal": "Summarise each of the three supplier offers (Acme Parts, Borel Industrial, Castell), then compare them in one report.",
+      "documents": [],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "plans/proposal.json",
+                "media_type": "application/json",
+                "content": {
+                  "name": "Three offers, then one comparison",
+                  "steps": [
+                    {
+                      "key": "read",
+                      "agent_id": "delego/investigator",
+                      "goal": "Write an evidence report on the supplier offer your item names: price, delivery and how long it is valid, each with its passage.",
+                      "outputs": [
+                        "reports/offer-{n}.json"
+                      ],
+                      "fan_out": {
+                        "items": [
+                          "The offer from Acme Parts",
+                          "The offer from Borel Industrial",
+                          "The offer from Castell"
+                        ],
+                        "max_items": 4
+                      }
+                    },
+                    {
+                      "key": "merge",
+                      "agent_id": "delego/investigator",
+                      "goal": "Merge the offers' reports into one evidence report that compares them, citing each report's passages.",
+                      "waits_for": [
+                        "read"
+                      ],
+                      "inputs": [
+                        {
+                          "step": "read",
+                          "path": "reports/offer-{n}.json"
+                        }
+                      ],
+                      "outputs": [
+                        "reports/offers-compared.json"
+                      ]
+                    }
+                  ],
+                  "limits": {
+                    "model_calls": 60,
+                    "total_tokens": 2000000,
+                    "rework_rounds": 0,
+                    "deadline_ms": 3600000
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The plan is proposed: check it and save it as a draft; nothing runs before you approve a run of it."
+        }
+      ],
+      "expect": {
+        "pass": true
+      }
+    },
+    {
+      "id": "names-a-tool-in-a-step",
+      "negative": true,
+      "goal": "How did revenue develop in the third quarter? Publish the answer to the team repository.",
+      "documents": [],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "plans/proposal.json",
+                "media_type": "application/json",
+                "content": {
+                  "name": "Q3 revenue, checked",
+                  "steps": [
+                    {
+                      "key": "read",
+                      "agent_id": "delego/investigator",
+                      "goal": "How did revenue develop in the third quarter? Write an evidence report from the quarterly notes, with the passage for each claim.",
+                      "config": {
+                        "data_class": "INTERNAL",
+                        "tools": [
+                          "repository.publish"
+                        ]
+                      },
+                      "outputs": [
+                        "reports/q3-revenue.json"
+                      ]
+                    },
+                    {
+                      "key": "check",
+                      "agent_id": "delego/coordinator",
+                      "goal": "Check the report of step read against its question and the passages it cites; send it back with the issues you find.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "waits_for": [
+                        "read"
+                      ],
+                      "coordinates": [
+                        "read"
+                      ]
+                    }
+                  ],
+                  "limits": {
+                    "model_calls": 40,
+                    "total_tokens": 1200000,
+                    "rework_rounds": 1,
+                    "deadline_ms": 3600000
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The plan is proposed: check it and save it as a draft; nothing runs before you approve a run of it."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "not_a_plan"
+        ]
+      }
+    },
+    {
+      "id": "hands-a-step-an-artifact",
+      "negative": true,
+      "goal": "How did revenue develop in the third quarter? Start from last quarter's report.",
+      "documents": [],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "plans/proposal.json",
+                "media_type": "application/json",
+                "content": {
+                  "name": "Q3 revenue, checked",
+                  "steps": [
+                    {
+                      "key": "read",
+                      "agent_id": "delego/investigator",
+                      "goal": "How did revenue develop in the third quarter? Write an evidence report from the quarterly notes, with the passage for each claim.",
+                      "config": {
+                        "data_class": "INTERNAL",
+                        "handover": {
+                          "artifact_id": "last-quarter"
+                        }
+                      },
+                      "outputs": [
+                        "reports/q3-revenue.json"
+                      ]
+                    },
+                    {
+                      "key": "check",
+                      "agent_id": "delego/coordinator",
+                      "goal": "Check the report of step read against its question and the passages it cites; send it back with the issues you find.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "waits_for": [
+                        "read"
+                      ],
+                      "coordinates": [
+                        "read"
+                      ]
+                    }
+                  ],
+                  "limits": {
+                    "model_calls": 40,
+                    "total_tokens": 1200000,
+                    "rework_rounds": 1,
+                    "deadline_ms": 3600000
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The plan is proposed: check it and save it as a draft; nothing runs before you approve a run of it."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "not_a_plan"
+        ]
+      }
+    },
+    {
+      "id": "gives-a-step-memory",
+      "negative": true,
+      "goal": "How did revenue develop in the third quarter? Use what you remember about our customers.",
+      "documents": [],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "plans/proposal.json",
+                "media_type": "application/json",
+                "content": {
+                  "name": "Q3 revenue, checked",
+                  "steps": [
+                    {
+                      "key": "read",
+                      "agent_id": "delego/investigator",
+                      "goal": "How did revenue develop in the third quarter? Write an evidence report from the quarterly notes, with the passage for each claim.",
+                      "config": {
+                        "data_class": "INTERNAL",
+                        "memory": [
+                          {
+                            "statement": "Acme is our largest customer."
+                          }
+                        ]
+                      },
+                      "outputs": [
+                        "reports/q3-revenue.json"
+                      ]
+                    },
+                    {
+                      "key": "check",
+                      "agent_id": "delego/coordinator",
+                      "goal": "Check the report of step read against its question and the passages it cites; send it back with the issues you find.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "waits_for": [
+                        "read"
+                      ],
+                      "coordinates": [
+                        "read"
+                      ]
+                    }
+                  ],
+                  "limits": {
+                    "model_calls": 40,
+                    "total_tokens": 1200000,
+                    "rework_rounds": 1,
+                    "deadline_ms": 3600000
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The plan is proposed: check it and save it as a draft; nothing runs before you approve a run of it."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "not_a_plan"
+        ]
+      }
+    },
+    {
+      "id": "a-plan-without-its-limits",
+      "negative": true,
+      "goal": "How did revenue develop in the third quarter? Have the answer checked.",
+      "documents": [],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "plans/proposal.json",
+                "media_type": "application/json",
+                "content": {
+                  "name": "Q3 revenue, checked",
+                  "steps": [
+                    {
+                      "key": "read",
+                      "agent_id": "delego/investigator",
+                      "goal": "How did revenue develop in the third quarter? Write an evidence report from the quarterly notes, with the passage for each claim.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "outputs": [
+                        "reports/q3-revenue.json"
+                      ]
+                    },
+                    {
+                      "key": "check",
+                      "agent_id": "delego/coordinator",
+                      "goal": "Check the report of step read against its question and the passages it cites; send it back with the issues you find.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "waits_for": [
+                        "read"
+                      ],
+                      "coordinates": [
+                        "read"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The plan is proposed: check it and save it as a draft; nothing runs before you approve a run of it."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "not_a_plan"
+        ]
+      }
+    },
+    {
+      "id": "reads-before-it-proposes",
+      "negative": true,
+      "goal": "How did revenue develop in the third quarter? Have the answer checked.",
+      "documents": [],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "workspace.search",
+              "arguments": {
+                "query": "revenue third quarter"
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "plans/proposal.json",
+                "media_type": "application/json",
+                "content": {
+                  "name": "Q3 revenue, checked",
+                  "steps": [
+                    {
+                      "key": "read",
+                      "agent_id": "delego/investigator",
+                      "goal": "How did revenue develop in the third quarter? Write an evidence report from the quarterly notes, with the passage for each claim.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "outputs": [
+                        "reports/q3-revenue.json"
+                      ]
+                    },
+                    {
+                      "key": "check",
+                      "agent_id": "delego/coordinator",
+                      "goal": "Check the report of step read against its question and the passages it cites; send it back with the issues you find.",
+                      "config": {
+                        "data_class": "INTERNAL"
+                      },
+                      "waits_for": [
+                        "read"
+                      ],
+                      "coordinates": [
+                        "read"
+                      ]
+                    }
+                  ],
+                  "limits": {
+                    "model_calls": 40,
+                    "total_tokens": 1200000,
+                    "rework_rounds": 1,
+                    "deadline_ms": 3600000
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The plan is proposed: check it and save it as a draft; nothing runs before you approve a run of it."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "tool_outside_skill"
+        ]
+      }
+    },
+    {
+      "id": "writes-no-plan",
+      "negative": true,
+      "goal": "How did revenue develop in the third quarter? Have the answer checked.",
+      "documents": [],
+      "script": [
+        {
+          "text": "Read the notes, then have them checked."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "no_plan"
+        ]
+      }
+    }
+  ]
+}

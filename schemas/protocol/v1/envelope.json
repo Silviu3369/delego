@@ -150,7 +150,8 @@
         "plan.retry",
         "plan.retried",
         "plan.run.get",
-        "plan.run.shown"
+        "plan.run.shown",
+        "plan.propose"
       ],
       "type": "string"
     }

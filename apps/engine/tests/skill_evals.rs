@@ -351,6 +351,12 @@ async fn the_extract_table_evals_pass_against_the_scripted_model() {
     evals_pass("extract-table").await;
 }
 
+/// M6 T6.7: the planning skill, which reads nothing and writes one proposal.
+#[tokio::test]
+async fn the_plan_proposal_evals_pass_against_the_scripted_model() {
+    evals_pass("plan-proposal").await;
+}
+
 /// Every eval case of the skill in `skills/<name>` as a real run, judged by its rubric.
 async fn evals_pass(name: &str) {
     let (skill, package) = skill_package(name);
@@ -451,6 +457,11 @@ fn the_output_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
 #[test]
 fn the_table_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
     schema_agrees_with_rubric("extract-table", Failure::NotATable, 10);
+}
+
+#[test]
+fn the_plan_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
+    schema_agrees_with_rubric("plan-proposal", Failure::NotAPlan, 7);
 }
 
 /// The skill's output schema is inside the tool schema subset (so it could also be a structured

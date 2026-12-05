@@ -609,6 +609,7 @@ impl CoreState {
                 | Message::PlanStart(_)
                 | Message::PlanStop(_)
                 | Message::PlanRetry(_)
+                | Message::PlanPropose(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -899,6 +900,16 @@ impl CoreState {
                 &self.tools_now()?,
                 self,
                 add,
+                self.now(),
+            ),
+            // M6 T6.7: the person saves a planning run's proposal as a draft; nothing runs.
+            Message::PlanPropose(propose) => crate::planning::propose(
+                &self.database,
+                self.workspace,
+                &self.tools_now()?,
+                self,
+                &self.data,
+                propose,
                 self.now(),
             ),
             Message::PlanUpdate(update) => crate::plans::update(
@@ -1338,8 +1349,13 @@ impl CoreState {
         crate::accounts::pin_connections(&self.database, self.workspace, &mut config)?;
         config.connections.extend(servers);
         crate::accounts::pin_handover(&self.database, self.workspace, &mut config)?;
-        // M5 T5.7: the person's kept memory that holds now and that the run could read.
-        crate::memory::pin_memory(&self.database, self.workspace, self.now(), &mut config)?;
+        // M5 T5.7: the person's kept memory that holds now and that the run could read; none
+        // for a planning run, which reads nothing but is given the list of agents (M6 T6.7).
+        if crate::planning::is_planning(&config) {
+            crate::planning::prepare(&self.database, &self.tools_now()?, &mut config)?;
+        } else {
+            crate::memory::pin_memory(&self.database, self.workspace, self.now(), &mut config)?;
+        }
         // M6 T6.1: a run is a plan step only when Core starts the step (`plans::tick`).
         if config.plan.is_some() {
             return Err(invalid(

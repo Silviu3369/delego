@@ -1,0 +1,295 @@
+//! Plans proposed by an agent through ctl (M6 T6.7; ADR-034 §1; Silviu, 5 Dec 2026), with real
+//! processes and the scripted model. A planning agent's run reads nothing: its only tool writes
+//! its proposal, it gets no memory and no hand-over, and Core gives it the list of agents. The
+//! person saves its proposal as a draft (`plan propose`), checked as any version they write;
+//! nothing runs until they approve a run of it. A proposal naming a tool, a class only an agent
+//! has, or an agent Delego does not have is refused, and so is one from a run that could read.
+//! A development build (`dev-approvals`, `dev-fakes`).
+#![cfg(windows)]
+
+mod common;
+
+use common::{Core, ctl, ctl_ok, fresh_dir, submit, wait_for_run};
+use delego_storage::rusqlite::{Connection, OpenFlags, params};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+fn refused(dir: &Path, args: &[&str]) -> String {
+    let (code, lines, stderr) = ctl(dir, args);
+    assert_eq!(
+        code,
+        Some(1),
+        "{args:?} should be refused: {stderr} {lines:?}"
+    );
+    lines
+        .first()
+        .map(|line| line["body"]["message"].as_str().unwrap_or("").to_string())
+        .unwrap_or(stderr)
+}
+
+fn database(dir: &Path) -> Connection {
+    Connection::open_with_flags(dir.join("delego.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("database")
+}
+
+fn pinned(dir: &Path, run: &str) -> Value {
+    let text: String = database(dir)
+        .query_row(
+            "SELECT pinned_config_json FROM runs WHERE id = ?1",
+            params![run],
+            |row| row.get(0),
+        )
+        .expect("run");
+    serde_json::from_str(&text).expect("json")
+}
+
+fn count(dir: &Path, sql: &str) -> i64 {
+    database(dir)
+        .query_row(sql, [], |row| row.get(0))
+        .expect("count")
+}
+
+/// Two steps from the agents Delego lists: `read` (the Investigator), then `check` (the
+/// Coordinator), which checks it.
+fn read_then_check() -> Value {
+    json!({
+        "name": "Q3 revenue, checked",
+        "steps": [
+            {"key": "read", "agent_id": "delego/investigator",
+             "goal": "How did revenue develop in the third quarter? Write an evidence report.",
+             "config": {"data_class": "INTERNAL"},
+             "outputs": ["reports/q3-revenue.json"]},
+            {"key": "check", "agent_id": "delego/coordinator",
+             "goal": "Check the report of step read against its question and its passages.",
+             "config": {"data_class": "INTERNAL"},
+             "waits_for": ["read"], "coordinates": ["read"]}
+        ],
+        "limits": {"model_calls": 40, "total_tokens": 1200000, "rework_rounds": 1,
+                   "deadline_ms": 3600000}
+    })
+}
+
+/// A task for the Planner, scripted to write `proposal` and finish; its run, once it ended.
+fn planner_run(dir: &Path, proposal: &Value) -> String {
+    let task = json!({
+        "goal": "How did revenue develop in the third quarter? Have the answer checked before I use it.",
+        "config": {
+            "agent": {"id": "delego/planner"},
+            "tools": [], "system": [], "max_class": "",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 4, "tool_calls": 2, "total_tokens": 100000,
+                        "max_output_tokens": 4000, "model_attempts": 1},
+            "model_script": [
+                {"tool_calls": [{"name": "artifact.write", "arguments": {
+                    "path": "plans/proposal.json", "media_type": "application/json",
+                    "content": proposal.to_string()}}]},
+                {"text": "The plan is proposed: check it and save it as a draft."}
+            ]
+        }
+    });
+    let run = submit(dir, &task);
+    wait_for_run(dir, &run, |body| body["status"] == "SUCCEEDED");
+    run
+}
+
+/// A model script every step of a saved proposal uses, in a file.
+fn script_file(dir: &Path) -> PathBuf {
+    let path = dir.join("step-script.json");
+    std::fs::write(&path, json!([{"text": "Done."}]).to_string()).expect("script");
+    path
+}
+
+fn propose(dir: &Path, run: &str) -> Vec<String> {
+    let script = script_file(dir);
+    vec![
+        "plan".to_string(),
+        "propose".to_string(),
+        run.to_string(),
+        "--model-script".to_string(),
+        script.to_str().expect("path").to_string(),
+    ]
+}
+
+fn args(owned: &[String]) -> Vec<&str> {
+    owned.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn a_planners_proposal_becomes_a_draft_only_when_the_person_saves_it_and_runs_only_when_approved() {
+    let dir = fresh_dir("engine-proposals", "saved");
+    let _core = Core::start(&dir);
+    let run = planner_run(&dir, &read_then_check());
+
+    // The run read nothing: its only tool writes the proposal, no memory, no hand-over; Core
+    // wrote it the list of agents, from their records.
+    let pin = pinned(&dir, &run);
+    assert_eq!(pin["tools"], json!(["artifact.write"]), "{pin}");
+    assert!(pin["memory"].as_array().is_none_or(Vec::is_empty), "{pin}");
+    assert!(pin["handover"].is_null(), "{pin}");
+    let system = pin["system"].to_string();
+    assert!(
+        system.contains("Delego lists the agents a plan may use"),
+        "{system}"
+    );
+    for agent in [
+        "`delego/investigator`",
+        "`delego/coordinator`",
+        "`delego/courier`",
+    ] {
+        assert!(system.contains(agent), "{agent} listed: {system}");
+    }
+    assert!(!system.contains("`delego/planner`"), "{system}");
+
+    // Nothing is a plan until the person saves it.
+    assert!(
+        ctl_ok(&dir, &["plan", "list"])["plans"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    let saved = ctl_ok(&dir, &args(&propose(&dir, &run)))["plan"].clone();
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["origin"], json!({"by": "PLANNER", "run_id": run}));
+    assert_eq!(saved["steps"][0]["agent_id"], "delego/investigator");
+    assert_eq!(saved["steps"][1]["coordinates"], json!(["read"]));
+    assert!(
+        saved["steps"][0]["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "its agent's tools, as Core resolves them: {saved}"
+    );
+    assert_eq!(
+        count(&dir, "SELECT COUNT(*) FROM plan_runs"),
+        0,
+        "nothing runs"
+    );
+
+    // Once per run.
+    let message = refused(&dir, &args(&propose(&dir, &run)));
+    assert!(message.contains("already saved"), "{message}");
+
+    // It runs only once the person approves a run of it.
+    let id = saved["plan_id"].as_str().expect("plan id").to_string();
+    let started = ctl_ok(&dir, &["plan", "run", &id, "1"])["run"].clone();
+    assert_eq!(started["status"], "RUNNING");
+    assert_eq!(count(&dir, "SELECT COUNT(*) FROM plan_runs"), 1);
+}
+
+#[test]
+fn a_proposal_naming_a_tool_a_class_or_an_agent_delego_does_not_have_is_refused() {
+    let dir = fresh_dir("engine-proposals", "refused");
+    let _core = Core::start(&dir);
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut proposal = read_then_check();
+        change(&mut proposal);
+        proposal
+    };
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "a tool",
+            with(&|p| p["steps"][0]["config"]["tools"] = json!(["repository.publish"])),
+            "check by code did not pass",
+        ),
+        (
+            "a class only an agent has",
+            with(&|p| p["steps"][0]["config"]["max_class"] = json!("R3")),
+            "check by code did not pass",
+        ),
+        (
+            "an agent Delego does not have",
+            with(&|p| p["steps"][0]["agent_id"] = json!("delego/nobody")),
+            "delego/nobody",
+        ),
+        (
+            "steps that cannot work together",
+            with(&|p| p["steps"][0]["waits_for"] = json!(["check"])),
+            "cycle",
+        ),
+    ];
+    for (what, proposal, words) in cases {
+        let run = planner_run(&dir, &proposal);
+        let message = refused(&dir, &args(&propose(&dir, &run)));
+        assert!(
+            message.contains(words),
+            "{what}: `{message}` does not say `{words}`"
+        );
+    }
+    assert!(
+        ctl_ok(&dir, &["plan", "list"])["plans"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "nothing saved"
+    );
+}
+
+#[test]
+fn only_a_planning_run_that_read_nothing_proposes_a_plan() {
+    let dir = fresh_dir("engine-proposals", "reads");
+    let _core = Core::start(&dir);
+    let document = dir.join("q3.md");
+    std::fs::write(
+        &document,
+        "# Q3\n\nRevenue grew 12% in the third quarter.\n",
+    )
+    .expect("doc");
+    ctl_ok(&dir, &["document", "add", document.to_str().expect("path")]);
+
+    // An Investigator that read a document and wrote a plan's shape: not a planning run.
+    let task = json!({
+        "goal": "How did revenue develop in Q3?",
+        "config": {
+            "agent": {"id": "delego/investigator"},
+            "tools": [], "system": [], "max_class": "",
+            "data_class": "INTERNAL",
+            "budgets": {"model_calls": 4, "tool_calls": 4, "total_tokens": 100000,
+                        "max_output_tokens": 4000, "model_attempts": 1},
+            "model_script": [
+                {"tool_calls": [{"name": "workspace.search", "arguments": {"query": "revenue"}}]},
+                {"tool_calls": [{"name": "artifact.write", "arguments": {
+                    "path": "plans/proposal.json", "media_type": "application/json",
+                    "content": read_then_check().to_string()}}]},
+                {"text": "Done."}
+            ]
+        }
+    });
+    let reader = submit(&dir, &task);
+    wait_for_run(&dir, &reader, |body| {
+        matches!(body["status"].as_str(), Some("SUCCEEDED" | "FAILED"))
+    });
+    let message = refused(&dir, &args(&propose(&dir, &reader)));
+    assert!(message.contains("not a planning agent's run"), "{message}");
+
+    // A planning run given a tool that reads, or handed an artifact, is refused before it runs.
+    let mut reading = task.clone();
+    reading["config"] = json!({
+        "skill": {"id": "delego/plan-proposal"},
+        "tools": ["workspace.search", "artifact.write"],
+        "system": [], "max_class": "R2", "data_class": "INTERNAL",
+        "budgets": {"model_calls": 4, "tool_calls": 4, "total_tokens": 100000,
+                    "max_output_tokens": 4000, "model_attempts": 1},
+        "model_script": [{"text": "Done."}]
+    });
+    let path = dir.join("reading.json");
+    std::fs::write(&path, reading.to_string()).expect("task");
+    let message = refused(&dir, &["task", "submit", path.to_str().expect("path")]);
+    assert!(message.contains("workspace.search"), "{message}");
+
+    // An artifact of the workspace to hand over: the Investigator's write above.
+    let artifact: String = database(&dir)
+        .query_row("SELECT id FROM artifacts LIMIT 1", [], |row| row.get(0))
+        .expect("an artifact");
+    let mut handed = task;
+    handed["config"] = json!({
+        "agent": {"id": "delego/planner"},
+        "tools": [], "system": [], "max_class": "",
+        "data_class": "INTERNAL",
+        "handover": {"artifact_id": artifact},
+        "budgets": {"model_calls": 4, "tool_calls": 2, "total_tokens": 100000,
+                    "max_output_tokens": 4000, "model_attempts": 1},
+        "model_script": [{"text": "Done."}]
+    });
+    let path = dir.join("handed.json");
+    std::fs::write(&path, handed.to_string()).expect("task");
+    let message = refused(&dir, &["task", "submit", path.to_str().expect("path")]);
+    assert!(message.contains("reads nothing"), "{message}");
+    assert_eq!(count(&dir, "SELECT COUNT(*) FROM plans"), 0);
+}

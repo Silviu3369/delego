@@ -15,6 +15,7 @@ mod lanes;
 mod library;
 mod memory;
 mod paths;
+mod planning;
 mod plans;
 mod providers;
 mod reports;

@@ -73,6 +73,36 @@
       ],
       "type": "object"
     },
+    "PlanOriginView": {
+      "additionalProperties": false,
+      "description": "Who proposed a plan version other than the person (M6 T6.7): a planning agent's run, from\nthe person's goal (`PLANNER`, `run_id`), or a coordinator step, as a change, in a run of an\nearlier version (`COORDINATOR`, `plan_run_id`, `step`, `run_id`). It is a draft like any\nversion: nothing runs until the person approves a run of it.",
+      "properties": {
+        "by": {
+          "description": "`PLANNER` or `COORDINATOR`.",
+          "type": "string"
+        },
+        "plan_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "step": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by",
+        "run_id"
+      ],
+      "type": "object"
+    },
     "PlanStepView": {
       "additionalProperties": false,
       "description": "One step of a plan version as clients see it.",
@@ -195,6 +225,17 @@
         },
         "name": {
           "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanOriginView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who proposed it, when it was not the person (M6 T6.7). Its goals are then a model's."
         },
         "plan_id": {
           "type": "string"

@@ -23,16 +23,16 @@ use delego_domain::WorkspaceId;
 use delego_domain::{DataClass, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp};
 use delego_ledger::{
     self as ledger, FanOut, ItemAgain, ItemRecord, LedgerError, NewRun, PlanFields, PlanLimits,
-    PlanRecord, PlanRunRecord, PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput,
-    StepStatus, StepTool, StreamId,
+    PlanOrigin, PlanRecord, PlanRunRecord, PlanRunStatus, PlanStep, StepClose, StepInput,
+    StepOutput, StepStatus, StepTool, StreamId,
 };
 use delego_observability::failpoint;
 use delego_protocol::{
     ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanFanOut, PlanGet, PlanInput,
     PlanIssueView, PlanItemView, PlanLimitsView, PlanListing, PlanMoveView, PlanNoteView,
-    PlanOutputView, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown, PlanRunStepView, PlanRunView,
-    PlanShown, PlanStart, PlanStarted, PlanStepView, PlanStop, PlanStopped, PlanSummaryView,
-    PlanToolView, PlanUpdate, PlanUpdated, PlanView,
+    PlanOriginView, PlanOutputView, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown,
+    PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted, PlanStepView, PlanStop,
+    PlanStopped, PlanSummaryView, PlanToolView, PlanUpdate, PlanUpdated, PlanView,
 };
 use delego_runtime::{Handover, IssuePin, ItemPin, NotePin, PlanPin};
 use delego_storage::Database;
@@ -141,6 +141,31 @@ pub fn view(record: &PlanRecord) -> PlanView {
             .collect(),
         limits: limits_view(&record.fields.limits),
         created_at_ms: record.created_at.unix_millis(),
+        origin: origin_view(&record.origin),
+    }
+}
+
+/// Who proposed a version, for the window and the native confirmation (M6 T6.7): none for the
+/// person's own.
+fn origin_view(origin: &PlanOrigin) -> Option<PlanOriginView> {
+    match origin {
+        PlanOrigin::Person => None,
+        PlanOrigin::Planner { run_id } => Some(PlanOriginView {
+            by: "PLANNER".to_string(),
+            run_id: run_id.clone(),
+            plan_run_id: None,
+            step: None,
+        }),
+        PlanOrigin::Coordinator {
+            plan_run_id,
+            step,
+            run_id,
+        } => Some(PlanOriginView {
+            by: "COORDINATOR".to_string(),
+            run_id: run_id.clone(),
+            plan_run_id: Some(plan_run_id.clone()),
+            step: Some(step.clone()),
+        }),
     }
 }
 
@@ -425,7 +450,7 @@ fn step_of(definition: &delego_protocol::PlanStepDefinition, agent: (String, u32
 
 /// A plan definition as the ledger stores it, checked whole: the ledger's rules first, then each
 /// step's agent and task as Core resolves them now, and no input above its step's data class.
-fn fields_of(
+pub(crate) fn fields_of(
     database: &Database,
     workspace: WorkspaceId,
     tools: &Tools,
@@ -1040,7 +1065,7 @@ fn written_ids(events: &[(String, Value)]) -> Vec<String> {
 /// The artifact versions a run's `artifact.write` calls recorded, by path, the last of each:
 /// read from their receipts, so a write that found the same bytes already stored (and kept that
 /// version) still counts.
-fn written_by(
+pub(crate) fn written_by(
     reader: &delego_storage::rusqlite::Connection,
     workspace: WorkspaceId,
     run: RunId,
@@ -2324,6 +2349,7 @@ mod tests {
                 },
             },
             created_at: Timestamp::from_unix_millis(1),
+            origin: delego_ledger::PlanOrigin::Person,
         };
         let record = PlanRunRecord {
             id: "plan-run".to_string(),

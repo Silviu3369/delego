@@ -263,11 +263,12 @@ pub enum Message {
     PlanRetried(PlanRetried),
     PlanRunGet(PlanRunGet),
     PlanRunShown(PlanRunShown),
+    PlanPropose(PlanPropose),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 148] = [
+    pub const KINDS: [&'static str; 149] = [
         "error",
         "health.get",
         "health.status",
@@ -416,6 +417,7 @@ impl Message {
         "plan.retried",
         "plan.run.get",
         "plan.run.shown",
+        "plan.propose",
     ];
 
     /// The `kind` field for this message.
@@ -566,6 +568,7 @@ impl Message {
             Message::PlanStop(_) => "plan.stop",
             Message::PlanStopped(_) => "plan.stopped",
             Message::PlanRetry(_) => "plan.retry",
+            Message::PlanPropose(_) => "plan.propose",
             Message::PlanRetried(_) => "plan.retried",
             Message::PlanRunGet(_) => "plan.run.get",
             Message::PlanRunShown(_) => "plan.run.shown",
@@ -720,6 +723,7 @@ impl Message {
             Message::PlanStop(body) => serde_json::to_value(body),
             Message::PlanStopped(body) => serde_json::to_value(body),
             Message::PlanRetry(body) => serde_json::to_value(body),
+            Message::PlanPropose(body) => serde_json::to_value(body),
             Message::PlanRetried(body) => serde_json::to_value(body),
             Message::PlanRunGet(body) => serde_json::to_value(body),
             Message::PlanRunShown(body) => serde_json::to_value(body),
@@ -902,6 +906,7 @@ impl Message {
             "plan.stop" => parse("plan.stop", body).map(Message::PlanStop),
             "plan.stopped" => parse("plan.stopped", body).map(Message::PlanStopped),
             "plan.retry" => parse("plan.retry", body).map(Message::PlanRetry),
+            "plan.propose" => parse("plan.propose", body).map(Message::PlanPropose),
             "plan.retried" => parse("plan.retried", body).map(Message::PlanRetried),
             "plan.run.get" => parse("plan.run.get", body).map(Message::PlanRunGet),
             "plan.run.shown" => parse("plan.run.shown", body).map(Message::PlanRunShown),
@@ -1838,6 +1843,37 @@ pub struct PlanView {
     pub steps: Vec<PlanStepView>,
     pub limits: PlanLimitsView,
     pub created_at_ms: i64,
+    /// Who proposed it, when it was not the person (M6 T6.7). Its goals are then a model's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PlanOriginView>,
+}
+
+/// Who proposed a plan version other than the person (M6 T6.7): a planning agent's run, from
+/// the person's goal (`PLANNER`, `run_id`), or a coordinator step, as a change, in a run of an
+/// earlier version (`COORDINATOR`, `plan_run_id`, `step`, `run_id`). It is a draft like any
+/// version: nothing runs until the person approves a run of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanOriginView {
+    /// `PLANNER` or `COORDINATOR`.
+    pub by: String,
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+}
+
+/// Body of `plan.propose` (M6 T6.7; Silviu, 5 Dec 2026): the person saves a planning agent's
+/// run's proposal as a new plan, a draft, checked by Core as any version. Answered with
+/// `plan.added`. `config` holds the person's choices for every step that names none: a
+/// `model` (`{"provider", "model"}`), and in development builds a `model_script`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanPropose {
+    pub run_id: String,
+    #[serde(default)]
+    pub config: Value,
 }
 
 /// The exact version of an output a step owns, recorded when the step succeeded.

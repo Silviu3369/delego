@@ -55,7 +55,7 @@ struct FirstParty {
     limits: AgentLimits,
 }
 
-fn first_party() -> [FirstParty; 4] {
+fn first_party() -> [FirstParty; 5] {
     [
         FirstParty {
             id: "delego/investigator",
@@ -112,6 +112,22 @@ fn first_party() -> [FirstParty; 4] {
                 tool_calls: 24,
                 total_tokens: 300_000,
                 max_output_tokens: 4_000,
+                model_attempts: 2,
+            },
+        },
+        // M6 T6.7 (ADR-034 §1): a plan proposed from the person's goal, before it reads
+        // anything; the person saves it as a draft and approves a run of it.
+        FirstParty {
+            id: "delego/planner",
+            name: "Planner",
+            role: "Proposes a plan",
+            purpose: "Proposes a plan of agents' steps for your goal, before it reads anything. You check it, save it as a draft and approve a run of it.",
+            skill_id: "delego/plan-proposal",
+            limits: AgentLimits {
+                model_calls: 6,
+                tool_calls: 4,
+                total_tokens: 120_000,
+                max_output_tokens: 8_000,
                 model_attempts: 2,
             },
         },

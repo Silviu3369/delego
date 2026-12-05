@@ -190,6 +190,8 @@ fn a_persons_agent_only_narrows_its_skill() {
             "Coordinator",
             "Courier",
             "Investigator",
+            // M6 T6.7: the first-party planning agent.
+            "Planner",
             "Reader"
         ],
         "nothing else was added"

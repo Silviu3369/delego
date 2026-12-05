@@ -191,6 +191,48 @@ pub struct PlanRecord {
     pub workspace_id: String,
     pub fields: PlanFields,
     pub created_at: Timestamp,
+    /// Who proposed this version (M6 T6.7).
+    pub origin: PlanOrigin,
+}
+
+/// Who proposed a plan version (M6 T6.7; ADR-034 §1). Every version is a draft until the person
+/// approves a run of it in the native confirmation, whoever proposed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanOrigin {
+    /// The person wrote it (Workflows, or a file through `ctl`).
+    Person,
+    /// A planning agent's run proposed it from the person's goal, and the person saved it. The
+    /// run succeeded and could read nothing ([`add_proposed_plan`]).
+    Planner { run_id: String },
+    /// A coordinator step proposed it as a change, in a run of an earlier version.
+    Coordinator {
+        plan_run_id: String,
+        step: String,
+        run_id: String,
+    },
+}
+
+impl PlanOrigin {
+    fn kind(&self) -> &'static str {
+        match self {
+            PlanOrigin::Person => "PERSON",
+            PlanOrigin::Planner { .. } => "PLANNER",
+            PlanOrigin::Coordinator { .. } => "COORDINATOR",
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            PlanOrigin::Person => json!({"by": "PERSON"}),
+            PlanOrigin::Planner { run_id } => json!({"by": "PLANNER", "run_id": run_id}),
+            PlanOrigin::Coordinator {
+                plan_run_id,
+                step,
+                run_id,
+            } => json!({"by": "COORDINATOR", "plan_run_id": plan_run_id, "step": step,
+                         "run_id": run_id}),
+        }
+    }
 }
 
 /// A plan run's status.
@@ -816,7 +858,8 @@ fn check_owners(
 
 // ---- Plans ---------------------------------------------------------------------------------
 
-const PLAN_COLUMNS: &str = "id, version, workspace_id, name, steps_json, limits_json, created_at";
+const PLAN_COLUMNS: &str = "id, version, workspace_id, name, steps_json, limits_json, created_at, \
+                            origin, origin_run_id, origin_plan_run_id, origin_step";
 
 fn bad(what: &str) -> delego_storage::rusqlite::Error {
     delego_storage::rusqlite::Error::InvalidColumnType(
@@ -824,6 +867,23 @@ fn bad(what: &str) -> delego_storage::rusqlite::Error {
         what.to_string(),
         delego_storage::rusqlite::types::Type::Text,
     )
+}
+
+fn read_origin(row: &Row<'_>) -> Result<PlanOrigin, delego_storage::rusqlite::Error> {
+    let kind: String = row.get(7)?;
+    let run: Option<String> = row.get(8)?;
+    let plan_run: Option<String> = row.get(9)?;
+    let step: Option<String> = row.get(10)?;
+    Ok(match (kind.as_str(), run, plan_run, step) {
+        ("PERSON", None, None, None) => PlanOrigin::Person,
+        ("PLANNER", Some(run_id), None, None) => PlanOrigin::Planner { run_id },
+        ("COORDINATOR", Some(run_id), Some(plan_run_id), Some(step)) => PlanOrigin::Coordinator {
+            plan_run_id,
+            step,
+            run_id,
+        },
+        _ => return Err(bad("origin")),
+    })
 }
 
 fn read_plan(row: &Row<'_>) -> Result<PlanRecord, delego_storage::rusqlite::Error> {
@@ -839,6 +899,7 @@ fn read_plan(row: &Row<'_>) -> Result<PlanRecord, delego_storage::rusqlite::Erro
             limits: serde_json::from_str(&limits).map_err(|_| bad("limits_json"))?,
         },
         created_at: Timestamp::from_unix_millis(row.get(6)?),
+        origin: read_origin(row)?,
     })
 }
 
@@ -897,6 +958,7 @@ fn plan_payload(record: &PlanRecord) -> Value {
         "name": record.fields.name,
         "steps": record.fields.steps,
         "limits": record.fields.limits,
+        "origin": record.origin.json(),
     })
 }
 
@@ -906,11 +968,26 @@ fn insert_plan(
     id: &str,
     version: u32,
     fields: &PlanFields,
+    origin: &PlanOrigin,
     now: Timestamp,
 ) -> Result<(), LedgerError> {
+    let (run, plan_run, step) = match origin {
+        PlanOrigin::Person => (None, None, None),
+        PlanOrigin::Planner { run_id } => (Some(run_id.as_str()), None, None),
+        PlanOrigin::Coordinator {
+            plan_run_id,
+            step,
+            run_id,
+        } => (
+            Some(run_id.as_str()),
+            Some(plan_run_id.as_str()),
+            Some(step.as_str()),
+        ),
+    };
     tx.execute(
-        "INSERT INTO plans (id, version, workspace_id, name, steps_json, limits_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO plans (id, version, workspace_id, name, steps_json, limits_json, created_at,
+                            origin, origin_run_id, origin_plan_run_id, origin_step)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             id,
             version,
@@ -918,7 +995,11 @@ fn insert_plan(
             fields.name,
             steps_json(&fields.steps)?,
             limits_json(&fields.limits)?,
-            now.unix_millis()
+            now.unix_millis(),
+            origin.kind(),
+            run,
+            plan_run,
+            step
         ],
     )?;
     Ok(())
@@ -944,13 +1025,130 @@ pub fn add_plan(
         if taken {
             return Err(invalid(format!("a plan `{id}` exists")));
         }
-        insert_plan(tx, workspace, &id, 1, &fields, now)?;
+        insert_plan(tx, workspace, &id, 1, &fields, &PlanOrigin::Person, now)?;
         let record = latest_plan_in(tx, workspace, &id)?.ok_or_else(|| no_plan(&id))?;
         let stream = StreamId::Workspace(workspace);
         append_with_payload(
             tx,
             event_id,
             stream,
+            "plan.added",
+            &plan_payload(&record),
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+/// The one tool a planning run may have: it writes the run's proposal and reads nothing.
+pub const PROPOSAL_TOOL: &str = "artifact.write";
+
+/// What a run could have read besides the person's goal and what Core wrote for it, if anything
+/// (M6 T6.7): a tool other than [`PROPOSAL_TOOL`], the person's kept memory, a handed-over
+/// artifact or a plan's board and notes. None for a planning run.
+fn could_read(pinned: &Value) -> Option<&'static str> {
+    let only_writes = pinned["tools"].as_array().is_none_or(|tools| {
+        tools
+            .iter()
+            .all(|tool| tool.as_str() == Some(PROPOSAL_TOOL))
+    });
+    if !only_writes {
+        return Some("through a tool other than `artifact.write`");
+    }
+    if pinned["memory"]
+        .as_array()
+        .is_some_and(|kept| !kept.is_empty())
+    {
+        return Some("the person's kept memory");
+    }
+    if !pinned["handover"].is_null() {
+        return Some("a handed-over artifact");
+    }
+    if !pinned["plan"].is_null() {
+        return Some("a plan's board and notes");
+    }
+    None
+}
+
+/// Saves a planning run's proposal as version 1 of a new plan, a draft, with `plan.added`
+/// (M6 T6.7; Silviu, 5 Dec 2026: the person saves it). Invariants: `run` is a run of this
+/// workspace that SUCCEEDED, no plan step, and could read nothing but the person's goal and what
+/// Core wrote for it ([`could_read`]), so the proposal was made before any untrusted data was
+/// read; one plan per run; the version records the run that proposed it. Core checks the steps
+/// as for any version before; nothing runs until the person approves a run of it.
+pub fn add_proposed_plan(
+    database: &Database,
+    workspace: WorkspaceId,
+    id: PlanId,
+    fields: PlanFields,
+    run: RunId,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<PlanRecord, LedgerError> {
+    check_plan(&fields)?;
+    let id = id.to_string();
+    let run = run.to_string();
+    database.writer().transact(move |tx| {
+        let found: Option<(String, String)> = tx
+            .query_row(
+                "SELECT r.status, r.pinned_config_json FROM runs r JOIN tasks t ON t.id = r.task_id
+                 WHERE r.id = ?1 AND t.workspace_id = ?2",
+                params![run, workspace.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, pinned)) = found else {
+            return Err(invalid(format!("no run `{run}` in this workspace")));
+        };
+        if status != "SUCCEEDED" {
+            return Err(invalid(format!(
+                "run `{run}` has not succeeded: only a finished proposal is saved"
+            )));
+        }
+        let in_plan: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM plan_run_tasks v JOIN runs r ON r.task_id = v.task_id
+                            WHERE r.id = ?1)",
+            params![run],
+            |row| row.get(0),
+        )?;
+        if in_plan {
+            return Err(invalid(format!(
+                "run `{run}` is a plan step: only a planning run's proposal is saved"
+            )));
+        }
+        let pinned: Value =
+            serde_json::from_str(&pinned).map_err(|_| invalid("a run's stored configuration"))?;
+        if let Some(what) = could_read(&pinned) {
+            return Err(invalid(format!(
+                "run `{run}` could read {what}: a plan is proposed only before anything \
+                 untrusted is read"
+            )));
+        }
+        let saved: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM plans WHERE origin = 'PLANNER' AND origin_run_id = ?1)",
+            params![run],
+            |row| row.get(0),
+        )?;
+        if saved {
+            return Err(invalid(format!("run `{run}`'s proposal is already saved")));
+        }
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM plans WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if taken {
+            return Err(invalid(format!("a plan `{id}` exists")));
+        }
+        let origin = PlanOrigin::Planner {
+            run_id: run.clone(),
+        };
+        insert_plan(tx, workspace, &id, 1, &fields, &origin, now)?;
+        let record = latest_plan_in(tx, workspace, &id)?.ok_or_else(|| no_plan(&id))?;
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Workspace(workspace),
             "plan.added",
             &plan_payload(&record),
             now,
@@ -973,7 +1171,15 @@ pub fn update_plan(
     let id = id.to_string();
     database.writer().transact(move |tx| {
         let current = latest_plan_in(tx, workspace, &id)?.ok_or_else(|| no_plan(&id))?;
-        insert_plan(tx, workspace, &id, current.version + 1, &fields, now)?;
+        insert_plan(
+            tx,
+            workspace,
+            &id,
+            current.version + 1,
+            &fields,
+            &PlanOrigin::Person,
+            now,
+        )?;
         let record = latest_plan_in(tx, workspace, &id)?.ok_or_else(|| no_plan(&id))?;
         let stream = StreamId::Workspace(workspace);
         append_with_payload(

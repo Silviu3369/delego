@@ -1,0 +1,222 @@
+{
+  "type": "object",
+  "title": "A plan proposal",
+  "description": "Steps of the agents Delego listed, each an agent's task, with the plan's limits. A draft: nothing runs until the person saves it and approves a run of it.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "config": {
+            "type": "object",
+            "description": "The person's kind of choices only. Tools, system texts, a skill, memory, accounts and a hand-over come from the step's agent and are refused here.",
+            "properties": {
+              "data_class": {
+                "type": "string",
+                "enum": [
+                  "PUBLIC",
+                  "INTERNAL",
+                  "CONFIDENTIAL"
+                ]
+              },
+              "ask_user": {
+                "type": "boolean"
+              },
+              "budgets": {
+                "type": "object",
+                "description": "Lower limits than the agent's own, for each run of the step.",
+                "properties": {
+                  "model_calls": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "tool_calls": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "total_tokens": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_output_tokens": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "model_attempts": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "model": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "provider",
+                  "model"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "waits_for": {
+            "type": "array",
+            "maxItems": 11,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            }
+          },
+          "inputs": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "step": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "step",
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "coordinates": {
+            "type": "array",
+            "maxItems": 11,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            }
+          },
+          "fan_out": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 12,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                }
+              },
+              "max_items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              }
+            },
+            "required": [
+              "items",
+              "max_items"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "key",
+          "agent_id",
+          "goal"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "model_calls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000
+        },
+        "rework_rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "deadline_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 604800000
+        }
+      },
+      "required": [
+        "model_calls",
+        "total_tokens",
+        "rework_rounds",
+        "deadline_ms"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "name",
+    "steps",
+    "limits"
+  ],
+  "additionalProperties": false
+}

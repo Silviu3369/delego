@@ -107,6 +107,32 @@ pub const SKILLS: &[Bundled] = &[
             ),
         ],
     },
+    // M6 T6.7: a plan proposed from the person's goal, before anything is read.
+    Bundled {
+        name: "plan-proposal",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/plan-proposal/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/plan-proposal/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/plan-proposal/delego.yaml"),
+            ),
+            (
+                "evals/cases.json",
+                include_bytes!("../../../skills/plan-proposal/evals/cases.json"),
+            ),
+            (
+                "schemas/output.json",
+                include_bytes!("../../../skills/plan-proposal/schemas/output.json"),
+            ),
+        ],
+    },
 ];
 
 pub fn package(bundled: &Bundled) -> Package {

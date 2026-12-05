@@ -1,0 +1,17 @@
+# Delego manifest of the first-party plan-proposal skill (M6 T6.7; ADR-034 §1). Its run reads
+# nothing: its only tool writes the proposal, which the person saves as a draft.
+manifest: "1"
+id: delego/plan-proposal
+version: 1.0.0
+tools:
+  - artifact.write
+requires:
+  - tool_calling
+schemas:
+  output: schemas/output.json
+limits:
+  model_calls: 6
+  tool_calls: 4
+  total_tokens: 120000
+  max_output_tokens: 8000
+evals: evals/cases.json

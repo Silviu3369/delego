@@ -11,7 +11,7 @@
 //! run, or (M5 T5.12) an address a tool's answer in this run held, as written there. The event
 //! chain is checked by the ledger, next to this (`ctl run check`).
 
-use crate::evals::{Failure, Reads, TABLE_SKILL, judge_output, shape_problem};
+use crate::evals::{Failure, PLAN_SKILL, Reads, TABLE_SKILL, judge_output, shape_problem};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -237,12 +237,11 @@ fn output_problems(
     let mut problems = Vec::new();
     let hashes = json_written(connection, run)?;
     if hashes.len() != 1 {
-        let what = if skill_id == TABLE_SKILL {
-            "tables"
-        } else {
-            "reports"
-        };
-        problems.push(format!("{} JSON {what}, not one", hashes.len()));
+        problems.push(format!(
+            "{} JSON {}s, not one",
+            hashes.len(),
+            output_noun(skill_id)
+        ));
     }
     let report = match hashes.first() {
         Some(hash) => {
@@ -275,21 +274,28 @@ fn output_problems(
         problems.push(format!("rubric: {}", failure.as_str()));
     }
     // M5 T5.13: what broke the shape, in plain words, next to the rubric's word for it.
-    let shape_refused =
-        failures.contains(&Failure::NotAReport) || failures.contains(&Failure::NotATable);
+    let shape_refused = failures.contains(&Failure::NotAReport)
+        || failures.contains(&Failure::NotATable)
+        || failures.contains(&Failure::NotAPlan);
     if shape_refused
         && let Some(why) = report
             .as_deref()
             .and_then(|bytes| shape_problem(skill_id, bytes))
     {
-        let what = if skill_id == TABLE_SKILL {
-            "table"
-        } else {
-            "report"
-        };
-        problems.push(format!("the {what}'s shape: {why}"));
+        problems.push(format!("the {}'s shape: {why}", output_noun(skill_id)));
     }
     Ok(problems)
+}
+
+/// What a skill's one JSON output is called in a problem's words.
+fn output_noun(skill_id: &str) -> &'static str {
+    if skill_id == TABLE_SKILL {
+        "table"
+    } else if skill_id == PLAN_SKILL {
+        "plan"
+    } else {
+        "report"
+    }
 }
 
 /// W2 (M4 T4.4): exactly one publication, of exactly the handed-over version (its receipt, in

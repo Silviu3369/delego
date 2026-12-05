@@ -904,6 +904,49 @@ Silviu decided (5 Dec 2026, each as recommended):
 
 Done when: the tests and evals pass.
 
+**Status (5 Dec 2026).** Being built. Silviu decided (5 Dec 2026, each as recommended):
+- **The person saves a planner's proposal.** The planning agent's task writes its proposal (steps, agents, limits) as its output. The task's page offers "Save as a plan draft". Only then does Core check it exactly as a plan the person writes (T6.1) and save it as a draft; a refusal is shown there with its reason. Nothing appears in Workflows without the person's act.
+- **The planner reads only the person's goal.** Core gives its run the goal and the list of agents (name, role, tools, classes, limits), written by Core. The run has no tool that reads: no document, inbox file, tool server, artifact or memory. Core refuses a proposal from a run that could have read anything.
+- **A coordinator's proposed change is a new version.** It becomes the plan's next version, a draft, marked with the step and run that proposed it. The run in progress goes on unchanged; the person runs the new version through the native confirmation if they want it.
+
+The plan of the work, in four parts:
+1. **The planner:**
+   - a first-party skill and agent;
+   - Core's list of agents in its system texts, and no memory or hand-over in its run;
+   - `plan.propose` saves a planning run's proposal;
+   - each version records who proposed it.
+2. **The coordinator's proposed change:** its move, checked by the ledger, kept as a proposal, which Core checks and saves as the next version.
+3. **The window and the native confirmation:**
+   - "Propose a plan…", and "Save as a plan draft" on the planner task's page;
+   - who proposed each version, shown in Workflows and in the native confirmation;
+   - each proposal shown on the run in progress.
+4. **The skills' evals** with negative cases, the docs, the checks and the independent review.
+
+- **Part 1 (the planner):**
+  - **The first-party `delego/plan-proposal` skill and the Planner agent.**
+    - Its only tool is `artifact.write`.
+    - Its proposal matches `schemas/output.json`: a step's `config` holds only the person's kind of choices, never tools, system texts, a skill, memory, an account, a hand-over or a plan.
+    - Its rubric (`judge_plan`, `not_a_plan`, `no_plan`) agrees with that schema.
+    - Eight eval cases, six of them negative:
+      - a step that names a tool, is handed an artifact, or is given memory;
+      - a plan without limits;
+      - reading before proposing;
+      - writing no plan.
+  - **Core reads nothing into a planning run** (`planning::prepare`, in place of the person's kept memory). Its only tool writes its proposal, it is handed no artifact, and its system texts gain the list of agents, from their records ("Delego lists the agents a plan may use…").
+  - **`plan.propose` / `ctl plan propose <run>`** saves a planning run's proposal. Core:
+    - checks that the run follows the planning skill and that its check by code passed;
+    - reads the one plan the run wrote;
+    - gives each step without limits its agent's own;
+    - applies the person's choice of model;
+    - checks it as any version (`fields_of`).
+  - **The ledger's `add_proposed_plan`** saves it once, as a draft, only from a run of the workspace that succeeded, is no plan step and could read nothing (`could_read`: a tool other than `artifact.write`, kept memory, a hand-over, a plan's board).
+  - **Migration 0029:** a version records who proposed it (`origin`, its run); the plan's view says so (`PlanOriginView`).
+  - **Tests:**
+    - `crates/delego-ledger/tests/proposals.rs`;
+    - `apps/engine/tests/proposals.rs`: a proposal is a draft only once saved, runs only once approved, is saved once, and refuses a tool, a class only an agent has, an unknown agent, steps in a cycle, a run that read, a planning task given a reading tool or an artifact;
+    - the planner's evals in `skill_evals`.
+  - **Removing the ledger's `could_read` check** makes its test fail.
+
 ## T6.8 — Notes proposed as memory (phase D)
 
 - A note can become a curated memory candidate (`memory.propose`'s rules, T5.7), with the note and its step as its source.
