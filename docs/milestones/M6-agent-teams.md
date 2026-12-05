@@ -866,6 +866,25 @@ Done when: the tests pass and the recovery suite passes 20 consecutive runs with
 
   Each item's task is created once, a started run is the one that finishes, at most three items run at once, and the merge starts after the last item closes with every item's output.
   - **What removing a guard showed:** without the ledger's "already started" check, these tests still pass, because Core starts only pending items. The ledger test `a_plan_run_starts_with_each_item_pending_…` fails instead, so each line of defence has its own test.
+- **Independent security review of T6.6** (5 Dec 2026, range `0354881..a467537`): an agent that did not write the change, started without its context, following `docs/review/security-review.md`. It read only, with no build, while the recovery suite ran.
+
+  Two findings, both real and fixed with a test that failed before the fix:
+  1. **Important: two outputs of one fan-out step could give two items, or one item twice, the same path.**
+     - Example: `notes/{n}.md` and `notes/1{n}.md` both give item 1 and item 11 `notes/11.md`. The merge could then take item 1's version for item 11, or the step's close could fail at every look and leave the plan RUNNING.
+     - **Fixed:** `check_fan_out` expands every output for items 1 to the limit and refuses any path owned twice, compared without case.
+     - **Test:** `q24_no_two_items_of_a_fan_out_own_one_output`.
+  2. **Minor: with rework rounds per item, a plan run's issues were bounded only by its 400 moves.** That allowed about 3,960 issues of 500 characters, so one run's record no longer fit a frame, and the coordinator's next context grew with it.
+     - **Fixed:**
+       - a plan run records at most 330 issues (`PLAN_ISSUES_MAX`);
+       - the items of all a plan's fan-outs own at most 16 outputs together (`PLAN_FAN_OUT_OUTPUTS_MAX`), which also bounds a plan's items to 16.
+     - **Measured:** the worst case of `the_largest_plan_run_shown_fits_one_frame` is 4,063,261 bytes with 11 fan-outs of 12 items, and 2,005,060 bytes with the bound. The test requires under half a frame (2,097,152), so it is extended to fan-out items, their outputs at the longest path and added items' moves.
+     - **Tests:** `a_plan_run_records_at_most_its_bound_of_issues`, and the bound in `q24_no_two_items_…`.
+
+  The rest of the change it checked and found to hold: up to R2, N items and N tasks, at most 3 at once, an item only as data, the coordinator's moves, transactions, workspace and stops.
+- **A window test that failed once (5 Dec 2026).** `t37_a_document_is_added_from_the_windows_file_dialog` failed once in check-all: it pressed "Library", and the window stayed on the Control room.
+  - It is not caused by T6.6, which touches neither the Library nor the window's navigation. On its own the test passed 5 times out of 5, and the window has no code that sends it back to the Control room. A press made while the window is still starting was lost.
+  - **Silviu decided (5 Dec 2026): fix the step.** The window tests open a place from the rail with `open_place`: the press is repeated when the place's first step (a tab selected, a button only that place has) does not succeed within 5 s, for up to 60 s. That first step must still succeed, so nothing the tests check is weaker.
+  - It is used at the ten steps that open a place this way, in nine tests. All 19 window tests passed with it.
 
 ## T6.7 — Plans proposed by an agent (phase C)
 

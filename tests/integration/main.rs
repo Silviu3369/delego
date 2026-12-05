@@ -747,6 +747,30 @@ exit 2
         }
     }
 
+    /// Opens a place from the rail: presses its button, and presses it again when the place has
+    /// not opened within 5 s, for up to 60 s. A press made while the window is still starting
+    /// can be lost (it was once in check-all, 5 Dec 2026: t37 stayed on the Control room).
+    /// `opened` is the first step in the place (a tab selected, a button only it has pressed),
+    /// and it must succeed: nothing the test checks is weaker.
+    fn open_place(&self, button: &str, what: &str, opened: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.press_when_shown(MAIN_WINDOW, button);
+            let again = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < again {
+                if opened() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            assert!(
+                Instant::now() < deadline,
+                "never shown: {what}; the main window showed:\n{}",
+                self.text()
+            );
+        }
+    }
+
     /// Presses `button` in `window` as soon as it is there.
     fn press_when_shown(&self, window: &str, button: &str) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -1075,8 +1099,9 @@ fn t37_a_document_is_added_from_the_windows_file_dialog() {
     )
     .expect("document");
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Library");
-    window.when_shown("the Documents tab", || window.select_tab("Documents"));
+    window.open_place("Library", "the Documents tab", || {
+        window.select_tab("Documents")
+    });
 
     // Closed without choosing: nothing is added.
     window.press_when_shown(MAIN_WINDOW, "Add a document…");
@@ -1239,8 +1264,9 @@ fn t39_w1_runs_from_the_window_and_passes_its_check() {
     let window = Desktop::open(&desktop, &dir);
 
     // The document, from the Library's Windows dialog.
-    window.press_when_shown(MAIN_WINDOW, "Library");
-    window.when_shown("the Documents tab", || window.select_tab("Documents"));
+    window.open_place("Library", "the Documents tab", || {
+        window.select_tab("Documents")
+    });
     window.press_when_shown(MAIN_WINDOW, "Add a document…");
     window.when_shown("the file dialog", || {
         window.choose_in_file_dialog("Delego: add a document", Some(&q3))
@@ -1543,8 +1569,9 @@ fn t42_an_account_is_added_and_removed_in_the_window() {
     let _core = Core::start(&dir);
     let name = format!("t42-ui-{}", std::process::id());
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Connections");
-    window.when_shown("the Accounts tab", || window.select_tab("Accounts"));
+    window.open_place("Connections", "the Accounts tab", || {
+        window.select_tab("Accounts")
+    });
     window.wait_for(&["No account yet.".to_string()]);
 
     window.press_when_shown(MAIN_WINDOW, "Add an account");
@@ -1592,10 +1619,10 @@ fn t52_a_provider_and_a_wider_data_rule_are_completed_only_in_the_native_confirm
     let dir = fresh_dir("ui", "widening");
     let _core = Core::start(&dir);
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Connections");
-
     // A provider: "Not now" adds nothing; confirming adds it.
-    window.press_when_shown(MAIN_WINDOW, "Add a provider");
+    window.open_place("Connections", "Add a provider", || {
+        window.press(MAIN_WINDOW, "Add a provider")
+    });
     for (field, value) in [
         ("Name (an id you choose)", "t52-remote"),
         ("Address (base URL)", "https://models.example.test/v1"),
@@ -2141,8 +2168,9 @@ fn t512_a_tool_server_is_added_its_tool_reviewed_and_removed_in_the_window() {
     let dir = fresh_dir("ui", "toolservers");
     let _core = Core::start(&dir);
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Connections");
-    window.when_shown("the Tool servers tab", || window.select_tab("Tool servers"));
+    window.open_place("Connections", "the Tool servers tab", || {
+        window.select_tab("Tool servers")
+    });
     window.wait_for(&[
         "No tool server yet.".to_string(),
         "Local tool servers, programs on this computer, are not available yet: they would run with your own rights, and how Delego contains them is not decided yet (ADR-028).".to_string(),
@@ -2434,8 +2462,7 @@ fn t58_a_fact_is_kept_corrected_and_rejected_in_the_window_and_the_next_run_is_t
     }
 
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Library");
-    window.when_shown("the Memory tab", || window.select_tab("Memory"));
+    window.open_place("Library", "the Memory tab", || window.select_tab("Memory"));
     window.wait_for(&[
         "Proposed, waiting for your yes".to_string(),
         "Revenue grew 12% in Q3.".to_string(),
@@ -2557,8 +2584,9 @@ fn t510_a_weekly_routine_is_made_and_enabled_in_the_window_and_runs_on_the_inbox
 
     // Written in the form, saved as a draft.
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Workflows");
-    window.press_when_shown(MAIN_WINDOW, "New routine\u{2026}");
+    window.open_place("Workflows", "New routine…", || {
+        window.press(MAIN_WINDOW, "New routine\u{2026}")
+    });
     window.when_shown("the time zone", || {
         window.fill("Time zone (IANA, as Europe/Brussels)", "Europe/Brussels")
     });
@@ -2688,8 +2716,9 @@ fn t513_a_tool_is_disabled_and_enabled_again_in_the_catalogue() {
     let dir = fresh_dir("ui", "tool-off");
     let _core = Core::start(&dir);
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Connections");
-    window.when_shown("the Tools tab", || window.select_tab("Tools"));
+    window.open_place("Connections", "the Tools tab", || {
+        window.select_tab("Tools")
+    });
     window.press_when_shown(MAIN_WINDOW, "Disable fake.read");
     until_ctl(&dir, &["tool", "list"], |_| {
         tool_off(&dir, "fake.read").then_some(())
@@ -2824,8 +2853,9 @@ fn t513_a_skill_written_in_agent_studio_is_tried_enabled_and_its_agent_runs() {
 
     // Written from the template, saved as a version not enabled.
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Agents");
-    window.when_shown("Agent Studio", || window.select_tab("Agent Studio"));
+    window.open_place("Agents", "Agent Studio", || {
+        window.select_tab("Agent Studio")
+    });
     window.when_shown("the skill's name", || {
         window.fill("Skill name (a-z, 0-9 and hyphens)", "supplier-notes")
     });
@@ -3072,8 +3102,9 @@ fn t65_a_plan_with_its_coordinator_is_written_approved_natively_and_run_in_the_w
 
     // Written in the form, saved as a draft: nothing runs.
     let window = Desktop::open(&desktop, &dir);
-    window.press_when_shown(MAIN_WINDOW, "Workflows");
-    window.press_when_shown(MAIN_WINDOW, "New plan\u{2026}");
+    window.open_place("Workflows", "New plan…", || {
+        window.press(MAIN_WINDOW, "New plan\u{2026}")
+    });
     window.when_shown("the first step's task", || {
         window.fill(
             "Step 1 task",
