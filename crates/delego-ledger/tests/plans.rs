@@ -330,7 +330,7 @@ fn only_the_latest_version_runs_and_a_run_starts_with_every_step_pending() {
             event(),
             NOW,
         ),
-        "only the latest version",
+        "your latest version is 2",
     );
     refused(
         start_plan_run(

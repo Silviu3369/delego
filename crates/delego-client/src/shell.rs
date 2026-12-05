@@ -1260,6 +1260,19 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
     )
 }
 
+/// Who proposed a plan version, in Delego's words (M6 T6.7): none for the person's own.
+fn plan_proposer(origin: Option<&delego_protocol::PlanOriginView>) -> Option<String> {
+    let origin = origin?;
+    Some(match origin.by.as_str() {
+        "PLANNER" => "the Planner".to_string(),
+        "COORDINATOR" => format!(
+            "step {}'s model",
+            shown(origin.step.as_deref().unwrap_or("?"))
+        ),
+        _ => "an agent".to_string(),
+    })
+}
+
 /// Who proposed a plan version, in words, from Core's record (M6 T6.7): nothing for the person's
 /// own; a proposal's steps are a model's words, so the person checks each step.
 fn plan_origin_words(origin: Option<&delego_protocol::PlanOriginView>) -> String {
@@ -1679,14 +1692,23 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                     "the plan shown is not the version to run",
                 ));
             }
-            let name = shown(&plan.name);
+            // M6 T6.7 (independent review, finding 2): a proposed version's name is a model's
+            // words, so the title is Delego's and the name is labelled as the model's.
+            let proposer = plan_proposer(plan.origin.as_ref());
+            let name = match &proposer {
+                None => shown(&plan.name),
+                Some(by) => format!("{} (its name, written by {by})", shown(&plan.name)),
+            };
             let mut lines = Vec::new();
             for (index, shown_step) in steps.iter().enumerate() {
                 lines.push(plan_step_words(index + 1, shown_step));
             }
             let limits = &plan.limits;
             (
-                format!("Run the plan {name}?"),
+                match &proposer {
+                    None => format!("Run the plan {name}?"),
+                    Some(by) => format!("Run version {} of a plan {by} proposed?", plan.version),
+                },
                 format!(
                     "Plan: {name}, version {version}\n{origin}\
                      Steps, each a task of its agent:\n{steps}\n\
@@ -4116,9 +4138,8 @@ Returns  passages	with pages.
                 plan: Box::new(plan),
                 steps,
             };
-            render_change(&start.message, &current)
-                .expect("text")
-                .content
+            let text = render_change(&start.message, &current).expect("text");
+            format!("{}\n{}", text.instruction, text.content)
         };
         let planner = confirm(Some(delego_protocol::PlanOriginView {
             by: "PLANNER".to_string(),
@@ -4140,6 +4161,15 @@ Returns  passages	with pages.
         }));
         assert!(
             coordinator.contains("Proposed as a change by step check's model in run plan-run-1"),
+            "{coordinator}"
+        );
+        // Independent review of T6.7 (finding 2): the title is Delego's, the name the model's.
+        assert!(
+            coordinator.starts_with("Run version 2 of a plan step check's model proposed?"),
+            "{coordinator}"
+        );
+        assert!(
+            coordinator.contains("(its name, written by step check's model)"),
             "{coordinator}"
         );
         assert!(!confirm(None).contains("Proposed"), "the person's own");

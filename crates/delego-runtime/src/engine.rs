@@ -1020,13 +1020,19 @@ impl<G: ModelGateway> Engine<G> {
             items.push(tool);
             specs_by_id.insert(id, spec);
         }
+        // M6 T6.7 (independent review, finding 2): a plan step's task that an agent proposed is the
+        // person's approved brief, but its words are a model's; the manifest says so.
+        let goal_provenance = match config.plan.as_ref().and_then(|plan| plan.goal_by.as_ref()) {
+            Some(by) => format!("a plan version {by} proposed, approved by the user"),
+            None => "user".to_string(),
+        };
         // Ids carry the position, so two turns never share one, whatever the model named them.
         for (index, message) in state.messages.iter().enumerate() {
             let (id, slot, provenance, taint, text) = match message {
                 Message::User(text) if index == 0 => (
                     "task.goal".to_string(),
                     Slot::Task,
-                    "user",
+                    goal_provenance.as_str(),
                     false,
                     text.clone(),
                 ),

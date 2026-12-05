@@ -137,6 +137,8 @@ export type Pinned = {
   handover?: { artifact_id: string; path: string; version: number; sha256: string } | null;
   /** M5 T5.3: the agent the run follows, the version it pinned. */
   agent?: { id: string; version: number; name: string } | null;
+  /** M6 T6.7: who wrote a plan step's task, when an agent proposed its version. */
+  plan_goal_by?: string | null;
 };
 
 export type RunState = {

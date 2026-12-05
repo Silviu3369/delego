@@ -4,7 +4,9 @@
 -- plan's next version, a draft that records who proposed it (`plans.origin` COORDINATOR), or
 -- refuses it with the reason. The plan run in progress is never changed: it goes on with the
 -- version the person approved. At most 3 proposals per plan run, each at most a plan version's
--- size.
+-- size. `data_class` is the class of the coordinator's run that proposed it: no step of the
+-- proposal is saved below it (independent review of T6.7, finding 1; changed before any data
+-- folder outside the tests had this migration).
 --
 -- `plan_moves` is rebuilt for the new kind's CHECK, as migration 0028 did; no index, view or
 -- trigger uses it.
@@ -38,6 +40,7 @@ CREATE TABLE plan_proposals (
     by_step          TEXT NOT NULL,                 -- the coordinator step that proposed it
     run_id           TEXT NOT NULL REFERENCES runs (id),
     definition_json  TEXT NOT NULL,                 -- the plan its model wrote: data
+    data_class       TEXT NOT NULL,                 -- the class of the run that proposed it
     status           TEXT NOT NULL CHECK (status IN ('PENDING', 'SAVED', 'REFUSED')),
     version          INTEGER,                       -- the version it became
     reason           TEXT,                          -- why Core refused it

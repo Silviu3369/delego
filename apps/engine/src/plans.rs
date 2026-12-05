@@ -145,6 +145,15 @@ pub fn view(record: &PlanRecord) -> PlanView {
     }
 }
 
+/// Who proposed a version, in Delego's words (M6 T6.7): none for the person's own.
+pub(crate) fn proposer(origin: &PlanOrigin) -> Option<String> {
+    match origin {
+        PlanOrigin::Person => None,
+        PlanOrigin::Planner { .. } => Some("the Planner".to_string()),
+        PlanOrigin::Coordinator { step, .. } => Some(format!("step `{step}`'s model")),
+    }
+}
+
 /// Who proposed a version, for the window and the native confirmation (M6 T6.7): none for the
 /// person's own.
 fn origin_view(origin: &PlanOrigin) -> Option<PlanOriginView> {
@@ -703,17 +712,16 @@ pub fn check_start(
     maker: &dyn TaskMaker,
     start: &PlanStart,
 ) -> Result<(), Refusal> {
-    let versions = versions(database, workspace, &start.plan_id)?;
-    let latest = versions.last().ok_or_else(|| internal("no version"))?;
-    if latest.version != start.version {
-        return Err((
-            ErrorCode::Conflict,
-            format!(
-                "only the latest version of a plan runs: version {}",
-                latest.version
-            ),
-        ));
-    }
+    versions(database, workspace, &start.plan_id)?;
+    // M6 T6.7 (independent review, finding 3): the person's latest version, or a change a
+    // coordinator proposed after it.
+    let reader = database.reader().map_err(internal)?;
+    let latest = ledger::runnable_version(&reader, workspace, &start.plan_id, start.version)
+        .map_err(|error| match error {
+            LedgerError::InvalidOperation(reason) => (ErrorCode::Conflict, reason),
+            other => internal(other),
+        })?;
+    drop(reader);
     for step in &latest.fields.steps {
         let agent = crate::agents::current(database, workspace, tools, &step.agent_id)?;
         if agent.version != step.agent_version {
@@ -1487,10 +1495,18 @@ fn compose_board(
         "The work board of this plan, written by Delego from its record when this step \
          started. It lists names, versions and statuses; it holds no text a model wrote."
             .to_string(),
-        format!(
-            "Plan `{}`, version {}, run `{}`, approved by {}.",
-            plan.fields.name, record.version, record.id, record.approved_by
-        ),
+        // M6 T6.7 (independent review, finding 2): a proposed version's name is a model's words,
+        // so the board names it by who proposed it; its keys and paths are plain (`planning`).
+        match proposer(&plan.origin) {
+            None => format!(
+                "Plan `{}`, version {}, run `{}`, approved by {}.",
+                plan.fields.name, record.version, record.id, record.approved_by
+            ),
+            Some(by) => format!(
+                "A plan version {} proposed, version {}, run `{}`, approved by {}.",
+                by, record.version, record.id, record.approved_by
+            ),
+        },
     ];
     // M6 T6.4: a step its coordinator sent back is told so in Delego's words; the issues come
     // as data. M6 T6.6: for a run of a fan-out's item, the item.
@@ -1718,6 +1734,7 @@ fn pin_step(
     pinned: &mut Value,
     run: PlanRunId,
     step: &PlanStep,
+    goal_by: Option<String>,
     item: Option<&ItemRecord>,
     inputs: Vec<Given>,
     board: String,
@@ -1743,6 +1760,7 @@ fn pin_step(
             text: item.text.clone(),
             added_by: item.added_by.clone(),
         }),
+        goal_by,
     };
     pinned["plan"] = serde_json::to_value(pin).map_err(|error| error.to_string())?;
     Ok(())
@@ -1821,6 +1839,7 @@ fn prepare(
         &mut pinned,
         run_id,
         step,
+        proposer(&plan.origin),
         item,
         inputs,
         board,

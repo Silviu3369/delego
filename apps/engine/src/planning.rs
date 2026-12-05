@@ -84,7 +84,12 @@ fn agent_line(agent: &delego_protocol::AgentView) -> String {
 /// artifact and pinned no memory, and its system texts gain the list of agents a plan may use,
 /// written by Core from the agents' records (never a planning agent itself). Called instead of
 /// pinning the person's kept memory.
-pub fn prepare(database: &Database, tools: &Tools, config: &mut RunConfig) -> Result<(), Refusal> {
+pub fn prepare(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    config: &mut RunConfig,
+) -> Result<(), Refusal> {
     if let Some(tool) = config
         .tools
         .iter()
@@ -104,7 +109,9 @@ pub fn prepare(database: &Database, tools: &Tools, config: &mut RunConfig) -> Re
             "a task never names memory: Core pins what the person kept",
         ));
     }
-    let Message::AgentListing(AgentListing { agents }) = crate::agents::list(database, tools)?
+    // Independent review of T6.7 (finding 7): this workspace's agents only.
+    let Message::AgentListing(AgentListing { agents }) =
+        crate::agents::list_in(database, workspace, tools)?
     else {
         return Err(internal("not a list of agents"));
     };
@@ -136,6 +143,52 @@ fn choices(config: &Value) -> Result<serde_json::Map<String, Value>, Refusal> {
         }
     }
     Ok(chosen)
+}
+
+/// The most characters of a path a proposal names.
+const PROPOSED_PATH_MAX_CHARS: usize = 200;
+
+/// Refuses a proposal whose names cannot be shown as Delego's own (independent review of T6.7,
+/// findings 2 and 5): it must have the planner's shape (a step names its data class and none
+/// of what only its agent gives: tools, system texts, a skill, memory, an account, a hand-over,
+/// a plan), and each path it names is plain (lower-case letters, digits, `.`, `_`, `-` and `/`,
+/// and `{n}` for a fan-out's item), so the work board, which holds no text a model wrote, lists
+/// a proposed version's paths and keys as names only.
+fn check_proposal_shape(definition: &str) -> Result<(), Refusal> {
+    if let Some(problem) =
+        delego_skills::evals::shape_problem(PLANNING_SKILL, definition.as_bytes())
+    {
+        return Err(invalid(format!(
+            "it does not have a plan's shape: {problem}"
+        )));
+    }
+    let plan: Value =
+        serde_json::from_str(definition).map_err(|_| invalid("it is not a plan Delego reads"))?;
+    let steps = plan["steps"].as_array().cloned().unwrap_or_default();
+    for step in &steps {
+        let inputs = step["inputs"].as_array().cloned().unwrap_or_default();
+        let outputs = step["outputs"].as_array().cloned().unwrap_or_default();
+        let paths = inputs
+            .iter()
+            .map(|input| &input["path"])
+            .chain(outputs.iter())
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        for path in paths {
+            let plain = path.replace(ledger::ITEM_MARK, "");
+            let allowed = plain.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '/')
+            });
+            if !allowed || path.chars().count() > PROPOSED_PATH_MAX_CHARS {
+                return Err(invalid(format!(
+                    "a proposed path is at most {PROPOSED_PATH_MAX_CHARS} lower-case letters, \
+                     digits, `.`, `_`, `-` and `/`"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The one plan a planning run wrote, as Delego stored it.
@@ -170,7 +223,6 @@ fn complete(
     workspace: WorkspaceId,
     tools: &Tools,
     chosen: &serde_json::Map<String, Value>,
-    version: Option<&ledger::PlanRecord>,
     definition: &mut PlanDefinition,
 ) -> Result<(), Refusal> {
     for step in &mut definition.steps {
@@ -196,31 +248,8 @@ fn complete(
                 serde_json::to_value(limits).map_err(internal)?,
             );
         }
-        // A coordinator's proposed step that names no data class takes the one the person
-        // chose for the same step of the version its run follows, else for that version's
-        // first step; the native confirmation shows it. A planner's proposal names every one
-        // (its schema), and Core refuses a step without.
-        if !fields.contains_key("data_class")
-            && let Some(class) = version.and_then(|version| class_of(version, &step.key))
-        {
-            fields.insert("data_class".to_string(), class);
-        }
     }
     Ok(())
-}
-
-/// The data class the person chose for the step `key` of `version`, else for its first step.
-fn class_of(version: &ledger::PlanRecord, key: &str) -> Option<Value> {
-    let class = |step: &ledger::PlanStep| {
-        Some(step.task["config"]["data_class"].clone()).filter(Value::is_string)
-    };
-    version
-        .fields
-        .steps
-        .iter()
-        .find(|step| step.key == key)
-        .and_then(class)
-        .or_else(|| version.fields.steps.first().and_then(class))
 }
 
 /// The model the person chose for a plan version: the first step's that names one (the form
@@ -253,6 +282,7 @@ fn check_proposal(
     maker: &dyn TaskMaker,
     proposal: &ledger::ProposalRecord,
 ) -> Result<ledger::PlanFields, Refusal> {
+    check_proposal_shape(&proposal.definition)?;
     let mut definition: PlanDefinition = serde_json::from_str(&proposal.definition)
         .map_err(|error| invalid(format!("it is not a plan Delego reads: {error}")))?;
     let run: delego_domain::PlanRunId = proposal
@@ -274,10 +304,12 @@ fn check_proposal(
         workspace,
         tools,
         &model_of(&version),
-        Some(&version),
         &mut definition,
     )?;
-    crate::plans::fields_of(database, workspace, tools, maker, &definition)
+    let fields = crate::plans::fields_of(database, workspace, tools, maker, &definition)?;
+    // Finding 1 (critical): never below the class of the run that proposed it.
+    ledger::check_classes_at_least(&fields, &proposal.data_class).map_err(refusal)?;
+    Ok(fields)
 }
 
 /// Settles the coordinators' proposed changes Core has not checked yet (M6 T6.7): each saved as
@@ -301,8 +333,19 @@ pub fn settle_proposals(
             .parse()
             .map_err(|_| "a stored plan run id".to_string())?;
         let outcome = check_proposal(database, workspace, tools, maker, proposal);
+        let refuse = |reason: &str| {
+            ledger::refuse_proposal(
+                database,
+                workspace,
+                run,
+                proposal.seq,
+                reason,
+                EventId::new(&mut SystemIds),
+                now,
+            )
+        };
         let written = match outcome {
-            Ok(fields) => ledger::save_proposal(
+            Ok(fields) => match ledger::save_proposal(
                 database,
                 workspace,
                 run,
@@ -310,17 +353,13 @@ pub fn settle_proposals(
                 fields,
                 [EventId::new(&mut SystemIds), EventId::new(&mut SystemIds)],
                 now,
-            )
-            .map(|_| ()),
-            Err((_, reason)) => ledger::refuse_proposal(
-                database,
-                workspace,
-                run,
-                proposal.seq,
-                &reason,
-                EventId::new(&mut SystemIds),
-                now,
-            ),
+            ) {
+                Ok(_) => Ok(()),
+                // What the ledger refuses is recorded as refused, never left pending.
+                Err(LedgerError::InvalidOperation(reason)) => refuse(&reason),
+                Err(other) => Err(other),
+            },
+            Err((_, reason)) => refuse(&reason),
         };
         written.map_err(|error| error.to_string())?;
         settled = true;
@@ -366,7 +405,8 @@ pub fn propose(
     let bytes = proposal_of(database, workspace, data_dir, run)?;
     let mut definition: PlanDefinition = serde_json::from_slice(&bytes)
         .map_err(|error| invalid(format!("the proposal is not a plan Delego reads: {error}")))?;
-    complete(database, workspace, tools, &chosen, None, &mut definition)?;
+    check_proposal_shape(&String::from_utf8_lossy(&bytes))?;
+    complete(database, workspace, tools, &chosen, &mut definition)?;
     let fields = crate::plans::fields_of(database, workspace, tools, maker, &definition)?;
     let record = ledger::add_proposed_plan(
         database,

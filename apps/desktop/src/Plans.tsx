@@ -103,6 +103,27 @@ const NOTE_KIND: Record<string, string> = {
   BLOCKER: "what stops it",
 };
 
+/** The versions of a plan that may run (M6 T6.7; independent review, finding 3): the latest one
+ * the person wrote or saved, then the changes a coordinator proposed after it, newest first, at
+ * most three. A proposal never hides the person's own version. */
+export function runnableVersions(versions: PlanView[]): PlanView[] {
+  const newest = [...versions].sort((a, b) => b.version - a.version);
+  const base = newest.find((version) => version.origin?.by !== "COORDINATOR");
+  if (!base) {
+    return newest.slice(0, 1);
+  }
+  const proposed = newest.filter((version) => version.version > base.version && version.origin?.by === "COORDINATOR").slice(0, 3);
+  return [base, ...proposed];
+}
+
+/** Who proposed a version, in a few words; none for the person's own. */
+export function proposerWords(origin: PlanOriginView | undefined): string | null {
+  if (!origin) {
+    return null;
+  }
+  return origin.by === "PLANNER" ? "the Planner" : origin.by === "COORDINATOR" ? `step ${origin.step ?? "?"}'s model` : "an agent";
+}
+
 /** Who proposed a plan version, in words (M6 T6.7). */
 export function originWords(origin: PlanOriginView): string {
   if (origin.by === "PLANNER") {
@@ -168,7 +189,10 @@ export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string
                 ...(proposedBy ? [] : ([["Task", step.goal]] as [string, string][])),
                 ...(step.waits_for.length > 0 ? ([["Waits for", step.waits_for.join(", ")]] as [string, string][]) : []),
                 ...(coordinates.length > 0 ? ([["Checks", `${coordinates.join(", ")}, as their coordinator`]] as [string, string][]) : []),
-                ...(step.fan_out ? ([["Runs", fanOutWords(step.fan_out)]] as [string, string][]) : []),
+                ...(step.fan_out && !proposedBy ? ([["Runs", fanOutWords(step.fan_out)]] as [string, string][]) : []),
+                ...(step.fan_out && proposedBy
+                  ? ([["Runs", `Once for each of its ${plural(step.fan_out.items.length, "item", "items")} (at most ${step.fan_out.max_items}), at most 3 at once`]] as [string, string][])
+                  : []),
                 ...(step.inputs.length > 0
                   ? ([["Takes", step.inputs.map((input) => (input.path.includes("{n}") ? `${input.path} of ${input.step}, each item's exact version, in item order` : `${input.path} of ${input.step}, the exact version it wrote`)).join("; ")]] as [string, string][])
                   : []),
@@ -178,6 +202,7 @@ export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string
               ]}
             />
             {proposedBy && <Untrusted source={`its task, written by ${proposedBy}`}>{step.goal}</Untrusted>}
+            {proposedBy && step.fan_out && <Untrusted source={`its items, written by ${proposedBy}`}>{step.fan_out.items.join("\n")}</Untrusted>}
           </li>
         );
       })}
@@ -386,6 +411,48 @@ function PlanRunPart(props: Omit<Parameters<typeof PlanRunCard>[0], "run"> & { r
 /** A plan at its latest version, its steps and limits, and its latest runs: named by the list's
  * summary, its steps and runs read with `plan_get` (the list stays small however many plans
  * there are; sixth independent review). */
+/** One version that may run: who proposed it, its steps, its limits and its own approval. */
+function VersionPart({
+  plan,
+  agents,
+  busy,
+  onRun,
+  onOpenRun,
+}: {
+  plan: PlanView;
+  agents: Map<string, CoreAgent>;
+  busy: boolean;
+  onRun: () => void;
+  onOpenRun: (runId: string) => void;
+}) {
+  const by = proposerWords(plan.origin);
+  return (
+    <section className="stack" aria-label={by ? `Version ${plan.version}, proposed by ${by}` : `Version ${plan.version}`}>
+      {plan.origin && (
+        <div className="stack" role="note" aria-label="Who proposed this version">
+          <p className="small">{`Version ${plan.version}. ${originWords(plan.origin)}`}</p>
+          <Untrusted source={`its name, written by ${by ?? "an agent"}`}>{plan.name}</Untrusted>
+          <div className="row">
+            <button type="button" className="btn btn-quiet" onClick={() => plan.origin && onOpenRun(plan.origin.run_id)}>
+              Open the task that proposed it
+            </button>
+          </div>
+        </div>
+      )}
+      <PlanSteps plan={plan} agents={agents} />
+      <Facts rows={[["Limits across its steps", limitsWords(plan.limits)]]} />
+      <div className="row form-foot">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={onRun} aria-label={by ? `Approve and run version ${plan.version}, proposed by ${by}…` : `Approve and run “${plan.name}”…`}>
+          {by ? `Approve and run version ${plan.version}…` : "Approve and run…"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** A plan with the versions that may run (the person's latest and the changes proposed after
+ * it), and its latest runs: named by the list's summary, its versions and runs read with
+ * `plan_get` (the list stays small however many plans there are; sixth independent review). */
 function PlanCard({
   summary,
   agents,
@@ -397,14 +464,14 @@ function PlanCard({
   onChanged: (outcome: string) => void;
   onOpenRun: (runId: string) => void;
 }) {
-  const [showOrigin, setShowOrigin] = useState(true);
   const shown = usePolled<{ versions: PlanView[]; runs: PlanRunView[] }>("plan_get", { plan_id: summary.plan_id });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const versions = shown.value?.versions ?? [];
-  const read = [...versions].sort((a, b) => b.version - a.version)[0];
-  const name = read?.name ?? summary.name;
-  const version = read?.version ?? summary.version;
+  const runnable = runnableVersions(versions);
+  const base = runnable[0];
+  // A plan the Planner proposed is named by Delego, never by its model's name.
+  const name = base ? (base.origin ? `A plan ${proposerWords(base.origin)} proposed` : base.name) : summary.name;
   const runs = (shown.value?.runs ?? []).slice(0, 3);
   const byVersion = new Map(versions.map((each) => [each.version, each]));
   const running = runs.some((run) => run.status === "RUNNING" || run.status === "WAITING");
@@ -425,41 +492,21 @@ function PlanCard({
         <span className="agent-icon" aria-hidden="true">
           <Glyph icon={Workflow} size={18} />
         </span>
-        <h4 className="grow">{`${name}, version ${version}`}</h4>
+        <h4 className="grow">{base ? `${name}, version ${base.version}` : name}</h4>
         <Pill tone={running ? "live" : "plain"}>{running ? "A run is in progress" : "Not running"}</Pill>
       </div>
-      {read?.origin && showOrigin && (
-        <div className="stack" role="note" aria-label="Who proposed this version">
-          <p className="small">{originWords(read.origin)}</p>
-          <div className="row">
-            <button type="button" className="btn btn-quiet" onClick={() => read.origin && onOpenRun(read.origin.run_id)}>
-              Open the task that proposed it
-            </button>
-            <button type="button" className="btn btn-quiet" onClick={() => setShowOrigin(false)}>
-              Hide
-            </button>
-          </div>
-        </div>
-      )}
-      {read ? (
-        <>
-          <PlanSteps plan={read} agents={agents} />
-          <Facts rows={[["Limits across its steps", limitsWords(read.limits)]]} />
-        </>
-      ) : (
-        <p className="small muted">{`${summary.steps === 1 ? "1 step" : `${summary.steps} steps`}; reading them…`}</p>
-      )}
-      <div className="row form-foot">
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={busy || !read}
-          onClick={() => act("plan_start", { plan_id: summary.plan_id, version }, `Started: ${name} runs its steps in order.`)}
-          aria-label={`Approve and run “${name}”…`}
-        >
-          Approve and run…
-        </button>
-      </div>
+      {runnable.length === 0 && <p className="small muted">{`${summary.steps === 1 ? "1 step" : `${summary.steps} steps`}; reading them…`}</p>}
+      {runnable.length > 1 && <p className="small">A coordinator proposed a change to this plan. Your version still runs as it is; each version runs only when you approve a run of it.</p>}
+      {runnable.map((version) => (
+        <VersionPart
+          key={version.version}
+          plan={version}
+          agents={agents}
+          busy={busy}
+          onOpenRun={onOpenRun}
+          onRun={() => act("plan_start", { plan_id: summary.plan_id, version: version.version }, `Started: version ${version.version} runs its steps in order.`)}
+        />
+      ))}
       <p className="small muted">Running opens a Windows confirmation outside this window; only that confirmation starts it. It approves no action: each step's actions still follow your permissions.</p>
       {problem && <p role="alert">{problem}</p>}
       {shown.problem && <p role="alert">{`Its runs could not be read: ${shown.problem}`}</p>}

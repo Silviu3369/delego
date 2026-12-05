@@ -89,6 +89,10 @@ pub struct PlanPin {
     /// The item of a fan-out step the run works on (M6 T6.6): its outputs are then that item's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemPin>,
+    /// Who wrote the step's task, when an agent proposed its plan version (M6 T6.7; independent
+    /// review, finding 2): the person approved it, but its words are a model's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_by: Option<String>,
 }
 
 /// The item of a fan-out step a run works on (M6 T6.6, ADR-034). Its text is the plan's, or a

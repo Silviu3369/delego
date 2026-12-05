@@ -405,6 +405,25 @@ pub fn list(
     Ok(Message::AgentListing(AgentListing { agents }))
 }
 
+/// The active agents of `workspace` (M6 T6.7: the list a planning run is given; independent
+/// review, finding 7).
+pub fn list_in(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &BTreeMap<String, ToolDescriptor>,
+) -> Result<Message, Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let records = ledger::agents(&reader).map_err(refusal)?;
+    drop(reader);
+    let mut agents = Vec::new();
+    for record in records.into_iter().filter(|record| {
+        record.workspace_id == workspace.to_string() && record.retired_at.is_none()
+    }) {
+        agents.push(view(database, tools, record)?);
+    }
+    Ok(Message::AgentListing(AgentListing { agents }))
+}
+
 pub fn get(
     database: &Database,
     tools: &BTreeMap<String, ToolDescriptor>,

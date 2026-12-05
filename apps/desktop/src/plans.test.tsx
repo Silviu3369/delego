@@ -5,7 +5,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoreAgent, PlanItemView, PlanRunView, PlanView } from "./core";
-import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, originWords, planDefinition, planRunWords } from "./Plans";
+import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, originWords, planDefinition, planRunWords, proposerWords, runnableVersions } from "./Plans";
 
 afterEach(cleanup);
 
@@ -343,5 +343,48 @@ describe("a proposed plan", () => {
     expect(refused.querySelector("blockquote.untrusted")?.textContent).toContain(HOSTILE);
     expect(within(refused).getByText("Delego's reason, which may quote what check's model wrote · not verified")).toBeTruthy();
     expect(shown.querySelector(".dcard-body")?.querySelectorAll(CONTROLS)).toHaveLength(0);
+  });
+});
+
+// ---- The independent review of T6.7 (5 Dec 2026) ----
+
+describe("the versions of a plan that may run", () => {
+  const version = (n: number, by?: string): PlanView => ({
+    ...PLAN,
+    version: n,
+    ...(by ? { origin: { by, run_id: `run-${n}`, ...(by === "COORDINATOR" ? { plan_run_id: "pr", step: "check" } : {}) } } : {}),
+  });
+
+  it("are the person's latest version, then the changes proposed after it (finding 3)", () => {
+    const runnable = runnableVersions([version(1), version(2, "COORDINATOR"), version(3, "COORDINATOR")]);
+    expect(runnable.map((each) => each.version)).toEqual([1, 3, 2]);
+    expect(proposerWords(runnable[1].origin)).toBe("step check's model");
+    expect(proposerWords(runnable[0].origin)).toBeNull();
+  });
+
+  it("start again from a version the person writes later", () => {
+    const runnable = runnableVersions([version(1), version(2, "COORDINATOR"), version(3)]);
+    expect(runnable.map((each) => each.version)).toEqual([3]);
+    // A plan the person saved from the Planner is theirs to run, with the changes after it.
+    const planned = runnableVersions([version(1, "PLANNER"), version(2, "COORDINATOR")]);
+    expect(planned.map((each) => each.version)).toEqual([1, 2]);
+    expect(proposerWords(planned[0].origin)).toBe("the Planner");
+  });
+});
+
+describe("a proposed version's fan-out", () => {
+  it("shows its items only as a model's words (finding 6)", () => {
+    const proposed: PlanView = {
+      ...FANNED,
+      steps: [{ ...FANNED.steps[0], fan_out: { items: [HOSTILE, "The April notes"], max_items: 4 } }, FANNED.steps[1]],
+      origin: { by: "COORDINATOR", run_id: "r", plan_run_id: "pr", step: "check" },
+    };
+    render(<PlanSteps plan={proposed} agents={AGENTS} />);
+    const steps = screen.getByRole("list", { name: "The steps of Read, then check" });
+    expect(steps.textContent).toContain("Once for each of its 2 items (at most 4), at most 3 at once");
+    expect(within(steps).getByText("its items, written by step check's model · not verified")).toBeTruthy();
+    const quoted = [...steps.querySelectorAll("blockquote.untrusted")].map((quote) => quote.textContent ?? "");
+    expect(quoted.some((text) => text.includes(HOSTILE))).toBe(true);
+    expect(steps.querySelectorAll("img, script, iframe")).toHaveLength(0);
   });
 });

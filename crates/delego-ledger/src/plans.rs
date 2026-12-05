@@ -30,6 +30,7 @@ use delego_storage::paths::check_logical_path;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most steps one plan version may have.
@@ -1040,6 +1041,9 @@ pub fn add_plan(
     })
 }
 
+/// The owner of a task the person gave (the desktop or `ctl`), as Core records it.
+pub const PERSON_OWNER: &str = "user";
+
 /// The one tool a planning run may have: it writes the run's proposal and reads nothing.
 pub const PROPOSAL_TOOL: &str = "artifact.write";
 
@@ -1089,15 +1093,16 @@ pub fn add_proposed_plan(
     let id = id.to_string();
     let run = run.to_string();
     database.writer().transact(move |tx| {
-        let found: Option<(String, String)> = tx
+        let found: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT r.status, r.pinned_config_json FROM runs r JOIN tasks t ON t.id = r.task_id
+                "SELECT r.status, r.pinned_config_json, t.owner FROM runs r
+                 JOIN tasks t ON t.id = r.task_id
                  WHERE r.id = ?1 AND t.workspace_id = ?2",
                 params![run, workspace.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((status, pinned)) = found else {
+        let Some((status, pinned, owner)) = found else {
             return Err(invalid(format!("no run `{run}` in this workspace")));
         };
         if status != "SUCCEEDED" {
@@ -1116,6 +1121,13 @@ pub fn add_proposed_plan(
                 "run `{run}` is a plan step: only a planning run's proposal is saved"
             )));
         }
+        // Independent review of T6.7 (finding 4): a routine's firing names files that came from
+        // outside in its goal; only the person's own task proposes a plan.
+        if owner != PERSON_OWNER {
+            return Err(invalid(format!(
+                "run `{run}` is not the person's own task: only that proposes a plan"
+            )));
+        }
         let pinned: Value =
             serde_json::from_str(&pinned).map_err(|_| invalid("a run's stored configuration"))?;
         if let Some(what) = could_read(&pinned) {
@@ -1124,6 +1136,7 @@ pub fn add_proposed_plan(
                  untrusted is read"
             )));
         }
+        check_classes_at_least(&fields, pinned["data_class"].as_str().unwrap_or(""))?;
         let saved: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM plans WHERE origin = 'PLANNER' AND origin_run_id = ?1)",
             params![run],
@@ -1167,6 +1180,8 @@ pub struct ProposalRecord {
     pub run_id: String,
     /// The plan its model wrote, as JSON text: data, never instructions.
     pub definition: String,
+    /// The class of the coordinator's run that proposed it: no step is saved below it.
+    pub data_class: String,
     /// `PENDING`, `SAVED` or `REFUSED`.
     pub status: String,
     /// The version it became.
@@ -1177,7 +1192,7 @@ pub struct ProposalRecord {
 }
 
 const PROPOSAL_COLUMNS: &str = "x.plan_run_id, x.seq, x.by_step, x.run_id, x.definition_json, \
-                                x.status, x.version, x.reason, x.created_at";
+                                x.status, x.version, x.reason, x.created_at, x.data_class";
 
 fn read_proposal(row: &Row<'_>) -> Result<ProposalRecord, delego_storage::rusqlite::Error> {
     Ok(ProposalRecord {
@@ -1190,6 +1205,7 @@ fn read_proposal(row: &Row<'_>) -> Result<ProposalRecord, delego_storage::rusqli
         version: row.get(6)?,
         reason: row.get(7)?,
         created_at: row.get(8)?,
+        data_class: row.get(9)?,
     })
 }
 
@@ -1223,6 +1239,30 @@ pub fn pending_proposals(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Refuses a proposed version with a step below `floor`, the class of the run that proposed it
+/// (independent review of T6.7, finding 1; Silviu, 5 Dec 2026: refused). Invariant: what that
+/// run read, which its model may have written into a step's task, never reaches a step whose
+/// data may go further (a lower class may go to more models and be read by more steps).
+pub fn check_classes_at_least(fields: &PlanFields, floor: &str) -> Result<(), LedgerError> {
+    let floor_class =
+        DataClass::parse(floor).ok_or_else(|| invalid(format!("unknown data class `{floor}`")))?;
+    for step in &fields.steps {
+        let named = step.task["config"]["data_class"].as_str().unwrap_or("");
+        let class = DataClass::parse(named)
+            .ok_or_else(|| invalid(format!("step `{}` names no data class", step.key)))?;
+        if class < floor_class {
+            return Err(invalid(format!(
+                "step `{}`'s data class {} is below {}, the class of the run that proposed it: \
+                 a proposal never moves what that run read to a lower class",
+                step.key,
+                class.as_str(),
+                floor_class.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A PENDING proposal of the workspace, in `tx`: its record and its plan run's plan.
 fn pending_in(
     tx: &Transaction<'_>,
@@ -1238,7 +1278,7 @@ fn pending_in(
                  WHERE x.plan_run_id = ?1 AND x.seq = ?2 AND p.workspace_id = ?3"
             ),
             params![run, seq, workspace.to_string()],
-            |row| Ok((read_proposal(row)?, row.get(9)?)),
+            |row| Ok((read_proposal(row)?, row.get(10)?)),
         )
         .optional()?;
     let (proposal, plan) =
@@ -1270,6 +1310,7 @@ pub fn save_proposal(
     let [updated_event, saved_event] = events;
     database.writer().transact(move |tx| {
         let (proposal, plan_id) = pending_in(tx, workspace, &run_text, seq)?;
+        check_classes_at_least(&fields, &proposal.data_class)?;
         let current = latest_plan_in(tx, workspace, &plan_id)?.ok_or_else(|| no_plan(&plan_id))?;
         let version = current.version + 1;
         let origin = PlanOrigin::Coordinator {
@@ -1570,7 +1611,39 @@ pub fn plan_runs(
     Ok(found)
 }
 
-/// Starts a run of the latest version of a plan, approved by `by`, with the event
+/// The version `version` of a plan, if a run may start from it (independent review of T6.7,
+/// finding 3; Silviu, 5 Dec 2026): the latest version the person wrote or saved, or a change a
+/// coordinator proposed after it. Invariant: a proposal never stops the person's own version
+/// from running, and a version the person writes later takes over from both.
+pub fn runnable_version(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    plan_id: &str,
+    version: u32,
+) -> Result<PlanRecord, LedgerError> {
+    let versions = plan_versions(connection, workspace, plan_id)?;
+    let base = versions
+        .iter()
+        .rev()
+        .find(|candidate| !matches!(candidate.origin, PlanOrigin::Coordinator { .. }))
+        .map(|candidate| candidate.version)
+        .ok_or_else(|| no_plan(plan_id))?;
+    let chosen = versions
+        .into_iter()
+        .find(|candidate| candidate.version == version)
+        .ok_or_else(|| invalid(format!("plan `{plan_id}` has no version {version}")))?;
+    let proposed_after =
+        chosen.version > base && matches!(chosen.origin, PlanOrigin::Coordinator { .. });
+    if chosen.version != base && !proposed_after {
+        return Err(invalid(format!(
+            "version {version} does not run: your latest version is {base}, and only it or a \
+             change proposed after it runs"
+        )));
+    }
+    Ok(chosen)
+}
+
+/// Starts a run of a version of a plan that may run (`runnable_version`), approved by `by`, with the event
 /// `plan.run_started` on the new plan run's stream. Every step starts PENDING; the deadline is
 /// the plan's, from now.
 #[allow(clippy::too_many_arguments)]
@@ -1588,13 +1661,7 @@ pub fn start_plan_run(
     let by = by.to_string();
     let run_text = run.to_string();
     database.writer().transact(move |tx| {
-        let latest = latest_plan_in(tx, workspace, &plan_id)?.ok_or_else(|| no_plan(&plan_id))?;
-        if latest.version != version {
-            return Err(invalid(format!(
-                "only the latest version of a plan runs: version {}",
-                latest.version
-            )));
-        }
+        let latest = runnable_version(tx, workspace, &plan_id, version)?;
         let deadline = now.unix_millis() + latest.fields.limits.deadline_ms;
         tx.execute(
             "INSERT INTO plan_runs (id, workspace_id, plan_id, version, status, approved_by,
@@ -3043,8 +3110,12 @@ fn apply_propose(
     coordinator: &PlanStep,
     moving_run: &str,
     plan: &str,
+    data_class: &str,
     now: Timestamp,
 ) -> Result<i64, LedgerError> {
+    if DataClass::parse(data_class).is_none() {
+        return Err(invalid(format!("unknown data class `{data_class}`")));
+    }
     let proposed: i64 = tx.query_row(
         "SELECT COUNT(*) FROM plan_proposals WHERE plan_run_id = ?1",
         params![run],
@@ -3057,15 +3128,16 @@ fn apply_propose(
     }
     let seq = proposed + 1;
     tx.execute(
-        "INSERT INTO plan_proposals (plan_run_id, seq, by_step, run_id, definition_json, status,
-                                     created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING', ?6)",
+        "INSERT INTO plan_proposals (plan_run_id, seq, by_step, run_id, definition_json,
+                                     data_class, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'PENDING', ?7)",
         params![
             run,
             seq,
             coordinator.key,
             moving_run,
             plan,
+            data_class,
             now.unix_millis()
         ],
     )?;
@@ -3592,8 +3664,21 @@ pub fn record_move(
                 (Some(step.clone()), json!({"item": item, "issues": ids}))
             }
             Move::ProposeChange { plan } => {
-                let proposal = apply_propose(tx, &plan_run, &coordinator, &run_text, plan, now)?;
-                (None, json!({"proposal": proposal}))
+                let proposal = apply_propose(
+                    tx,
+                    &plan_run,
+                    &coordinator,
+                    &run_text,
+                    plan,
+                    &new.data_class,
+                    now,
+                )?;
+                // Its text is on the event chain by its hash (independent review of T6.7).
+                let sha256: String = Sha256::digest(plan.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                (None, json!({"proposal": proposal, "sha256": sha256}))
             }
             Move::AddItem { step, text } => {
                 let item = apply_add_item(

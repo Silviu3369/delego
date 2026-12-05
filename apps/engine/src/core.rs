@@ -423,6 +423,8 @@ fn pinned_view(config: &Value) -> Value {
                 .collect::<serde_json::Map<String, Value>>()
         }),
         "handover": object("handover").cloned(),
+        // M6 T6.7: who wrote a plan step's task, when an agent proposed its version.
+        "plan_goal_by": config["plan"]["goal_by"],
         "agent": object("agent").map(|agent| serde_json::json!({
             "id": agent["id"], "version": agent["version"], "name": agent["name"]
         })),
@@ -1363,7 +1365,12 @@ impl CoreState {
         // M5 T5.7: the person's kept memory that holds now and that the run could read; none
         // for a planning run, which reads nothing but is given the list of agents (M6 T6.7).
         if crate::planning::is_planning(&config) {
-            crate::planning::prepare(&self.database, &self.tools_now()?, &mut config)?;
+            crate::planning::prepare(
+                &self.database,
+                self.workspace,
+                &self.tools_now()?,
+                &mut config,
+            )?;
         } else {
             crate::memory::pin_memory(&self.database, self.workspace, self.now(), &mut config)?;
         }

@@ -6,7 +6,7 @@ import { ApprovalRow } from "./Approvals";
 import { useBriefFlow, useModels } from "./Assign";
 import { BriefCard } from "./Brief";
 import { Conversation } from "./Conversation";
-import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill } from "./ui";
+import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill, Untrusted } from "./ui";
 import { connectionText, reportOf, stepsOf, usageOf, useRun, type Step } from "./useRun";
 import { useWatchlist } from "./Watchlist";
 import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
@@ -617,9 +617,20 @@ export function RunView({
       <header className="task-head">
         <div className="grow">
           <p className="eyebrow">{`Task for ${pinned?.agent?.name ?? agentName(pinned?.skill?.id)}`}</p>
-          <h2 id="run-title" className="page-title">
-            {state?.goal ?? "Run"}
-          </h2>
+          {/* M6 T6.7 (independent review, finding 6): a plan step's task an agent proposed is a
+              model's words, even once the person approved the plan. */}
+          {pinned?.plan_goal_by ? (
+            <>
+              <h2 id="run-title" className="page-title">
+                {`A task of a plan ${pinned.plan_goal_by} proposed`}
+              </h2>
+              <Untrusted source={`its task, written by ${pinned.plan_goal_by}`}>{state?.goal ?? ""}</Untrusted>
+            </>
+          ) : (
+            <h2 id="run-title" className="page-title">
+              {state?.goal ?? "Run"}
+            </h2>
+          )}
           <div className="task-lines">
             <p>{`Run ${runId}`}</p>
             {state && <p>{`Status: ${statusText(state.status, state.waiting_reason)}`}</p>}

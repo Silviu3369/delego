@@ -91,6 +91,12 @@ fn planning() -> Value {
     })
 }
 
+/// The owner of a test run's task: the person's (`user`), unless `pinned` says another, as a
+/// routine's firing does.
+fn owner_of(pinned: &Value) -> String {
+    pinned["test_owner"].as_str().unwrap_or("user").to_string()
+}
+
 /// A run of its own task with `pinned`, ended as `status`.
 fn run_with(
     database: &Database,
@@ -106,7 +112,7 @@ fn run_with(
             workspace,
             task: TaskId::new(&mut SystemIds),
             run,
-            owner: "desktop".to_string(),
+            owner: owner_of(&pinned),
             goal: "Compare the offers and check the comparison.".to_string(),
             acceptance: json!({}),
             pinned_config: pinned,
@@ -440,7 +446,7 @@ fn a_coordinators_proposed_change_becomes_the_next_version_or_is_refused_and_nev
     refused(moved(read, &only_read), "only a coordinator step moves");
     let record = moved(check, &only_read).expect("proposed");
     assert_eq!(record.kind, "PROPOSE");
-    assert_eq!(record.detail, json!({"proposal": 1}));
+    assert_eq!(record.detail["proposal"], json!(1));
 
     let reader = database.reader().expect("reader");
     let pending = pending_proposals(&reader, workspace).expect("pending");
@@ -536,4 +542,173 @@ fn a_coordinators_proposed_change_becomes_the_next_version_or_is_refused_and_nev
             .is_empty()
     );
     assert!(pending_proposals(&reader, other).expect("none").is_empty());
+}
+
+// ---- The independent review of T6.7 (5 Dec 2026) ----
+
+/// `fields()` with every step at `class`.
+fn fields_of_class(class: &str) -> PlanFields {
+    let mut fields = fields();
+    for step in &mut fields.steps {
+        step.task["config"]["data_class"] = json!(class);
+    }
+    fields
+}
+
+/// Finding 1 (critical; Silviu, 5 Dec 2026: refused): a proposal never gives a step a data class
+/// below the class of the run that proposed it, so what that run read never reaches a step
+/// whose data may go further. The same holds for the Planner's run, from its own class.
+#[test]
+fn a_proposal_never_gives_a_step_a_class_below_the_run_that_proposed_it() {
+    let (database, path, workspace) = workspace("class-floor");
+    let mut confidential = planning();
+    confidential["data_class"] = json!("CONFIDENTIAL");
+    let planner = run_with(&database, &path, workspace, confidential, "SUCCEEDED");
+    let propose = |fields: PlanFields| {
+        add_proposed_plan(
+            &database,
+            workspace,
+            PlanId::new(&mut SystemIds),
+            fields,
+            planner,
+            event(),
+            NOW,
+        )
+    };
+    refused(propose(fields_of_class("INTERNAL")), "below");
+    propose(fields_of_class("CONFIDENTIAL")).expect("at its class");
+
+    let (run, _, _, check) = checking(&database, &path, workspace);
+    let mut moved = propose_change(check, "{\"name\": \"x\"}");
+    moved.data_class = "CONFIDENTIAL".to_string();
+    record_move(&database, workspace, moved, event(), NOW).expect("proposed");
+    refused(
+        save_proposal(
+            &database,
+            workspace,
+            run,
+            1,
+            fields_of_class("PUBLIC"),
+            [event(), event()],
+            NOW,
+        ),
+        "below",
+    );
+    let reader = database.reader().expect("reader");
+    let pending = pending_proposals(&reader, workspace).expect("pending");
+    assert_eq!(
+        pending[0].data_class, "CONFIDENTIAL",
+        "the mover's class, recorded"
+    );
+    assert_eq!(pending[0].status, "PENDING", "nothing written");
+    drop(reader);
+    save_proposal(
+        &database,
+        workspace,
+        run,
+        1,
+        fields_of_class("CONFIDENTIAL"),
+        [event(), event()],
+        NOW,
+    )
+    .expect("at its class");
+}
+
+/// Finding 3 (important; Silviu, 5 Dec 2026: the person's version stays runnable): a
+/// coordinator's proposal never displaces the latest version the person wrote. That version
+/// runs, and so does a proposal after it; a version the person writes later takes over.
+#[test]
+fn a_proposal_never_stops_the_persons_own_version_from_running() {
+    let (database, path, workspace) = workspace("runnable");
+    let (run, id, _, check) = checking(&database, &path, workspace);
+    record_move(
+        &database,
+        workspace,
+        propose_change(check, "{\"name\": \"x\"}"),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    save_proposal(
+        &database,
+        workspace,
+        run,
+        1,
+        fields(),
+        [event(), event()],
+        NOW,
+    )
+    .expect("version 2");
+    let start = |version: u32| {
+        start_plan_run(
+            &database,
+            workspace,
+            &id.to_string(),
+            version,
+            "desktop",
+            PlanRunId::new(&mut SystemIds),
+            event(),
+            NOW,
+        )
+    };
+    start(1).expect("the person's own version still runs");
+    start(2).expect("and the proposal after it");
+    delego_ledger::update_plan(
+        &database,
+        workspace,
+        &id.to_string(),
+        fields(),
+        event(),
+        NOW,
+    )
+    .expect("version 3, the person's");
+    refused(start(1), "your latest version is 3");
+    refused(start(2), "your latest version is 3");
+    start(3).expect("the person's latest");
+}
+
+/// Finding 4 (minor): only the person's own task proposes a plan. A routine's firing names
+/// files that came from outside in its goal, so its run never counts as having read nothing.
+#[test]
+fn only_the_persons_own_planning_task_proposes_a_plan() {
+    let (database, path, workspace) = workspace("owner");
+    let mut fired = planning();
+    fired["test_owner"] = json!("routine");
+    let run = run_with(&database, &path, workspace, fired, "SUCCEEDED");
+    refused(
+        add_proposed_plan(
+            &database,
+            workspace,
+            PlanId::new(&mut SystemIds),
+            fields(),
+            run,
+            event(),
+            NOW,
+        ),
+        "the person's own task",
+    );
+}
+
+/// Also noted by the review: a proposed change's text is on the event chain by its hash.
+#[test]
+fn a_proposed_changes_move_records_its_hash() {
+    let (database, path, workspace) = workspace("hash");
+    let (_, _, _, check) = checking(&database, &path, workspace);
+    let text = "{\"name\": \"Read, unchecked\"}";
+    let record = record_move(
+        &database,
+        workspace,
+        propose_change(check, text),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    let expected: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    assert_eq!(record.detail["sha256"], json!(expected));
 }
