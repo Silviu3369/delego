@@ -32,7 +32,7 @@
           },
           "config": {
             "type": "object",
-            "description": "The person's kind of choices only. Tools, system texts, a skill, memory, accounts and a hand-over come from the step's agent and are refused here.",
+            "description": "The person's kind of choices only, the data class always. Tools, system texts, a skill, memory, accounts and a hand-over come from the step's agent and are refused here.",
             "properties": {
               "data_class": {
                 "type": "string",
@@ -93,7 +93,10 @@
                 "additionalProperties": false
               }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "required": [
+              "data_class"
+            ]
           },
           "waits_for": {
             "type": "array",
@@ -175,7 +178,8 @@
         "required": [
           "key",
           "agent_id",
-          "goal"
+          "goal",
+          "config"
         ],
         "additionalProperties": false
       }

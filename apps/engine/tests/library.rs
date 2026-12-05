@@ -106,7 +106,9 @@ fn documents_and_skills_are_managed_through_ctl() {
             "plan.stop",
             "plan.next",
             // M6 T6.6: the coordinator's move that adds a fan-out item.
-            "plan.add_item"
+            "plan.add_item",
+            // M6 T6.7: the coordinator's proposed change, a draft for the person.
+            "plan.propose_change"
         ])
     );
     // M6 T6.7: the planner's only tool writes its proposal; it reads nothing.

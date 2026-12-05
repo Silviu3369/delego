@@ -162,6 +162,172 @@ fn proposal_of(
         .map_err(internal)
 }
 
+/// Completes a proposal's steps with the person's choices (`chosen`, for a step that names
+/// none) and, for a step that names no limits, its agent's own, as the form gives them; each
+/// run is then given at most what the plan has left. An unknown agent is refused here.
+fn complete(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    chosen: &serde_json::Map<String, Value>,
+    version: Option<&ledger::PlanRecord>,
+    definition: &mut PlanDefinition,
+) -> Result<(), Refusal> {
+    for step in &mut definition.steps {
+        if step.config.is_null() {
+            step.config = Value::Object(serde_json::Map::new());
+        }
+        let limits = crate::agents::current(database, workspace, tools, &step.agent_id)?.limits;
+        let Some(fields) = step.config.as_object_mut() else {
+            return Err(invalid(format!(
+                "step `{}`'s `config` is an object",
+                step.key
+            )));
+        };
+        let names_a_model = fields.contains_key("model") || fields.contains_key("model_script");
+        if !names_a_model {
+            for (key, value) in chosen {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+        if !fields.contains_key("budgets") {
+            fields.insert(
+                "budgets".to_string(),
+                serde_json::to_value(limits).map_err(internal)?,
+            );
+        }
+        // A coordinator's proposed step that names no data class takes the one the person
+        // chose for the same step of the version its run follows, else for that version's
+        // first step; the native confirmation shows it. A planner's proposal names every one
+        // (its schema), and Core refuses a step without.
+        if !fields.contains_key("data_class")
+            && let Some(class) = version.and_then(|version| class_of(version, &step.key))
+        {
+            fields.insert("data_class".to_string(), class);
+        }
+    }
+    Ok(())
+}
+
+/// The data class the person chose for the step `key` of `version`, else for its first step.
+fn class_of(version: &ledger::PlanRecord, key: &str) -> Option<Value> {
+    let class = |step: &ledger::PlanStep| {
+        Some(step.task["config"]["data_class"].clone()).filter(Value::is_string)
+    };
+    version
+        .fields
+        .steps
+        .iter()
+        .find(|step| step.key == key)
+        .and_then(class)
+        .or_else(|| version.fields.steps.first().and_then(class))
+}
+
+/// The model the person chose for a plan version: the first step's that names one (the form
+/// gives every step the same), as `{"model": …}` or, in development builds, `{"model_script": …}`.
+fn model_of(version: &ledger::PlanRecord) -> serde_json::Map<String, Value> {
+    let mut chosen = serde_json::Map::new();
+    let config = version
+        .fields
+        .steps
+        .iter()
+        .map(|step| &step.task["config"])
+        .find(|config| !config["model"].is_null() || !config["model_script"].is_null());
+    if let Some(config) = config {
+        for key in ["model", "model_script"] {
+            if !config[key].is_null() {
+                chosen.insert(key.to_string(), config[key].clone());
+            }
+        }
+    }
+    chosen
+}
+
+/// A coordinator's proposal checked as any version (M6 T6.7): read as a plan, its steps
+/// completed with the model the person chose for the version the run follows, then Core's
+/// checks (`plans::fields_of`).
+fn check_proposal(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    proposal: &ledger::ProposalRecord,
+) -> Result<ledger::PlanFields, Refusal> {
+    let mut definition: PlanDefinition = serde_json::from_str(&proposal.definition)
+        .map_err(|error| invalid(format!("it is not a plan Delego reads: {error}")))?;
+    let run: delego_domain::PlanRunId = proposal
+        .plan_run_id
+        .parse()
+        .map_err(|_| internal("a stored plan run id"))?;
+    let reader = database.reader().map_err(internal)?;
+    let record = ledger::plan_run(&reader, workspace, run)
+        .map_err(refusal)?
+        .ok_or_else(|| internal("a proposal without its plan run"))?;
+    let version = ledger::plan_versions(&reader, workspace, &record.plan_id)
+        .map_err(refusal)?
+        .into_iter()
+        .find(|version| version.version == record.version)
+        .ok_or_else(|| internal("a plan run without its version"))?;
+    drop(reader);
+    complete(
+        database,
+        workspace,
+        tools,
+        &model_of(&version),
+        Some(&version),
+        &mut definition,
+    )?;
+    crate::plans::fields_of(database, workspace, tools, maker, &definition)
+}
+
+/// Settles the coordinators' proposed changes Core has not checked yet (M6 T6.7): each saved as
+/// its plan's next version, a draft, or refused with the reason. A plan run is never changed.
+/// Returns whether one was settled.
+pub fn settle_proposals(
+    database: &Database,
+    workspace: WorkspaceId,
+    tools: &Tools,
+    maker: &dyn TaskMaker,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let reader = database.reader().map_err(|error| error.to_string())?;
+    let pending =
+        ledger::pending_proposals(&reader, workspace).map_err(|error| error.to_string())?;
+    drop(reader);
+    let mut settled = false;
+    for proposal in &pending {
+        let run: delego_domain::PlanRunId = proposal
+            .plan_run_id
+            .parse()
+            .map_err(|_| "a stored plan run id".to_string())?;
+        let outcome = check_proposal(database, workspace, tools, maker, proposal);
+        let written = match outcome {
+            Ok(fields) => ledger::save_proposal(
+                database,
+                workspace,
+                run,
+                proposal.seq,
+                fields,
+                [EventId::new(&mut SystemIds), EventId::new(&mut SystemIds)],
+                now,
+            )
+            .map(|_| ()),
+            Err((_, reason)) => ledger::refuse_proposal(
+                database,
+                workspace,
+                run,
+                proposal.seq,
+                &reason,
+                EventId::new(&mut SystemIds),
+                now,
+            ),
+        };
+        written.map_err(|error| error.to_string())?;
+        settled = true;
+    }
+    Ok(settled)
+}
+
 /// `plan.propose`: the person saves a planning run's proposal as a new plan, a draft.
 pub fn propose(
     database: &Database,
@@ -200,25 +366,7 @@ pub fn propose(
     let bytes = proposal_of(database, workspace, data_dir, run)?;
     let mut definition: PlanDefinition = serde_json::from_slice(&bytes)
         .map_err(|error| invalid(format!("the proposal is not a plan Delego reads: {error}")))?;
-    for step in &mut definition.steps {
-        if step.config.is_null() {
-            step.config = Value::Object(serde_json::Map::new());
-        }
-        // A step that names no limits gets its agent's own, as the form gives them; the run is
-        // then given at most what the plan has left.
-        let limits = crate::agents::current(database, workspace, tools, &step.agent_id)?.limits;
-        if let Some(fields) = step.config.as_object_mut() {
-            for (key, value) in &chosen {
-                fields.entry(key.clone()).or_insert_with(|| value.clone());
-            }
-            if !fields.contains_key("budgets") {
-                fields.insert(
-                    "budgets".to_string(),
-                    serde_json::to_value(limits).map_err(internal)?,
-                );
-            }
-        }
-    }
+    complete(database, workspace, tools, &chosen, None, &mut definition)?;
     let fields = crate::plans::fields_of(database, workspace, tools, maker, &definition)?;
     let record = ledger::add_proposed_plan(
         database,

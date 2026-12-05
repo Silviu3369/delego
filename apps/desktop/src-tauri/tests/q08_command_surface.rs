@@ -223,6 +223,7 @@ fn started_plan() -> PlanRunView {
         notes: Vec::new(),
         issues: Vec::new(),
         moves: Vec::new(),
+        proposals: Vec::new(),
     }
 }
 

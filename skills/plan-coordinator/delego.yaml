@@ -1,7 +1,7 @@
 # Delego manifest of the first-party plan-coordinator skill (M6 T6.4; ADR-034 §8).
 manifest: "1"
 id: delego/plan-coordinator
-version: 1.1.0
+version: 1.2.0
 tools:
   - artifact.read
   - source.read
@@ -11,6 +11,7 @@ tools:
   - plan.stop
   - plan.next
   - plan.add_item
+  - plan.propose_change
 requires:
   - tool_calling
 limits:

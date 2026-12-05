@@ -878,7 +878,7 @@ fn config_shape(config: &Value, step: &str) -> Result<(), String> {
         config,
         &what,
         &["data_class", "ask_user", "budgets", "model"],
-        &[],
+        &["data_class"],
     )?;
     if let Some(class) = object.get("data_class")
         && !matches!(
@@ -937,7 +937,7 @@ fn step_shape(step: &Value) -> Result<(), String> {
             "coordinates",
             "fan_out",
         ],
-        &["key", "agent_id", "goal"],
+        &["key", "agent_id", "goal", "config"],
     )?;
     text_of(&object["key"], "a step's `key`", 1, 40)?;
     let key = object["key"].as_str().unwrap_or("");
@@ -948,9 +948,7 @@ fn step_shape(step: &Value) -> Result<(), String> {
         200,
     )?;
     text_of(&object["goal"], &format!("step `{key}`'s `goal`"), 1, 4000)?;
-    if let Some(config) = object.get("config") {
-        config_shape(config, key)?;
-    }
+    config_shape(&object["config"], key)?;
     if let Some(waits) = object.get("waits_for") {
         texts_of(waits, &format!("step `{key}`'s `waits_for`"), 11, 40)?;
     }

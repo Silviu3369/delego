@@ -30,9 +30,9 @@ use delego_observability::failpoint;
 use delego_protocol::{
     ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanFanOut, PlanGet, PlanInput,
     PlanIssueView, PlanItemView, PlanLimitsView, PlanListing, PlanMoveView, PlanNoteView,
-    PlanOriginView, PlanOutputView, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown,
-    PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted, PlanStepView, PlanStop,
-    PlanStopped, PlanSummaryView, PlanToolView, PlanUpdate, PlanUpdated, PlanView,
+    PlanOriginView, PlanOutputView, PlanProposalView, PlanRetried, PlanRetry, PlanRunGet,
+    PlanRunShown, PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted, PlanStepView,
+    PlanStop, PlanStopped, PlanSummaryView, PlanToolView, PlanUpdate, PlanUpdated, PlanView,
 };
 use delego_runtime::{Handover, IssuePin, ItemPin, NotePin, PlanPin};
 use delego_storage::Database;
@@ -224,6 +224,7 @@ pub fn run_view(record: &PlanRunRecord) -> PlanRunView {
         notes: Vec::new(),
         issues: Vec::new(),
         moves: Vec::new(),
+        proposals: Vec::new(),
     }
 }
 
@@ -266,6 +267,19 @@ fn run_shown(
             text: issue.text,
             resolved: issue.resolved,
             data_class: issue.data_class,
+        })
+        .collect();
+    // M6 T6.7: the changes its coordinators proposed, each saved as a version or refused.
+    shown.proposals = ledger::plan_proposals(&reader, workspace, id)
+        .map_err(refusal)?
+        .into_iter()
+        .map(|proposal| PlanProposalView {
+            seq: proposal.seq,
+            by_step: proposal.by_step,
+            run_id: proposal.run_id,
+            status: proposal.status,
+            version: proposal.version,
+            reason: proposal.reason,
         })
         .collect();
     shown.moves = ledger::plan_moves(&reader, workspace, id)
@@ -2645,6 +2659,17 @@ mod tests {
         run.notes = notes;
         run.issues = issues;
         run.moves = moves;
+        // M6 T6.7: the most proposed changes, each refused with the longest reason.
+        run.proposals = (1..=ledger::PLAN_PROPOSALS_MAX)
+            .map(|seq| delego_protocol::PlanProposalView {
+                seq: seq as i64,
+                by_step: "step-0".to_string(),
+                run_id: "01a222e4-6e1c-721a-9ad2-184577542ea1".to_string(),
+                status: "REFUSED".to_string(),
+                version: None,
+                reason: Some(long(1_000)),
+            })
+            .collect();
         let envelope = delego_protocol::Envelope {
             id: uuid::Uuid::from_u128(1),
             corr: uuid::Uuid::from_u128(2),

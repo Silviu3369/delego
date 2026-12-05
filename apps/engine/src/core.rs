@@ -538,8 +538,19 @@ impl CoreState {
         crate::clock::routine_now(&self.data)
     }
 
-    /// One look of the executor at the plan runs (M6 T6.1).
+    /// One look of the executor at the plan runs (M6 T6.1), after Core checked the changes
+    /// coordinators proposed (M6 T6.7).
     fn tick_plans(&self) -> Result<bool, String> {
+        let tools = self.tools_now().map_err(|(_, reason)| reason)?;
+        if let Err(error) = crate::planning::settle_proposals(
+            &self.database,
+            self.workspace,
+            &tools,
+            self,
+            self.now(),
+        ) {
+            tracing::warn!(%error, "a proposed change to a plan was not settled");
+        }
         crate::plans::tick(&self.database, self.workspace, self, &self.data, self.now())
     }
 

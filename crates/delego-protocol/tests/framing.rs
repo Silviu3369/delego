@@ -1406,6 +1406,14 @@ fn plan_run_view() -> PlanRunView {
             target: Some("read".to_string()),
             detail: serde_json::json!({"issues": ["read-1-1"]}),
         }],
+        proposals: vec![PlanProposalView {
+            seq: 1,
+            by_step: "check".to_string(),
+            run_id: "run".to_string(),
+            status: "SAVED".to_string(),
+            version: Some(2),
+            reason: None,
+        }],
     }
 }
 

@@ -8,7 +8,7 @@
 //! | `artifact.write` | R2, local | creates a version of a Delego-managed artifact |
 //! | `artifact.read` | R1, local | reads one exact version of an artifact of the run's workspace, within its data class (M6 T6.2) |
 //! | `note.post` | R2, local | posts a note to the run's plan, shown to its other steps only as data (M6 T6.3) |
-//! | `plan.rework`, `plan.mark`, `plan.stop`, `plan.next`, `plan.add_item` | R2, local | a plan coordinator's moves, each checked by the ledger against the plan (M6 T6.4, T6.6) |
+//! | `plan.rework`, `plan.mark`, `plan.stop`, `plan.next`, `plan.add_item`, `plan.propose_change` | R2, local | a plan coordinator's moves, each checked by the ledger against the plan (M6 T6.4, T6.6, T6.7) |
 //! | `memory.propose` | R2, local | proposes a fact for the person to keep (M5 T5.7); never memory by itself |
 //! | `skill.read` | R1, local | reads a file the run pinned of its skill's `references/` or `assets/` (M5 T5.13) |
 //!
@@ -37,7 +37,7 @@ pub use artifact::ArtifactWrite;
 pub use artifact_read::ArtifactRead;
 pub use inbox::{INBOX_MAX_BYTES, InboxRead};
 pub use memory::MemoryPropose;
-pub use moves::{PlanAddItem, PlanMark, PlanNext, PlanRework, PlanStop};
+pub use moves::{PlanAddItem, PlanMark, PlanNext, PlanProposeChange, PlanRework, PlanStop};
 pub use note::NotePost;
 pub use search::WorkspaceSearch;
 pub use skill::SkillRead;
@@ -81,6 +81,7 @@ impl Builtins {
             Arc::new(PlanStop::new(self.clone())),
             Arc::new(PlanNext::new(self.clone())),
             Arc::new(PlanAddItem::new(self.clone())),
+            Arc::new(PlanProposeChange::new(self.clone())),
             Arc::new(SkillRead::new(self.clone())),
         ]
     }

@@ -1,6 +1,6 @@
 //! The coordinator's moves as built-in tools (R2, inside Delego; M6 T6.4, ADR-034 §8):
-//! `plan.rework`, `plan.mark`, `plan.stop`, `plan.next` and, with fan-out (M6 T6.6),
-//! `plan.add_item`.
+//! `plan.rework`, `plan.mark`, `plan.stop`, `plan.next`, with fan-out (M6 T6.6) `plan.add_item`,
+//! and `plan.propose_change` (M6 T6.7).
 //!
 //! Invariants protected here:
 //! - A tool passes the move to the ledger with the run the dispatcher names ([`ToolRun`]), never a
@@ -22,7 +22,7 @@ use crate::tool::{
 use delego_domain::{EventId, SideEffectClass, SystemIds};
 use delego_ledger::{
     FAN_OUT_ITEM_MAX_CHARS, ISSUE_MAX_CHARS, LedgerError, Move, NewMove, PLAN_FAN_OUT_ITEMS_MAX,
-    REWORK_ISSUES_MAX, record_move,
+    PLAN_VERSION_MAX_BYTES, REWORK_ISSUES_MAX, record_move,
 };
 use serde_json::{Value, json};
 
@@ -333,6 +333,55 @@ impl Tool for PlanAddItem {
             (Some(step), Some(text)) => Some(Move::AddItem { step, text }),
             _ => None,
         };
+        moved(&self.builtins, &invocation, action)
+    }
+}
+
+/// `plan.propose_change`: propose a change to the plan (M6 T6.7). It changes nothing by itself:
+/// Core checks the proposed plan as any version and saves it as the plan's next version, a
+/// draft the person may approve a run of; the plan run in progress goes on unchanged.
+pub struct PlanProposeChange {
+    builtins: Builtins,
+}
+
+impl PlanProposeChange {
+    pub const ID: &'static str = "plan.propose_change";
+
+    pub fn new(builtins: Builtins) -> Self {
+        PlanProposeChange { builtins }
+    }
+}
+
+impl Tool for PlanProposeChange {
+    fn descriptor(&self) -> ToolDescriptor {
+        descriptor(
+            Self::ID,
+            "propose_change",
+            "As this plan's coordinator, proposes a change to the plan: the whole changed plan as \
+             JSON text (`name`, `steps`, `limits`, each step with its `key`, `agent_id`, `goal` \
+             and what it waits for, takes and owns). It changes nothing now: Delego checks it as \
+             any plan and saves it as a new version for the person, who decides whether to run \
+             it; this run goes on as approved. At most 3 per run. Answers the move's number.",
+            SideEffectClass::R2,
+            None,
+            json!({
+                "type": "object",
+                "description": "Proposes a whole changed plan, for the person to decide.",
+                "properties": {
+                    "plan": {"type": "string", "minLength": 2, "maxLength": PLAN_VERSION_MAX_BYTES}
+                },
+                "required": ["plan"],
+                "additionalProperties": false
+            }),
+        )
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        let action = text(invocation.arguments, "plan").map(|plan| Move::ProposeChange { plan });
         moved(&self.builtins, &invocation, action)
     }
 }

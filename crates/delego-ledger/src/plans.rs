@@ -1157,6 +1157,185 @@ pub fn add_proposed_plan(
     })
 }
 
+/// A change a coordinator proposed to its plan (M6 T6.7), as recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalRecord {
+    pub plan_run_id: String,
+    pub seq: i64,
+    /// The coordinator step that proposed it.
+    pub by_step: String,
+    pub run_id: String,
+    /// The plan its model wrote, as JSON text: data, never instructions.
+    pub definition: String,
+    /// `PENDING`, `SAVED` or `REFUSED`.
+    pub status: String,
+    /// The version it became.
+    pub version: Option<u32>,
+    /// Why Core refused it.
+    pub reason: Option<String>,
+    pub created_at: i64,
+}
+
+const PROPOSAL_COLUMNS: &str = "x.plan_run_id, x.seq, x.by_step, x.run_id, x.definition_json, \
+                                x.status, x.version, x.reason, x.created_at";
+
+fn read_proposal(row: &Row<'_>) -> Result<ProposalRecord, delego_storage::rusqlite::Error> {
+    Ok(ProposalRecord {
+        plan_run_id: row.get(0)?,
+        seq: row.get(1)?,
+        by_step: row.get(2)?,
+        run_id: row.get(3)?,
+        definition: row.get(4)?,
+        status: row.get(5)?,
+        version: row.get(6)?,
+        reason: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+/// The changes the coordinators of a plan run of the workspace proposed, in order.
+pub fn plan_proposals(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+) -> Result<Vec<ProposalRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PROPOSAL_COLUMNS} FROM plan_proposals x JOIN plan_runs p ON p.id = x.plan_run_id
+         WHERE x.plan_run_id = ?1 AND p.workspace_id = ?2 ORDER BY x.seq"
+    ))?;
+    let rows = statement.query_map(
+        params![run.to_string(), workspace.to_string()],
+        read_proposal,
+    )?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Every proposed change of the workspace that Core has not checked yet, oldest first.
+pub fn pending_proposals(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<ProposalRecord>, LedgerError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PROPOSAL_COLUMNS} FROM plan_proposals x JOIN plan_runs p ON p.id = x.plan_run_id
+         WHERE x.status = 'PENDING' AND p.workspace_id = ?1 ORDER BY x.created_at, x.seq"
+    ))?;
+    let rows = statement.query_map(params![workspace.to_string()], read_proposal)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// A PENDING proposal of the workspace, in `tx`: its record and its plan run's plan.
+fn pending_in(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    seq: i64,
+) -> Result<(ProposalRecord, String), LedgerError> {
+    let found: Option<(ProposalRecord, String)> = tx
+        .query_row(
+            &format!(
+                "SELECT {PROPOSAL_COLUMNS}, p.plan_id FROM plan_proposals x
+                 JOIN plan_runs p ON p.id = x.plan_run_id
+                 WHERE x.plan_run_id = ?1 AND x.seq = ?2 AND p.workspace_id = ?3"
+            ),
+            params![run, seq, workspace.to_string()],
+            |row| Ok((read_proposal(row)?, row.get(9)?)),
+        )
+        .optional()?;
+    let (proposal, plan) =
+        found.ok_or_else(|| invalid(format!("no proposal {seq} in plan run `{run}`")))?;
+    if proposal.status != "PENDING" {
+        return Err(invalid(format!(
+            "proposal {seq} of plan run `{run}` was already {}",
+            proposal.status.to_lowercase()
+        )));
+    }
+    Ok((proposal, plan))
+}
+
+/// Saves a coordinator's proposed change, which Core checked, as the plan's next version, a
+/// draft that records who proposed it, with `plan.updated` and `plan.proposal_saved` (M6 T6.7).
+/// Invariants: only a PENDING proposal of the workspace, once; the plan run that proposed it is
+/// never changed.
+pub fn save_proposal(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    seq: i64,
+    fields: PlanFields,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<PlanRecord, LedgerError> {
+    check_plan(&fields)?;
+    let run_text = run.to_string();
+    let [updated_event, saved_event] = events;
+    database.writer().transact(move |tx| {
+        let (proposal, plan_id) = pending_in(tx, workspace, &run_text, seq)?;
+        let current = latest_plan_in(tx, workspace, &plan_id)?.ok_or_else(|| no_plan(&plan_id))?;
+        let version = current.version + 1;
+        let origin = PlanOrigin::Coordinator {
+            plan_run_id: run_text.clone(),
+            step: proposal.by_step.clone(),
+            run_id: proposal.run_id.clone(),
+        };
+        insert_plan(tx, workspace, &plan_id, version, &fields, &origin, now)?;
+        tx.execute(
+            "UPDATE plan_proposals SET status = 'SAVED', version = ?3, decided_at = ?4
+             WHERE plan_run_id = ?1 AND seq = ?2",
+            params![run_text, seq, version, now.unix_millis()],
+        )?;
+        let record = latest_plan_in(tx, workspace, &plan_id)?.ok_or_else(|| no_plan(&plan_id))?;
+        append_with_payload(
+            tx,
+            updated_event,
+            StreamId::Workspace(workspace),
+            "plan.updated",
+            &plan_payload(&record),
+            now,
+        )?;
+        append_with_payload(
+            tx,
+            saved_event,
+            StreamId::Plan(run),
+            "plan.proposal_saved",
+            &json!({"proposal": seq, "version": version}),
+            now,
+        )?;
+        Ok(record)
+    })
+}
+
+/// Refuses a coordinator's proposed change with Core's reason, with `plan.proposal_refused`
+/// (M6 T6.7). Only a PENDING proposal of the workspace, once.
+pub fn refuse_proposal(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    seq: i64,
+    reason: &str,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let reason = short(reason);
+    let run_text = run.to_string();
+    database.writer().transact(move |tx| {
+        pending_in(tx, workspace, &run_text, seq)?;
+        tx.execute(
+            "UPDATE plan_proposals SET status = 'REFUSED', reason = ?3, decided_at = ?4
+             WHERE plan_run_id = ?1 AND seq = ?2",
+            params![run_text, seq, reason, now.unix_millis()],
+        )?;
+        append_with_payload(
+            tx,
+            event_id,
+            StreamId::Plan(run),
+            "plan.proposal_refused",
+            &json!({"proposal": seq, "reason": reason}),
+            now,
+        )?;
+        Ok(())
+    })
+}
+
 /// Writes the next version of a plan, with the event `plan.updated`. A plan run of an earlier
 /// version goes on as it was approved.
 pub fn update_plan(
@@ -2737,6 +2916,10 @@ pub enum Move {
     /// Add an item to a fan-out step it coordinates, within the step's limit (M6 T6.6). Its text
     /// is the coordinator's model's: it reaches the item's run only as data.
     AddItem { step: String, text: String },
+    /// Propose a change to the plan (M6 T6.7): the whole plan, as JSON text its model wrote.
+    /// Core checks it as any version and saves it as the plan's next version, a draft the
+    /// person may approve a run of; the plan run in progress never changes.
+    ProposeChange { plan: String },
 }
 
 impl Move {
@@ -2747,6 +2930,7 @@ impl Move {
             Move::Stop { .. } => "STOP",
             Move::Next { .. } => "NEXT",
             Move::AddItem { .. } => "ADD_ITEM",
+            Move::ProposeChange { .. } => "PROPOSE",
         }
     }
 }
@@ -2831,7 +3015,61 @@ fn check_move(action: &Move) -> Result<(), LedgerError> {
             plain_text("a step's key", step, 40)?;
             text_field("fan-out item", text, FAN_OUT_ITEM_MAX_CHARS, false)
         }
+        // A whole plan, at most a version's size; Core checks what it says.
+        Move::ProposeChange { plan } => {
+            if plan.len() > PLAN_VERSION_MAX_BYTES {
+                return Err(invalid(format!(
+                    "a proposed plan is at most {} KiB",
+                    PLAN_VERSION_MAX_BYTES / 1024
+                )));
+            }
+            match serde_json::from_str::<Value>(plan) {
+                Ok(Value::Object(_)) => Ok(()),
+                _ => Err(invalid("a proposed plan is a JSON object")),
+            }
+        }
     }
+}
+
+/// The most changes the coordinators of one plan run propose (M6 T6.7): each is a whole plan,
+/// so a plan run's record stays bounded.
+pub const PLAN_PROPOSALS_MAX: usize = 3;
+
+/// Records a coordinator's proposed change, PENDING, for Core to check (M6 T6.7). Returns its
+/// number in the plan run.
+fn apply_propose(
+    tx: &Transaction<'_>,
+    run: &str,
+    coordinator: &PlanStep,
+    moving_run: &str,
+    plan: &str,
+    now: Timestamp,
+) -> Result<i64, LedgerError> {
+    let proposed: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM plan_proposals WHERE plan_run_id = ?1",
+        params![run],
+        |row| row.get(0),
+    )?;
+    if usize::try_from(proposed).unwrap_or(usize::MAX) >= PLAN_PROPOSALS_MAX {
+        return Err(invalid(format!(
+            "a plan run's coordinators propose at most {PLAN_PROPOSALS_MAX} changes"
+        )));
+    }
+    let seq = proposed + 1;
+    tx.execute(
+        "INSERT INTO plan_proposals (plan_run_id, seq, by_step, run_id, definition_json, status,
+                                     created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING', ?6)",
+        params![
+            run,
+            seq,
+            coordinator.key,
+            moving_run,
+            plan,
+            now.unix_millis()
+        ],
+    )?;
+    Ok(seq)
 }
 
 fn move_with_key(tx: &Transaction<'_>, key: &str) -> Result<Option<MoveRecord>, LedgerError> {
@@ -3352,6 +3590,10 @@ pub fn record_move(
                     now,
                 )?;
                 (Some(step.clone()), json!({"item": item, "issues": ids}))
+            }
+            Move::ProposeChange { plan } => {
+                let proposal = apply_propose(tx, &plan_run, &coordinator, &run_text, plan, now)?;
+                (None, json!({"proposal": proposal}))
             }
             Move::AddItem { step, text } => {
                 let item = apply_add_item(

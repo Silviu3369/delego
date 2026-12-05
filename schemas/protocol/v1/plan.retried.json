@@ -119,7 +119,7 @@
           "description": "For a rework, the issues' ids (and the item, for a fan-out's); for a mark, `resolved`;\nfor a stop, its model's reason and the runs it cancelled; for an added item, its number\nand its text, which its model wrote."
         },
         "kind": {
-          "description": "`REWORK`, `MARK`, `STOP`, `NEXT` or `ADD_ITEM` (M6 T6.6).",
+          "description": "`REWORK`, `MARK`, `STOP`, `NEXT`, `ADD_ITEM` (M6 T6.6) or `PROPOSE` (M6 T6.7).",
           "type": "string"
         },
         "seq": {
@@ -213,6 +213,46 @@
         "version",
         "sha256",
         "data_class"
+      ],
+      "type": "object"
+    },
+    "PlanProposalView": {
+      "additionalProperties": false,
+      "description": "A change a coordinator proposed to its plan (M6 T6.7): `PENDING` until Core checked it, then\n`SAVED` as the plan's next `version` (a draft) or `REFUSED` with Core's `reason`, which may\nquote the text its model wrote. The run it was proposed in never changes.",
+      "properties": {
+        "by_step": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "by_step",
+        "run_id",
+        "status"
       ],
       "type": "object"
     },
@@ -323,6 +363,13 @@
         },
         "plan_run_id": {
           "type": "string"
+        },
+        "proposals": {
+          "description": "The changes its coordinators proposed (M6 T6.7), in order: given by `plan.run.shown` only.",
+          "items": {
+            "$ref": "#/$defs/PlanProposalView"
+          },
+          "type": "array"
         },
         "started_at_ms": {
           "format": "int64",

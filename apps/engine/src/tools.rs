@@ -249,6 +249,8 @@ mod tests {
             "plan.add_item",
             "plan.mark",
             "plan.next",
+            // M6 T6.7: a coordinator proposes a change; Core checks it, the person decides.
+            "plan.propose_change",
             "plan.rework",
             "plan.stop",
             "repository.publish",

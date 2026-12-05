@@ -1971,7 +1971,7 @@ pub struct PlanMoveView {
     pub seq: i64,
     /// The coordinator step that made it.
     pub by_step: String,
-    /// `REWORK`, `MARK`, `STOP`, `NEXT` or `ADD_ITEM` (M6 T6.6).
+    /// `REWORK`, `MARK`, `STOP`, `NEXT`, `ADD_ITEM` (M6 T6.6) or `PROPOSE` (M6 T6.7).
     pub kind: String,
     /// The step or the issue it concerns.
     pub target: Option<String>,
@@ -1979,6 +1979,20 @@ pub struct PlanMoveView {
     /// for a stop, its model's reason and the runs it cancelled; for an added item, its number
     /// and its text, which its model wrote.
     pub detail: Value,
+}
+
+/// A change a coordinator proposed to its plan (M6 T6.7): `PENDING` until Core checked it, then
+/// `SAVED` as the plan's next `version` (a draft) or `REFUSED` with Core's `reason`, which may
+/// quote the text its model wrote. The run it was proposed in never changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanProposalView {
+    pub seq: i64,
+    pub by_step: String,
+    pub run_id: String,
+    pub status: String,
+    pub version: Option<u32>,
+    pub reason: Option<String>,
 }
 
 /// A run of a plan version.
@@ -2006,6 +2020,9 @@ pub struct PlanRunView {
     /// Its coordinators' moves, in order: given by `plan.run.shown` only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<PlanMoveView>,
+    /// The changes its coordinators proposed (M6 T6.7), in order: given by `plan.run.shown` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<PlanProposalView>,
 }
 
 /// Body of `plan.add`: version 1. Nothing runs until the person approves a run of it.
