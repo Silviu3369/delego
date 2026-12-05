@@ -73,6 +73,7 @@
     "allow-plan-start",
     "allow-plan-stop",
     "allow-plan-retry",
+    "allow-plan-propose",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

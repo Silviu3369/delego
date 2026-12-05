@@ -76,4 +76,6 @@ pub const COMMANDS: &[&str] = &[
     "plan_start",
     "plan_stop",
     "plan_retry",
+    // M6 T6.7: a planning agent's proposal saved as a draft.
+    "plan_propose",
 ];

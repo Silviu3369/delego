@@ -247,6 +247,13 @@ function checkWords(skill: string | null | undefined): { proves: string; passed:
       passed: "Check passed: exactly the handed-over version was published, once.",
     };
   }
+  // M6 T6.7: a plan proposed from the person's goal.
+  if (skill === PLANNING_SKILL) {
+    return {
+      proves: "The check proves the proposal has a plan's shape and names no tool, memory, account or hand-over in its steps; Delego checks its agents and its steps when you save it.",
+      passed: "Check passed: the proposal has a plan's shape.",
+    };
+  }
   // M5 T5.6, W3.
   if (skill === "delego/extract-table") {
     return {
@@ -262,7 +269,62 @@ function checkWords(skill: string | null | undefined): { proves: string; passed:
 
 /** What a run's output is called on its page, from its skill. */
 function outputName(skill: string | null | undefined): string {
+  if (skill === PLANNING_SKILL) {
+    return "Plan proposal";
+  }
   return skill === "delego/extract-table" ? "Table" : "Report";
+}
+
+/** The first-party planning skill (M6 T6.7): its run reads nothing and proposes a plan. */
+const PLANNING_SKILL = "delego/plan-proposal";
+
+/** M6 T6.7 (Silviu, 5 Dec 2026): the person saves a planning run's proposal as a plan draft.
+ * Core checks it as any plan they write; nothing runs until they approve a run of it in
+ * Workflows, in the native confirmation. */
+function SaveProposal({ runId }: { runId: string }) {
+  const { models } = useModels();
+  const [modelKey, setModelKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const model = models.find((m) => `${m.provider}/${m.model}` === modelKey) ?? models[0];
+  const save = () => {
+    setBusy(true);
+    setProblem(null);
+    const config = model ? { model: { provider: model.provider, model: model.model } } : {};
+    call<{ plan: { name: string; version: number } }>("plan_propose", { run_id: runId, config })
+      .then((answer) => setOutcome(`Saved as a draft: ${answer.body.plan.name}, version ${answer.body.plan.version}. Check its steps in Workflows, then approve a run of it.`))
+      .catch((error: unknown) => setProblem(`Not saved: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="card" aria-label="Save as a plan draft">
+      <h4 className="block-title">Save as a plan draft</h4>
+      <p className="small muted">Delego checks the proposal as any plan you write: its agents, what each step may do, its data and its limits. Nothing runs until you approve a run of it in Workflows.</p>
+      <label className="field">
+        <span>Model for its steps that name none</span>
+        <select value={model ? `${model.provider}/${model.model}` : ""} onChange={(event) => setModelKey(event.target.value)} disabled={busy}>
+          {models.length === 0 && <option value="">No model enabled: add one in Connections</option>}
+          {models.map((m) => (
+            <option key={`${m.provider}/${m.model}`} value={`${m.provider}/${m.model}`}>
+              {`${m.model} of ${m.provider}`}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="row form-foot">
+        <button type="button" className="btn btn-primary" disabled={busy || outcome !== null} onClick={save}>
+          Save as a plan draft
+        </button>
+      </div>
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
 }
 
 function CheckView({ runId, skill }: { runId: string; skill?: string | null }) {
@@ -618,7 +680,8 @@ export function RunView({
               <h3 className="block-title">{outputName(pinned?.skill?.id)}</h3>
               <OutputView artifactId={report} />
               {finished && <CheckView runId={runId} skill={pinned?.skill?.id} />}
-              {finished && <HandOver runId={runId} artifactId={report} pinned={pinned} onOpenRun={onOpenRun} />}
+              {finished && pinned?.skill?.id === PLANNING_SKILL && state?.status === "SUCCEEDED" && <SaveProposal runId={runId} />}
+              {finished && pinned?.skill?.id !== PLANNING_SKILL && <HandOver runId={runId} artifactId={report} pinned={pinned} onOpenRun={onOpenRun} />}
             </section>
           )}
 

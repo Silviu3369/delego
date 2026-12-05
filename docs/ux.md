@@ -146,6 +146,13 @@ As built (M6 T6.6, `Plans.tsx`), a fan-out is shown on every surface:
 - **The form** offers "Step N runs once for each item" for an agent whose tools stay up to R2. It then asks for the items, one per line, and at most how many items (12 for one step; a plan's fan-out items own at most 16 outputs together, which Core checks). The output path names each item with {n}.
 - **The native confirmation** says "runs once for each of its N items (at most M), at most 3 at once".
 
+As built (M6 T6.7, `Plans.tsx`, `RunView.tsx`), plans an agent proposed:
+- **Plans** offers "Propose a plan…", which opens Assign work with the Planner. The Planner reads nothing: its task writes a plan proposal from your goal.
+- **The Planner task's page** names its output "Plan proposal" and shows it as text, with its check ("Check passed: the proposal has a plan's shape."). In place of "Publish this version…" it offers "Save as a plan draft", with the model for steps that name none. Saving checks it as any plan you write; a refusal says why.
+- **A version an agent proposed** says who proposed it ("Proposed by the Planner from your goal, before it read anything…" or "Proposed as a change by step check's model, in a run of an earlier version…"), with "Open the task that proposed it". Each step's task is shown in the untrusted voice ("its task, written by the Planner's model · not verified").
+- **A run's card** lists "Proposed changes" ("check proposed a change: saved as version 3, a draft. Nothing of it runs until you approve a run of it.", "… Delego is checking it.", "… Delego refused it.", with Delego's reason in the untrusted voice, since it may quote the model). Its move reads "check proposed a change to the plan (proposal 1); this run goes on as you approved it."
+- **The native confirmation** of a proposed version says who proposed it ("Proposed by the Planner from your goal, before it read anything (its task's run …): its steps' tasks are a model's words.").
+
 ### 4.6 Connections
 
 Models (provider, where it runs, format, qualification per capability, a paused qualification and when it continues; adding a model with its key typed in the Windows credential prompt, T3.8), Tools (the catalogue, §5), Tool servers (MCP, §5.6), Accounts (M4 T4.2: each account's connector, its one destination and its token's name; "Add an account"; "Enter the token…" through the Windows prompt; "Remove…", which says that the token stays valid at the service until it expires or is revoked there).
@@ -182,7 +189,7 @@ A tool is what lets an agent do something: search, read, write, send. Every exte
 
 | Kind | Examples | When |
 | --- | --- | --- |
-| Built-in | `workspace.search`, `source.read`, `inbox.read`, `artifact.write`; `artifact.read` (M6 T6.2), `note.post` (M6 T6.3), the coordinator's `plan.rework`, `plan.mark`, `plan.stop`, `plan.next` (M6 T6.4) and `plan.add_item` (M6 T6.6) | Now (M2) |
+| Built-in | `workspace.search`, `source.read`, `inbox.read`, `artifact.write`; `artifact.read` (M6 T6.2), `note.post` (M6 T6.3), the coordinator's `plan.rework`, `plan.mark`, `plan.stop`, `plan.next` (M6 T6.4), `plan.add_item` (M6 T6.6) and `plan.propose_change` (M6 T6.7) | Now (M2) |
 | Connector tools, acting on an account | publish or send one exact artifact version | M4 (W2) |
 | MCP tools, from a tool server | whatever a reviewed server exposes | M5 (§5.6) |
 | Sandboxed code | running code in an isolated sandbox | M7+ only; no host code execution in the pilot (ADR-018) |

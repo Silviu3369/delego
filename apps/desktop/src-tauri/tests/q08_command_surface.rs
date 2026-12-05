@@ -978,6 +978,11 @@ fn valid(command: &str) -> (Value, &'static str) {
             json!({"plan_run_id": PLAN_RUN, "step": "read"}),
             "plan.retry",
         ),
+        // M6 T6.7: a planning run's proposal saved as a draft, with the model chosen.
+        "plan_propose" => (
+            json!({"run_id": PLAN_RUN, "config": {"model": {"provider": "local", "model": "m1"}}}),
+            "plan.propose",
+        ),
         other => panic!("no valid arguments written for `{other}`: add them here"),
     }
 }

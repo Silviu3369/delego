@@ -71,6 +71,8 @@ export type Command =
   | "plan_start"
   | "plan_stop"
   | "plan_retry"
+  // M6 T6.7: a planning agent's proposal saved as a draft.
+  | "plan_propose"
   | "account_add"
   | "account_remove"
   | "key_enter"
@@ -500,7 +502,17 @@ export type PlanView = {
   steps: PlanStepView[];
   limits: PlanLimitsView;
   created_at_ms: number;
+  /** Who proposed it, when it was not the person (M6 T6.7): its steps' tasks are a model's words. */
+  origin?: PlanOriginView;
 };
+
+/** Who proposed a plan version (M6 T6.7): the Planner from the person's goal, or a coordinator
+ * step as a change, in a run of an earlier version. */
+export type PlanOriginView = { by: "PLANNER" | "COORDINATOR" | string; run_id: string; plan_run_id?: string; step?: string };
+
+/** A change a coordinator proposed (M6 T6.7): PENDING, SAVED as a version, or REFUSED with Core's
+ * reason, which may quote what its model wrote. */
+export type PlanProposalView = { seq: number; by_step: string; run_id: string; status: string; version: number | null; reason: string | null };
 
 /** The exact version of an output a step owns, recorded when the step succeeded. */
 export type PlanOutputView = { path: string; artifact_id: string; version: number; sha256: string; data_class: string };
@@ -555,7 +567,7 @@ export type PlanNoteView = {
 export type PlanIssueView = { id: string; step: string; item?: number; round: number; text: string; resolved: boolean; data_class: string };
 
 /** A coordinator's move, as Core recorded it after checking it against the plan (M6 T6.4):
- * REWORK, MARK, STOP, NEXT or ADD_ITEM (M6 T6.6). */
+ * REWORK, MARK, STOP, NEXT, ADD_ITEM (M6 T6.6) or PROPOSE (M6 T6.7). */
 export type PlanMoveView = { seq: number; by_step: string; kind: string; target: string | null; detail: Record<string, unknown> };
 
 /** A run of a plan version: RUNNING, WAITING, STOPPED or SUCCEEDED. `plan_run_get` gives one run
@@ -575,4 +587,6 @@ export type PlanRunView = {
   notes?: PlanNoteView[];
   issues?: PlanIssueView[];
   moves?: PlanMoveView[];
+  /** The changes its coordinators proposed (M6 T6.7). */
+  proposals?: PlanProposalView[];
 };

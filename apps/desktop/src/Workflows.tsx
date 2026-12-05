@@ -396,7 +396,7 @@ function RoutineForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outco
 
 /** Workflows: the plans (M6 T6.5), then the routines, each at the version that runs (or its
  * latest), with its firings. */
-export function WorkflowsPlace({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
+export function WorkflowsPlace({ onOpenRun, onAssign }: { onOpenRun: (runId: string) => void; onAssign?: (agentId: string) => void }) {
   const listing = usePolled<{ routines: RoutineView[] }>("routine_list");
   const agentList = usePolled<{ agents: CoreAgent[] }>("agent_list");
   const [adding, setAdding] = useState(false);
@@ -420,7 +420,7 @@ export function WorkflowsPlace({ onOpenRun }: { onOpenRun: (runId: string) => vo
         </button>
       </PageHead>
       <div className="stack">
-        <PlansPart agents={agents} onOpenRun={onOpenRun} />
+        <PlansPart agents={agents} onOpenRun={onOpenRun} onPropose={onAssign ? () => onAssign("delego/planner") : undefined} />
         <h3 className="block-title">Routines</h3>
         {listing.problem && <p role="alert">{`The routines could not be read: ${listing.problem}`}</p>}
         {outcome && (

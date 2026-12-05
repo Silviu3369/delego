@@ -581,6 +581,13 @@ async fn plan_retry(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "plan_retry", args).await
 }
 
+// M6 T6.7: the person saves a planning agent's proposal as a draft; running it is confirmed
+// natively, as for any version.
+#[tauri::command]
+async fn plan_propose(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "plan_propose", args).await
+}
+
 // M5 T5.13, Agent Studio: a skill written from a template, its trial task, an agent made with it.
 #[tauri::command]
 async fn skill_write(link: Link<'_>, args: Value) -> Answer {
@@ -866,6 +873,7 @@ pub fn build<R: Runtime>(
             plan_start,
             plan_stop,
             plan_retry,
+            plan_propose,
         ])
         .build(tauri::generate_context!())
 }

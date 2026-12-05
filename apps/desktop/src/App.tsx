@@ -175,7 +175,7 @@ function App() {
             {place.name === "settings" && <SettingsPlace version={engine.version} />}
             {place.name === "connections" && <ConnectionsPlace key={place.tab ?? "models"} initial={place.tab} />}
             {place.name === "library" && <LibraryPlace onOpenRun={openRun} />}
-            {place.name === "workflows" && <WorkflowsPlace onOpenRun={openRun} />}
+            {place.name === "workflows" && <WorkflowsPlace onOpenRun={openRun} onAssign={(agentId) => assign(agentId)} />}
             {place.name === "activity" && <LaterPlace name={place.name} />}
           </>
         )}

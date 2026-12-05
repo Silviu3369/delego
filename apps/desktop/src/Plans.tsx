@@ -1,7 +1,7 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { call, type CoreAgent, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
+import { call, type CoreAgent, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
 import { usePolled } from "./poll";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
@@ -80,6 +80,10 @@ export function moveWords(move: PlanMoveView): string {
     }
     case "ADD_ITEM":
       return `${move.by_step} added item ${item ?? "?"} to ${move.target ?? "a step"}; it runs as its own task.`;
+    case "PROPOSE": {
+      const proposal = typeof move.detail.proposal === "number" ? move.detail.proposal : "?";
+      return `${move.by_step} proposed a change to the plan (proposal ${proposal}); this run goes on as you approved it.`;
+    }
     case "MARK":
       return move.detail.resolved === true
         ? `${move.by_step} marked issue ${move.target ?? ""} resolved.`
@@ -98,6 +102,29 @@ const NOTE_KIND: Record<string, string> = {
   QUESTION: "a question",
   BLOCKER: "what stops it",
 };
+
+/** Who proposed a plan version, in words (M6 T6.7). */
+export function originWords(origin: PlanOriginView): string {
+  if (origin.by === "PLANNER") {
+    return "Proposed by the Planner from your goal, before it read anything. Its steps' tasks are a model's words: check each step before you run it.";
+  }
+  if (origin.by === "COORDINATOR") {
+    return `Proposed as a change by step ${origin.step ?? "?"}'s model, in a run of an earlier version, after it read that run's work. Its steps are a model's words: check each step before you run it.`;
+  }
+  return "Proposed by an agent: check each step before you run it.";
+}
+
+/** A proposed change in Delego's words (M6 T6.7); a refusal's reason is shown apart. */
+export function proposalWords(proposal: PlanProposalView): string {
+  switch (proposal.status) {
+    case "SAVED":
+      return `${proposal.by_step} proposed a change: saved as version ${proposal.version ?? "?"}, a draft. Nothing of it runs until you approve a run of it.`;
+    case "REFUSED":
+      return `${proposal.by_step} proposed a change: Delego refused it.`;
+    default:
+      return `${proposal.by_step} proposed a change: Delego is checking it.`;
+  }
+}
 
 /** How a fan-out step runs, in words (M6 T6.6). */
 export function fanOutWords(fanOut: NonNullable<PlanStepView["fan_out"]>): string {
@@ -125,6 +152,8 @@ function toolsText(step: PlanStepView): string {
 
 /** A plan version's steps, in order, each with what it may do. */
 export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string, CoreAgent> }) {
+  // M6 T6.7: a proposed version's step tasks are a model's words.
+  const proposedBy = plan.origin ? (plan.origin.by === "PLANNER" ? "the Planner's model" : `step ${plan.origin.step ?? "?"}'s model`) : null;
   return (
     <ol className="stack plan-steps" aria-label={`The steps of ${plan.name}`}>
       {plan.steps.map((step, index) => {
@@ -136,7 +165,7 @@ export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string
             <Facts
               rows={[
                 ["What it may do", toolsText(step)],
-                ["Task", step.goal],
+                ...(proposedBy ? [] : ([["Task", step.goal]] as [string, string][])),
                 ...(step.waits_for.length > 0 ? ([["Waits for", step.waits_for.join(", ")]] as [string, string][]) : []),
                 ...(coordinates.length > 0 ? ([["Checks", `${coordinates.join(", ")}, as their coordinator`]] as [string, string][]) : []),
                 ...(step.fan_out ? ([["Runs", fanOutWords(step.fan_out)]] as [string, string][]) : []),
@@ -148,6 +177,7 @@ export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string
                 ["Data", dataClassText((step.config.data_class as string | undefined) ?? null)],
               ]}
             />
+            {proposedBy && <Untrusted source={`its task, written by ${proposedBy}`}>{step.goal}</Untrusted>}
           </li>
         );
       })}
@@ -301,6 +331,19 @@ export function PlanRunCard({
           </ol>
         </>
       )}
+      {(run.proposals ?? []).length > 0 && (
+        <>
+          <h5>Proposed changes</h5>
+          <div className="stack" role="group" aria-label="Proposed changes">
+            {(run.proposals ?? []).map((proposal) => (
+              <section key={proposal.seq} className="stack" aria-label={`Proposal ${proposal.seq}`}>
+                <span className="small">{proposalWords(proposal)}</span>
+                {proposal.status === "REFUSED" && proposal.reason && <Untrusted source={`Delego's reason, which may quote what ${proposal.by_step}'s model wrote`}>{proposal.reason}</Untrusted>}
+              </section>
+            ))}
+          </div>
+        </>
+      )}
       {issues.length > 0 && (
         <>
           <h5>Issues found</h5>
@@ -354,6 +397,7 @@ function PlanCard({
   onChanged: (outcome: string) => void;
   onOpenRun: (runId: string) => void;
 }) {
+  const [showOrigin, setShowOrigin] = useState(true);
   const shown = usePolled<{ versions: PlanView[]; runs: PlanRunView[] }>("plan_get", { plan_id: summary.plan_id });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -384,6 +428,19 @@ function PlanCard({
         <h4 className="grow">{`${name}, version ${version}`}</h4>
         <Pill tone={running ? "live" : "plain"}>{running ? "A run is in progress" : "Not running"}</Pill>
       </div>
+      {read?.origin && showOrigin && (
+        <div className="stack" role="note" aria-label="Who proposed this version">
+          <p className="small">{originWords(read.origin)}</p>
+          <div className="row">
+            <button type="button" className="btn btn-quiet" onClick={() => read.origin && onOpenRun(read.origin.run_id)}>
+              Open the task that proposed it
+            </button>
+            <button type="button" className="btn btn-quiet" onClick={() => setShowOrigin(false)}>
+              Hide
+            </button>
+          </div>
+        </div>
+      )}
       {read ? (
         <>
           <PlanSteps plan={read} agents={agents} />
@@ -691,7 +748,7 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
 }
 
 /** The plans part of Workflows: each plan at its latest version, with its latest runs. */
-export function PlansPart({ agents, onOpenRun }: { agents: CoreAgent[]; onOpenRun: (runId: string) => void }) {
+export function PlansPart({ agents, onOpenRun, onPropose }: { agents: CoreAgent[]; onOpenRun: (runId: string) => void; onPropose?: () => void }) {
   const listing = usePolled<{ plans: PlanSummaryView[]; runs: PlanRunView[] }>("plan_list");
   const [adding, setAdding] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
@@ -708,11 +765,16 @@ export function PlansPart({ agents, onOpenRun }: { agents: CoreAgent[]; onOpenRu
         <h3 id="plans-title" className="block-title grow">
           Plans
         </h3>
+        {onPropose && agents.some((agent) => agent.agent_id === "delego/planner") && (
+          <button type="button" className="btn btn-quiet" onClick={onPropose}>
+            Propose a plan…
+          </button>
+        )}
         <button type="button" className="btn" onClick={() => setAdding((on) => !on)} aria-expanded={adding}>
           New plan…
         </button>
       </div>
-      <p className="small muted">A plan runs agents' tasks in order, once each, or once for each item of a list; a coordinator step checks the others' work. Work passes between steps only as exact, checked versions.</p>
+      <p className="small muted">A plan runs agents' tasks in order, once each, or once for each item of a list; a coordinator step checks the others' work. Work passes between steps only as exact, checked versions. The Planner can propose one from your goal; you check it and save it as a draft.</p>
       {listing.problem && <p role="alert">{`The plans could not be read: ${listing.problem}`}</p>}
       {outcome && (
         <p className="small" role="status">

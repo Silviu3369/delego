@@ -121,6 +121,8 @@ pub const COMMANDS: &[&str] = &[
     "plan_start",
     "plan_stop",
     "plan_retry",
+    // M6 T6.7: the person saves a planning agent's proposal as a draft; nothing runs.
+    "plan_propose",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -644,6 +646,13 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             check_identifier("plan_run_id", &retry.plan_run_id)?;
             check_identifier("step", &retry.step)?;
             (Message::PlanRetry(retry), "plan.retried")
+        }
+        // M6 T6.7: a draft; Core checks it as any version, and running it is confirmed natively.
+        "plan_propose" => {
+            let propose: delego_protocol::PlanPropose = parse(args)?;
+            check_identifier("run_id", &propose.run_id)?;
+            check_proposal_choices(&propose.config)?;
+            (Message::PlanPropose(propose), "plan.added")
         }
         // M5 T5.13: disabling a tool narrows; enabling it again goes through [`change`].
         "tool_disable" => {
@@ -1251,6 +1260,28 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
     )
 }
 
+/// Who proposed a plan version, in words, from Core's record (M6 T6.7): nothing for the person's
+/// own; a proposal's steps are a model's words, so the person checks each step.
+fn plan_origin_words(origin: Option<&delego_protocol::PlanOriginView>) -> String {
+    let Some(origin) = origin else {
+        return String::new();
+    };
+    match origin.by.as_str() {
+        "PLANNER" => format!(
+            "Proposed by the Planner from your goal, before it read anything (its task's run {}): \
+             its steps' tasks are a model's words.\n",
+            shown(&origin.run_id)
+        ),
+        "COORDINATOR" => format!(
+            "Proposed as a change by step {}'s model in run {} of an earlier version, after it \
+             read that run's work: its steps are a model's words.\n",
+            shown(origin.step.as_deref().unwrap_or("?")),
+            shown(origin.plan_run_id.as_deref().unwrap_or("?"))
+        ),
+        _ => "Proposed by an agent: its steps are a model's words.\n".to_string(),
+    }
+}
+
 /// What a side-effect class lets a tool do, in words (ux.md §2.11).
 fn effect_words(class: &str) -> String {
     let words = match class {
@@ -1657,7 +1688,7 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
             (
                 format!("Run the plan {name}?"),
                 format!(
-                    "Plan: {name}, version {version}\n\
+                    "Plan: {name}, version {version}\n{origin}\
                      Steps, each a task of its agent:\n{steps}\n\
                      Limits across its steps: {calls} model calls, {tokens} tokens, {rounds} \
                      rework rounds, {minutes} minutes\n\
@@ -1668,6 +1699,7 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      still asks you, or uses a permission you made. Stop it at any time in \
                      Workflows.",
                     version = plan.version,
+                    origin = plan_origin_words(plan.origin.as_ref()),
                     steps = lines.join("\n"),
                     calls = limits.model_calls,
                     tokens = limits.total_tokens,
@@ -3028,6 +3060,32 @@ fn check_plan(plan: &delego_protocol::PlanDefinition) -> Result<(), Rejection> {
     Ok(())
 }
 
+/// The person's choices when a proposal is saved from the window (M6 T6.7): nothing, or a
+/// `model` (`{"provider", "model"}`). A model script never comes from the window.
+fn check_proposal_choices(config: &Value) -> Result<(), Rejection> {
+    let fields = match config {
+        Value::Null => return Ok(()),
+        Value::Object(fields) => fields,
+        _ => return Err(Rejection::invalid("config must be a JSON object")),
+    };
+    for (key, value) in fields {
+        if key != "model" {
+            return Err(Rejection::invalid(
+                "config: only a model is chosen when a proposal is saved",
+            ));
+        }
+        let model = value
+            .as_object()
+            .filter(|model| model.len() == 2)
+            .ok_or_else(|| Rejection::invalid("config.model: `provider` and `model`"))?;
+        let provider = model["provider"].as_str().unwrap_or_default();
+        check_identifier("provider", provider)?;
+        let id = model["model"].as_str().unwrap_or_default();
+        check_identifier("model", id)?;
+    }
+    Ok(())
+}
+
 /// A memory statement the person writes (M5 T5.8): as Core checks it, one or more lines,
 /// at most [`MAX_MEMORY_STATEMENT_CHARS`], no control character but a line break.
 fn check_memory_statement(value: &str) -> Result<(), Rejection> {
@@ -4033,6 +4091,58 @@ Returns  passages	with pages.
             !text.content.contains('\u{202E}'),
             "an account's name cannot be made to read as another"
         );
+    }
+
+    /// M6 T6.7: a version an agent proposed is confirmed with who proposed it, from Core's
+    /// record; the person's own says nothing of the kind.
+    #[test]
+    fn running_a_proposed_plan_says_who_proposed_it() {
+        let start = prepare("plan_start", json!({"plan_id": "p1", "version": 2})).expect("valid");
+        let confirm = |origin: Option<delego_protocol::PlanOriginView>| {
+            let mut plan = plan_view();
+            plan.origin = origin;
+            let steps = plan
+                .steps
+                .iter()
+                .map(|step| PlanStepShown {
+                    step: step.clone(),
+                    agent: investigator(),
+                    model: None,
+                    accounts: Vec::new(),
+                    handover: None,
+                })
+                .collect();
+            let current = Current::Plan {
+                plan: Box::new(plan),
+                steps,
+            };
+            render_change(&start.message, &current)
+                .expect("text")
+                .content
+        };
+        let planner = confirm(Some(delego_protocol::PlanOriginView {
+            by: "PLANNER".to_string(),
+            run_id: "run-1".to_string(),
+            plan_run_id: None,
+            step: None,
+        }));
+        assert!(
+            planner.contains(
+                "Proposed by the Planner from your goal, before it read anything (its task's run run-1)"
+            ),
+            "{planner}"
+        );
+        let coordinator = confirm(Some(delego_protocol::PlanOriginView {
+            by: "COORDINATOR".to_string(),
+            run_id: "run-2".to_string(),
+            plan_run_id: Some("plan-run-1".to_string()),
+            step: Some("check".to_string()),
+        }));
+        assert!(
+            coordinator.contains("Proposed as a change by step check's model in run plan-run-1"),
+            "{coordinator}"
+        );
+        assert!(!confirm(None).contains("Proposed"), "the person's own");
     }
 
     /// M6 T6.6: a fan-out step is confirmed with how many runs it makes: once per item, at most

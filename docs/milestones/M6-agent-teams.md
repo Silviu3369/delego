@@ -958,6 +958,15 @@ The plan of the work, in four parts:
     - the ledger's `a_coordinators_proposed_change_becomes_the_next_version_or_is_refused_and_never_changes_its_run`. Removing the 3-proposal bound or the pending check fails it.
     - `q24_a_coordinators_proposed_change_is_only_a_draft_and_the_run_goes_on_as_approved`. A document tells the coordinator to drop the check. Its change becomes only version 2, a draft that says who proposed it. The run of version 1 goes on to the end with its check. A change naming an unknown agent is refused with the reason. No run of version 2 starts, no approval is asked, and nothing happens outside Delego.
     - The frame test includes the most proposals with the longest reasons.
+- **Part 3 (the window, the shell and the native confirmation):**
+  - **The shell** takes `plan_propose`. It checks the run id and lets the window choose only a model, never a model script. The desktop gains the command and its permission, and Q8 covers it.
+  - **The native confirmation** of a proposed version says who proposed it, from Core's record (`plan_origin_words`; the shell's `running_a_proposed_plan_says_who_proposed_it`).
+  - **The window** (`ux.md` §4.5, "As built (M6 T6.7)"):
+    - "Propose a plan…" opens Assign work with the Planner;
+    - the Planner task's page shows "Plan proposal" and "Save as a plan draft";
+    - a proposed version says who proposed it, and shows its step tasks in the untrusted voice;
+    - a run's card lists its proposed changes, a refusal's reason in the untrusted voice.
+  - **Tests:** three more fast tests in `src/plans.test.tsx`.
 
 ## T6.8 — Notes proposed as memory (phase D)
 

@@ -5,7 +5,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoreAgent, PlanItemView, PlanRunView, PlanView } from "./core";
-import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, planDefinition, planRunWords } from "./Plans";
+import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, originWords, planDefinition, planRunWords } from "./Plans";
 
 afterEach(cleanup);
 
@@ -288,5 +288,60 @@ describe("a fan-out", () => {
     expect(definition.steps[0].outputs).toEqual(["reports/read-{n}.json"]);
     expect(definition.steps[1].inputs).toEqual([{ step: "read", path: "reports/read-{n}.json" }]);
     expect("fan_out" in definition.steps[1]).toBe(false);
+  });
+});
+
+// ---- M6 T6.7: plans an agent proposed ----
+
+describe("a proposed plan", () => {
+  it("says who proposed it and shows its steps' tasks only as a model's words", () => {
+    const proposed: PlanView = {
+      ...PLAN,
+      steps: [{ ...PLAN.steps[0], goal: HOSTILE }],
+      origin: { by: "PLANNER", run_id: "run-planner" },
+    };
+    render(<PlanSteps plan={proposed} agents={AGENTS} />);
+    const steps = screen.getByRole("list", { name: "The steps of Read, then check" });
+    const quoted = steps.querySelectorAll("blockquote.untrusted");
+    expect(quoted).toHaveLength(1);
+    expect(quoted[0].textContent).toContain(HOSTILE);
+    expect(within(steps).getByText("its task, written by the Planner's model · not verified")).toBeTruthy();
+    expect(steps.querySelectorAll("img, script, iframe")).toHaveLength(0);
+    expect(steps.querySelectorAll(CONTROLS)).toHaveLength(0);
+    cleanup();
+    // The person's own: the task is a fact of the plan.
+    render(<PlanSteps plan={PLAN} agents={AGENTS} />);
+    const own = screen.getByRole("list", { name: "The steps of Read, then check" });
+    expect(own.querySelectorAll("blockquote.untrusted")).toHaveLength(0);
+    expect(own.textContent).toContain("How did revenue develop?");
+  });
+
+  it("names who proposed a version in Delego's words", () => {
+    expect(originWords({ by: "PLANNER", run_id: "r" })).toContain("Proposed by the Planner from your goal, before it read anything.");
+    expect(originWords({ by: "COORDINATOR", run_id: "r", plan_run_id: "pr", step: "check" })).toContain(
+      "Proposed as a change by step check's model, in a run of an earlier version, after it read that run's work.",
+    );
+  });
+
+  it("lists a run's proposed changes, a refusal's reason only as untrusted text", () => {
+    const shown = card(
+      runOf("RUNNING", {
+        moves: [{ seq: 1, by_step: "check", kind: "PROPOSE", target: null, detail: { proposal: 1 } }],
+        proposals: [
+          { seq: 1, by_step: "check", run_id: "run-check-1", status: "SAVED", version: 3, reason: null },
+          { seq: 2, by_step: "check", run_id: "run-check-1", status: "REFUSED", version: null, reason: HOSTILE },
+          { seq: 3, by_step: "check", run_id: "run-check-1", status: "PENDING", version: null, reason: null },
+        ],
+      }),
+    );
+    const moves = within(shown).getByRole("list", { name: "The coordinator's moves" });
+    expect(moves.textContent).toContain("check proposed a change to the plan (proposal 1); this run goes on as you approved it.");
+    const proposals = within(shown).getByRole("group", { name: "Proposed changes" });
+    expect(proposals.textContent).toContain("check proposed a change: saved as version 3, a draft. Nothing of it runs until you approve a run of it.");
+    expect(proposals.textContent).toContain("check proposed a change: Delego is checking it.");
+    const refused = within(proposals).getByRole("region", { name: "Proposal 2" });
+    expect(refused.querySelector("blockquote.untrusted")?.textContent).toContain(HOSTILE);
+    expect(within(refused).getByText("Delego's reason, which may quote what check's model wrote · not verified")).toBeTruthy();
+    expect(shown.querySelector(".dcard-body")?.querySelectorAll(CONTROLS)).toHaveLength(0);
   });
 });
