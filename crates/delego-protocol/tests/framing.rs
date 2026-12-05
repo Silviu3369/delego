@@ -1381,8 +1381,9 @@ fn plan_run_view() -> PlanRunView {
             created_at_ms: 1_796_025_600_000,
         }],
         issues: vec![PlanIssueView {
-            id: "read-1-1".to_string(),
+            id: "read.2-1-1".to_string(),
             step: "read".to_string(),
+            item: Some(2),
             round: 1,
             text: "Cite the passage.".to_string(),
             resolved: false,

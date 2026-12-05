@@ -1,5 +1,6 @@
 //! The coordinator's moves as built-in tools (R2, inside Delego; M6 T6.4, ADR-034 §8):
-//! `plan.rework`, `plan.mark`, `plan.stop` and `plan.next`.
+//! `plan.rework`, `plan.mark`, `plan.stop`, `plan.next` and, with fan-out (M6 T6.6),
+//! `plan.add_item`.
 //!
 //! Invariants protected here:
 //! - A tool passes the move to the ledger with the run the dispatcher names ([`ToolRun`]), never a
@@ -19,7 +20,10 @@ use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
 use delego_domain::{EventId, SideEffectClass, SystemIds};
-use delego_ledger::{ISSUE_MAX_CHARS, LedgerError, Move, NewMove, REWORK_ISSUES_MAX, record_move};
+use delego_ledger::{
+    FAN_OUT_ITEM_MAX_CHARS, ISSUE_MAX_CHARS, LedgerError, Move, NewMove, PLAN_FAN_OUT_ITEMS_MAX,
+    REWORK_ISSUES_MAX, record_move,
+};
 use serde_json::{Value, json};
 
 /// Records `action` for the run of `invocation`, off the async threads.
@@ -88,7 +92,9 @@ impl Tool for PlanRework {
             "As this plan's coordinator, sends a step you check back to be done again, with the \
              issues you found (1 to 10, each at most 500 characters), within the rounds the plan \
              allows. The step runs again after your run ends, and you run again after it. Only a \
-             step you coordinate that succeeded can be sent back. Answers the move's number.",
+             step you coordinate that succeeded can be sent back. For a step that fans out, name \
+             the item to send back by its number, as the work board lists it: only that item \
+             runs again. Answers the move's number.",
             SideEffectClass::R2,
             None,
             json!({
@@ -96,6 +102,7 @@ impl Tool for PlanRework {
                 "description": "Sends a step this coordinator checks back, with the issues found.",
                 "properties": {
                     "step": {"type": "string", "minLength": 1, "maxLength": 40},
+                    "item": {"type": "integer", "minimum": 1, "maximum": PLAN_FAN_OUT_ITEMS_MAX},
                     "issues": {
                         "type": "array",
                         "minItems": 1,
@@ -120,8 +127,15 @@ impl Tool for PlanRework {
                 .filter_map(|i| i.as_str().map(str::to_string))
                 .collect()
         });
-        let action = match (text(invocation.arguments, "step"), issues) {
-            (Some(step), Some(issues)) => Some(Move::Rework { step, issues }),
+        // M6 T6.6: with an item, only that item of a fan-out step goes back.
+        let item = invocation.arguments["item"]
+            .as_u64()
+            .and_then(|item| u32::try_from(item).ok());
+        let action = match (text(invocation.arguments, "step"), issues, item) {
+            (Some(step), Some(issues), None) if invocation.arguments["item"].is_null() => {
+                Some(Move::Rework { step, issues })
+            }
+            (Some(step), Some(issues), Some(item)) => Some(Move::ReworkItem { step, item, issues }),
             _ => None,
         };
         moved(&self.builtins, &invocation, action)
@@ -265,6 +279,60 @@ impl Tool for PlanNext {
         _token: &'a DispatchToken,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
         let action = text(invocation.arguments, "step").map(|step| Move::Next { step });
+        moved(&self.builtins, &invocation, action)
+    }
+}
+
+/// `plan.add_item`: add an item to a fan-out step this coordinator checks (M6 T6.6).
+pub struct PlanAddItem {
+    builtins: Builtins,
+}
+
+impl PlanAddItem {
+    pub const ID: &'static str = "plan.add_item";
+
+    pub fn new(builtins: Builtins) -> Self {
+        PlanAddItem { builtins }
+    }
+}
+
+impl Tool for PlanAddItem {
+    fn descriptor(&self) -> ToolDescriptor {
+        descriptor(
+            Self::ID,
+            "add_item",
+            "As this plan's coordinator, adds an item to a step you check that fans out, within \
+             its limit of items: one line of at most 500 characters naming what the step's task \
+             should also be done for. The step runs it as its own task after your run ends, and \
+             you run again after it. Its run is given your text only as data. Answers the \
+             move's number.",
+            SideEffectClass::R2,
+            None,
+            json!({
+                "type": "object",
+                "description": "Adds an item to a fan-out step this coordinator checks.",
+                "properties": {
+                    "step": {"type": "string", "minLength": 1, "maxLength": 40},
+                    "text": {"type": "string", "minLength": 1, "maxLength": FAN_OUT_ITEM_MAX_CHARS}
+                },
+                "required": ["step", "text"],
+                "additionalProperties": false
+            }),
+        )
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        invocation: ToolInvocation<'a>,
+        _token: &'a DispatchToken,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
+        let action = match (
+            text(invocation.arguments, "step"),
+            text(invocation.arguments, "text"),
+        ) {
+            (Some(step), Some(text)) => Some(Move::AddItem { step, text }),
+            _ => None,
+        };
         moved(&self.builtins, &invocation, action)
     }
 }

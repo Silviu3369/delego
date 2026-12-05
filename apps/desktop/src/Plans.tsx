@@ -1,7 +1,7 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { call, type CoreAgent, type PlanIssueView, type PlanMoveView, type PlanNoteView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
+import { call, type CoreAgent, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
 import { usePolled } from "./poll";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
@@ -12,7 +12,8 @@ import { dataClassText, describe, effectText, localTime, localitiesText, plural 
 // a model wrote, in the untrusted voice) and the coordinator's moves in words, each one Core
 // checked against the plan. Running a plan sends workspace data to its steps' models, so the
 // shell completes it in the native confirmation from Core's record; stopping needs none.
-// Everything shown is Core's answer.
+// Everything shown is Core's answer. M6 T6.6: a fan-out step runs once for each of its items;
+// an item a coordinator added is text its model wrote, shown in the untrusted voice.
 
 /** A plan run's status in words. */
 export function planRunWords(run: Pick<PlanRunView, "status" | "status_reason">): { words: string; tone: Tone } {
@@ -67,13 +68,18 @@ export function limitsWords(limits: PlanView["limits"]): string {
   ].join(", ");
 }
 
-/** A coordinator's move in Delego's words; the reason of a stop is its model's, shown apart. */
+/** A coordinator's move in Delego's words; the reason of a stop and the text of an added item
+ * are its model's, shown apart. */
 export function moveWords(move: PlanMoveView): string {
+  const item = typeof move.detail.item === "number" ? move.detail.item : null;
   switch (move.kind) {
     case "REWORK": {
       const issues = Array.isArray(move.detail.issues) ? (move.detail.issues as string[]) : [];
-      return `${move.by_step} sent ${move.target ?? "a step"} back with ${plural(issues.length, "issue", "issues")}${issues.length > 0 ? ` (${issues.join(", ")})` : ""}; it runs again.`;
+      const what = item !== null ? `item ${item} of ${move.target ?? "a step"}` : (move.target ?? "a step");
+      return `${move.by_step} sent ${what} back with ${plural(issues.length, "issue", "issues")}${issues.length > 0 ? ` (${issues.join(", ")})` : ""}; it runs again.`;
     }
+    case "ADD_ITEM":
+      return `${move.by_step} added item ${item ?? "?"} to ${move.target ?? "a step"}; it runs as its own task.`;
     case "MARK":
       return move.detail.resolved === true
         ? `${move.by_step} marked issue ${move.target ?? ""} resolved.`
@@ -92,6 +98,11 @@ const NOTE_KIND: Record<string, string> = {
   QUESTION: "a question",
   BLOCKER: "what stops it",
 };
+
+/** How a fan-out step runs, in words (M6 T6.6). */
+export function fanOutWords(fanOut: NonNullable<PlanStepView["fan_out"]>): string {
+  return `Once for each of its ${plural(fanOut.items.length, "item", "items")} (at most ${fanOut.max_items}), at most 3 at once: ${fanOut.items.join("; ")}`;
+}
 
 function agentText(step: PlanStepView, agents: Map<string, CoreAgent>): string {
   return `${agents.get(step.agent_id)?.name ?? step.agent_id}, version ${step.agent_version}`;
@@ -128,8 +139,11 @@ export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string
                 ["Task", step.goal],
                 ...(step.waits_for.length > 0 ? ([["Waits for", step.waits_for.join(", ")]] as [string, string][]) : []),
                 ...(coordinates.length > 0 ? ([["Checks", `${coordinates.join(", ")}, as their coordinator`]] as [string, string][]) : []),
-                ...(step.inputs.length > 0 ? ([["Takes", step.inputs.map((input) => `${input.path} of ${input.step}, the exact version it wrote`).join("; ")]] as [string, string][]) : []),
-                ["Owns", step.outputs.length > 0 ? step.outputs.join(", ") : "no output"],
+                ...(step.fan_out ? ([["Runs", fanOutWords(step.fan_out)]] as [string, string][]) : []),
+                ...(step.inputs.length > 0
+                  ? ([["Takes", step.inputs.map((input) => (input.path.includes("{n}") ? `${input.path} of ${input.step}, each item's exact version, in item order` : `${input.path} of ${input.step}, the exact version it wrote`)).join("; ")]] as [string, string][])
+                  : []),
+                ["Owns", step.outputs.length > 0 ? `${step.outputs.join(", ")}${step.fan_out ? ", {n} being each item's number" : ""}` : "no output"],
                 ["Model", model ? `${model.model} of ${model.provider}` : "the agent's"],
                 ["Data", dataClassText((step.config.data_class as string | undefined) ?? null)],
               ]}
@@ -142,9 +156,10 @@ export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string
 }
 
 function IssueItem({ issue, coordinator }: { issue: PlanIssueView; coordinator: string }) {
+  const of = issue.item !== undefined ? `item ${issue.item} of ${issue.step}` : issue.step;
   return (
     <section className="stack" aria-label={`Issue ${issue.id}`}>
-      <span className="small">{`Issue ${issue.id} for ${issue.step}, round ${issue.round}`}</span>
+      <span className="small">{`Issue ${issue.id} for ${of}, round ${issue.round}`}</span>
       <Pill tone={issue.resolved ? "ok" : "warn"}>{issue.resolved ? "Resolved" : "Open"}</Pill>
       <Untrusted source={`found by ${coordinator}'s model`}>{issue.text}</Untrusted>
     </section>
@@ -158,6 +173,36 @@ function NoteItem({ note }: { note: PlanNoteView }) {
       {note.passage && <span className="small muted">{`It rests on passage ${note.passage.passage} of a document.`}</span>}
     </section>
   );
+}
+
+/** One item of a fan-out step on the work board (M6 T6.6): its status, what it is about and what
+ * it wrote. An item a coordinator added is its model's text, in the untrusted voice. */
+function BoardItem({ step, item }: { step: string; item: PlanItemView }) {
+  const words = boardStepWords(item.status, item.reason);
+  return (
+    <section className="row" aria-label={`Step ${step}, item ${item.item} on the board`}>
+      <span className="grow">{`${step}, item ${item.item}`}</span>
+      <Pill tone={words.tone}>{words.words}</Pill>
+      {item.added_by === "plan" ? (
+        <span className="small">{item.text}</span>
+      ) : (
+        <Untrusted source={`added by ${item.added_by}'s model`}>{item.text}</Untrusted>
+      )}
+      {item.outputs.map((output) => (
+        <span key={output.path} className="small">{`${output.path}, version ${output.version}`}</span>
+      ))}
+      {item.runs.length > 1 && <span className="small">{`Ran ${item.runs.length} times.`}</span>}
+    </section>
+  );
+}
+
+/** The latest run of each task of a step, to open: its own, or each of its items' (M6 T6.6). */
+function tasksToOpen(step: PlanRunStepView): { label: string; run: string }[] {
+  const items = step.items ?? [];
+  if (items.length > 0) {
+    return items.filter((item) => item.runs.length > 0).map((item) => ({ label: `Open the task of ${step.key}, item ${item.item}`, run: item.runs[item.runs.length - 1] }));
+  }
+  return step.runs.length > 0 ? [{ label: `Open the task of ${step.key}`, run: step.runs[step.runs.length - 1] }] : [];
 }
 
 /** One run of a plan: its board, its issues, the coordinator's moves and the notes. Every
@@ -195,16 +240,14 @@ export function PlanRunCard({
           .filter((step) => step.status === "FAILED")
           .map((step) => (
             <button key={`retry-${step.key}`} type="button" className="btn" disabled={busy} onClick={() => onRetry(step.key)}>
-              {`Try ${step.key} again`}
+              {(step.items ?? []).length > 0 ? `Try the failed items of ${step.key} again` : `Try ${step.key} again`}
             </button>
           ))}
-      {run.steps
-        .filter((step) => step.runs.length > 0)
-        .map((step) => (
-          <button key={`open-${step.key}`} type="button" className="btn btn-quiet" onClick={() => onOpenRun(step.runs[step.runs.length - 1])}>
-            {`Open the task of ${step.key}`}
-          </button>
-        ))}
+      {run.steps.flatMap(tasksToOpen).map((task) => (
+        <button key={`open-${task.run}`} type="button" className="btn btn-quiet" onClick={() => onOpenRun(task.run)}>
+          {task.label}
+        </button>
+      ))}
     </>
   );
   return (
@@ -222,16 +265,24 @@ export function PlanRunCard({
       <div className="stack" role="group" aria-label="The work board">
         {run.steps.map((step) => {
           const words = boardStepWords(step.status, step.reason);
+          const items = step.items ?? [];
           return (
-            <section key={step.key} className="row" aria-label={`Step ${step.key} on the board`}>
-              <span className="grow">{step.key}</span>
-              <Pill tone={words.tone}>{words.words}</Pill>
-              {step.acts_outside && <span className="small">It may act outside Delego: it runs alone, and each such action asks you.</span>}
-              {step.outputs.map((output) => (
-                <span key={output.path} className="small">{`${output.path}, version ${output.version}`}</span>
+            <div key={step.key} className="stack">
+              <section className="row" aria-label={`Step ${step.key} on the board`}>
+                <span className="grow">{step.key}</span>
+                <Pill tone={words.tone}>{words.words}</Pill>
+                {step.acts_outside && <span className="small">It may act outside Delego: it runs alone, and each such action asks you.</span>}
+                {items.length > 0 && <span className="small">{`Runs once for each of its ${plural(items.length, "item", "items")}, at most 3 at once.`}</span>}
+                {items.length === 0 &&
+                  step.outputs.map((output) => (
+                    <span key={output.path} className="small">{`${output.path}, version ${output.version}`}</span>
+                  ))}
+                {items.length === 0 && step.runs.length > 1 && <span className="small">{`Ran ${step.runs.length} times.`}</span>}
+              </section>
+              {items.map((item) => (
+                <BoardItem key={item.item} step={step.key} item={item} />
               ))}
-              {step.runs.length > 1 && <span className="small">{`Ran ${step.runs.length} times.`}</span>}
-            </section>
+            </div>
           );
         })}
       </div>
@@ -244,6 +295,7 @@ export function PlanRunCard({
               <li key={move.seq}>
                 {moveWords(move)}
                 {move.kind === "STOP" && typeof move.detail.reason === "string" && <Untrusted source={`${move.by_step}'s model, its reason`}>{move.detail.reason}</Untrusted>}
+                {move.kind === "ADD_ITEM" && typeof move.detail.text === "string" && <Untrusted source={`${move.by_step}'s model, the item it added`}>{move.detail.text}</Untrusted>}
               </li>
             ))}
           </ol>
@@ -369,7 +421,7 @@ function PlanCard({
   );
 }
 
-type StepDraft = {
+export type StepDraft = {
   key: string;
   agentId: string;
   goal: string;
@@ -378,7 +430,56 @@ type StepDraft = {
   inputs: string[];
   output: string;
   dataClass: string;
+  /** M6 T6.6: the items it runs once for, one per line; none for a step that runs once. */
+  items?: string;
+  maxItems?: number;
 };
+
+/** The items a step's draft names, one per line, without empty lines. */
+function itemsOf(step: StepDraft): string[] {
+  return (step.items ?? "")
+    .split("\n")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+/** A plan definition from the form, as `plan_add` takes it (M6 T6.5, T6.6). */
+export function planDefinition(
+  name: string,
+  steps: StepDraft[],
+  agents: CoreAgent[],
+  model: { provider: string; model: string } | undefined,
+  limits: { model_calls: number; total_tokens: number; rework_rounds: number; deadline_ms: number },
+) {
+  return {
+    name: name.trim(),
+    steps: steps.map((step, index) => {
+      const agent = agents.find((candidate) => candidate.agent_id === step.agentId);
+      const config: Record<string, unknown> = { data_class: step.dataClass, ask_user: false, ...(agent ? { budgets: agent.limits } : {}) };
+      if (model) {
+        config.model = { provider: model.provider, model: model.model };
+      }
+      const earlier = steps.slice(0, index);
+      const items = itemsOf(step);
+      return {
+        key: step.key.trim(),
+        agent_id: step.agentId,
+        goal: step.goal.trim(),
+        config,
+        acceptance: {},
+        waits_for: step.waitsFor.filter((key) => earlier.some((other) => other.key === key)),
+        inputs: step.inputs.flatMap((key) => {
+          const from = earlier.find((other) => other.key === key && other.output.trim());
+          return from ? [{ step: from.key, path: from.output.trim() }] : [];
+        }),
+        outputs: step.output.trim() ? [step.output.trim()] : [],
+        ...(step.coordinates.length > 0 ? { coordinates: step.coordinates.filter((key) => step.waitsFor.includes(key)) } : {}),
+        ...(step.items !== undefined ? { fan_out: { items, max_items: Math.max(step.maxItems ?? items.length, items.length) } } : {}),
+      };
+    }),
+    limits,
+  };
+}
 
 function firstDraft(agents: CoreAgent[]): StepDraft[] {
   const has = (id: string) => agents.some((agent) => agent.agent_id === id);
@@ -413,32 +514,7 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
   const save = () => {
     setBusy(true);
     setProblem(null);
-    const definition = {
-      name: name.trim(),
-      steps: steps.map((step, index) => {
-        const agent = agents.find((candidate) => candidate.agent_id === step.agentId);
-        const config: Record<string, unknown> = { data_class: step.dataClass, ask_user: false, ...(agent ? { budgets: agent.limits } : {}) };
-        if (choice) {
-          config.model = { provider: choice.provider, model: choice.model };
-        }
-        const earlier = steps.slice(0, index);
-        return {
-          key: step.key.trim(),
-          agent_id: step.agentId,
-          goal: step.goal.trim(),
-          config,
-          acceptance: {},
-          waits_for: step.waitsFor.filter((key) => earlier.some((other) => other.key === key)),
-          inputs: step.inputs.flatMap((key) => {
-            const from = earlier.find((other) => other.key === key && other.output.trim());
-            return from ? [{ step: from.key, path: from.output.trim() }] : [];
-          }),
-          outputs: step.output.trim() ? [step.output.trim()] : [],
-          ...(step.coordinates.length > 0 ? { coordinates: step.coordinates.filter((key) => step.waitsFor.includes(key)) } : {}),
-        };
-      }),
-      limits: { model_calls: modelCalls, total_tokens: totalTokens, rework_rounds: reworkRounds, deadline_ms: minutes * 60000 },
-    };
+    const definition = planDefinition(name, steps, agents, choice, { model_calls: modelCalls, total_tokens: totalTokens, rework_rounds: reworkRounds, deadline_ms: minutes * 60000 });
     call("plan_add", { plan: definition })
       .then(() => onAdded(`Saved as a draft: approve a run of ${name.trim()} to start it.`))
       .catch((error: unknown) => setProblem(`Not saved: ${describe(error)}`))
@@ -455,6 +531,8 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
         const agent = agents.find((candidate) => candidate.agent_id === step.agentId);
         const earlier = steps.slice(0, index);
         const moves = agent?.tools.some((tool) => tool.tool_id === "plan.rework") ?? false;
+        // M6 T6.6: only a step whose tools stay up to R2 may run once for each item.
+        const fans = agent !== undefined && !["R3", "R4"].includes(agent.max_class) && step.coordinates.length === 0;
         return (
           <fieldset key={index} className="stack" aria-label={`Step ${index + 1}`}>
             <legend>{`Step ${index + 1}`}</legend>
@@ -494,7 +572,8 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
                   .filter((other) => other.output.trim())
                   .map((other) => (
                     <label key={other.key}>
-                      <input type="checkbox" checked={step.inputs.includes(other.key)} disabled={busy} onChange={(event) => change(index, { inputs: toggled(step.inputs, other.key, event.target.checked) })} /> {`${other.key} (${other.output.trim()})`}
+                      <input type="checkbox" checked={step.inputs.includes(other.key)} disabled={busy} onChange={(event) => change(index, { inputs: toggled(step.inputs, other.key, event.target.checked) })} />{" "}
+                      {other.items !== undefined ? `${other.key} (${other.output.trim()}, each item's)` : `${other.key} (${other.output.trim()})`}
                     </label>
                   ))}
               </div>
@@ -508,6 +587,37 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
                   </label>
                 ))}
               </div>
+            )}
+            {fans && (
+              <label className="small">
+                <input
+                  type="checkbox"
+                  checked={step.items !== undefined}
+                  disabled={busy}
+                  onChange={(event) =>
+                    change(
+                      index,
+                      event.target.checked
+                        ? { items: "", maxItems: 3, output: step.output.includes("{n}") ? step.output : `reports/${step.key.trim() || "step"}-{n}.json` }
+                        : { items: undefined, maxItems: undefined, output: step.output.replace("-{n}", "").replace("{n}", "") },
+                    )
+                  }
+                />{" "}
+                {`Step ${index + 1} runs once for each item`}
+              </label>
+            )}
+            {step.items !== undefined && (
+              <>
+                <label className="field">
+                  <span>{`Step ${index + 1} items, one per line (each its own task, at most 3 at once)`}</span>
+                  <textarea value={step.items} onChange={(event) => change(index, { items: event.target.value })} rows={3} disabled={busy} />
+                </label>
+                <label className="field">
+                  <span>{`Step ${index + 1} at most this many items, with those its coordinator adds`}</span>
+                  <input type="number" min={1} max={12} value={step.maxItems ?? 3} onChange={(event) => change(index, { maxItems: Number(event.target.value) })} disabled={busy} />
+                </label>
+                <p className="small muted">Its output path names each item with {"{n}"}: item 2 owns the path with 2 in its place.</p>
+              </>
             )}
             <label className="field">
               <span>{`Step ${index + 1} owns (an output path; empty for none)`}</span>
@@ -570,7 +680,7 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
         <input type="number" min={1} value={minutes} onChange={(event) => setMinutes(Number(event.target.value))} disabled={busy} />
       </label>
       <div className="row form-foot">
-        <button type="button" className="btn btn-primary" disabled={busy || !name.trim() || steps.some((step) => !step.key.trim() || !step.goal.trim())} onClick={save}>
+        <button type="button" className="btn btn-primary" disabled={busy || !name.trim() || steps.some((step) => !step.key.trim() || !step.goal.trim() || (step.items !== undefined && itemsOf(step).length === 0))} onClick={save}>
           Save the plan as a draft
         </button>
       </div>
@@ -602,7 +712,7 @@ export function PlansPart({ agents, onOpenRun }: { agents: CoreAgent[]; onOpenRu
           New plan…
         </button>
       </div>
-      <p className="small muted">A plan runs agents' tasks in order, once each; a coordinator step checks the others' work. Work passes between steps only as exact, checked versions.</p>
+      <p className="small muted">A plan runs agents' tasks in order, once each, or once for each item of a list; a coordinator step checks the others' work. Work passes between steps only as exact, checked versions.</p>
       {listing.problem && <p role="alert">{`The plans could not be read: ${listing.problem}`}</p>}
       {outcome && (
         <p className="small" role="status">

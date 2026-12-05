@@ -4,8 +4,8 @@
 // words. Every action is in the run card's footer.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CoreAgent, PlanRunView, PlanView } from "./core";
-import { PlanRunCard, PlanSteps, boardStepWords, limitsWords, moveWords, planRunWords } from "./Plans";
+import type { CoreAgent, PlanItemView, PlanRunView, PlanView } from "./core";
+import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, planDefinition, planRunWords } from "./Plans";
 
 afterEach(cleanup);
 
@@ -183,5 +183,110 @@ describe("the plan's words", () => {
     expect(limitsWords(PLAN.limits)).toBe("40 model calls, 2,000,000 tokens, 1 rework round, 60 minutes");
     expect(moveWords({ seq: 1, by_step: "check", kind: "NEXT", target: "merge", detail: {} })).toBe("check chose merge to start next.");
     expect(moveWords({ seq: 1, by_step: "check", kind: "MARK", target: "read-1-1", detail: { resolved: false } })).toBe("check marked issue read-1-1 still open.");
+  });
+});
+
+// ---- M6 T6.6: a fan-out ----
+
+const FANNED: PlanView = {
+  ...PLAN,
+  steps: [
+    { ...PLAN.steps[0], outputs: ["reports/read-{n}.json"], fan_out: { items: ["The March notes", "The April notes"], max_items: 4 } },
+    { ...PLAN.steps[1], inputs: [{ step: "read", path: "reports/read-{n}.json" }] },
+  ],
+};
+
+function item(n: number, status: string, override: Partial<PlanItemView> = {}): PlanItemView {
+  return {
+    item: n,
+    text: n === 1 ? "The March notes" : "The April notes",
+    added_by: "plan",
+    status,
+    reason: status === "FAILED" ? "its run r ended FAILED" : null,
+    task_id: status === "PENDING" ? null : `task-${n}`,
+    outputs: status === "SUCCEEDED" ? [{ path: `reports/read-${n}.json`, artifact_id: `a${n}`, version: 1, sha256: "00", data_class: "INTERNAL" }] : [],
+    runs: status === "PENDING" ? [] : [`run-item-${n}`],
+    latest_run_status: status === "PENDING" ? null : status,
+    ...override,
+  };
+}
+
+function fannedRun(status: string, items: PlanItemView[]): PlanRunView {
+  const base = runOf(status);
+  return {
+    ...base,
+    status_reason: status === "WAITING" ? "step `read` item 2 failed: its run r ended FAILED" : null,
+    steps: [
+      { key: "read", status: status === "WAITING" ? "FAILED" : "RUNNING", reason: null, task_id: null, acts_outside: false, outputs: [], runs: items.flatMap((each) => each.runs), latest_run_status: null, items },
+      { ...base.steps[1], status: "PENDING", task_id: null, runs: [], latest_run_status: null },
+    ],
+    notes: [],
+    issues: [{ id: "read.2-1-1", step: "read", item: 2, round: 1, text: "Cite it.", resolved: false, data_class: "INTERNAL" }],
+    moves: [
+      { seq: 1, by_step: "check", kind: "REWORK", target: "read", detail: { item: 2, issues: ["read.2-1-1"] } },
+      { seq: 2, by_step: "check", kind: "ADD_ITEM", target: "read", detail: { item: 3, text: HOSTILE } },
+    ],
+  };
+}
+
+describe("a fan-out", () => {
+  it("is shown on the plan with its items, its limit and its outputs per item", () => {
+    render(<PlanSteps plan={FANNED} agents={AGENTS} />);
+    const text = screen.getByRole("list", { name: "The steps of Read, then check" }).textContent ?? "";
+    expect(text).toContain("Once for each of its 2 items (at most 4), at most 3 at once: The March notes; The April notes");
+    expect(text).toContain("reports/read-{n}.json, {n} being each item's number");
+    expect(text).toContain("reports/read-{n}.json of read, each item's exact version, in item order");
+  });
+
+  it("shows each item on the board, an added item's text only in the untrusted voice", () => {
+    const added = item(3, "PENDING", { text: HOSTILE, added_by: "check" });
+    const shown = card(fannedRun("RUNNING", [item(1, "SUCCEEDED"), item(2, "RUNNING", { runs: ["run-item-2a", "run-item-2b"] }), added]));
+    const board = within(shown).getByRole("group", { name: "The work board" });
+    expect(board.textContent).toContain("Runs once for each of its 3 items, at most 3 at once.");
+    const first = within(board).getByRole("region", { name: "Step read, item 1 on the board" });
+    expect(first.textContent).toContain("The March notes");
+    expect(first.textContent).toContain("reports/read-1.json, version 1");
+    expect(within(board).getByRole("region", { name: "Step read, item 2 on the board" }).textContent).toContain("Ran 2 times.");
+    const third = within(board).getByRole("region", { name: "Step read, item 3 on the board" });
+    const quoted = third.querySelector("blockquote.untrusted");
+    expect(quoted?.textContent).toContain(HOSTILE);
+    expect(within(third).getByText("added by check's model · not verified")).toBeTruthy();
+    // The plan's own items are the person's text, never quoted as a model's.
+    expect(first.querySelector("blockquote.untrusted")).toBeNull();
+    expect(shown.querySelectorAll("img, script, iframe")).toHaveLength(0);
+    expect(shown.querySelector(".dcard-body")?.querySelectorAll(CONTROLS)).toHaveLength(0);
+  });
+
+  it("says an item's rework and an added item in Delego's words, the added text quoted", () => {
+    const shown = card(fannedRun("RUNNING", [item(1, "SUCCEEDED"), item(2, "REWORK")]));
+    const moves = within(shown).getByRole("list", { name: "The coordinator's moves" });
+    expect(moves.textContent).toContain("check sent item 2 of read back with 1 issue (read.2-1-1); it runs again.");
+    expect(moves.textContent).toContain("check added item 3 to read; it runs as its own task.");
+    expect(within(moves).getByText("check's model, the item it added · not verified")).toBeTruthy();
+    expect(within(shown).getByText("Issue read.2-1-1 for item 2 of read, round 1")).toBeTruthy();
+  });
+
+  it("opens each item's task, and tries only the failed items again", () => {
+    const onOpenRun = vi.fn();
+    const onRetry = vi.fn();
+    const shown = card(fannedRun("WAITING", [item(1, "SUCCEEDED"), item(2, "FAILED"), item(3, "PENDING")]), { onOpenRun, onRetry });
+    fireEvent.click(within(shown).getByRole("button", { name: "Open the task of read, item 2" }));
+    expect(onOpenRun).toHaveBeenCalledWith("run-item-2");
+    expect(within(shown).queryByRole("button", { name: "Open the task of read, item 3" })).toBeNull();
+    fireEvent.click(within(shown).getByRole("button", { name: "Try the failed items of read again" }));
+    expect(onRetry).toHaveBeenCalledWith("read");
+  });
+
+  it("is written by the form as a fan-out over the items given, one per line", () => {
+    const agents = [...AGENTS.values()];
+    const steps: StepDraft[] = [
+      { key: "read", agentId: "delego/investigator", goal: "Read it.", waitsFor: [], coordinates: [], inputs: [], output: "reports/read-{n}.json", dataClass: "INTERNAL", items: "The March notes\n\n  The April notes  \n", maxItems: 4 },
+      { key: "merge", agentId: "delego/investigator", goal: "Merge them.", waitsFor: ["read"], coordinates: [], inputs: ["read"], output: "reports/merged.json", dataClass: "INTERNAL" },
+    ];
+    const definition = planDefinition("Each, then merge", steps, agents, undefined, PLAN.limits);
+    expect(definition.steps[0].fan_out).toEqual({ items: ["The March notes", "The April notes"], max_items: 4 });
+    expect(definition.steps[0].outputs).toEqual(["reports/read-{n}.json"]);
+    expect(definition.steps[1].inputs).toEqual([{ step: "read", path: "reports/read-{n}.json" }]);
+    expect("fan_out" in definition.steps[1]).toBe(false);
   });
 });

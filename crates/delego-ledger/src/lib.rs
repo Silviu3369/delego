@@ -56,9 +56,9 @@ pub use plans::{
     STEP_OUTPUTS_MAX, StepClose, StepInput, StepOutput, StepRecord, StepStatus, StepTool, add_plan,
     ancestors_of, check_plan, close_item, close_step, coordinator_in, delay_plan_run,
     hidden_from_run, hold_plan_run, item_outputs, plan_issues, plan_moves, plan_notes, plan_run,
-    plan_runs, plan_versions, plans, post_note, record_move, retry_items, retry_step, rework_step,
-    run_coordinator_again, start_item, start_plan_run, start_step, stop_plan_run, unchecked_for,
-    update_plan,
+    plan_runs, plan_versions, plans, post_note, record_move, retry_items, retry_step, rework_item,
+    rework_step, run_coordinator_again, start_item, start_plan_run, start_step, stop_plan_run,
+    unchecked_for, update_plan,
 };
 pub use preferences::{
     WATCH_KINDS, WATCHLIST_MAX, WatchItem, check_watchlist, set_watchlist, watchlist,

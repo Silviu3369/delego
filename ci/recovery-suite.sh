@@ -6,7 +6,8 @@
 #     since M5 T5.19 every q01_* case kills the worker with two runs in flight; since M5 T5.9
 #     gate Q14 (q14_*): routines with Core's test clock, Core killed around a firing
 #     since M6 T6.1 gate Q23 (q23_*): plans, Core killed around a step's start and while a
-#     step's run is in its model call
+#     step's run is in its model call; since M6 T6.6 also with a fan-out in flight (around an
+#     item's start, and while items are in their model calls)
 #   - Q3: crates/delego-tools/tests/dispatcher.rs; Q10, Q11: crates/delego-runtime/tests/engine.rs
 # Usage: bash ci/recovery-suite.sh [runs]
 set -euo pipefail

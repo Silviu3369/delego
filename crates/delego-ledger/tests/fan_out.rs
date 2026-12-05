@@ -8,9 +8,10 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    FanOut, ItemAgain, LedgerError, NewRun, PLAN_FAN_OUT_ITEMS_MAX, PlanFields, PlanLimits,
-    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool, add_plan,
-    check_plan, close_item, item_outputs, plan_run, retry_items, retry_step, start_item,
+    FanOut, ItemAgain, LedgerError, Move, NewMove, NewRun, PLAN_FAN_OUT_ITEMS_MAX, PlanFields,
+    PlanLimits, PlanRunRecord, PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput,
+    StepStatus, StepTool, add_plan, check_plan, close_item, close_step, item_outputs, plan_issues,
+    plan_run, record_move, retry_items, retry_step, rework_item, run_coordinator_again, start_item,
     start_plan_run, start_step, stop_plan_run,
 };
 use delego_storage::Database;
@@ -698,4 +699,367 @@ fn only_a_fan_outs_failed_items_are_tried_again_each_with_a_new_run_of_its_own_t
     );
     // A second try is refused: the plan run no longer waits.
     refused(retry(vec![again(1), again(3)]), "has not failed");
+}
+
+// ---- The coordinator and a fan-out (M6 T6.6; ADR-034 §8) ----
+
+/// `read` fans out over two items (at most 3); `check` coordinates it; `merge` waits for both.
+fn checked_fan_out(rework_rounds: u32) -> PlanFields {
+    let mut fields = fanned(&["a.md", "b.md"], 3);
+    let mut check = step("check", &["read"], &[]);
+    check.coordinates = vec!["read".to_string()];
+    fields.steps[1].waits_for = vec!["read".to_string(), "check".to_string()];
+    fields.steps.insert(1, check);
+    fields.limits.rework_rounds = rework_rounds;
+    fields
+}
+
+/// A run whose pinned configuration names its data class, as Core pins every run's.
+fn run_of_class(workspace: WorkspaceId, class: &str) -> NewRun {
+    let mut run = new_run(workspace);
+    run.pinned_config["data_class"] = json!(class);
+    run
+}
+
+fn a_move(run: RunId, action: Move, class: &str) -> NewMove {
+    NewMove {
+        run,
+        action,
+        idempotency_key: format!("delego-op-{}", event()),
+        data_class: class.to_string(),
+    }
+}
+
+/// Both items of `read` ran and succeeded, and `check` started: its run.
+fn items_done_check_started(
+    database: &Database,
+    path: &Path,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+) -> RunId {
+    for item in 1..=2 {
+        start_item(
+            database,
+            workspace,
+            run,
+            "read",
+            item,
+            run_of_class(workspace, "INTERNAL"),
+            events(),
+            NOW,
+        )
+        .expect("start");
+    }
+    end_runs(path, "SUCCEEDED");
+    for item in 1..=2 {
+        close_item(
+            database,
+            workspace,
+            run,
+            "read",
+            item,
+            StepClose::Succeeded(vec![output(&format!("notes/read-{item}.md"))]),
+            events(),
+            NOW,
+        )
+        .expect("close");
+    }
+    let check = run_of_class(workspace, "INTERNAL");
+    let check_run = check.run;
+    start_step(
+        database,
+        workspace,
+        run,
+        "check",
+        false,
+        check,
+        events(),
+        NOW,
+    )
+    .expect("check");
+    check_run
+}
+
+fn record_of(database: &Database, workspace: WorkspaceId, run: PlanRunId) -> PlanRunRecord {
+    plan_run(&database.reader().expect("reader"), workspace, run)
+        .expect("read")
+        .expect("run")
+}
+
+/// The coordinator's run ends: it waits to run again after the work it sent back.
+fn end_check(database: &Database, path: &Path, workspace: WorkspaceId, run: PlanRunId) {
+    end_runs(path, "SUCCEEDED");
+    close_step(
+        database,
+        workspace,
+        run,
+        "check",
+        StepClose::Succeeded(vec![]),
+        events(),
+        NOW,
+    )
+    .expect("close check");
+}
+
+#[test]
+fn a_coordinator_sends_back_one_item_and_only_that_item_runs_again_within_its_own_rounds() {
+    let (database, path, workspace) = workspace("rework-item");
+    let run = running(&database, workspace, checked_fan_out(1));
+    let check_run = items_done_check_started(&database, &path, workspace, run);
+    let moved = |action: Move| {
+        record_move(
+            &database,
+            workspace,
+            a_move(check_run, action, "INTERNAL"),
+            event(),
+            NOW,
+        )
+    };
+    let issues = vec!["Cite the passage for the total.".to_string()];
+    // A fan-out is sent back item by item, and only an item it has.
+    refused(
+        moved(Move::Rework {
+            step: "read".to_string(),
+            issues: issues.clone(),
+        }),
+        "send back the item",
+    );
+    refused(
+        moved(Move::ReworkItem {
+            step: "read".to_string(),
+            item: 3,
+            issues: issues.clone(),
+        }),
+        "has no item 3",
+    );
+    let record = moved(Move::ReworkItem {
+        step: "read".to_string(),
+        item: 2,
+        issues: issues.clone(),
+    })
+    .expect("rework item 2");
+    assert_eq!(record.kind, "REWORK");
+    assert_eq!(record.detail["item"], 2);
+    assert_eq!(record.detail["issues"], json!(["read.2-1-1"]));
+    let issues_recorded =
+        plan_issues(&database.reader().expect("reader"), workspace, run).expect("issues");
+    assert_eq!(issues_recorded[0].item, Some(2));
+    let shown = record_of(&database, workspace, run);
+    assert_eq!(shown.steps[0].status, StepStatus::Rework);
+    assert_eq!(shown.steps[0].items[0].status, StepStatus::Succeeded);
+    assert_eq!(shown.steps[0].items[1].status, StepStatus::Rework);
+
+    // Not while its coordinator runs; then only the item sent back, as a new run of its task.
+    let again = || RunId::new(&mut SystemIds);
+    let rework = |item: u32, run_id: RunId| {
+        rework_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            run_id,
+            json!({"data_class": "INTERNAL"}),
+            events(),
+            NOW,
+        )
+    };
+    refused(rework(2, again()), "its coordinator still runs");
+    end_check(&database, &path, workspace, run);
+    refused(rework(1, again()), "was not sent back");
+    assert!(rework(2, again()).expect("item 2 again"));
+    let shown = record_of(&database, workspace, run);
+    assert_eq!(shown.steps[0].status, StepStatus::Running);
+    assert_eq!(shown.steps[0].items[1].status, StepStatus::Running);
+    let runs: Vec<usize> = shown.steps[0]
+        .items
+        .iter()
+        .map(|item| item.runs.len())
+        .collect();
+    assert_eq!(runs, [1, 2], "only item 2 runs again");
+    assert_eq!(count(&path, "SELECT COUNT(*) FROM tasks"), 3, "no new task");
+
+    // It succeeds again: the step succeeds, the coordinator runs again; item 2 has no round
+    // left, item 1 its own.
+    end_runs(&path, "SUCCEEDED");
+    assert!(
+        close_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            2,
+            StepClose::Succeeded(vec![output("notes/read-2.md")]),
+            events(),
+            NOW,
+        )
+        .expect("close")
+    );
+    assert_eq!(
+        record_of(&database, workspace, run).steps[0].status,
+        StepStatus::Succeeded
+    );
+    let check_again = RunId::new(&mut SystemIds);
+    assert!(
+        run_coordinator_again(
+            &database,
+            workspace,
+            run,
+            "check",
+            check_again,
+            json!({"data_class": "INTERNAL"}),
+            events(),
+            NOW,
+        )
+        .expect("again")
+    );
+    let moved_again = |action: Move| {
+        record_move(
+            &database,
+            workspace,
+            a_move(check_again, action, "INTERNAL"),
+            event(),
+            NOW,
+        )
+    };
+    refused(
+        moved_again(Move::ReworkItem {
+            step: "read".to_string(),
+            item: 2,
+            issues: issues.clone(),
+        }),
+        "no rework round left for item 2",
+    );
+    let record = moved_again(Move::ReworkItem {
+        step: "read".to_string(),
+        item: 1,
+        issues,
+    })
+    .expect("item 1 has its own round");
+    assert_eq!(record.detail["issues"], json!(["read.1-1-1"]));
+}
+
+#[test]
+fn a_coordinator_adds_an_item_within_the_limit_never_above_its_items_class() {
+    let (database, path, workspace) = workspace("add-item");
+    let run = running(&database, workspace, checked_fan_out(1));
+    let check_run = items_done_check_started(&database, &path, workspace, run);
+    let added = |text: &str, class: &str| {
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_run,
+                Move::AddItem {
+                    step: "read".to_string(),
+                    text: text.to_string(),
+                },
+                class,
+            ),
+            event(),
+            NOW,
+        )
+    };
+    // Its text reaches an INTERNAL run: a CONFIDENTIAL coordinator adds nothing.
+    refused(added("The June notes", "CONFIDENTIAL"), "above");
+    refused(added("Two\nlines", "INTERNAL"), "no control characters");
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                check_run,
+                Move::AddItem {
+                    step: "merge".to_string(),
+                    text: "x".to_string(),
+                },
+                "INTERNAL",
+            ),
+            event(),
+            NOW,
+        ),
+        "does not coordinate",
+    );
+    let record = added("The June notes", "INTERNAL").expect("added");
+    assert_eq!(
+        (record.kind.as_str(), record.target.as_deref()),
+        ("ADD_ITEM", Some("read"))
+    );
+    assert_eq!(record.detail["item"], 3);
+    // Its limit is three.
+    refused(added("The July notes", "INTERNAL"), "limit of 3 items");
+
+    let shown = record_of(&database, workspace, run);
+    assert_eq!(shown.steps[0].status, StepStatus::Rework);
+    let third = &shown.steps[0].items[2];
+    assert_eq!(
+        (third.item, third.text.as_str(), third.added_by.as_str()),
+        (3, "The June notes", "check")
+    );
+    assert_eq!(third.status, StepStatus::Pending);
+
+    // It starts once its coordinator's run ended, as its own task; the step runs, then succeeds
+    // with every item's output in item order, and the coordinator runs again.
+    let start = || {
+        start_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            3,
+            run_of_class(workspace, "INTERNAL"),
+            events(),
+            NOW,
+        )
+    };
+    refused(start(), "its coordinator still runs");
+    end_check(&database, &path, workspace, run);
+    assert_eq!(
+        status_of(&database, workspace, run, "check"),
+        StepStatus::Again
+    );
+    assert!(start().expect("item 3"));
+    assert_eq!(
+        record_of(&database, workspace, run).steps[0].status,
+        StepStatus::Running
+    );
+    assert_eq!(
+        count(&path, "SELECT COUNT(*) FROM tasks"),
+        4,
+        "one task more"
+    );
+    end_runs(&path, "SUCCEEDED");
+    assert!(
+        close_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            3,
+            StepClose::Succeeded(vec![output("notes/read-3.md")]),
+            events(),
+            NOW,
+        )
+        .expect("close")
+    );
+    let shown = record_of(&database, workspace, run);
+    assert_eq!(shown.steps[0].status, StepStatus::Succeeded);
+    let paths: Vec<&str> = shown.steps[0]
+        .outputs
+        .iter()
+        .map(|output| output.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        ["notes/read-1.md", "notes/read-2.md", "notes/read-3.md"]
+    );
+}
+
+fn status_of(database: &Database, workspace: WorkspaceId, run: PlanRunId, key: &str) -> StepStatus {
+    record_of(database, workspace, run)
+        .steps
+        .into_iter()
+        .find(|step| step.key == key)
+        .expect("step")
+        .status
 }

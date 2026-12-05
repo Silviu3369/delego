@@ -24,7 +24,7 @@
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::runs::{NewRun, insert_run};
-use delego_domain::{EventId, PlanId, PlanRunId, RunId, Timestamp, WorkspaceId};
+use delego_domain::{DataClass, EventId, PlanId, PlanRunId, RunId, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::paths::check_logical_path;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -1583,6 +1583,12 @@ pub fn start_item(
                 )));
             }
         }
+        match step_status(tx, &run_text, &key)? {
+            StepStatus::Pending | StepStatus::Running => {}
+            // An item its coordinator added starts once the coordinator's run ended.
+            StepStatus::Rework => coordinator_done(tx, workspace, &run_text, &key)?,
+            _ => return Err(invalid(format!("step `{key}` is not running"))),
+        }
         check_room(tx, &run_text, false)?;
         insert_run(tx, &new_run, run_event, now)?;
         tx.execute(
@@ -1597,8 +1603,8 @@ pub fn start_item(
             ],
         )?;
         tx.execute(
-            "UPDATE plan_run_steps SET status = 'RUNNING', started_at = ?3
-             WHERE plan_run_id = ?1 AND step_key = ?2 AND status = 'PENDING'",
+            "UPDATE plan_run_steps SET status = 'RUNNING', started_at = COALESCE(started_at, ?3)
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND status IN ('PENDING', 'REWORK')",
             params![run_text, key, now.unix_millis()],
         )?;
         tx.execute(
@@ -2461,27 +2467,38 @@ pub const PLAN_MOVES_MAX: usize = 400;
 pub const REWORK_ISSUES_MAX: usize = 10;
 pub const ISSUE_MAX_CHARS: usize = 500;
 
-/// A move from the coordinator's closed list (those built in M6 T6.4; proposing a plan change
-/// comes with T6.7, adding a fan-out item with T6.6).
+/// A move from the coordinator's closed list (the first five built in M6 T6.4, adding a fan-out
+/// item in T6.6; proposing a plan change comes with T6.7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Move {
     /// Send a step it coordinates back, with the issues it found.
     Rework { step: String, issues: Vec<String> },
+    /// Send one item of a fan-out step it coordinates back, with the issues it found (M6 T6.6):
+    /// only that item runs again.
+    ReworkItem {
+        step: String,
+        item: u32,
+        issues: Vec<String>,
+    },
     /// Mark one of the issues it found resolved, or open again.
     Mark { issue: String, resolved: bool },
     /// Recommend stopping: the plan run stops at once.
     Stop { reason: String },
     /// Choose which ready step starts next.
     Next { step: String },
+    /// Add an item to a fan-out step it coordinates, within the step's limit (M6 T6.6). Its text
+    /// is the coordinator's model's: it reaches the item's run only as data.
+    AddItem { step: String, text: String },
 }
 
 impl Move {
     fn kind(&self) -> &'static str {
         match self {
-            Move::Rework { .. } => "REWORK",
+            Move::Rework { .. } | Move::ReworkItem { .. } => "REWORK",
             Move::Mark { .. } => "MARK",
             Move::Stop { .. } => "STOP",
             Move::Next { .. } => "NEXT",
+            Move::AddItem { .. } => "ADD_ITEM",
         }
     }
 }
@@ -2515,9 +2532,11 @@ pub struct MoveRecord {
 /// An issue a coordinator found, as recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueRecord {
-    /// `<step>-<round>-<n>`.
+    /// `<step>-<round>-<n>`, or `<step>.<item>-<round>-<n>` for an item's.
     pub id: String,
     pub step_key: String,
+    /// The item of a fan-out step it concerns (M6 T6.6); none for a step's.
+    pub item: Option<u32>,
     pub round: i64,
     pub text: String,
     pub resolved: bool,
@@ -2535,22 +2554,35 @@ fn plain_text(what: &str, text: &str, max: usize) -> Result<(), LedgerError> {
     Ok(())
 }
 
+fn check_issues(issues: &[String]) -> Result<(), LedgerError> {
+    if issues.is_empty() || issues.len() > REWORK_ISSUES_MAX {
+        return Err(invalid(format!(
+            "a rework names 1 to {REWORK_ISSUES_MAX} issues"
+        )));
+    }
+    for issue in issues {
+        plain_text("an issue", issue, ISSUE_MAX_CHARS)?;
+    }
+    Ok(())
+}
+
 fn check_move(action: &Move) -> Result<(), LedgerError> {
     match action {
-        Move::Rework { issues, .. } => {
-            if issues.is_empty() || issues.len() > REWORK_ISSUES_MAX {
-                return Err(invalid(format!(
-                    "a rework names 1 to {REWORK_ISSUES_MAX} issues"
-                )));
+        Move::Rework { issues, .. } => check_issues(issues),
+        Move::ReworkItem { item, issues, .. } => {
+            if *item == 0 {
+                return Err(invalid("an item's number is 1 or more"));
             }
-            for issue in issues {
-                plain_text("an issue", issue, ISSUE_MAX_CHARS)?;
-            }
-            Ok(())
+            check_issues(issues)
         }
         Move::Stop { reason } => plain_text("a reason to stop", reason, REASON_MAX_CHARS),
         Move::Mark { issue, .. } => plain_text("an issue's id", issue, 128),
         Move::Next { step } => plain_text("a step's key", step, 40),
+        // As the plan's own items (`check_fan_out`): one line of text.
+        Move::AddItem { step, text } => {
+            plain_text("a step's key", step, 40)?;
+            text_field("fan-out item", text, FAN_OUT_ITEM_MAX_CHARS, false)
+        }
     }
 }
 
@@ -2668,6 +2700,12 @@ fn apply_rework(
             coordinator.key
         )));
     }
+    // M6 T6.6 (Silviu, 5 Dec 2026): a fan-out is sent back item by item.
+    if version_step(tx, workspace, run, step)?.fan_out.is_some() {
+        return Err(invalid(format!(
+            "step `{step}` fans out: send back the item that needs it"
+        )));
+    }
     if step_status(tx, run, step)? != StepStatus::Succeeded {
         return Err(invalid(format!(
             "step `{step}` has not succeeded: there is nothing to send back"
@@ -2701,6 +2739,192 @@ fn apply_rework(
         params![run, step],
     )?;
     Ok(ids)
+}
+
+/// The fan-out step `step` a coordinator acts on (M6 T6.6): one it coordinates, that fans out,
+/// whose items all ran (SUCCEEDED), or that this coordinator's run already sent back (REWORK).
+fn coordinated_fan_out(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    coordinator: &PlanStep,
+    step: &str,
+) -> Result<PlanStep, LedgerError> {
+    if !coordinator.coordinates.iter().any(|key| key == step) {
+        return Err(invalid(format!(
+            "step `{}` does not coordinate `{step}`",
+            coordinator.key
+        )));
+    }
+    let definition = version_step(tx, workspace, run, step)?;
+    if definition.fan_out.is_none() {
+        return Err(invalid(format!("step `{step}` does not fan out")));
+    }
+    if !matches!(
+        step_status(tx, run, step)?,
+        StepStatus::Succeeded | StepStatus::Rework
+    ) {
+        return Err(invalid(format!(
+            "step `{step}` has not succeeded: its items have not all run"
+        )));
+    }
+    Ok(definition)
+}
+
+/// Applies the rework of one item (M6 T6.6): the item goes back (REWORK), and its step with it,
+/// with its issues recorded on the item, each with the coordinator's class, within the plan's
+/// rework rounds for that item. Returns the issues' ids, `<step>.<item>-<round>-<n>` (a step's
+/// key has no `.`).
+#[allow(clippy::too_many_arguments)]
+fn apply_rework_item(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    coordinator: &PlanStep,
+    step: &str,
+    item: u32,
+    issues: &[String],
+    data_class: &str,
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    coordinated_fan_out(tx, workspace, run, coordinator, step)?;
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM plan_run_items
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+            params![run, step, item],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        None => return Err(invalid(format!("step `{step}` has no item {item}"))),
+        Some("SUCCEEDED") => {}
+        Some(_) => {
+            return Err(invalid(format!(
+                "item {item} of step `{step}` has not succeeded: there is nothing to send back"
+            )));
+        }
+    }
+    let rounds: i64 = tx.query_row(
+        "SELECT COUNT(DISTINCT round) FROM plan_issues
+         WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+        params![run, step, item],
+        |row| row.get(0),
+    )?;
+    let allowed = i64::from(plan_limits_of(tx, workspace, run)?.rework_rounds);
+    if rounds >= allowed {
+        return Err(invalid(format!(
+            "no rework round left for item {item} of `{step}`: the plan allows {allowed}"
+        )));
+    }
+    let round = rounds + 1;
+    let mut ids = Vec::new();
+    for (index, issue) in issues.iter().enumerate() {
+        let id = format!("{step}.{item}-{round}-{}", index + 1);
+        tx.execute(
+            "INSERT INTO plan_issues (plan_run_id, id, step_key, item, round, text, data_class,
+                                      created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                run,
+                id,
+                step,
+                item,
+                round,
+                issue,
+                data_class,
+                now.unix_millis()
+            ],
+        )?;
+        ids.push(id);
+    }
+    tx.execute(
+        "UPDATE plan_run_items SET status = 'REWORK'
+         WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+        params![run, step, item],
+    )?;
+    tx.execute(
+        "UPDATE plan_run_steps SET status = 'REWORK' WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, step],
+    )?;
+    Ok(ids)
+}
+
+/// The highest data class of the runs of a fan-out step's items, as pinned when each started.
+fn items_class(tx: &Transaction<'_>, run: &str, step: &str) -> Result<DataClass, LedgerError> {
+    let mut statement = tx.prepare(
+        "SELECT r.pinned_config_json FROM runs r
+         JOIN plan_run_items i ON i.task_id = r.task_id
+         WHERE i.plan_run_id = ?1 AND i.step_key = ?2",
+    )?;
+    let pinned: Vec<String> = statement
+        .query_map(params![run, step], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut highest: Option<DataClass> = None;
+    for text in pinned {
+        let value: Value =
+            serde_json::from_str(&text).map_err(|_| invalid("a run's stored configuration"))?;
+        let class = value["data_class"]
+            .as_str()
+            .and_then(DataClass::parse)
+            .ok_or_else(|| invalid("an item's run without its data class"))?;
+        highest = Some(highest.map_or(class, |known| known.max(class)));
+    }
+    highest.ok_or_else(|| invalid(format!("step `{step}` has no item that ran")))
+}
+
+/// Applies the addition of an item (M6 T6.6): item `n` (after the last), PENDING, `added_by` the
+/// coordinator, and its step back (REWORK) so that it runs, and the coordinator after it.
+/// Invariants: within the step's limit of items; the coordinator's class (`data_class`, the
+/// moving run's) never above the class its items' runs had, as the text reaches the new item's
+/// run, which is no higher, as its data. Returns the item's number.
+fn apply_add_item(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    coordinator: &PlanStep,
+    step: &str,
+    text: &str,
+    data_class: &str,
+) -> Result<u32, LedgerError> {
+    let definition = coordinated_fan_out(tx, workspace, run, coordinator, step)?;
+    let limit = definition
+        .fan_out
+        .as_ref()
+        .map(|fan_out| fan_out.max_items)
+        .unwrap_or(0);
+    let count: u32 = tx.query_row(
+        "SELECT COUNT(*) FROM plan_run_items WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, step],
+        |row| row.get(0),
+    )?;
+    if count >= limit {
+        return Err(invalid(format!(
+            "step `{step}` has its limit of {limit} items: no item is added"
+        )));
+    }
+    let mover = DataClass::parse(data_class)
+        .ok_or_else(|| invalid(format!("unknown data class `{data_class}`")))?;
+    let items = items_class(tx, run, step)?;
+    if mover > items {
+        return Err(invalid(format!(
+            "an item is added only by a coordinator whose class is no higher than its step's \
+             runs: {} is above {}",
+            mover.as_str(),
+            items.as_str()
+        )));
+    }
+    let n = count + 1;
+    tx.execute(
+        "INSERT INTO plan_run_items (plan_run_id, step_key, item, text, added_by, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING')",
+        params![run, step, n, text, coordinator.key],
+    )?;
+    tx.execute(
+        "UPDATE plan_run_steps SET status = 'REWORK' WHERE plan_run_id = ?1 AND step_key = ?2",
+        params![run, step],
+    )?;
+    Ok(n)
 }
 
 fn apply_mark(
@@ -2847,6 +3071,32 @@ pub fn record_move(
                     now,
                 )?;
                 (Some(step.clone()), json!({"issues": ids}))
+            }
+            Move::ReworkItem { step, item, issues } => {
+                let ids = apply_rework_item(
+                    tx,
+                    workspace,
+                    &plan_run,
+                    &coordinator,
+                    step,
+                    *item,
+                    issues,
+                    &new.data_class,
+                    now,
+                )?;
+                (Some(step.clone()), json!({"item": item, "issues": ids}))
+            }
+            Move::AddItem { step, text } => {
+                let item = apply_add_item(
+                    tx,
+                    workspace,
+                    &plan_run,
+                    &coordinator,
+                    step,
+                    text,
+                    &new.data_class,
+                )?;
+                (Some(step.clone()), json!({"item": item, "text": text}))
             }
             Move::Mark { issue, resolved } => {
                 apply_mark(tx, &plan_run, &coordinator, issue, *resolved)?;
@@ -3057,6 +3307,124 @@ pub fn rework_step(
             reworked_event,
             StreamId::Plan(run),
             "plan.step_reworked",
+            &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// Refuses while the coordinator of `step` still runs: a step it sent back, or its items, start
+/// once its run ended (its step AGAIN).
+fn coordinator_done(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: &str,
+    step: &str,
+) -> Result<(), LedgerError> {
+    let coordinator = coordinator_of(tx, workspace, run, step)?
+        .ok_or_else(|| invalid(format!("step `{step}` has no coordinator")))?;
+    if step_status(tx, run, &coordinator.key)? != StepStatus::Again {
+        return Err(invalid(format!(
+            "step `{step}` waits: its coordinator still runs"
+        )));
+    }
+    Ok(())
+}
+
+/// Starts the new run of an item its coordinator sent back (M6 T6.6; REWORK → RUNNING), a new run
+/// of the item's own task with `pinned_config`, with `run.created` and `plan.item_reworked`. Only
+/// once the coordinator's run ended and the item's last run ended (`false`, writing nothing, when
+/// the latter has not), within the plan's runs at once.
+#[allow(clippy::too_many_arguments)]
+pub fn rework_item(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    key: &str,
+    item: u32,
+    again: RunId,
+    pinned_config: Value,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let key = key.to_string();
+    let run_text = run.to_string();
+    let [run_event, reworked_event] = events;
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Running {
+            return Err(invalid(format!("plan run `{run_text}` is not running")));
+        }
+        if item_status(tx, &run_text, &key, item)? != StepStatus::Rework {
+            return Err(invalid(format!(
+                "item {item} of step `{key}` was not sent back"
+            )));
+        }
+        coordinator_done(tx, workspace, &run_text, &key)?;
+        check_room(tx, &run_text, false)?;
+        let task: String = tx.query_row(
+            "SELECT task_id FROM plan_run_items
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+            params![run_text, key, item],
+            |row| row.get(0),
+        )?;
+        let latest: Option<(String, String)> = tx
+            .query_row(
+                "SELECT id, status FROM runs WHERE task_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                params![task],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((previous, status)) = latest else {
+            return Ok(false);
+        };
+        if ["QUEUED", "ACTIVE", "WAITING"].contains(&status.as_str()) {
+            return Ok(false);
+        }
+        // It keeps the plan run's deadline, as every run of the plan does.
+        tx.execute(
+            "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, created_at,
+                               deadline_at)
+             VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4,
+                     (SELECT deadline_at FROM plan_runs WHERE id = ?5))",
+            params![
+                again.to_string(),
+                task,
+                pinned_config.to_string(),
+                now.unix_millis(),
+                run_text
+            ],
+        )?;
+        let created = json!({
+            "task_id": task,
+            "workspace_id": workspace.to_string(),
+            "retry_of": previous,
+        });
+        append_with_payload(
+            tx,
+            run_event,
+            StreamId::Run(again),
+            "run.created",
+            &created,
+            now,
+        )?;
+        tx.execute(
+            "UPDATE plan_run_items SET status = 'RUNNING', reason = NULL, ended_at = NULL
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+            params![run_text, key, item],
+        )?;
+        tx.execute(
+            "UPDATE plan_run_steps SET status = 'RUNNING', reason = NULL, ended_at = NULL
+             WHERE plan_run_id = ?1 AND step_key = ?2",
+            params![run_text, key],
+        )?;
+        moves_again(tx, &run_text)?;
+        let body = json!({"step": key, "item": item, "run_id": again.to_string()});
+        append_with_payload(
+            tx,
+            reworked_event,
+            StreamId::Plan(run),
+            "plan.item_reworked",
             &body,
             now,
         )?;
@@ -3282,7 +3650,7 @@ pub fn plan_issues(
     run: PlanRunId,
 ) -> Result<Vec<IssueRecord>, LedgerError> {
     let mut statement = connection.prepare(
-        "SELECT i.id, i.step_key, i.round, i.text, i.resolved, i.data_class
+        "SELECT i.id, i.step_key, i.round, i.text, i.resolved, i.data_class, i.item
          FROM plan_issues i JOIN plan_runs p ON p.id = i.plan_run_id
          WHERE i.plan_run_id = ?1 AND p.workspace_id = ?2 ORDER BY i.rowid",
     )?;
@@ -3290,6 +3658,7 @@ pub fn plan_issues(
         Ok(IssueRecord {
             id: row.get(0)?,
             step_key: row.get(1)?,
+            item: row.get(6)?,
             round: row.get(2)?,
             text: row.get(3)?,
             resolved: row.get::<_, i64>(4)? == 1,

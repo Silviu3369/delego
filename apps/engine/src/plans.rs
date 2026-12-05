@@ -236,6 +236,7 @@ fn run_shown(
         .map(|issue| PlanIssueView {
             id: issue.id,
             step: issue.step_key,
+            item: issue.item,
             round: issue.round,
             text: issue.text,
             resolved: issue.resolved,
@@ -1237,6 +1238,22 @@ enum Next<'a> {
     Step(&'a PlanStep),
     /// An item of a fan-out step, by its number (M6 T6.6).
     Item(&'a PlanStep, u32),
+    /// An item its coordinator sent back, run again (M6 T6.6).
+    ItemAgain(&'a PlanStep, u32),
+    /// A step its coordinator sent back, run again (M6 T6.4).
+    Rework(&'a PlanStep),
+    /// A coordinator, after the work it sent back succeeded again (M6 T6.4).
+    Coordinator(&'a PlanStep),
+}
+
+/// The next item of a fan-out step to start (M6 T6.6), by number: one sent back runs again, one
+/// pending starts.
+fn next_item<'a>(step: &'a PlanStep, stored: &ledger::StepRecord) -> Option<Next<'a>> {
+    stored.items.iter().find_map(|item| match item.status {
+        StepStatus::Rework => Some(Next::ItemAgain(step, item.item)),
+        StepStatus::Pending => Some(Next::Item(step, item.item)),
+        _ => None,
+    })
 }
 
 /// What may start next. While a fan-out step runs, its next pending item, as long as fewer than
@@ -1285,7 +1302,7 @@ fn next_ready<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<Next<'
             return None;
         }
         let step = plan.fields.steps.iter().find(|step| step.key == only.key)?;
-        return first_pending(&step.key).map(|item| Next::Item(step, item));
+        return next_item(step, only);
     }
     let ready = |step: &&PlanStep| {
         status(&step.key) == Some(StepStatus::Pending)
@@ -1414,15 +1431,16 @@ fn output_line(
     }
 }
 
-/// The work board of a plan run as the step `this` of class `reader` is shown it. Invariant: it is
-/// written by Core from the record only (the version's steps, each step's status, runs and
-/// recorded outputs, who approved the run) and holds names, versions and statuses, never a reason
-/// a check or a model wrote. An output above the reader's class is "an output you may not read",
-/// with neither its path nor its version.
+/// The work board of a plan run as the step `this` (or its `item`, M6 T6.6) of class `reader` is
+/// shown it. Invariant: it is written by Core from the record only (the version's steps, each
+/// step's status, runs and recorded outputs, who approved the run) and holds names, versions and
+/// statuses, never a reason a check or a model wrote, nor a fan-out item's text. An output above
+/// the reader's class is "an output you may not read", with neither its path nor its version.
 fn compose_board(
     plan: &PlanRecord,
     record: &PlanRunRecord,
     this: &str,
+    item: Option<u32>,
     reader: DataClass,
     issues: &[ledger::IssueRecord],
 ) -> String {
@@ -1436,22 +1454,33 @@ fn compose_board(
         ),
     ];
     // M6 T6.4: a step its coordinator sent back is told so in Delego's words; the issues come
-    // as data.
+    // as data. M6 T6.6: for a run of a fan-out's item, the item.
+    let sent_back = record.steps.iter().any(|stored| {
+        stored.key == this
+            && match item {
+                Some(n) => stored
+                    .items
+                    .iter()
+                    .any(|own| own.item == n && own.status == StepStatus::Rework),
+                None => stored.status == StepStatus::Rework,
+            }
+    });
     if let Some(coordinator) = coordinator_of(plan, this)
-        && record
-            .steps
-            .iter()
-            .any(|stored| stored.key == this && stored.status == StepStatus::Rework)
+        && sent_back
     {
         let round = issues
             .iter()
-            .filter(|issue| issue.step_key == this)
+            .filter(|issue| issue.step_key == this && issue.item == item)
             .map(|issue| issue.round)
             .max()
             .unwrap_or(1);
+        let what = match item {
+            Some(n) => format!("Item {n} of this step was"),
+            None => "This step was".to_string(),
+        };
         lines.push(format!(
-            "This step was sent back by its coordinator, step `{}` (round {round}): revise \
-             your output to address the issues given to you as data.",
+            "{what} sent back by its coordinator, step `{}` (round {round}): revise your \
+             output to address the issues given to you as data.",
             coordinator.key
         ));
     }
@@ -1571,6 +1600,7 @@ fn issues_for(
     plan: &PlanRecord,
     issues: &[ledger::IssueRecord],
     this: &str,
+    item: Option<u32>,
     reader: DataClass,
 ) -> Vec<IssuePin> {
     let checks: Vec<&String> = plan
@@ -1582,7 +1612,9 @@ fn issues_for(
         .unwrap_or_default();
     issues
         .iter()
-        .filter(|issue| issue.step_key == this || checks.contains(&&issue.step_key))
+        .filter(|issue| {
+            (issue.step_key == this && issue.item == item) || checks.contains(&&issue.step_key)
+        })
         .map(|issue| {
             let readable = DataClass::parse(&issue.data_class).is_some_and(|class| class <= reader);
             IssuePin {
@@ -1740,9 +1772,10 @@ fn prepare(
         Err((_, reason)) => return hold(reason),
     };
     let (notes, issues) = notes_and_issues(database, workspace, run_id)?;
-    let board = compose_board(plan, record, &step.key, reader, &issues);
+    let number = item.map(|item| item.item);
+    let board = compose_board(plan, record, &step.key, number, reader, &issues);
     let notes = notes_for(&notes, &step.key, reader);
-    let issues = issues_for(plan, &issues, &step.key, reader);
+    let issues = issues_for(plan, &issues, &step.key, number, reader);
     let mut pinned = made.pinned_config;
     fit(&mut pinned, &left);
     pin_step(
@@ -1888,6 +1921,8 @@ fn notes_and_issues(
 enum Again {
     /// Its coordinator sent it back.
     Rework,
+    /// Its coordinator sent this item of it back (M6 T6.6).
+    Item(u32),
     /// A coordinator, after the work it sent back succeeded.
     Coordinator,
 }
@@ -1926,11 +1961,28 @@ fn run_again(
             return not_now(database, workspace, record, run_id, &reason, now);
         }
     };
-    let last: RunId = record
+    let item = match how {
+        Again::Item(n) => Some(n),
+        _ => None,
+    };
+    let stored = record
         .steps
         .iter()
         .find(|stored| stored.key == step.key)
-        .and_then(|stored| stored.runs.last())
+        .ok_or_else(|| format!("the plan run has no step `{}`", step.key))?;
+    let runs = match item {
+        Some(n) => {
+            &stored
+                .items
+                .iter()
+                .find(|own| own.item == n)
+                .ok_or_else(|| format!("step `{}` has no item {n}", step.key))?
+                .runs
+        }
+        None => &stored.runs,
+    };
+    let last: RunId = runs
+        .last()
         .ok_or_else(|| format!("step `{}` has no run", step.key))?
         .parse()
         .map_err(|_| "a stored run id".to_string())?;
@@ -1953,13 +2005,14 @@ fn run_again(
         plan,
         record,
         &step.key,
+        item,
         reader_class,
         &issues
     ));
     pinned["plan"]["notes"] = serde_json::to_value(notes_for(&notes, &step.key, reader_class))
         .map_err(|e| e.to_string())?;
     pinned["plan"]["issues"] =
-        serde_json::to_value(issues_for(plan, &issues, &step.key, reader_class))
+        serde_json::to_value(issues_for(plan, &issues, &step.key, item, reader_class))
             .map_err(|e| e.to_string())?;
     fit(&mut pinned, &left);
     let again = RunId::new(&mut SystemIds);
@@ -1969,6 +2022,17 @@ fn run_again(
             workspace,
             run_id,
             &step.key,
+            again,
+            pinned,
+            [event(), event()],
+            now,
+        ),
+        Again::Item(n) => ledger::rework_item(
+            database,
+            workspace,
+            run_id,
+            &step.key,
+            n,
             again,
             pinned,
             [event(), event()],
@@ -1989,8 +2053,9 @@ fn run_again(
 }
 
 /// What runs again now, if anything (M6 T6.4), while no step runs: first a step sent back whose
-/// coordinator's run ended, then a coordinator whose steps all succeeded again.
-fn to_run_again<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<(&'a PlanStep, Again)> {
+/// coordinator's run ended (for a fan-out, its next item sent back or added, M6 T6.6), then a
+/// coordinator whose steps all succeeded again.
+fn to_run_again<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<Next<'a>> {
     let status = |key: &str| {
         record
             .steps
@@ -2018,7 +2083,11 @@ fn to_run_again<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<(&'a
                 .all(|waited| status(waited) == Some(StepStatus::Succeeded))
     });
     if let Some(step) = reworked {
-        return Some((step, Again::Rework));
+        if step.fan_out.is_some() {
+            let stored = record.steps.iter().find(|stored| stored.key == step.key)?;
+            return next_item(step, stored);
+        }
+        return Some(Next::Rework(step));
     }
     plan.fields
         .steps
@@ -2030,7 +2099,7 @@ fn to_run_again<'a>(plan: &'a PlanRecord, record: &PlanRunRecord) -> Option<(&'a
                     .iter()
                     .all(|target| status(target) == Some(StepStatus::Succeeded))
         })
-        .map(|step| (step, Again::Coordinator))
+        .map(Next::Coordinator)
 }
 
 /// One look at one running plan run: close the steps whose run ended, then start the next ready
@@ -2076,18 +2145,21 @@ fn advance(
         .map_err(|error| error.to_string())?;
         return Ok(false);
     }
-    if let Some((step, how)) = to_run_again(plan, &record) {
-        return run_again(
+    let again = |step: &PlanStep, how: Again| {
+        run_again(
             database, workspace, maker, plan, &record, run_id, step, how, now,
-        );
-    }
-    match next_ready(plan, &record) {
+        )
+    };
+    match to_run_again(plan, &record).or_else(|| next_ready(plan, &record)) {
         Some(Next::Step(step)) => {
             start_next(database, workspace, maker, plan, &record, run_id, step, now)
         }
         Some(Next::Item(step, n)) => start_item(
             database, workspace, maker, plan, &record, run_id, step, n, now,
         ),
+        Some(Next::ItemAgain(step, n)) => again(step, Again::Item(n)),
+        Some(Next::Rework(step)) => again(step, Again::Rework),
+        Some(Next::Coordinator(step)) => again(step, Again::Coordinator),
         None => Ok(false),
     }
 }
@@ -2297,14 +2369,14 @@ mod tests {
         record
             .steps
             .push(stored("side", StepStatus::Running, Vec::new()));
-        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
         assert!(
             side.contains("`notes/read.md`: not yet checked by its coordinator"),
             "{side}"
         );
         assert!(!side.contains("artifact-notes/read.md"), "{side}");
         for reader in ["board", "merge", "read"] {
-            let board = compose_board(&plan, &record, reader, DataClass::Internal, &[]);
+            let board = compose_board(&plan, &record, reader, None, DataClass::Internal, &[]);
             assert!(
                 board.contains("artifact `artifact-notes/read.md`"),
                 "{reader}: {board}"
@@ -2312,7 +2384,7 @@ mod tests {
         }
         // Once its coordinator succeeded, every step may see it.
         record.steps[1].status = StepStatus::Succeeded;
-        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
         assert!(side.contains("artifact `artifact-notes/read.md`"), "{side}");
     }
 
@@ -2419,6 +2491,7 @@ mod tests {
                     issues.push(PlanIssueView {
                         id: id.clone(),
                         step: format!("step-{step}"),
+                        item: None,
                         round: i64::from(round),
                         text: long(ledger::ISSUE_MAX_CHARS),
                         resolved: false,
@@ -2515,11 +2588,11 @@ mod tests {
             stored("side", StepStatus::Running, Vec::new()),
             stored("check", StepStatus::Pending, Vec::new()),
         ];
-        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
         assert!(!side.contains("acme-merger"), "{side}");
         assert!(side.contains("owns an output you may not read"), "{side}");
         // A reader of its class is told only that it is not yet checked.
-        let peer = compose_board(&plan, &record, "side", DataClass::Confidential, &[]);
+        let peer = compose_board(&plan, &record, "side", None, DataClass::Confidential, &[]);
         assert!(
             peer.contains("`reports/acme-merger.md`: not yet checked by its coordinator"),
             "{peer}"
@@ -2527,7 +2600,7 @@ mod tests {
         assert!(!peer.contains("artifact-reports/acme-merger.md"), "{peer}");
         // Not written yet, it is not named either.
         record.steps[0] = stored("secret", StepStatus::Running, Vec::new());
-        let side = compose_board(&plan, &record, "side", DataClass::Internal, &[]);
+        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
         assert!(!side.contains("acme-merger"), "{side}");
     }
 
@@ -2546,10 +2619,10 @@ mod tests {
             stored("read", StepStatus::Rework, Vec::new()),
             stored("board", StepStatus::Again, Vec::new()),
         ];
-        let (first, how) = to_run_again(&plan, &record).expect("one runs again");
+        let first = to_run_again(&plan, &record).expect("one runs again");
         assert_eq!(
-            (first.key.as_str(), how),
-            ("read", Again::Rework),
+            first,
+            Next::Rework(&plan.fields.steps[1]),
             "the earlier step first"
         );
 
@@ -2592,6 +2665,7 @@ mod tests {
         let issue = |id: &str, class: &str| delego_ledger::IssueRecord {
             id: id.to_string(),
             step_key: "read".to_string(),
+            item: None,
             round: 1,
             text: "The board will cut 40 jobs; add it.".to_string(),
             resolved: false,
@@ -2601,7 +2675,7 @@ mod tests {
             issue("read-1-1", "CONFIDENTIAL"),
             issue("read-1-2", "INTERNAL"),
         ];
-        let shown = issues_for(&plan, &issues, "read", DataClass::Internal);
+        let shown = issues_for(&plan, &issues, "read", None, DataClass::Internal);
         assert_eq!(shown.len(), 2);
         assert_eq!(
             shown[0].text, None,
@@ -2610,7 +2684,7 @@ mod tests {
         assert_eq!(shown[0].data_class, "CONFIDENTIAL");
         assert!(shown[1].text.is_some());
         // The coordinator itself, of the higher class, reads both.
-        let shown = issues_for(&plan, &issues, "merge", DataClass::Confidential);
+        let shown = issues_for(&plan, &issues, "merge", None, DataClass::Confidential);
         assert!(shown.iter().all(|issue| issue.text.is_some()));
     }
 
@@ -2644,7 +2718,7 @@ mod tests {
     #[test]
     fn the_board_lists_only_recorded_facts_and_hides_an_output_above_the_readers_class() {
         let (plan, record) = fixture();
-        let board = compose_board(&plan, &record, "merge", DataClass::Internal, &[]);
+        let board = compose_board(&plan, &record, "merge", None, DataClass::Internal, &[]);
         assert!(
             board.contains("- Step `read` (agent `delego/investigator`, version 1): SUCCEEDED")
         );
@@ -2660,7 +2734,7 @@ mod tests {
         assert!(board.contains("approved by desktop (native confirmation)"));
 
         // A reader of the higher class sees it.
-        let board = compose_board(&plan, &record, "merge", DataClass::Confidential, &[]);
+        let board = compose_board(&plan, &record, "merge", None, DataClass::Confidential, &[]);
         assert!(
             board.contains("`notes/board-minutes.md`: version 2"),
             "{board}"
@@ -3204,8 +3278,11 @@ mod tests {
         }
         let (dir, database, workspace, run, plans, record) = coordinator_due("coordinator-again");
         let now = Timestamp::from_unix_millis(1_000);
-        let (step, how) = to_run_again(&plans[0], &record).expect("the coordinator runs again");
-        assert_eq!((step.key.as_str(), how), ("check", Again::Coordinator));
+        let Some(Next::Coordinator(step)) = to_run_again(&plans[0], &record) else {
+            panic!("the coordinator runs again");
+        };
+        assert_eq!(step.key, "check");
+        let how = Again::Coordinator;
         let made = run_again(
             &database, workspace, &Changed, &plans[0], &record, run, step, how, now,
         )
@@ -3261,7 +3338,10 @@ mod tests {
             }
         }
         let (dir, database, workspace, run, plans, record) = coordinator_due("coordinator-delayed");
-        let (step, how) = to_run_again(&plans[0], &record).expect("the coordinator runs again");
+        let Some(Next::Coordinator(step)) = to_run_again(&plans[0], &record) else {
+            panic!("the coordinator runs again");
+        };
+        let how = Again::Coordinator;
         let look = |maker: &dyn TaskMaker, at: i64| {
             let reader = database.reader().expect("reader");
             let record = ledger::plan_run(&reader, workspace, run).unwrap().unwrap();
@@ -3572,7 +3652,7 @@ mod tests {
             StepStatus::Running,
             StepStatus::Pending,
         ]);
-        let board = compose_board(&plan, &record, "merge", DataClass::Internal, &[]);
+        let board = compose_board(&plan, &record, "merge", None, DataClass::Internal, &[]);
         assert!(board.contains("fans out over 3 items"), "{board}");
         assert!(
             board.contains("item 1 SUCCEEDED owns `notes/read-1.md`: version 2"),
@@ -3589,7 +3669,7 @@ mod tests {
         let (mut plan, mut record) = (plan, record);
         plan.fields.steps[0].task = json!({"config": {"data_class": "CONFIDENTIAL"}});
         record.steps[0].items[0].outputs[0].data_class = "CONFIDENTIAL".to_string();
-        let board = compose_board(&plan, &record, "merge", DataClass::Internal, &[]);
+        let board = compose_board(&plan, &record, "merge", None, DataClass::Internal, &[]);
         assert!(!board.contains("notes/read-1.md"), "{board}");
         assert!(board.contains("item 1 SUCCEEDED owns an output you may not read"));
     }

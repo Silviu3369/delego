@@ -1,10 +1,6 @@
 # M6 — Agent teams
 
-Status: **current, on branch `m6`** (Silviu, 27 Nov 2026). He chose to start M6 before M5's gate passed, which waits only for Windows CI on 1 Dec 2026 and his confirmation of M5's walkthrough.
-- `main` keeps M5 as it is until that gate passes.
-- M6's work stays on `m6`, backed up with `git push -f origin m6:m6` (no CI: CI runs only for pushes to `main` and pull requests).
-- After M5's gate, `m6` is merged into `main`.
-- A fix that M5's CI run needs is made on `main` and merged into `m6`.
+Status: **current, on `main`.** Silviu started M6 on its own branch `m6` on 27 Nov 2026, before M5's gate passed. On 1 Dec 2026, once that gate passed (Windows CI run 46649720238 and his confirmation of M5's walkthrough), `main` was moved forward to `m6`, and M6 goes on on `main`.
 
 The task list was drafted on 21 Nov 2026 and written in full on 27 Nov 2026 (T6.0). Daily-use hardening, numbered M6 until 21 Nov 2026, is now M7 with the same content (`architecture.md` §21).
 
@@ -843,6 +839,33 @@ Done when: the tests pass and the recovery suite passes 20 consecutive runs with
     - a fan-out step with the Courier's R3 tool refused when written.
 
     Core's unit tests cover the board, the next start and the merge's inputs.
+- **Part 3 (the coordinator and a fan-out):**
+  - **Sending an item back:** a coordinator sends back one item of a fan-out step it checks (`plan.rework` with `item`). The ledger's `Move::ReworkItem` does it, and a step-level rework of a fan-out step is refused.
+    - Only that item runs again, as a new run of its own task (`rework_item`), once the coordinator's run ended.
+    - Each item has its own rework rounds. Its issues are recorded on the item (`<step>.<item>-<round>-<n>`), and only that item's run is given them.
+    - The board tells the run "Item n of this step was sent back".
+  - **The seventh move, `plan.add_item` (`Move::AddItem`, `ADD_ITEM`):** a coordinator adds an item to a fan-out step it checks, within the step's limit of items.
+    - The item is added with `added_by` set to the coordinator's key. The step goes back, the item starts as its own task once the coordinator's run ended, and the coordinator runs again after it.
+    - **Invariant:** the coordinator's run class is never above the class the step's items' runs had. The text reaches the new item's run as data, so a higher class could carry data down.
+  - **Migration 0028**, changed before any data folder outside the tests had it:
+    - `plan_moves` is rebuilt for the new kind;
+    - `plan_issues.item` is added.
+  - **The first-party coordinator skill**, at 1.1.0, has five moves and says how to check a fan-out item by item.
+  - **Tests:**
+    - Two ledger tests, `a_coordinator_sends_back_one_item_…` and `a_coordinator_adds_an_item_…`.
+    - The end-to-end `q24_a_coordinator_sends_back_one_item_and_adds_one_whose_text_reaches_its_run_only_as_data`. A hostile added text reaches its run only as data, in its pin, never in the brief, the system texts or the board. That run has the same tools as the plan's own items. No approval is asked.
+    - Each guard was removed in turn, and a test failed each time:
+      - the class check on an added item;
+      - waiting for the coordinator's run to end;
+      - rounds counted per item;
+      - the issue filter for an item's run.
+- **Part 4 (the window):** `Plans.tsx` shows a fan-out on the plan, on the work board (each item a row, an added item's text in the untrusted voice), in the moves and in the footer ("Open the task of read, item 2", "Try the failed items of read again"). The form offers "runs once for each item" for an agent whose tools stay up to R2 (`planDefinition`, exported for its test). Fast tests: five more in `src/plans.test.tsx`. No window test is added: the shell's confirmation and the plan run through `ctl` are tested, and T6.5's window test covers the screen.
+- **Part 5 (recovery, gate Q23 with a fan-out in flight):** three tests in `tests/recovery/`:
+  - Core aborted just before an item's start (`plan.before_item`), and just after it (`plan.after_item`);
+  - Core and its worker killed while items are in their model calls.
+
+  Each item's task is created once, a started run is the one that finishes, at most three items run at once, and the merge starts after the last item closes with every item's output.
+  - **What removing a guard showed:** without the ledger's "already started" check, these tests still pass, because Core starts only pending items. The ledger test `a_plan_run_starts_with_each_item_pending_…` fails instead, so each line of defence has its own test.
 
 ## T6.7 — Plans proposed by an agent (phase C)
 

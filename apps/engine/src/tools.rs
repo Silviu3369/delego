@@ -245,7 +245,8 @@ mod tests {
             "memory.propose",
             // M6 T6.3: a note to the run's plan, shown to its other steps as data.
             "note.post",
-            // M6 T6.4: a plan coordinator's moves, each checked by the ledger.
+            // M6 T6.4: a plan coordinator's moves, each checked by the ledger; T6.6 adds an item.
+            "plan.add_item",
             "plan.mark",
             "plan.next",
             "plan.rework",

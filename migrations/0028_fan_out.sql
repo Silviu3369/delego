@@ -70,3 +70,33 @@ CREATE VIEW plan_run_tasks AS
     UNION ALL
     SELECT plan_run_id, step_key, item, task_id, status
     FROM plan_run_items WHERE task_id IS NOT NULL;
+
+-- The coordinator's seventh move (ADR-034 §8; I-14): ADD_ITEM adds an item to a fan-out step it
+-- checks, within the step's limit. `plan_moves` is rebuilt for its kind's CHECK, as
+-- `plan_run_steps` above; no index, view or trigger used it. Changed before any data folder
+-- outside the tests had this migration.
+CREATE TABLE plan_moves_new (
+    plan_run_id      TEXT NOT NULL REFERENCES plan_runs (id),
+    seq              INTEGER NOT NULL CHECK (seq >= 1),
+    by_step          TEXT NOT NULL,
+    run_id           TEXT NOT NULL REFERENCES runs (id),
+    kind             TEXT NOT NULL CHECK (kind IN ('REWORK', 'MARK', 'STOP', 'NEXT', 'ADD_ITEM')),
+    target           TEXT,                          -- the step or issue it concerns
+    detail_json      TEXT NOT NULL,
+    idempotency_key  TEXT NOT NULL UNIQUE,
+    created_at       INTEGER NOT NULL,
+    PRIMARY KEY (plan_run_id, seq)
+) STRICT;
+
+INSERT INTO plan_moves_new
+    (plan_run_id, seq, by_step, run_id, kind, target, detail_json, idempotency_key, created_at)
+SELECT plan_run_id, seq, by_step, run_id, kind, target, detail_json, idempotency_key, created_at
+FROM plan_moves;
+
+DROP TABLE plan_moves;
+
+ALTER TABLE plan_moves_new RENAME TO plan_moves;
+
+-- An issue a coordinator found on one item of a fan-out step names that item (its id is then
+-- `<step>.<item>-<round>-<n>`): only that item runs again, and only its run is given the issue.
+ALTER TABLE plan_issues ADD COLUMN item INTEGER CHECK (item IS NULL OR item >= 1);

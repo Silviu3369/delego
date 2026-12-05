@@ -485,6 +485,9 @@ export type PlanStepView = {
   /** The tools its task resolved to when this version was written, with their classes: all a
    * run of this version lets it use (Core holds a step whose tools changed since). */
   tools?: { tool_id: string; version: string; class: string; egress: boolean; destination?: string | null }[];
+  /** Its task runs once for each item, each item its own task, at most three at once; each item
+   * owns the outputs with `{n}` as its number (M6 T6.6). The items are the person's text. */
+  fan_out?: { items: string[]; max_items: number };
 };
 
 export type PlanLimitsView = { model_calls: number; total_tokens: number; rework_rounds: number; deadline_ms: number };
@@ -516,6 +519,23 @@ export type PlanRunStepView = {
   outputs: PlanOutputView[];
   runs: string[];
   latest_run_status: string | null;
+  /** A fan-out step's items, in order (M6 T6.6). */
+  items?: PlanItemView[];
+};
+
+/** An item of a fan-out step of a plan run (M6 T6.6): PENDING, RUNNING, SUCCEEDED, FAILED,
+ * STOPPED or REWORK. Its text is the plan's (`added_by` "plan"), or a coordinator's model wrote it
+ * (`added_by` is that step's key). */
+export type PlanItemView = {
+  item: number;
+  text: string;
+  added_by: string;
+  status: string;
+  reason: string | null;
+  task_id: string | null;
+  outputs: PlanOutputView[];
+  runs: string[];
+  latest_run_status: string | null;
 };
 
 /** A note a step's run posted (M6 T6.3): text its model wrote, never an instruction. */
@@ -532,10 +552,10 @@ export type PlanNoteView = {
 };
 
 /** An issue a coordinator found (M6 T6.4): text its model wrote. */
-export type PlanIssueView = { id: string; step: string; round: number; text: string; resolved: boolean; data_class: string };
+export type PlanIssueView = { id: string; step: string; item?: number; round: number; text: string; resolved: boolean; data_class: string };
 
 /** A coordinator's move, as Core recorded it after checking it against the plan (M6 T6.4):
- * REWORK, MARK, STOP or NEXT. */
+ * REWORK, MARK, STOP, NEXT or ADD_ITEM (M6 T6.6). */
 export type PlanMoveView = { seq: number; by_step: string; kind: string; target: string | null; detail: Record<string, unknown> };
 
 /** A run of a plan version: RUNNING, WAITING, STOPPED or SUCCEEDED. `plan_run_get` gives one run

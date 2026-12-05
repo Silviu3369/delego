@@ -1914,9 +1914,12 @@ pub struct PlanNoteView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanIssueView {
-    /// `<step>-<round>-<n>`.
+    /// `<step>-<round>-<n>`, or `<step>.<item>-<round>-<n>` for an item's (M6 T6.6).
     pub id: String,
     pub step: String,
+    /// The item of a fan-out step it concerns (M6 T6.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
     pub round: i64,
     pub text: String,
     pub resolved: bool,
@@ -1932,12 +1935,13 @@ pub struct PlanMoveView {
     pub seq: i64,
     /// The coordinator step that made it.
     pub by_step: String,
-    /// `REWORK`, `MARK`, `STOP` or `NEXT`.
+    /// `REWORK`, `MARK`, `STOP`, `NEXT` or `ADD_ITEM` (M6 T6.6).
     pub kind: String,
     /// The step or the issue it concerns.
     pub target: Option<String>,
-    /// For a rework, the issues' ids; for a mark, `resolved`; for a stop, its model's reason and
-    /// the runs it cancelled.
+    /// For a rework, the issues' ids (and the item, for a fan-out's); for a mark, `resolved`;
+    /// for a stop, its model's reason and the runs it cancelled; for an added item, its number
+    /// and its text, which its model wrote.
     pub detail: Value,
 }
 

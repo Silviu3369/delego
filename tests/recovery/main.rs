@@ -1403,3 +1403,256 @@ fn q23_core_killed_while_a_step_runs_resumes_the_plan_in_order() {
     );
     q23_one_task_per_step(&dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Gate Q23 with a fan-out in flight (M6 T6.6): Core aborted just before and just after it records
+// an item's start, which creates the item's task; Core killed while items run in their model
+// calls. Each item's task is created exactly once, at most three items run at once, and the
+// merge starts only once every item succeeded, with each item's output.
+// ---------------------------------------------------------------------------------------------
+
+/// `read` over three quarters (each item writing `reports/read-{n}.json`, its first model call
+/// taking `delay_ms`), then `merge`, which takes every item's report.
+fn q23_fan_out_plan(source: &str, delay_ms: u64) -> Value {
+    json!({
+        "name": "Read each quarter, then merge",
+        "steps": [
+            {"key": "read", "agent_id": "delego/investigator",
+             "goal": "How did revenue develop in the quarter your item names? Write an evidence report.",
+             "config": q23_step_config(source, "reports/read-{n}.json", delay_ms),
+             "outputs": ["reports/read-{n}.json"],
+             "fan_out": {"items": ["the first quarter", "the second quarter", "the third quarter"],
+                         "max_items": 3}},
+            {"key": "merge", "agent_id": "delego/investigator",
+             "goal": "Merge the earlier step's reports into one evidence report.",
+             "config": q23_step_config(source, "reports/merged.json", 0),
+             "waits_for": ["read"],
+             "inputs": [{"step": "read", "path": "reports/read-{n}.json"}],
+             "outputs": ["reports/merged.json"]}
+        ],
+        "limits": {"model_calls": 30, "total_tokens": 2000000, "rework_rounds": 0,
+                   "deadline_ms": 3600000}
+    })
+}
+
+/// A document to cite, and the fan-out plan added; returns the plan's id.
+fn q23_fan_out_add(dir: &Path, delay_ms: u64) -> String {
+    let document = dir.join("q3.md");
+    std::fs::write(
+        &document,
+        "# Revenue by quarter\n\nRevenue grew 12% in the third quarter.\n",
+    )
+    .expect("document");
+    let source = ctl_ok(dir, &["document", "add", document.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("source id")
+        .to_string();
+    let file = dir.join("plan.json");
+    std::fs::write(&file, q23_fan_out_plan(&source, delay_ms).to_string()).expect("plan file");
+    ctl_ok(dir, &["plan", "add", file.to_str().expect("path")])["plan"]["plan_id"]
+        .as_str()
+        .expect("plan id")
+        .to_string()
+}
+
+/// Every plan task belongs to exactly one step or item (`plan_run_tasks`), never more than three
+/// items ran at once, and the plan's own chain verifies.
+fn q23_one_task_per_item(dir: &Path, done: &Value) {
+    let database = database(dir);
+    let count = |sql: &str| -> i64 {
+        database
+            .query_row(sql, [], |row| row.get(0))
+            .expect("count")
+    };
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM tasks t WHERE t.owner = 'plan'
+             AND (SELECT count(*) FROM plan_run_tasks v WHERE v.task_id = t.id) <> 1"
+        ),
+        0,
+        "a plan task without exactly one step or item"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE owner = 'plan'"),
+        3 + 1,
+        "a task per item and one for the merge"
+    );
+    let most_at_once = count(
+        "SELECT COALESCE(MAX(n), 0) FROM (
+           SELECT (SELECT COUNT(*) FROM plan_run_items o
+                   WHERE o.started_at <= i.started_at
+                     AND (o.ended_at IS NULL OR o.ended_at > i.started_at)) AS n
+           FROM plan_run_items i WHERE i.started_at IS NOT NULL)",
+    );
+    assert!(
+        most_at_once <= 3,
+        "at most three items at once: {most_at_once}"
+    );
+    let verified = ctl_ok(
+        dir,
+        &[
+            "events",
+            "verify",
+            done["plan_run_id"].as_str().expect("id"),
+        ],
+    );
+    assert!(verified["broken"].is_null(), "{verified}");
+}
+
+/// Each item succeeded with exactly one run, and the merge took each one's output.
+fn q23_fan_out_done(dir: &Path, done: &Value, name: &str) {
+    let items = done["steps"][0]["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(items.len(), 3, "{name}: {done}");
+    for item in &items {
+        assert_eq!(item["status"], "SUCCEEDED", "{name}: {done}");
+        assert_eq!(
+            item["runs"].as_array().map(Vec::len),
+            Some(1),
+            "{name}: {done}"
+        );
+    }
+    let merge = &done["steps"][1];
+    assert_eq!(
+        merge["runs"].as_array().map(Vec::len),
+        Some(1),
+        "{name}: {done}"
+    );
+    let merge_run = merge["runs"][0].as_str().expect("run");
+    let pinned: String = database(dir)
+        .query_row(
+            "SELECT pinned_config_json FROM runs WHERE id = ?1",
+            [merge_run],
+            |row| row.get(0),
+        )
+        .expect("merge run");
+    let pinned: Value = serde_json::from_str(&pinned).expect("json");
+    let given: Vec<Value> = pinned["plan"]["inputs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let recorded: Vec<Value> = items
+        .iter()
+        .map(|item| item["outputs"][0]["artifact_id"].clone())
+        .collect();
+    assert_eq!(
+        given
+            .iter()
+            .map(|input| input["artifact_id"].clone())
+            .collect::<Vec<_>>(),
+        recorded,
+        "{name}: each item's output, in item order"
+    );
+}
+
+/// Core aborted once at `failpoint` as it starts the first item, then started again: the plan
+/// goes on and succeeds, each item with exactly one task and one run.
+fn q23_fan_out_restart_case(name: &str, failpoint: &str) {
+    let dir = fresh_dir("recovery-q23", name);
+    let state = dir.join("failpoints");
+    std::fs::create_dir_all(&state).expect("state dir");
+    let spec = format!("{failpoint}=abort-once");
+    let state_text = state.to_string_lossy().into_owned();
+    let env = [
+        ("DELEGO_FAILPOINTS", spec.as_str()),
+        ("DELEGO_FAILPOINTS_STATE", state_text.as_str()),
+    ];
+    let mut core = Core::start_with_env(&dir, &env);
+    let plan = q23_fan_out_add(&dir, 0);
+    ctl_ok(&dir, &["plan", "run", &plan, "1"]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while core.child.try_wait().expect("wait").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{name}: Core never reached {failpoint}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(state.join(format!("{failpoint}.hit")).exists(), "{name}");
+    drop(core);
+
+    let _core = Core::start_with_env(&dir, &env);
+    let done = q23_wait(&dir, &plan, |run| run["status"] == "SUCCEEDED");
+    q23_fan_out_done(&dir, &done, name);
+    q23_one_task_per_item(&dir, &done);
+}
+
+#[test]
+fn q23_core_killed_before_an_item_starts_creates_its_task_once_after_its_restart() {
+    q23_fan_out_restart_case("before-item", "plan.before_item");
+}
+
+#[test]
+fn q23_core_killed_after_an_item_started_creates_no_second_task() {
+    q23_fan_out_restart_case("after-item", "plan.after_item");
+}
+
+#[test]
+fn q23_core_killed_while_a_fan_outs_items_run_resumes_them_and_merges_once() {
+    let dir = fresh_dir("recovery-q23", "while-items-run");
+    let core = Core::start(&dir);
+    // Each item's first model call takes 6 s: Core and its worker are killed while items are in
+    // theirs.
+    let plan = q23_fan_out_add(&dir, 6_000);
+    ctl_ok(&dir, &["plan", "run", &plan, "1"]);
+    let running = q23_wait(&dir, &plan, |run| {
+        run["steps"][0]["items"][1]["runs"][0].is_string()
+    });
+    let second = running["steps"][0]["items"][1]["runs"][0]
+        .as_str()
+        .expect("run")
+        .to_string();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !in_model_call(&dir, &second) {
+        assert!(
+            Instant::now() < deadline,
+            "item 2's run never began its model call"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = ctl_ok(&dir, &["plan", "show", &plan])["runs"][0].clone();
+    assert_eq!(
+        shown["steps"][1]["status"], "PENDING",
+        "`merge` waits for every item: {shown}"
+    );
+    let started: Vec<Value> = shown["steps"][0]["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item["runs"].clone())
+        .collect();
+    drop(core);
+
+    let _core = Core::start(&dir);
+    let done = q23_wait(&dir, &plan, |run| run["status"] == "SUCCEEDED");
+    // The runs that had started are the ones that finished: recovered, never made again.
+    for (item, before) in done["steps"][0]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .zip(&started)
+    {
+        if before.as_array().is_some_and(|runs| !runs.is_empty()) {
+            assert_eq!(&item["runs"], before, "the same run recovered: {done}");
+        }
+    }
+    q23_fan_out_done(&dir, &done, "while-items-run");
+    q23_one_task_per_item(&dir, &done);
+    // `merge` started only after the last item closed.
+    let (merge_created, last_item): (i64, i64) = database(&dir)
+        .query_row(
+            "SELECT (SELECT r.created_at FROM runs r JOIN plan_run_steps s ON s.task_id = r.task_id
+                     WHERE s.step_key = 'merge'),
+                    (SELECT MAX(ended_at) FROM plan_run_items)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("times");
+    assert!(
+        merge_created >= last_item,
+        "`merge` began before every item closed"
+    );
+}

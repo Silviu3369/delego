@@ -103,7 +103,9 @@ fn documents_and_skills_are_managed_through_ctl() {
             "plan.rework",
             "plan.mark",
             "plan.stop",
-            "plan.next"
+            "plan.next",
+            // M6 T6.6: the coordinator's move that adds a fan-out item.
+            "plan.add_item"
         ])
     );
     assert_eq!(skills[3]["tools"], json!(["repository.publish"]));

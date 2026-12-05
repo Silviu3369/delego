@@ -9,8 +9,17 @@
           "type": "string"
         },
         "id": {
-          "description": "`<step>-<round>-<n>`.",
+          "description": "`<step>-<round>-<n>`, or `<step>.<item>-<round>-<n>` for an item's (M6 T6.6).",
           "type": "string"
+        },
+        "item": {
+          "description": "The item of a fan-out step it concerns (M6 T6.6).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "resolved": {
           "type": "boolean"
@@ -107,10 +116,10 @@
           "type": "string"
         },
         "detail": {
-          "description": "For a rework, the issues' ids; for a mark, `resolved`; for a stop, its model's reason and\nthe runs it cancelled."
+          "description": "For a rework, the issues' ids (and the item, for a fan-out's); for a mark, `resolved`;\nfor a stop, its model's reason and the runs it cancelled; for an added item, its number\nand its text, which its model wrote."
         },
         "kind": {
-          "description": "`REWORK`, `MARK`, `STOP` or `NEXT`.",
+          "description": "`REWORK`, `MARK`, `STOP`, `NEXT` or `ADD_ITEM` (M6 T6.6).",
           "type": "string"
         },
         "seq": {
