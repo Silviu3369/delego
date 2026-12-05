@@ -143,7 +143,7 @@ As built (M6 T6.6, `Plans.tsx`), a fan-out is shown on every surface:
   - its outputs as exact versions, and how many times it ran.
 - **The moves** say "check sent item 2 of read back with 1 issue (read.2-1-1); it runs again." and "check added item 3 to read; it runs as its own task.", with the added text quoted in the untrusted voice. An item's issue says "for item 2 of read".
 - **In the footer:** "Open the task of read, item 2" for each item that ran, and "Try the failed items of read again".
-- **The form** offers "Step N runs once for each item" for an agent whose tools stay up to R2. It then asks for the items, one per line, and at most how many items. The output path names each item with {n}.
+- **The form** offers "Step N runs once for each item" for an agent whose tools stay up to R2. It then asks for the items, one per line, and at most how many items (12 for one step; a plan's fan-out items own at most 16 outputs together, which Core checks). The output path names each item with {n}.
 - **The native confirmation** says "runs once for each of its N items (at most M), at most 3 at once".
 
 ### 4.6 Connections

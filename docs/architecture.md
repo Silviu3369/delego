@@ -725,8 +725,12 @@ As built (M6 T6.1):
   - **Checked when written:**
     - only a step whose tools stay up to R2 fans out (checked again when an item starts);
     - it coordinates nothing and takes no fan-out's outputs;
-    - each output names its item with `{n}` once, and item n owns the path with n in its place, so no two items own one output;
-    - the paths every item may own are compared with the other steps'.
+    - each output names its item with `{n}` once, and item n owns the path with n in its place;
+    - every item's paths are compared with each other, without case: two outputs such as `notes/{n}.md` and `notes/1{n}.md` would give items 1 and 11 one path (independent review of T6.6);
+    - the paths every item may own are compared with the other steps';
+    - the items of all a plan's fan-outs own at most 16 outputs together (each fan-out's outputs times its limit of items; `PLAN_FAN_OUT_OUTPUTS_MAX`), so a plan has at most 16 items.
+
+    These bounds and that of the issues keep one plan run's record within half of one frame.
   - **Rows:** the step's own row has no task (`plan_run_steps.fan_out`). Its items are rows of `plan_run_items` (migration 0028), and a view `plan_run_tasks` finds any run's step or item.
   - **Starting items:** while a fan-out step runs, the executor starts its next pending item at each look, while fewer than 3 of its items run, and starts nothing else. Only a fan-out's items run side by side; the other steps still run one at a time.
     - The ledger creates each item's task once (`start_item`).
@@ -737,6 +741,7 @@ As built (M6 T6.1):
   - **The merge:** a step that waits for the fan-out takes an input with `{n}` as every item's output, in item order, each as its exact version.
   - **The board** names items by number, status and version, never by their text.
   - **The coordinator** sends back one item (`plan.rework` with `item`): only that item runs again, within its own rework rounds, and its issues (`<step>.<item>-<round>-<n>`) go to that item's run alone.
+    - A plan run records at most 330 issues (`PLAN_ISSUES_MAX`, as many as the largest plan without fan-out could), since items have rework rounds of their own.
     - Its seventh move, `plan.add_item`, adds an item within the step's limit, with `added_by` set to the coordinator's key. The item runs as its own task once the coordinator's run ended, and the coordinator runs again after it.
     - The ledger refuses an addition from a coordinator whose run's class is above the class of the step's items' runs, since the text becomes the new item's data.
   - **Shown to the person:**

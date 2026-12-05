@@ -41,6 +41,11 @@ pub const PLAN_PARALLEL_MAX: usize = 3;
 /// The most items one fan-out has, those its coordinator adds included (M6 T6.6).
 pub const PLAN_FAN_OUT_ITEMS_MAX: usize = 12;
 
+/// The most outputs the items of all a plan's fan-out steps own together: each one's outputs
+/// times its limit of items (independent review of M6 T6.6). As each item owns an output, it
+/// also bounds a plan's items, so one plan run's record stays within half of one frame.
+pub const PLAN_FAN_OUT_OUTPUTS_MAX: usize = 16;
+
 /// The longest item of a fan-out, in characters.
 pub const FAN_OUT_ITEM_MAX_CHARS: usize = 500;
 
@@ -505,6 +510,19 @@ fn check_fan_out(step: &PlanStep, fan_out: &FanOut) -> Result<(), LedgerError> {
             step.key
         )));
     }
+    // Independent review of T6.6 (finding 1): two outputs can give two items, or one item
+    // twice, the same path (`notes/{n}.md` and `notes/1{n}.md` both give `notes/11.md`).
+    // Invariant: no path is owned twice in the step, compared without case as Windows does.
+    let mut owned: BTreeSet<String> = BTreeSet::new();
+    for path in owned_paths(step) {
+        if !owned.insert(path.to_lowercase()) {
+            return Err(invalid(format!(
+                "step `{}`'s items would own `{path}` twice: each item's outputs must differ \
+                 from every other item's",
+                step.key
+            )));
+        }
+    }
     if let Some(tool) = step
         .tools
         .iter()
@@ -604,6 +622,21 @@ pub fn check_plan(fields: &PlanFields) -> Result<(), LedgerError> {
         if by_key.insert(step.key.as_str(), step).is_some() {
             return Err(invalid(format!("two steps named `{}`", step.key)));
         }
+    }
+    let item_outputs: usize = fields
+        .steps
+        .iter()
+        .filter_map(|step| {
+            step.fan_out
+                .as_ref()
+                .map(|fan_out| step.outputs.len() * fan_out.max_items as usize)
+        })
+        .sum();
+    if item_outputs > PLAN_FAN_OUT_OUTPUTS_MAX {
+        return Err(invalid(format!(
+            "a plan's fan-out items own at most {PLAN_FAN_OUT_OUTPUTS_MAX} outputs together \
+             (each fan-out step's outputs times its limit of items), not {item_outputs}"
+        )));
     }
     let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for step in &fields.steps {
@@ -2458,7 +2491,9 @@ pub fn plan_notes(
 // ---- The coordinator's moves (M6 T6.4; ADR-034 §8) ----------------------------------------
 
 /// The most moves one plan run records (fifth independent review, 28 Nov 2026): every rework
-/// round of every coordinated step, each of its issues marked once and room to spare. A move
+/// round of every coordinated step, each of its issues marked once and room to spare. With
+/// fan-out (M6 T6.6) items have rounds of their own; their issues are bounded by
+/// [`PLAN_ISSUES_MAX`]. A move
 /// that changes nothing is refused, so its record stays bounded whatever a model tries. A stop
 /// is never refused by it and ends the run, so a run holds at most one more.
 pub const PLAN_MOVES_MAX: usize = 400;
@@ -2466,6 +2501,13 @@ pub const PLAN_MOVES_MAX: usize = 400;
 /// The most issues one rework names, and the longest issue, in characters.
 pub const REWORK_ISSUES_MAX: usize = 10;
 pub const ISSUE_MAX_CHARS: usize = 500;
+
+/// The most issues one plan run records (independent review of M6 T6.6, finding 2): as many as
+/// the largest plan without fan-out could (every step but its coordinator sent back in every
+/// round, each time with the most issues). Items have rework rounds of their own, so without it
+/// a plan run's issues were bounded only by its moves, and its record no longer fit one frame.
+pub const PLAN_ISSUES_MAX: usize =
+    (PLAN_STEPS_MAX - 1) * PLAN_REWORK_ROUNDS_MAX as usize * REWORK_ISSUES_MAX;
 
 /// A move from the coordinator's closed list (the first five built in M6 T6.4, adding a fan-out
 /// item in T6.6; proposing a plan change comes with T6.7).
@@ -2681,6 +2723,23 @@ fn plan_limits_of(
     Ok(plan.fields.limits)
 }
 
+/// Refuses issues past [`PLAN_ISSUES_MAX`] for the plan run (independent review of T6.6,
+/// finding 2): its record, the coordinator's next context and the window's answer stay bounded.
+fn check_issue_room(tx: &Transaction<'_>, run: &str, more: usize) -> Result<(), LedgerError> {
+    let recorded: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM plan_issues WHERE plan_run_id = ?1",
+        params![run],
+        |row| row.get(0),
+    )?;
+    let recorded = usize::try_from(recorded).unwrap_or(usize::MAX);
+    if recorded.saturating_add(more) > PLAN_ISSUES_MAX {
+        return Err(invalid(format!(
+            "a plan run records at most {PLAN_ISSUES_MAX} issues: {recorded} are recorded"
+        )));
+    }
+    Ok(())
+}
+
 /// Applies a rework: the step goes back (REWORK) with its issues recorded, each with the
 /// coordinator's class. Returns the issues' ids.
 #[allow(clippy::too_many_arguments)]
@@ -2722,6 +2781,7 @@ fn apply_rework(
             "no rework round left for `{step}`: the plan allows {allowed}"
         )));
     }
+    check_issue_room(tx, run, issues.len())?;
     let round = rounds + 1;
     let mut ids = Vec::new();
     for (index, issue) in issues.iter().enumerate() {
@@ -2817,6 +2877,7 @@ fn apply_rework_item(
             "no rework round left for item {item} of `{step}`: the plan allows {allowed}"
         )));
     }
+    check_issue_room(tx, run, issues.len())?;
     let round = rounds + 1;
     let mut ids = Vec::new();
     for (index, issue) in issues.iter().enumerate() {

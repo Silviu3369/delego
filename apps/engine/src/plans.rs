@@ -2497,13 +2497,6 @@ mod tests {
                         resolved: false,
                         data_class: "CONFIDENTIAL".to_string(),
                     });
-                    moves.push(PlanMoveView {
-                        seq: moves.len() as i64 + 1,
-                        by_step: "step-0".to_string(),
-                        kind: "MARK".to_string(),
-                        target: Some(id.clone()),
-                        detail: json!({"resolved": true}),
-                    });
                 }
                 moves.push(PlanMoveView {
                     seq: moves.len() as i64 + 1,
@@ -2514,8 +2507,36 @@ mod tests {
                 });
             }
         }
-        // As many moves as a plan run records (fifth independent review, 28 Nov 2026), the last
-        // a stop with its longest reason.
+        assert_eq!(
+            issues.len(),
+            ledger::PLAN_ISSUES_MAX,
+            "the most issues a plan run records"
+        );
+        // M6 T6.6 (independent review): the most items a plan has, in fan-outs of the most items
+        // each owning one output, every one but the first of each added by a coordinator, its
+        // text the longest.
+        let mut left = ledger::PLAN_FAN_OUT_OUTPUTS_MAX;
+        let mut fanned: Vec<usize> = Vec::new();
+        while left > 0 {
+            let items = left.min(ledger::PLAN_FAN_OUT_ITEMS_MAX);
+            fanned.push(items);
+            left -= items;
+        }
+        for (index, items) in fanned.iter().enumerate() {
+            let step = index + 1;
+            for item in 2..=*items {
+                moves.push(PlanMoveView {
+                    seq: moves.len() as i64 + 1,
+                    by_step: "step-0".to_string(),
+                    kind: "ADD_ITEM".to_string(),
+                    target: Some(format!("step-{step}")),
+                    detail: json!({"item": item, "text": long(ledger::FAN_OUT_ITEM_MAX_CHARS)}),
+                });
+            }
+        }
+        // As many moves as a plan run records (fifth independent review, 28 Nov 2026), the rest
+        // marks (each issue's, the smallest moves: the added items take the room), the last a
+        // stop with its longest reason.
         while moves.len() < ledger::PLAN_MOVES_MAX {
             moves.push(PlanMoveView {
                 seq: moves.len() as i64 + 1,
@@ -2540,10 +2561,56 @@ mod tests {
             "the bound, then a stop"
         );
         let (_, mut record) = fixture();
+        // M6 T6.6: those fan-outs, each item's output at the longest path; the step lists them
+        // all too.
+        let per_item = 1;
+        let longest_path = |step: usize, item: usize, n: usize| {
+            let name = format!("{step}-{item}-{n}.json");
+            format!(
+                "{}/{name}",
+                "a".repeat(delego_storage::paths::MAX_PATH_BYTES - name.len() - 1)
+            )
+        };
         record.steps = (0..steps)
             .map(|step| {
                 let mut stored = stored(&format!("step-{step}"), StepStatus::Failed, Vec::new());
                 stored.reason = Some(long(1_000));
+                if let Some(&items) = step.checked_sub(1).and_then(|index| fanned.get(index)) {
+                    stored.fan_out = true;
+                    stored.items = (1..=items)
+                        .map(|item| ItemRecord {
+                            item: item as u32,
+                            text: long(ledger::FAN_OUT_ITEM_MAX_CHARS),
+                            added_by: "step-0".to_string(),
+                            status: StepStatus::Failed,
+                            reason: Some(long(1_000)),
+                            task_id: Some(format!(
+                                "01a222e4-6e1c-721a-9ad2-1845775{step:02}{item:03}"
+                            )),
+                            outputs: (1..=per_item)
+                                .map(|n| output(&longest_path(step, item, n), "CONFIDENTIAL"))
+                                .collect(),
+                            started_at: Some(1),
+                            ended_at: Some(2),
+                            runs: (0..4)
+                                .map(|n| {
+                                    format!("01a222e4-6e1c-721a-9ad2-1845{step:02}{item:03}{n:03}")
+                                })
+                                .collect(),
+                            latest_run_status: Some("FAILED".to_string()),
+                        })
+                        .collect();
+                    stored.outputs = stored
+                        .items
+                        .iter()
+                        .flat_map(|item| item.outputs.clone())
+                        .collect();
+                    stored.runs = stored
+                        .items
+                        .iter()
+                        .flat_map(|item| item.runs.clone())
+                        .collect();
+                }
                 stored
             })
             .collect();

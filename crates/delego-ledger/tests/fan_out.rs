@@ -8,11 +8,12 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    FanOut, ItemAgain, LedgerError, Move, NewMove, NewRun, PLAN_FAN_OUT_ITEMS_MAX, PlanFields,
-    PlanLimits, PlanRunRecord, PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput,
-    StepStatus, StepTool, add_plan, check_plan, close_item, close_step, item_outputs, plan_issues,
-    plan_run, record_move, retry_items, retry_step, rework_item, run_coordinator_again, start_item,
-    start_plan_run, start_step, stop_plan_run,
+    FanOut, ItemAgain, LedgerError, Move, NewMove, NewRun, PLAN_FAN_OUT_ITEMS_MAX,
+    PLAN_FAN_OUT_OUTPUTS_MAX, PLAN_ISSUES_MAX, PlanFields, PlanLimits, PlanRunRecord,
+    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool, add_plan,
+    check_plan, close_item, close_step, item_outputs, plan_issues, plan_run, record_move,
+    retry_items, retry_step, rework_item, run_coordinator_again, start_item, start_plan_run,
+    start_step, stop_plan_run,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -1062,4 +1063,188 @@ fn status_of(database: &Database, workspace: WorkspaceId, run: PlanRunId, key: &
         .find(|step| step.key == key)
         .expect("step")
         .status
+}
+
+/// Independent review of T6.6 (finding 1): two outputs of one fan-out step gave two items, or one
+/// item twice, the same path (`notes/{n}.md` and `notes/1{n}.md`: items 1 and 11 both own
+/// `notes/11.md`). Every item's paths are compared, without case.
+#[test]
+fn q24_no_two_items_of_a_fan_out_own_one_output() {
+    let with_outputs = |outputs: &[&str], max: u32| {
+        let mut fields = fanned(&["a.md"], max);
+        fields.steps[0].outputs = outputs.iter().map(|path| path.to_string()).collect();
+        fields.steps[1].inputs = Vec::new();
+        check_plan(&fields)
+    };
+    refused(
+        with_outputs(&["notes/{n}.md", "notes/1{n}.md"], 12),
+        "notes/11.md",
+    );
+    refused(
+        with_outputs(&["notes/{n}1.md", "notes/1{n}.md"], 1),
+        "notes/11.md",
+    );
+    refused(
+        with_outputs(&["notes/{n}.md", "NOTES/1{n}.MD"], 11),
+        "notes/11.md",
+    );
+    // With fewer items, the same outputs never meet.
+    with_outputs(&["notes/{n}.md", "notes/1{n}.md"], 8).expect("items 1 to 8 own distinct paths");
+    // And the items of all a plan's fan-outs own at most 16 outputs together, so one run's
+    // record stays bounded.
+    let bound = format!("at most {PLAN_FAN_OUT_OUTPUTS_MAX} outputs");
+    refused(
+        with_outputs(&["a/{n}.md", "b/{n}.md", "c/{n}.md"], 6),
+        &bound,
+    );
+    with_outputs(&["a/{n}.md", "b/{n}.md"], 8).expect("16 outputs");
+    let mut two = fanned(&["a.md"], 12);
+    let mut other = two.steps[0].clone();
+    other.key = "other".to_string();
+    other.outputs = vec!["other/{n}.md".to_string()];
+    other.fan_out = Some(FanOut {
+        items: vec!["b.md".to_string()],
+        max_items: 4,
+    });
+    two.steps[1].inputs = Vec::new();
+    two.steps.push(other);
+    check_plan(&two).expect("12 and 4 outputs");
+    two.steps[2].fan_out = Some(FanOut {
+        items: vec!["b.md".to_string()],
+        max_items: 5,
+    });
+    refused(check_plan(&two), &bound);
+}
+
+/// Independent review of T6.6 (finding 2): with rework rounds per item, the issues of one plan
+/// run were bounded only by its moves. A plan run records at most `PLAN_ISSUES_MAX` issues, as
+/// many as the largest plan without fan-out could, so one run's record fits one frame.
+#[test]
+fn a_plan_run_records_at_most_its_bound_of_issues() {
+    let (database, path, workspace) = workspace("issues-bound");
+    let items: Vec<String> = (1..=12).map(|n| format!("{n}.md")).collect();
+    let names: Vec<&str> = items.iter().map(String::as_str).collect();
+    let mut fields = fanned(&names, 12);
+    let mut check = step("check", &["read"], &[]);
+    check.coordinates = vec!["read".to_string()];
+    fields.steps[1].waits_for = vec!["read".to_string(), "check".to_string()];
+    fields.steps.insert(1, check);
+    fields.limits.rework_rounds = 3;
+    fields.limits.model_calls = 1_000;
+    let run = running(&database, workspace, fields);
+    let succeed = |item: u32| {
+        end_runs(&path, "SUCCEEDED");
+        close_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            StepClose::Succeeded(vec![output(&format!("notes/read-{item}.md"))]),
+            events(),
+            NOW,
+        )
+        .expect("close");
+    };
+    for item in 1..=12 {
+        start_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            run_of_class(workspace, "INTERNAL"),
+            events(),
+            NOW,
+        )
+        .expect("start");
+        succeed(item);
+    }
+    let check_run = run_of_class(workspace, "INTERNAL");
+    let mut coordinator = check_run.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "check",
+        false,
+        check_run,
+        events(),
+        NOW,
+    )
+    .expect("check");
+    let ten: Vec<String> = (1..=10).map(|n| format!("Issue {n}.")).collect();
+    let mut recorded = 0;
+    let mut refusal = None;
+    'rounds: for _round in 1..=3 {
+        let mut sent = Vec::new();
+        for item in 1..=12 {
+            let moved = record_move(
+                &database,
+                workspace,
+                a_move(
+                    coordinator,
+                    Move::ReworkItem {
+                        step: "read".to_string(),
+                        item,
+                        issues: ten.clone(),
+                    },
+                    "INTERNAL",
+                ),
+                event(),
+                NOW,
+            );
+            match moved {
+                Ok(_) => {
+                    recorded += ten.len();
+                    sent.push(item);
+                }
+                Err(error) => {
+                    refusal = Some(error);
+                    break 'rounds;
+                }
+            }
+        }
+        end_check(&database, &path, workspace, run);
+        for item in sent {
+            assert!(
+                rework_item(
+                    &database,
+                    workspace,
+                    run,
+                    "read",
+                    item,
+                    RunId::new(&mut SystemIds),
+                    json!({"data_class": "INTERNAL"}),
+                    events(),
+                    NOW,
+                )
+                .expect("again")
+            );
+            succeed(item);
+        }
+        coordinator = RunId::new(&mut SystemIds);
+        assert!(
+            run_coordinator_again(
+                &database,
+                workspace,
+                run,
+                "check",
+                coordinator,
+                json!({"data_class": "INTERNAL"}),
+                events(),
+                NOW,
+            )
+            .expect("again")
+        );
+    }
+    assert_eq!(recorded, PLAN_ISSUES_MAX);
+    refused(
+        refusal.map_or(Ok(()), Err),
+        &format!("at most {PLAN_ISSUES_MAX} issues"),
+    );
+    assert_eq!(
+        count(&path, "SELECT COUNT(*) FROM plan_issues"),
+        PLAN_ISSUES_MAX as i64
+    );
 }
