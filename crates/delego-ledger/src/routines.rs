@@ -886,13 +886,14 @@ pub fn schedule_retry(
     })
 }
 
-/// Gives up the retry of a firing that Core did not make (fifteenth and sixteenth independent
-/// reviews): seen too late, or its task could not be made again for long. The retry is no
-/// longer due, the firing keeps `reason`, and the event `routine.retry_given_up` says so on the
-/// workspace stream. Only while the retry is due by `due_by` (the routine clock), after exactly
-/// `attempts` runs, the version still enabled. Invariant: a retry is never made late, for a
-/// firing long past, and a cause that does not pass is shown rather than tried again forever.
-/// Returns whether it was given up.
+/// Gives up the retry of a firing that Core did not make (fifteenth to eighteenth independent
+/// reviews): past its hour, or once its routine came due again. The retry is no longer due, the
+/// firing keeps `reason`, and the event `routine.retry_given_up` says so on the workspace stream.
+/// Only while the retry is due by `due_by` (the routine clock), after exactly `attempts` runs,
+/// the version still enabled. Invariant: a given-up retry is never scheduled again nor made
+/// (`schedule_retry` needs no reason; `retry_firing` needs `retry_at`). When a retry is given up
+/// is the scheduler's rule (`routines::RETRY_WINDOW_MS`, its firing's period), not this
+/// function's. Returns whether it was given up.
 #[allow(clippy::too_many_arguments)]
 pub fn give_up_retry(
     database: &Database,

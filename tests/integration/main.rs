@@ -2573,7 +2573,9 @@ fn t510_a_weekly_routine_is_made_and_enabled_in_the_window_and_runs_on_the_inbox
         "Saved as a draft: enable Monday inbox to let it run.".to_string(),
         "Draft: not running".to_string(),
         "Every Monday at 09:00 (Europe/Brussels)".to_string(),
-        "Nothing runs; the firing is shown as missed.".to_string(),
+        // Eighteenth independent review (finding 5): the routine's facts say a missed firing
+        // shows its error.
+        "Nothing runs; the firing is shown as missed, with the error if there was one.".to_string(),
     ]);
     let routine = until_ctl(&dir, &["routine", "list"], |body| {
         body["routines"][0]["routine_id"]

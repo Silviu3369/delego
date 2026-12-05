@@ -79,15 +79,17 @@ export function firingNote(firing: Pick<FiringView, "outcome" | "reason">): stri
 
 function missedWords(missed: string): string {
   return missed === "LATEST_ONCE"
-    ? "Nothing runs then; the latest missed firing runs once when Delego runs again."
-    : "Nothing runs; the firing is shown as missed.";
+    ? "Nothing runs then; the latest firing that could not run runs once, later (when Delego runs again, or the error passed)."
+    : "Nothing runs; the firing is shown as missed, with the error if there was one.";
 }
 
 function retryWords(retries: number): string {
   if (retries === 0) {
     return "It is not tried again; the next firing runs as usual.";
   }
-  return retries === 1 ? "It is tried again once, 15 minutes later." : `It is tried again up to ${retries} times, 15 minutes apart.`;
+  return retries === 1
+    ? "It is tried again once, 15 minutes later, only within an hour and before the next firing."
+    : `It is tried again up to ${retries} times, 15 minutes apart, each only within an hour and before the next firing.`;
 }
 
 /** The definition of a version, as `routine.update` takes it. */
@@ -198,7 +200,7 @@ function RoutineCard({
           ["Model", model ? `${model.model} of ${model.provider}` : "the agent's"],
           ["Data", dataClassText((shown.config.data_class as string | undefined) ?? null)],
           ...(shown.inbox ? ([["Inbox", "Reads the files new in the inbox since it last looked (up to 20); when nothing is new, no task."]] as [string, string][]) : []),
-          ["When the PC is off or asleep", missedWords(shown.missed)],
+          ["When it cannot run at its time", missedWords(shown.missed)],
           ["If a task fails", retryWords(shown.retries)],
           ...(shown.status_reason ? ([["Why it stopped", shown.status_reason]] as [string, string][]) : []),
           ...(running && latest.version !== running.version ? ([["Newer version", `Version ${latest.version} is a draft: enable it to replace this one.`]] as [string, string][]) : []),

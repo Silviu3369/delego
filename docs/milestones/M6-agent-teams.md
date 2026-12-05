@@ -669,7 +669,7 @@ Found sound by the sixteenth reviewer:
    - A failed write of a missed firing is no longer taken as its cause.
    - A retry past its hour says only that, or the error it met.
    - A late firing reads "Run once, after its time".
-5. **Open, older than these reviews (from M5, outside this change):** a run that fails while its routine is paused gets a retry when the same version is enabled again days later. Enabling does not record a routine-clock mark the retry could be compared with. It is left for a change of its own, with Silviu's decision.
+5. **Older than these reviews (from M5, outside this change):** a run that fails while its routine is paused gets a retry when the same version is enabled again days later. Enabling does not record a routine-clock mark the retry could be compared with. It was left open here, and closed by the eighteenth review's period rule: a retry is never set once its routine came due again.
 6. **Waits begun again when Core looked slowly.** Gone with the gap rule. A late firing's wait counts from its first late error in this Core.
 7. **Tests.**
    - The ledger's `a_retry_of_a_version_not_enabled_is_not_given_up`.
@@ -685,6 +685,33 @@ Found sound by the seventeenth reviewer:
 - nothing widened, and no task made on any "not now" path;
 - the brief;
 - every reason the window shows is text Core wrote, shown as text.
+
+**The eighteenth review (5 Dec 2026; it stopped on the weekly usage limit and resumed after it), of `b72b00a` (the waits by the routine clock alone)**, by a new reviewer that did not write it. It found no critical and no important issue, and eight minor ones. Each was checked against the code and found real, and each is fixed or written down:
+1. **A race in the hour test:** it mended the store while a look that read the clock within the hour could still be running. Moving the clock first was not enough: a first check-all run after that change failed once, with the retry made. The test now mends the store only after the retry was given up, then checks that it is still never made. The rule itself is right: a look decides by the clock it read.
+2. **A retry could still be set late,** and the docs overclaimed. A retry's hour counted from when it was set, which can itself be late: after a pause or a hold, or after the store was unreadable for hours.
+   - **Fix:** a retry also belongs to its firing's period. It is never set once its routine came due again, and one due then is given up ("the routine came due again before it was made").
+   - This closes the older case left open by the seventeenth review.
+   - **Docs:** the ledger's `give_up_retry` comment now says when a retry is given up is the scheduler's rule.
+   - **Test:** the unit test `a_retry_belongs_to_its_firings_period`.
+3. **A sleep during a late firing's five minutes counts as waited.** This is kept and documented (the constant's comment, architecture §8.2). Counting only time Core looked would make the test clock unusable for these waits, and the catch-up refused on waking is shown with its error.
+4. **Under SKIP, a routine whose agent could not be read was never held,** only missed every day.
+   - **Fix:** a missed firing whose latest error was its agent unreadable holds the routine, as a late firing's does. Two stale comments are corrected.
+   - **Test:** `a_firing_whose_agent_cannot_be_read_through_its_window_is_missed_and_holds_the_routine` (without the fix the routine stayed enabled).
+5. **The consent text did not say when a catch-up or a retry runs.** The native confirmation and the window now say:
+   - a firing that cannot run at its time (the PC off or asleep, or an error) is missed with its error, or runs once later;
+   - a retry runs only within an hour and before the next firing.
+   - The shell's confirmation test checks the new sentences.
+6. **A given-up retry's reason named only the last error,** and a failed give-up write lost it. The reason now says why it was given up ("not made within an hour of its time", or the routine came due again), then "the last error it met: …". The error is kept until the give-up is written.
+7. **The end-to-end tests could not show the scheduler looked at each clock setting.** The scheduler's warning now names the routine clock, and `still_undecided_at` waits for the look at its clock value. The internal-error test first looks seven minutes into the window.
+8. **`wait_more`'s wildcard.** Each case now has its own arm; a missed firing is never decided again.
+
+Found sound by the eighteenth reviewer:
+- authority (every not-now path makes no task, and a late run passes all of `task_for`'s checks);
+- exactly once;
+- failed writes;
+- the memory's keys and pruning;
+- the reasons shown, as Core's text;
+- no `unsafe`, network or dependency change.
 
 Found sound by the first reviewer:
 - who may move or post;

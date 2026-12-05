@@ -55,19 +55,26 @@ pub const RETRY_DELAY_MS: i64 = 15 * 60 * 1000;
 /// How long a late firing (`LATEST_ONCE`, after its on-time window) is decided again when
 /// deciding it met an error that may pass (the store, the tool servers' tools or the inbox could
 /// not be read, Core met an internal error making its task), from when this Core first met one as
-/// late, before it is refused, or its routine held when its agent could not be read, with that
-/// error. An on-time firing that meets one is decided again through its whole on-time window: it
-/// is then missed with that error, or late (seventeenth independent review, 1 Dec 2026).
+/// late, by the routine clock, before it is refused, or its routine held when its agent could not
+/// be read, with that error. An on-time firing that meets one is decided again through its whole
+/// on-time window: it is then missed with that error (and its routine held when its agent could
+/// not be read), or late (seventeenth and eighteenth independent reviews, 1-5 Dec 2026). Time the
+/// computer sleeps during a late firing's wait counts as waited: the catch-up may then be
+/// refused by an error met on waking, shown with it.
 pub const INTERNAL_WAIT_MS: i64 = 5 * 60 * 1000;
 
-/// How long after its time a retry may be made (seventeenth independent review, 1 Dec 2026),
-/// by the routine clock alone: past it the retry is given up, with the latest error it met or as
-/// not made in time. A retry is never made later, for a firing long past, whatever happened
-/// meanwhile (Delego off, the routine paused, its task not made).
+/// How long after its time a retry may be made (seventeenth independent review, 1 Dec 2026), by
+/// the routine clock: past it the retry is given up, with the latest error it met or as not made
+/// in time. A retry is also never made, nor set, once its firing's routine has come due again
+/// (eighteenth independent review): it belongs to its firing's period, whatever happened meanwhile
+/// (Delego off, the routine paused or held, the store unreadable).
 pub const RETRY_WINDOW_MS: i64 = 60 * 60 * 1000;
 
-/// Why a retry past its hour was given up when no error is known.
+/// Why a retry past its hour was given up.
 const NOT_MADE_IN_TIME: &str = "not made within an hour of its time";
+
+/// Why a retry was given up once its routine came due again.
+const NEXT_CAME: &str = "the routine came due again before it was made";
 
 /// What a missed firing that was decided again for an error says, before that error.
 const DEFERRED_MISSED: &str = "it could not be decided while it was due: ";
@@ -81,6 +88,9 @@ struct Met {
     last: i64,
     /// The latest error.
     reason: String,
+    /// Whether that error holds the routine once the firing is decided with it (its agent could
+    /// not be read).
+    holds: bool,
 }
 
 /// The errors this Core met deciding due firings and making due retries (fifteenth to
@@ -104,23 +114,31 @@ impl Deferred {
         clock_now: i64,
         late: bool,
         reason: &str,
+        holds: bool,
     ) -> Option<i64> {
         let entry = self.firings.entry(key.clone()).or_insert_with(|| Met {
             late_since: None,
             last: clock_now,
             reason: String::new(),
+            holds: false,
         });
         if late && entry.late_since.is_none() {
             entry.late_since = Some(clock_now);
         }
         entry.last = clock_now;
         entry.reason = reason.to_string();
+        entry.holds = holds;
         entry.late_since
     }
 
     /// The latest error the firing `key` met, if it was decided again for one.
     fn reason(&self, key: &(String, u32, i64)) -> Option<&str> {
         self.firings.get(key).map(|met| met.reason.as_str())
+    }
+
+    /// Whether the latest error the firing `key` met holds the routine.
+    fn holds(&self, key: &(String, u32, i64)) -> bool {
+        self.firings.get(key).is_some_and(|met| met.holds)
     }
 
     fn forget(&mut self, key: &(String, u32, i64)) {
@@ -156,10 +174,27 @@ impl Deferred {
 /// for [`INTERNAL_WAIT_MS`] from when this Core first met one as late.
 fn wait_more(decision: Decision, late_since: Option<i64>, clock_now: i64) -> bool {
     match (decision, late_since) {
+        // On time: its window decides it later (missed, or late).
+        (Decision::OnTime, _) => true,
         (Decision::Late, Some(since)) => clock_now - since < INTERNAL_WAIT_MS,
-        // On time: its window decides it later. Late but never met as late: it begins now.
-        _ => true,
+        // `met` gives a late firing its first late error's time; begun now if it ever did not.
+        (Decision::Late, None) => true,
+        // A missed firing is recorded, never decided again.
+        (Decision::Missed, _) => false,
     }
+}
+
+/// Whether the routine came due again after the firing at `scheduled_at`, by `clock_now`: a
+/// retry belongs to its firing's period (eighteenth independent review).
+fn came_due_again(
+    trigger: &Value,
+    time_zone: &str,
+    scheduled_at: i64,
+    clock_now: i64,
+) -> Result<bool, String> {
+    let trigger = Trigger::parse(trigger)?;
+    let (zone, _) = schedule::zone(time_zone)?;
+    Ok(schedule::next(trigger, &zone, scheduled_at)? <= clock_now)
 }
 
 /// The tools a routine's look uses: the tool servers' as read; when they could not be read,
@@ -729,8 +764,9 @@ enum TaskFor {
     Refused(String),
     /// No task, and the routine is held until the person enables it again.
     Hold(String),
-    /// Core met an internal error: decided again at the next look while the firing is within
-    /// [`INTERNAL_WAIT_MS`] of its time, then refused, or the routine held (`holds`), with it.
+    /// An error that may pass: decided again at the next look, through the firing's on-time
+    /// window or for [`INTERNAL_WAIT_MS`] once late, then missed or refused with it, the routine
+    /// held when `holds` (its agent could not be read).
     NotNow {
         reason: String,
         holds: bool,
@@ -739,8 +775,8 @@ enum TaskFor {
 
 /// What a due firing of `routine` becomes now. Every error that may pass (the store, the tool
 /// servers' tools or the inbox could not be read, an internal error making the task) is "not
-/// now", whatever its source (thirteenth to fifteenth independent reviews, 30 Nov 2026): the
-/// firing is decided again for [`INTERNAL_WAIT_MS`], then shown with it.
+/// now", whatever its source (thirteenth to eighteenth independent reviews): the firing is
+/// decided again as [`wait_more`] says, then shown with it.
 #[allow(clippy::too_many_arguments)]
 fn task_for(
     database: &Database,
@@ -900,6 +936,11 @@ fn fire_due(
             inputs: json!([]),
         };
         let mut hold = None;
+        // Missed after its agent could not be read all the while: the routine is held, as when
+        // a late firing's wait ends (eighteenth independent review).
+        if decision == Decision::Missed && deferred.holds(&key) {
+            hold = deferred.reason(&key).map(str::to_string);
+        }
         let (decided, run) = match decision {
             Decision::Missed if Some(instant) == latest => {
                 (firing(FiringOutcome::Missed, Some(missed(MISSED))), None)
@@ -938,7 +979,7 @@ fn fire_due(
                     // decides this firing again. Past it, its reason is shown as any other.
                     TaskFor::NotNow { reason, holds } => {
                         let late = decision == Decision::Late;
-                        let since = deferred.met(&key, clock_now, late, &reason);
+                        let since = deferred.met(&key, clock_now, late, &reason, holds);
                         if wait_more(decision, since, clock_now) {
                             return Err(reason);
                         }
@@ -962,7 +1003,7 @@ fn fire_due(
                     let error = error.to_string();
                     if decision != Decision::Missed {
                         let late = decision == Decision::Late;
-                        deferred.met(&key, clock_now, late, &error);
+                        deferred.met(&key, clock_now, late, &error, false);
                     }
                     return Err(error);
                 }
@@ -1025,7 +1066,12 @@ fn retry_due(
         return Ok(false);
     }
     let key = (&routine.id, routine.version, latest.firing.scheduled_at);
+    let fields = &routine.fields;
+    let period_over = came_due_again(&fields.trigger, &fields.time_zone, key.2, clock_now)?;
     match latest.retry_at {
+        // Never set once the routine came due again (a run that failed while it was paused or
+        // held, or while the store could not be read): it belongs to its firing's period.
+        None if period_over => Ok(false),
         None => {
             ledger::schedule_retry(
                 database,
@@ -1056,15 +1102,23 @@ fn retry_due(
                 .map_err(|error| error.to_string())?;
                 Ok(false)
             };
-            // Made only within its hour, by the routine clock alone (seventeenth independent
-            // review): past it, given up with the latest error it met, or as not made in time.
-            if clock_now - due >= RETRY_WINDOW_MS {
-                let reason = deferred
-                    .retry_reason(&retry)
-                    .unwrap_or(NOT_MADE_IN_TIME)
-                    .to_string();
+            // Made only within its hour and its firing's period, by the routine clock
+            // (seventeenth and eighteenth independent reviews): past either, given up, with the
+            // latest error it met if any. The error is kept until the give-up is written.
+            if clock_now - due >= RETRY_WINDOW_MS || period_over {
+                // Its hour first: the reason that holds whatever the schedule.
+                let why = if clock_now - due >= RETRY_WINDOW_MS {
+                    NOT_MADE_IN_TIME
+                } else {
+                    NEXT_CAME
+                };
+                let reason = match deferred.retry_reason(&retry) {
+                    Some(error) => format!("{why}; the last error it met: {error}"),
+                    None => why.to_string(),
+                };
+                give_up(&reason)?;
                 deferred.forget_retry(&retry);
-                return give_up(&reason);
+                return Ok(false);
             }
             // Its task cannot be made now (a provider disabled for a while, the store unreadable):
             // tried again at a later look within its hour, nothing held (sixth independent
@@ -1157,13 +1211,17 @@ pub fn tick(
             database, workspace, tools, builtins, maker, inbox, &routine, deferred, clock_now, now,
         ) {
             Ok(made) => created |= made,
-            Err(error) => tracing::warn!(routine = %routine.id, %error, "routine not fired"),
+            Err(error) => {
+                tracing::warn!(routine = %routine.id, clock = clock_now, %error, "routine not fired")
+            }
         }
         match retry_due(
             database, workspace, tools, builtins, maker, &routine, deferred, clock_now, now,
         ) {
             Ok(made) => created |= made,
-            Err(error) => tracing::warn!(routine = %routine.id, %error, "routine task not retried"),
+            Err(error) => {
+                tracing::warn!(routine = %routine.id, clock = clock_now, %error, "routine task not retried")
+            }
         }
     }
     Ok(created)
@@ -1194,6 +1252,25 @@ mod tests {
             Some(since),
             since + INTERNAL_WAIT_MS
         ));
+        assert!(
+            !wait_more(Decision::Missed, None, 0),
+            "a missed firing is recorded"
+        );
+    }
+
+    /// Eighteenth independent review (finding 2): a retry belongs to its firing's period; the
+    /// routine coming due again ends it.
+    #[test]
+    fn a_retry_belongs_to_its_firings_period() {
+        let daily = json!({"every": "day", "at": "09:00"});
+        let zone = "Europe/Brussels";
+        // Monday 11 Jan 2027, 09:00 in Brussels is 08:00 UTC.
+        let monday = 1_799_654_400_000;
+        let day = 24 * 60 * MINUTE;
+        let came = |now: i64| came_due_again(&daily, zone, monday, now).expect("daily");
+        assert!(!came(monday + 60 * MINUTE));
+        assert!(!came(monday + day - 1));
+        assert!(came(monday + day));
     }
 
     /// A deferred firing keeps its latest error, and when it was first met as late; a decided
@@ -1203,20 +1280,26 @@ mod tests {
         let mut deferred = Deferred::default();
         let key = ("r1".to_string(), 1, 1_000);
         assert_eq!(deferred.reason(&key), None);
-        assert_eq!(deferred.met(&key, 2_000, false, "the inbox: denied"), None);
-        assert_eq!(deferred.reason(&key), Some("the inbox: denied"));
         assert_eq!(
-            deferred.met(&key, 3_000, true, "the inbox: gone"),
+            deferred.met(&key, 2_000, false, "the inbox: denied", false),
+            None
+        );
+        assert_eq!(deferred.reason(&key), Some("the inbox: denied"));
+        assert!(!deferred.holds(&key));
+        assert_eq!(
+            deferred.met(&key, 3_000, true, "the agents: gone", true),
             Some(3_000)
         );
+        assert!(deferred.holds(&key));
         assert_eq!(
-            deferred.met(&key, 9_000, true, "the inbox: gone"),
+            deferred.met(&key, 9_000, true, "the inbox: gone", false),
             Some(3_000)
         );
         assert_eq!(deferred.reason(&key), Some("the inbox: gone"));
+        assert!(!deferred.holds(&key), "the latest error decides");
         deferred.forget(&key);
         assert_eq!(deferred.reason(&key), None);
-        deferred.met(&key, 2_000, false, "the inbox: denied");
+        deferred.met(&key, 2_000, false, "the inbox: denied", false);
         deferred.prune(2_000 + 24 * 60 * MINUTE - 1);
         assert!(deferred.reason(&key).is_some());
         deferred.prune(2_000 + 24 * 60 * MINUTE);

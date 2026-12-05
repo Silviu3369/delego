@@ -665,18 +665,32 @@ fn status_and_firings(dir: &Path, routine: &str) -> (String, Vec<(String, String
     (status, firings)
 }
 
-/// Sets the routine clock to `at`, lets the scheduler look, and checks that nothing of the
-/// routine was decided yet and that a look met `error` (it is in Core's log).
+/// Sets the routine clock to `at`, waits until the scheduler looked at that clock and met
+/// `error` (its warning names the clock), and checks that nothing of the routine was decided.
 fn still_undecided_at(dir: &Path, routine: &str, at: &str, error: &str) {
-    set_clock(dir, instant(at));
-    let_the_scheduler_look();
+    let clock = instant(at);
+    set_clock(dir, clock);
+    let looked = format!("\"clock\":{clock},");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+        if log
+            .lines()
+            .any(|line| line.contains(&looked) && line.contains(error))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the scheduler never looked at {at} and met {error}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert_eq!(
         status_and_firings(dir, routine),
         ("ENABLED".to_string(), Vec::new()),
         "decided again at {at} while it may pass"
     );
-    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
-    assert!(log.contains(error), "the scheduler looked and met {error}");
 }
 
 /// Waits up to 30 s for the routine's first firing, read from the store directly.
@@ -692,17 +706,18 @@ fn first_firing(dir: &Path, routine: &str) -> (String, Vec<(String, String)>) {
     }
 }
 
-/// Seventeenth independent review, 1 Dec 2026: an on-time firing whose task meets an internal
-/// error (here the skills cannot be read) is decided again through its whole on-time window,
-/// however late in it Core first looked; then it is missed with that error, and the routine stays
-/// enabled. It also reaches the task's branch of the look, as the agent is read without its skill.
+/// Seventeenth and eighteenth independent reviews: an on-time firing whose task meets an internal
+/// error (here the skills cannot be read) is decided again through its whole on-time window, here
+/// first looked at seven minutes after its time; then it is missed with that error, and the
+/// routine stays enabled. It also reaches the task's branch of the look, as the agent is read
+/// without its skill.
 #[test]
 fn a_firing_whose_task_meets_an_internal_error_waits_through_its_window_then_is_missed_with_it() {
     let (_core, dir, routine) = due_with_unreadable("internal-make", "SKIP", "skills");
     still_undecided_at(
         &dir,
         &routine,
-        "2027-01-11T08:00:01Z",
+        "2027-01-11T08:07:00Z",
         "no such table: skills",
     );
     still_undecided_at(
@@ -766,6 +781,42 @@ fn a_late_firing_whose_agent_cannot_be_read_for_long_holds_the_routine_with_the_
     assert_eq!(firings[0].0, "REFUSED", "{firings:?}");
     assert!(
         firings[0].1.contains("no such table: agents"),
+        "its own reason: {firings:?}"
+    );
+}
+
+/// Eighteenth independent review, 5 Dec 2026 (finding 4): under SKIP, a firing whose agent cannot
+/// be read through its whole on-time window is missed with that error, and the routine is held,
+/// as a late firing's would be.
+#[test]
+fn a_firing_whose_agent_cannot_be_read_through_its_window_is_missed_and_holds_the_routine() {
+    let (_core, dir, routine) = due_with_unreadable("internal-agent-skip", "SKIP", "agents");
+    still_undecided_at(
+        &dir,
+        &routine,
+        "2027-01-11T08:00:01Z",
+        "no such table: agents",
+    );
+    set_clock(&dir, instant("2027-01-11T08:10:01Z"));
+    // The firing is recorded, then the routine held, in two steps: wait for the hold.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let firings = loop {
+        let (status, firings) = status_and_firings(&dir, &routine);
+        if status == "NEEDS_REVIEW" {
+            break firings;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never held: {status} {firings:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(firings[0].0, "MISSED", "{firings:?}");
+    assert!(
+        firings[0]
+            .1
+            .starts_with("it could not be decided while it was due: ")
+            && firings[0].1.contains("no such table: agents"),
         "its own reason: {firings:?}"
     );
 }
@@ -966,17 +1017,23 @@ fn a_retry_is_never_made_more_than_an_hour_after_its_time() {
         Some(1),
         "not made"
     );
-    readable(&dir, "skills");
+    // Past the hour: given up. The store is mended only once it was, as a look that read the
+    // clock within the hour may still be running and would rightly make the retry then.
     set_clock(&dir, instant("2027-01-11T11:15:01Z"));
-    let firing = given_up(&dir, &routine);
+    given_up(&dir, &routine);
+    readable(&dir, "skills");
+    let_the_scheduler_look();
+    let firing = with_its_task(&dir, &routine);
     assert_eq!(
         firing["runs"].as_array().map(Vec::len),
         Some(1),
-        "never made"
+        "never made, even once the store reads again"
     );
     let reason = firing["reason"].as_str().unwrap_or("");
     assert!(
-        reason.starts_with("its retry was given up:") && reason.contains("no such table: skills"),
+        reason.starts_with(
+            "its retry was given up: not made within an hour of its time; the last error it met:"
+        ) && reason.contains("no such table: skills"),
         "{reason}"
     );
 }

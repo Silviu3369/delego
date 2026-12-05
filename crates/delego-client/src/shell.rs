@@ -1583,14 +1583,20 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 ""
             };
             let missed = if routine.missed == "LATEST_ONCE" {
-                "the latest missed firing runs once when Delego runs again"
+                "the latest firing that could not run then runs once, later (when Delego runs \
+                 again, or the error passed)"
             } else {
-                "nothing runs; it is shown as missed"
+                "nothing runs; it is shown as missed, with the error if there was one"
             };
             let retries = match routine.retries {
                 0 => "it is not tried again".to_string(),
-                1 => "it is tried again once, 15 minutes later".to_string(),
-                n => format!("it is tried again up to {n} times, 15 minutes apart"),
+                1 => "it is tried again once, 15 minutes later, only within an hour and before \
+                      the next firing"
+                    .to_string(),
+                n => format!(
+                    "it is tried again up to {n} times, 15 minutes apart, each only within an \
+                     hour and before the next firing"
+                ),
             };
             (
                 format!("Let the routine {name} run on its own?"),
@@ -1602,7 +1608,8 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      Model: {model}\n\
                      Data class: {data_class}\n\
                      {inbox}\
-                     When the PC is off or asleep at that time: {missed}\n\
+                     When it cannot run at its time (the PC off or asleep, or an error): \
+                     {missed}\n\
                      If a task fails: {retries}\n\
                      What it means: each firing creates a task with no one watching. It may read \
                      your {data_class} documents and inbox files, send them to that model and \
@@ -4103,8 +4110,10 @@ Returns  passages	with pages.
             "Model: m1 of remote; its data goes to online, off this computer",
             "Data class: INTERNAL",
             "Inbox: each firing names the files new in the inbox",
-            "When the PC is off or asleep at that time: nothing runs; it is shown as missed",
-            "If a task fails: it is tried again once, 15 minutes later",
+            "When it cannot run at its time (the PC off or asleep, or an error): nothing runs; it \
+             is shown as missed, with the error if there was one",
+            "If a task fails: it is tried again once, 15 minutes later, only within an hour and \
+             before the next firing",
             "it changes nothing outside Delego",
         ] {
             assert!(text.content.contains(shown), "{shown}: {}", text.content);
