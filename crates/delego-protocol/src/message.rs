@@ -1743,6 +1743,22 @@ pub struct PlanStepDefinition {
     /// The steps it checks, as their coordinator (M6 T6.4): each one it waits for directly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// Its brief runs over each of these items, each item its own task (M6 T6.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_out: Option<PlanFanOut>,
+}
+
+/// A step's fan-out (M6 T6.6): the same brief over each item, each item its own task and runs,
+/// at most three at once. An item reaches its run only as data, never inside the brief. Each
+/// item owns the step's outputs with `{n}` as its number; a step that waits for the fan-out
+/// takes an output with `{n}` from every item, in item order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanFanOut {
+    /// The items, in order: item n is the n-th.
+    pub items: Vec<String>,
+    /// The most items it may have, those its coordinator adds included.
+    pub max_items: u32,
 }
 
 /// An output a step takes from an earlier step.
@@ -1807,6 +1823,9 @@ pub struct PlanStepView {
     /// a run's native confirmation shows, and all a run of this version lets the step use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<PlanToolView>,
+    /// Its brief runs over each of these items, each item its own task (M6 T6.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_out: Option<PlanFanOut>,
 }
 
 /// One version of a plan as clients see it.
@@ -1844,7 +1863,31 @@ pub struct PlanRunStepView {
     /// Its run may act outside Delego: it runs alone.
     pub acts_outside: bool,
     pub outputs: Vec<PlanOutputView>,
-    /// Its task's runs, oldest first: the first, then each try again.
+    /// Its task's runs, oldest first: the first, then each try again. A fan-out step's are its
+    /// items' runs, item after item.
+    pub runs: Vec<String>,
+    pub latest_run_status: Option<String>,
+    /// A fan-out step's items, in order (M6 T6.6); none for any other step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<PlanItemView>,
+}
+
+/// An item of a plan run's fan-out step (M6 T6.6). Its text is the plan's, or, when a coordinator
+/// added it (`added_by` is that step's key), text the coordinator's model wrote: the window shows
+/// that one in the untrusted voice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanItemView {
+    pub item: u32,
+    pub text: String,
+    /// `plan`, or the key of the coordinator step that added it.
+    pub added_by: String,
+    /// `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `STOPPED` or `REWORK`.
+    pub status: String,
+    pub reason: Option<String>,
+    pub task_id: Option<String>,
+    pub outputs: Vec<PlanOutputView>,
+    /// Its task's runs, oldest first.
     pub runs: Vec<String>,
     pub latest_run_status: Option<String>,
 }

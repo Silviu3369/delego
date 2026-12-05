@@ -65,6 +65,19 @@ enum WorkerModel {
     Missing(String),
 }
 
+/// A development fake (M6 T6.6): in a run of a fan-out step's item, `{n}` in the scripted
+/// model's script is the item's number, so one scripted step writes each item's own output.
+#[cfg(feature = "dev-fakes")]
+fn script_for_item(script: &serde_json::Value, config: &RunConfig) -> serde_json::Value {
+    let Some(item) = config.plan.as_ref().and_then(|plan| plan.item.as_ref()) else {
+        return script.clone();
+    };
+    let text = script
+        .to_string()
+        .replace(ledger::ITEM_MARK, &item.n.to_string());
+    serde_json::from_str(&text).unwrap_or_else(|_| script.clone())
+}
+
 impl WorkerModel {
     fn for_run(
         config: &RunConfig,
@@ -76,7 +89,9 @@ impl WorkerModel {
         }
         match &config.model_script {
             #[cfg(feature = "dev-fakes")]
-            Some(script) => match delego_models::dev_fakes::TurnScript::from_json(script) {
+            Some(script) => match delego_models::dev_fakes::TurnScript::from_json(&script_for_item(
+                script, config,
+            )) {
                 Ok(script) => WorkerModel::Script(script),
                 Err(error) => WorkerModel::Missing(format!("invalid model script: {error}")),
             },

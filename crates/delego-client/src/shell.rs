@@ -1227,9 +1227,18 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
         ),
         None => String::new(),
     };
+    // M6 T6.6: a fan-out step runs once for each item, each item its own task.
+    let fan_out = match &step.step.fan_out {
+        Some(fan_out) => format!(
+            "; runs once for each of its {} items (at most {}), at most 3 at once",
+            fan_out.items.len(),
+            fan_out.max_items
+        ),
+        None => String::new(),
+    };
     format!(
         "{number}. {key}: {agent}, version {version}, may use: {tools}; model: {model}; data \
-         class: {class}{coordinates}{accounts}{handover}{outside}",
+         class: {class}{fan_out}{coordinates}{accounts}{handover}{outside}",
         key = shown(&step.step.key),
         agent = shown(&step.agent.name),
         version = step.step.agent_version,
@@ -3006,6 +3015,15 @@ fn check_plan(plan: &delego_protocol::PlanDefinition) -> Result<(), Rejection> {
         for path in &step.outputs {
             check_free_text("path", path, 1024)?;
         }
+        // M6 T6.6: the shape only; Core checks the rest (`delego_ledger::check_plan`).
+        if let Some(fan_out) = &step.fan_out {
+            if fan_out.items.is_empty() || fan_out.items.len() > 12 {
+                return Err(Rejection::invalid("a fan-out has 1 to 12 items"));
+            }
+            for item in &fan_out.items {
+                check_free_text("item", item, 500)?;
+            }
+        }
     }
     Ok(())
 }
@@ -4017,6 +4035,48 @@ Returns  passages	with pages.
         );
     }
 
+    /// M6 T6.6: a fan-out step is confirmed with how many runs it makes: once per item, at most
+    /// its limit, three at once.
+    #[test]
+    fn a_fan_out_step_is_confirmed_with_its_items_and_its_limit() {
+        let start = prepare("plan_start", json!({"plan_id": "p1", "version": 2})).expect("valid");
+        let mut plan = plan_view();
+        let mut read = plan.steps[0].clone();
+        read.fan_out = Some(delego_protocol::PlanFanOut {
+            items: vec!["The March notes".to_string(), "The April notes".to_string()],
+            max_items: 4,
+        });
+        plan.steps = vec![read.clone()];
+        let steps = vec![PlanStepShown {
+            step: read,
+            agent: investigator(),
+            model: None,
+            accounts: Vec::new(),
+            handover: None,
+        }];
+        let current = Current::Plan {
+            plan: Box::new(plan),
+            steps,
+        };
+        let text = render_change(&start.message, &current).expect("text");
+        assert!(
+            text.content
+                .contains("runs once for each of its 2 items (at most 4), at most 3 at once"),
+            "{}",
+            text.content
+        );
+        // The shape the window may send: 1 to 12 items, each a short text.
+        let mut definition = json!({"name": "N", "steps": [{"key": "read",
+            "agent_id": "delego/investigator", "goal": "G", "outputs": ["notes/read-{n}.md"],
+            "fan_out": {"items": [], "max_items": 2}}],
+            "limits": {"model_calls": 1, "total_tokens": 1, "rework_rounds": 0, "deadline_ms": 1}});
+        assert!(prepare("plan_add", json!({"plan": definition})).is_err());
+        definition["steps"][0]["fan_out"]["items"] = json!(["x".repeat(501)]);
+        assert!(prepare("plan_add", json!({"plan": definition})).is_err());
+        definition["steps"][0]["fan_out"]["items"] = json!(["The March notes"]);
+        assert!(prepare("plan_add", json!({"plan": definition})).is_ok());
+    }
+
     /// Fourth independent review, 28 Nov 2026 (finding 5b): a step's accounts and hand-over are
     /// read from its config by the names Core binds them by (pinned on Core's side by
     /// `delego_runtime`'s `a_tasks_accounts_and_hand_over_are_named_as_the_shell_reads_them`); a
@@ -4171,6 +4231,7 @@ Returns  passages	with pages.
                         destination: None,
                     })
                     .collect(),
+                fan_out: None,
             };
         delego_protocol::PlanView {
             plan_id: "p1".to_string(),

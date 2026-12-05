@@ -8,9 +8,10 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    FanOut, LedgerError, NewRun, PLAN_FAN_OUT_ITEMS_MAX, PlanFields, PlanLimits, PlanRunStatus,
-    PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool, add_plan, check_plan,
-    close_item, item_outputs, plan_run, start_item, start_plan_run, start_step, stop_plan_run,
+    FanOut, ItemAgain, LedgerError, NewRun, PLAN_FAN_OUT_ITEMS_MAX, PlanFields, PlanLimits,
+    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool, add_plan,
+    check_plan, close_item, item_outputs, plan_run, retry_items, retry_step, start_item,
+    start_plan_run, start_step, stop_plan_run,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
@@ -550,4 +551,151 @@ fn a_failed_item_fails_its_fan_out_and_the_plan_waits_and_a_stop_cancels_item_ru
         .expect("read")
         .expect("run");
     assert_eq!(record.steps[0].items[1].status, StepStatus::Stopped);
+}
+
+/// Ends the latest run of item `item`'s task as `status`, as the worker would.
+fn end_item_run(path: &Path, item: u32, status: &str) {
+    Connection::open(path)
+        .expect("raw")
+        .execute(
+            "UPDATE runs SET status = ?2 WHERE rowid = (SELECT MAX(r.rowid) FROM runs r
+               JOIN plan_run_items i ON i.task_id = r.task_id WHERE i.item = ?1)",
+            delego_storage::rusqlite::params![item, status],
+        )
+        .expect("end the item's run");
+}
+
+fn again(item: u32) -> ItemAgain {
+    ItemAgain {
+        item,
+        run: RunId::new(&mut SystemIds),
+        pinned_config: json!({"agent": {"id": "delego/investigator", "version": 1}}),
+        event: event(),
+    }
+}
+
+#[test]
+fn only_a_fan_outs_failed_items_are_tried_again_each_with_a_new_run_of_its_own_task() {
+    let (database, path, workspace) = workspace("retry");
+    let run = running(&database, workspace, fanned(&["a.md", "b.md", "c.md"], 3));
+    for item in 1..=3 {
+        start_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            new_run(workspace),
+            events(),
+            NOW,
+        )
+        .expect("start");
+    }
+    end_item_run(&path, 1, "FAILED");
+    end_item_run(&path, 2, "SUCCEEDED");
+    let close = |item: u32, close: StepClose| {
+        close_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            close,
+            events(),
+            NOW,
+        )
+        .expect("close")
+    };
+    assert!(close(
+        1,
+        StepClose::Failed("its run ended FAILED".to_string())
+    ));
+    assert!(close(
+        2,
+        StepClose::Succeeded(vec![output("notes/read-2.md")])
+    ));
+    // Item 3 is closed as failed while its run is still recorded as running: nothing is tried
+    // again until every failed item's run ended.
+    assert!(close(
+        3,
+        StepClose::Failed("its check did not pass".to_string())
+    ));
+    let retry = |agains: Vec<ItemAgain>| {
+        retry_items(&database, workspace, run, "read", agains, event(), NOW)
+    };
+    assert!(!retry(vec![again(1), again(3)]).expect("not yet"));
+    assert_eq!(
+        count(&path, "SELECT COUNT(*) FROM runs"),
+        3,
+        "nothing was written"
+    );
+    end_item_run(&path, 3, "FAILED");
+
+    refused(
+        retry(vec![again(2)]),
+        "item 2 of step `read` has not failed",
+    );
+    refused(retry(vec![again(1)]), "each failed item");
+    refused(retry(vec![again(1), again(1), again(3)]), "once");
+    refused(
+        retry_items(
+            &database,
+            workspace,
+            run,
+            "merge",
+            vec![again(1)],
+            event(),
+            NOW,
+        ),
+        "has not failed",
+    );
+    // The step has no task of its own to run again.
+    refused(
+        retry_step(
+            &database,
+            workspace,
+            run,
+            "read",
+            RunId::new(&mut SystemIds),
+            json!({}),
+            events(),
+            NOW,
+        ),
+        "fans out",
+    );
+    assert!(retry(vec![again(3), again(1)]).expect("tried again"));
+
+    let record = plan_run(&database.reader().expect("reader"), workspace, run)
+        .expect("read")
+        .expect("run");
+    assert_eq!(record.status, PlanRunStatus::Running);
+    assert_eq!(record.status_reason, None);
+    let read = &record.steps[0];
+    assert_eq!(read.status, StepStatus::Running);
+    assert_eq!(read.reason, None);
+    let statuses: Vec<StepStatus> = read.items.iter().map(|item| item.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            StepStatus::Running,
+            StepStatus::Succeeded,
+            StepStatus::Running
+        ]
+    );
+    let runs: Vec<usize> = read.items.iter().map(|item| item.runs.len()).collect();
+    assert_eq!(
+        runs,
+        [2, 1, 2],
+        "each failed item a new run of its own task"
+    );
+    assert_eq!(count(&path, "SELECT COUNT(*) FROM tasks"), 3, "no new task");
+    assert_eq!(
+        count(
+            &path,
+            "SELECT COUNT(*) FROM events WHERE kind = 'plan.items_retried'"
+        ),
+        1
+    );
+    // A second try is refused: the plan run no longer waits.
+    refused(retry(vec![again(1), again(3)]), "has not failed");
 }

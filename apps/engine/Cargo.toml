@@ -84,6 +84,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "plans"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# Fan-out and merge through ctl on the scripted model (M6 T6.6).
+[[test]]
+name = "fan_out"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Providers through ctl (T2.8): a fake provider on loopback in the test process.
 [[test]]
 name = "providers"

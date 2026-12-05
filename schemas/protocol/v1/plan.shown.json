@@ -1,5 +1,29 @@
 {
   "$defs": {
+    "PlanFanOut": {
+      "additionalProperties": false,
+      "description": "A step's fan-out (M6 T6.6): the same brief over each item, each item its own task and runs,\nat most three at once. An item reaches its run only as data, never inside the brief. Each\nitem owns the step's outputs with `{n}` as its number; a step that waits for the fan-out\ntakes an output with `{n}` from every item, in item order.",
+      "properties": {
+        "items": {
+          "description": "The items, in order: item n is the n-th.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_items": {
+          "description": "The most items it may have, those its coordinator adds included.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "max_items"
+      ],
+      "type": "object"
+    },
     "PlanInput": {
       "additionalProperties": false,
       "description": "An output a step takes from an earlier step.",
@@ -50,6 +74,68 @@
         "text",
         "resolved",
         "data_class"
+      ],
+      "type": "object"
+    },
+    "PlanItemView": {
+      "additionalProperties": false,
+      "description": "An item of a plan run's fan-out step (M6 T6.6). Its text is the plan's, or, when a coordinator\nadded it (`added_by` is that step's key), text the coordinator's model wrote: the window shows\nthat one in the untrusted voice.",
+      "properties": {
+        "added_by": {
+          "description": "`plan`, or the key of the coordinator step that added it.",
+          "type": "string"
+        },
+        "item": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latest_run_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/PlanOutputView"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "Its task's runs, oldest first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `STOPPED` or `REWORK`.",
+          "type": "string"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "text",
+        "added_by",
+        "status",
+        "outputs",
+        "runs"
       ],
       "type": "object"
     },
@@ -202,6 +288,13 @@
           "description": "Its run may act outside Delego: it runs alone.",
           "type": "boolean"
         },
+        "items": {
+          "description": "A fan-out step's items, in order (M6 T6.6); none for any other step.",
+          "items": {
+            "$ref": "#/$defs/PlanItemView"
+          },
+          "type": "array"
+        },
         "key": {
           "type": "string"
         },
@@ -224,7 +317,7 @@
           ]
         },
         "runs": {
-          "description": "Its task's runs, oldest first: the first, then each try again.",
+          "description": "Its task's runs, oldest first: the first, then each try again. A fan-out step's are its\nitems' runs, item after item.",
           "items": {
             "type": "string"
           },
@@ -354,6 +447,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "fan_out": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanFanOut"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its brief runs over each of these items, each item its own task (M6 T6.6)."
         },
         "goal": {
           "type": "string"

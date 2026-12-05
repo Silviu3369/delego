@@ -113,6 +113,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test concurrenc
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test memory   # curated memory: proposed, kept, told to a W1 run and listed in its manifest (M5 T5.7)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test routines   # routines: checked when written, read-only only, held when the agent changes, paused (M5 T5.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test plans   # plans: checked when written, steps once in order, inputs as exact versions, limits shared, wait, retry, stop (M6 T6.1)
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test fan_out   # fan-out: one task per item, at most 3 at once, merge takes each item's output, only failed items retried, R3 refused (M6 T6.6)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test catalogue   # a disabled tool refused for every new call, also in a running task; enabled again (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test studio   # a skill written from a template: enabled only after its trial passed; an agent uses it (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test recovery q14_   # gate Q14 with Core's test clock (M5 T5.9)

@@ -1816,6 +1816,15 @@ pub fn retry_step(
                 "step `{key}` has not failed in a plan run that waits"
             )));
         }
+        // M6 T6.6: a fan-out step has no task of its own; its failed items are tried again.
+        if version_step(tx, workspace, &run_text, &key)?
+            .fan_out
+            .is_some()
+        {
+            return Err(invalid(format!(
+                "step `{key}` fans out: its failed items are tried again"
+            )));
+        }
         let task: String = tx.query_row(
             "SELECT task_id FROM plan_run_steps WHERE plan_run_id = ?1 AND step_key = ?2",
             params![run_text, key],
@@ -1867,34 +1876,7 @@ pub fn retry_step(
              WHERE plan_run_id = ?1 AND step_key = ?2",
             params![run_text, key],
         )?;
-        // Second independent review, 27 Nov 2026 (minor 1): the plan run is RUNNING again only
-        // when no other step of it failed; otherwise it keeps waiting, for that step.
-        let other_failed: Option<(String, Option<String>)> = tx
-            .query_row(
-                "SELECT step_key, reason FROM plan_run_steps
-                 WHERE plan_run_id = ?1 AND status = 'FAILED' ORDER BY position LIMIT 1",
-                params![run_text],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        match other_failed {
-            None => {
-                tx.execute(
-                    "UPDATE plan_runs SET status = 'RUNNING', status_reason = NULL WHERE id = ?1",
-                    params![run_text],
-                )?;
-            }
-            Some((failed, reason)) => {
-                let reason = short(&format!(
-                    "step `{failed}` failed: {}",
-                    reason.unwrap_or_default()
-                ));
-                tx.execute(
-                    "UPDATE plan_runs SET status_reason = ?2 WHERE id = ?1",
-                    params![run_text, reason],
-                )?;
-            }
-        }
+        resume_unless_failed(tx, &run_text)?;
         let body = json!({"step": key, "task_id": task, "run_id": again.to_string()});
         append_with_payload(
             tx,
@@ -1902,6 +1884,184 @@ pub fn retry_step(
             StreamId::Plan(run),
             "plan.step_retried",
             &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// After a retry: the plan run is RUNNING again only when no step of it failed; otherwise it
+/// keeps waiting, for that step (second independent review, 27 Nov 2026, minor 1).
+fn resume_unless_failed(tx: &Transaction<'_>, run_text: &str) -> Result<(), LedgerError> {
+    let other_failed: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT step_key, reason FROM plan_run_steps
+             WHERE plan_run_id = ?1 AND status = 'FAILED' ORDER BY position LIMIT 1",
+            params![run_text],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match other_failed {
+        None => {
+            tx.execute(
+                "UPDATE plan_runs SET status = 'RUNNING', status_reason = NULL WHERE id = ?1",
+                params![run_text],
+            )?;
+        }
+        Some((failed, reason)) => {
+            let reason = short(&format!(
+                "step `{failed}` failed: {}",
+                reason.unwrap_or_default()
+            ));
+            tx.execute(
+                "UPDATE plan_runs SET status_reason = ?2 WHERE id = ?1",
+                params![run_text, reason],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A new run of a failed item's own task, as [`retry_items`] makes it (M6 T6.6): Core's
+/// configuration, from the item's last run and what the plan has left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemAgain {
+    pub item: u32,
+    pub run: RunId,
+    pub pinned_config: Value,
+    /// The id of its `run.created` event.
+    pub event: EventId,
+}
+
+/// Tries a FAILED fan-out step again while its plan run waits (M6 T6.6): a new run of each
+/// failed item's own task, in one transaction, with `run.created` for each and
+/// `plan.items_retried`. Invariants: every failed item is named, each once, and no other item;
+/// no item gets a second task; the items that succeeded keep their outputs; at most
+/// [`PLAN_PARALLEL_MAX`] runs of the plan at once. The step and the plan run are RUNNING again.
+/// Returns `false`, writing nothing, while a failed item's latest run has not ended.
+#[allow(clippy::too_many_arguments)]
+pub fn retry_items(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    key: &str,
+    agains: Vec<ItemAgain>,
+    retried_event: EventId,
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let key = key.to_string();
+    let run_text = run.to_string();
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Waiting
+            || step_status(tx, &run_text, &key)? != StepStatus::Failed
+        {
+            return Err(invalid(format!(
+                "step `{key}` has not failed in a plan run that waits"
+            )));
+        }
+        if version_step(tx, workspace, &run_text, &key)?
+            .fan_out
+            .is_none()
+        {
+            return Err(invalid(format!("step `{key}` does not fan out")));
+        }
+        let failed: Vec<u32> = items_of(tx, &run_text, &key)?
+            .into_iter()
+            .filter(|item| item.status == StepStatus::Failed)
+            .map(|item| item.item)
+            .collect();
+        let mut named: Vec<u32> = agains.iter().map(|again| again.item).collect();
+        named.sort_unstable();
+        if named.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(invalid("each failed item is tried again once"));
+        }
+        if let Some(item) = named.iter().find(|item| !failed.contains(item)) {
+            return Err(invalid(format!(
+                "item {item} of step `{key}` has not failed"
+            )));
+        }
+        if named.len() != failed.len() {
+            let all: Vec<String> = failed.iter().map(u32::to_string).collect();
+            return Err(invalid(format!(
+                "each failed item of step `{key}` is tried again together: items {}",
+                all.join(", ")
+            )));
+        }
+        // Every failed item's latest run has ended before anything is written.
+        let mut previous = Vec::new();
+        for again in &agains {
+            let task: String = tx.query_row(
+                "SELECT task_id FROM plan_run_items
+                 WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+                params![run_text, key, again.item],
+                |row| row.get(0),
+            )?;
+            let latest: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, status FROM runs WHERE task_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                    params![task],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((last, status)) = latest else {
+                return Ok(false);
+            };
+            if ["QUEUED", "ACTIVE", "WAITING"].contains(&status.as_str()) {
+                return Ok(false);
+            }
+            previous.push((task, last));
+        }
+        let mut retried = Vec::new();
+        for (again, (task, last)) in agains.iter().zip(previous) {
+            check_room(tx, &run_text, false)?;
+            // It keeps the plan run's deadline, as a step tried again does.
+            tx.execute(
+                "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint,
+                                   created_at, deadline_at)
+                 VALUES (?1, ?2, 'QUEUED', 'PREPARING', ?3, 0, ?4,
+                         (SELECT deadline_at FROM plan_runs WHERE id = ?5))",
+                params![
+                    again.run.to_string(),
+                    task,
+                    again.pinned_config.to_string(),
+                    now.unix_millis(),
+                    run_text
+                ],
+            )?;
+            let created = json!({
+                "task_id": task,
+                "workspace_id": workspace.to_string(),
+                "retry_of": last,
+            });
+            append_with_payload(
+                tx,
+                again.event,
+                StreamId::Run(again.run),
+                "run.created",
+                &created,
+                now,
+            )?;
+            tx.execute(
+                "UPDATE plan_run_items SET status = 'RUNNING', reason = NULL, ended_at = NULL
+                 WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+                params![run_text, key, again.item],
+            )?;
+            retried.push(
+                json!({"item": again.item, "task_id": task, "run_id": again.run.to_string()}),
+            );
+        }
+        tx.execute(
+            "UPDATE plan_run_steps SET status = 'RUNNING', reason = NULL, ended_at = NULL
+             WHERE plan_run_id = ?1 AND step_key = ?2",
+            params![run_text, key],
+        )?;
+        resume_unless_failed(tx, &run_text)?;
+        append_with_payload(
+            tx,
+            retried_event,
+            StreamId::Plan(run),
+            "plan.items_retried",
+            &json!({"step": key, "items": retried}),
             now,
         )?;
         Ok(true)

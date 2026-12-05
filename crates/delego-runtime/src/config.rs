@@ -86,6 +86,21 @@ pub struct PlanPin {
     /// the steps it checks. Text a model wrote, shown only as data.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<IssuePin>,
+    /// The item of a fan-out step the run works on (M6 T6.6): its outputs are then that item's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemPin>,
+}
+
+/// The item of a fan-out step a run works on (M6 T6.6, ADR-034). Its text is the plan's, or a
+/// coordinator's model wrote it: it reaches the model only as data, never inside the brief.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemPin {
+    /// Its number, from 1.
+    pub n: u32,
+    pub text: String,
+    /// `plan`, or the key of the coordinator step that added it.
+    pub added_by: String,
 }
 
 /// An issue a coordinator found, as a step's run is shown it (M6 T6.4). `text` is absent for

@@ -189,6 +189,7 @@ fn listed_plan() -> PlanView {
         outputs: vec![format!("reports/{key}.json")],
         coordinates: Vec::new(),
         tools: Vec::new(),
+        fan_out: None,
     };
     PlanView {
         plan_id: PLAN.to_string(),
