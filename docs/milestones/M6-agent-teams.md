@@ -801,7 +801,13 @@ Done when: the tests pass in the UI suite.
 
 Done when: the tests pass and the recovery suite passes 20 consecutive runs with a fan-out in flight.
 
-**Status (5 Dec 2026).** Being built. Silviu decided (5 Dec 2026, each as recommended):
+**Status: done (5 Dec 2026).**
+- **Tests:** every test of the parts below passes, and `ci/check-all.sh` passed on the final code: 1,058 tests, 0 failures.
+- **Recovery:** `bash ci/recovery-suite.sh 20` passed 20 consecutive runs. Each run had the 28 recovery tests, the three with a fan-out in flight among them (Part 5).
+- **Review:** the independent security review's two findings are fixed, each with a test.
+- **CI on Windows** runs with the push to `main`.
+
+Silviu decided (5 Dec 2026, each as recommended):
 - **An item reaches its run as data,** in a place of its own, under a sentence Delego writes. The brief stays the person's, the same for every item. The coordinator, a model, may add an item.
 - **Each item owns the step's outputs with `{n}` as its number** (`notes/read-{n}.md`: item 2 owns `notes/read-2.md`). A step that waits for the fan-out takes all of them as exact versions.
 - **A coordinator's rework names the item:** only that item runs again; the others keep their outputs.
