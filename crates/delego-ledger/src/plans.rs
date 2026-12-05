@@ -38,6 +38,15 @@ pub const PLAN_STEPS_MAX: usize = 12;
 /// The most steps of one plan run that run at once (Silviu, 27 Nov 2026, ADR-034).
 pub const PLAN_PARALLEL_MAX: usize = 3;
 
+/// The most items one fan-out has, those its coordinator adds included (M6 T6.6).
+pub const PLAN_FAN_OUT_ITEMS_MAX: usize = 12;
+
+/// The longest item of a fan-out, in characters.
+pub const FAN_OUT_ITEM_MAX_CHARS: usize = 500;
+
+/// How a fan-out step's outputs name their item: each item owns them with this as its number.
+pub const ITEM_MARK: &str = "{n}";
+
 /// The longest plan name, in characters.
 pub const PLAN_NAME_MAX_CHARS: usize = 80;
 
@@ -88,6 +97,30 @@ pub struct PlanStep {
     /// tools when it starts (third independent review, 28 Nov 2026).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<StepTool>,
+    /// When the step fans out (M6 T6.6): its items, each its own task and runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_out: Option<FanOut>,
+}
+
+/// A fan-out (M6 T6.6; ADR-034 §4; Silviu, 5 Dec 2026): the step's brief over each item of a list
+/// (one per document, one per question), each item its own task and runs. An item reaches its
+/// run only as data, never inside the brief, as its coordinator may add one. Each item owns the
+/// step's outputs with `{n}` as its number, so no two items own one output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FanOut {
+    /// The items, in order: item n is the n-th.
+    pub items: Vec<String>,
+    /// The most items it may have, those its coordinator adds included.
+    pub max_items: u32,
+}
+
+/// The paths item `item` of a fan-out step owns: the step's outputs with `{n}` as its number.
+pub fn item_outputs(step: &PlanStep, item: u32) -> Vec<String> {
+    step.outputs
+        .iter()
+        .map(|path| path.replace(ITEM_MARK, &item.to_string()))
+        .collect()
 }
 
 /// A tool a step's task may use, as recorded in a plan version: which tool it is, what it may
@@ -270,6 +303,31 @@ pub struct StepRecord {
     pub outputs: Vec<StepOutput>,
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,
+    /// Its task's runs, oldest first; a fan-out step's items' runs, item after item.
+    pub runs: Vec<String>,
+    /// The status of the latest of them (none for a fan-out step: each item has its own).
+    pub latest_run_status: Option<String>,
+    /// Whether it fans out (M6 T6.6): it has no task of its own then; its items do.
+    pub fan_out: bool,
+    /// A fan-out step's items, in order.
+    pub items: Vec<ItemRecord>,
+}
+
+/// An item of a fan-out step of a plan run, as stored, with its task's runs (M6 T6.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemRecord {
+    /// Its number, from 1.
+    pub item: u32,
+    /// What it is about, shown to its run only as data.
+    pub text: String,
+    /// `plan`, or the key of the coordinator step that added it.
+    pub added_by: String,
+    pub status: StepStatus,
+    pub reason: Option<String>,
+    pub task_id: Option<String>,
+    pub outputs: Vec<StepOutput>,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
     /// Its task's runs, oldest first.
     pub runs: Vec<String>,
     /// The status of the latest of them.
@@ -387,10 +445,91 @@ fn check_step_fields(step: &PlanStep) -> Result<(), LedgerError> {
     }
     let mut owned = BTreeSet::new();
     for path in &step.outputs {
-        check_output_path(&step.key, path)?;
+        let marks = path.matches(ITEM_MARK).count();
+        match (&step.fan_out, marks) {
+            (Some(_), 1) => check_output_path(&step.key, &path.replace(ITEM_MARK, "1"))?,
+            (Some(_), _) => {
+                return Err(invalid(format!(
+                    "step `{}` fans out: each of its outputs names its item with `{ITEM_MARK}` \
+                     once: `{path}`",
+                    step.key
+                )));
+            }
+            (None, 0) => check_output_path(&step.key, path)?,
+            (None, _) => {
+                return Err(invalid(format!(
+                    "only a fan-out step's outputs name `{ITEM_MARK}`: step `{}` owns `{path}`",
+                    step.key
+                )));
+            }
+        }
         if !owned.insert(path.to_lowercase()) {
             return Err(invalid(format!("step `{}` owns `{path}` twice", step.key)));
         }
+    }
+    if let Some(fan_out) = &step.fan_out {
+        check_fan_out(step, fan_out)?;
+    }
+    Ok(())
+}
+
+/// A fan-out (M6 T6.6; ADR-034 §4): from 1 item to its limit, a limit of at most
+/// [`PLAN_FAN_OUT_ITEMS_MAX`]; each item plain text; outputs for each item to own. Invariant:
+/// its tools stay up to R2, as only such steps run beside others; it coordinates nothing, and
+/// takes no fan-out's items' outputs (only a step after a fan-out merges them).
+fn check_fan_out(step: &PlanStep, fan_out: &FanOut) -> Result<(), LedgerError> {
+    if fan_out.max_items == 0 || fan_out.max_items as usize > PLAN_FAN_OUT_ITEMS_MAX {
+        return Err(invalid(format!(
+            "step `{}` fans out over at least 1 item and at most {PLAN_FAN_OUT_ITEMS_MAX}",
+            step.key
+        )));
+    }
+    if fan_out.items.is_empty() {
+        return Err(invalid(format!(
+            "step `{}` fans out: it has from 1 item to its limit",
+            step.key
+        )));
+    }
+    if fan_out.items.len() > fan_out.max_items as usize {
+        return Err(invalid(format!(
+            "step `{}` lists more items than its limit of {}",
+            step.key, fan_out.max_items
+        )));
+    }
+    for item in &fan_out.items {
+        text_field("fan-out item", item, FAN_OUT_ITEM_MAX_CHARS, false)?;
+    }
+    if step.outputs.is_empty() {
+        return Err(invalid(format!(
+            "step `{}` fans out: each item owns an output",
+            step.key
+        )));
+    }
+    if let Some(tool) = step
+        .tools
+        .iter()
+        .find(|tool| !matches!(tool.class.as_str(), "R0" | "R1" | "R2"))
+    {
+        return Err(invalid(format!(
+            "a fan-out step's tools stay up to R2: step `{}` may use `{}` ({})",
+            step.key, tool.tool_id, tool.class
+        )));
+    }
+    if !step.coordinates.is_empty() {
+        return Err(invalid(format!(
+            "a fan-out step coordinates nothing: step `{}`",
+            step.key
+        )));
+    }
+    if step
+        .inputs
+        .iter()
+        .any(|input| input.path.contains(ITEM_MARK))
+    {
+        return Err(invalid(format!(
+            "a fan-out step takes no fan-out's outputs: step `{}`",
+            step.key
+        )));
     }
     Ok(())
 }
@@ -602,6 +741,16 @@ fn check_inputs(
     Ok(())
 }
 
+/// The paths a step may own in a run: a fan-out step's for each item up to its limit.
+fn owned_paths(step: &PlanStep) -> Vec<String> {
+    match &step.fan_out {
+        Some(fan_out) => (1..=fan_out.max_items)
+            .flat_map(|item| item_outputs(step, item))
+            .collect(),
+        None => step.outputs.clone(),
+    }
+}
+
 /// Two steps may run at once when neither waits for the other, directly or through others; they
 /// never own the same output (compared without case, as Windows compares file names).
 fn check_owners(
@@ -615,9 +764,9 @@ fn check_owners(
             if ordered {
                 continue;
             }
-            for path in &first.outputs {
-                let shared = second
-                    .outputs
+            let theirs = owned_paths(second);
+            for path in &owned_paths(first) {
+                let shared = theirs
                     .iter()
                     .any(|other| other.to_lowercase() == path.to_lowercase());
                 if shared {
@@ -874,7 +1023,7 @@ fn runs_of(connection: &Connection, task: &str) -> Result<Vec<(String, String)>,
 fn steps_of(connection: &Connection, plan_run: &str) -> Result<Vec<StepRecord>, LedgerError> {
     let mut statement = connection.prepare(
         "SELECT step_key, status, reason, task_id, acts_outside, outputs_json, started_at,
-                ended_at
+                ended_at, fan_out
          FROM plan_run_steps WHERE plan_run_id = ?1 ORDER BY position",
     )?;
     let rows = statement.query_map(params![plan_run], |row| {
@@ -891,6 +1040,8 @@ fn steps_of(connection: &Connection, plan_run: &str) -> Result<Vec<StepRecord>, 
             ended_at: row.get(7)?,
             runs: Vec::new(),
             latest_run_status: None,
+            fan_out: row.get::<_, i64>(8)? == 1,
+            items: Vec::new(),
         })
     })?;
     let mut steps: Vec<StepRecord> = rows.collect::<Result<_, _>>()?;
@@ -900,8 +1051,54 @@ fn steps_of(connection: &Connection, plan_run: &str) -> Result<Vec<StepRecord>, 
             step.latest_run_status = runs.last().map(|(_, status)| status.clone());
             step.runs = runs.into_iter().map(|(id, _)| id).collect();
         }
+        if step.fan_out {
+            step.items = items_of(connection, plan_run, &step.key)?;
+            step.runs = step
+                .items
+                .iter()
+                .flat_map(|item| item.runs.iter().cloned())
+                .collect();
+        }
     }
     Ok(steps)
+}
+
+/// A fan-out step's items, in order, with their tasks' runs.
+fn items_of(
+    connection: &Connection,
+    plan_run: &str,
+    key: &str,
+) -> Result<Vec<ItemRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT item, text, added_by, status, reason, task_id, outputs_json, started_at, ended_at
+         FROM plan_run_items WHERE plan_run_id = ?1 AND step_key = ?2 ORDER BY item",
+    )?;
+    let rows = statement.query_map(params![plan_run, key], |row| {
+        let status: String = row.get(3)?;
+        let outputs: String = row.get(6)?;
+        Ok(ItemRecord {
+            item: row.get(0)?,
+            text: row.get(1)?,
+            added_by: row.get(2)?,
+            status: StepStatus::parse(&status).ok_or_else(|| bad("item status"))?,
+            reason: row.get(4)?,
+            task_id: row.get(5)?,
+            outputs: serde_json::from_str(&outputs).map_err(|_| bad("outputs_json"))?,
+            started_at: row.get(7)?,
+            ended_at: row.get(8)?,
+            runs: Vec::new(),
+            latest_run_status: None,
+        })
+    })?;
+    let mut items: Vec<ItemRecord> = rows.collect::<Result<_, _>>()?;
+    for item in &mut items {
+        if let Some(task) = &item.task_id {
+            let runs = runs_of(connection, task)?;
+            item.latest_run_status = runs.last().map(|(_, status)| status.clone());
+            item.runs = runs.into_iter().map(|(id, _)| id).collect();
+        }
+    }
+    Ok(items)
 }
 
 fn plan_run_in(
@@ -997,10 +1194,29 @@ pub fn start_plan_run(
         )?;
         for (position, step) in latest.fields.steps.iter().enumerate() {
             tx.execute(
-                "INSERT INTO plan_run_steps (plan_run_id, step_key, position, status)
-                 VALUES (?1, ?2, ?3, 'PENDING')",
-                params![run_text, step.key, position as i64],
+                "INSERT INTO plan_run_steps (plan_run_id, step_key, position, status, fan_out)
+                 VALUES (?1, ?2, ?3, 'PENDING', ?4)",
+                params![
+                    run_text,
+                    step.key,
+                    position as i64,
+                    i64::from(step.fan_out.is_some())
+                ],
             )?;
+            // M6 T6.6: each item of a fan-out, pending, as the version lists it.
+            for (index, text) in step
+                .fan_out
+                .iter()
+                .flat_map(|fan_out| fan_out.items.iter())
+                .enumerate()
+            {
+                tx.execute(
+                    "INSERT INTO plan_run_items (plan_run_id, step_key, item, text, added_by,
+                                                 status)
+                     VALUES (?1, ?2, ?3, ?4, 'plan', 'PENDING')",
+                    params![run_text, step.key, index as i64 + 1, text],
+                )?;
+            }
         }
         let body = json!({
             "plan_id": plan_id,
@@ -1081,9 +1297,14 @@ fn stored_acts_outside(tx: &Transaction<'_>, run: &str, key: &str) -> Result<boo
 
 /// Refuses a start that would break the plan's parallel rules (ADR-034 §4).
 fn check_room(tx: &Transaction<'_>, run: &str, acts_outside: bool) -> Result<(), LedgerError> {
+    // A fan-out step's own row runs no task; each of its running items does (M6 T6.6).
     let (running, outside): (i64, i64) = tx.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(acts_outside), 0) FROM plan_run_steps
-         WHERE plan_run_id = ?1 AND status = 'RUNNING'",
+        "SELECT (SELECT COUNT(*) FROM plan_run_steps
+                 WHERE plan_run_id = ?1 AND status = 'RUNNING' AND fan_out = 0)
+              + (SELECT COUNT(*) FROM plan_run_items
+                 WHERE plan_run_id = ?1 AND status = 'RUNNING'),
+                (SELECT COALESCE(SUM(acts_outside), 0) FROM plan_run_steps
+                 WHERE plan_run_id = ?1 AND status = 'RUNNING')",
         params![run],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -1127,6 +1348,9 @@ pub fn start_step(
             return Err(invalid(format!("plan run `{run_text}` is not running")));
         }
         let step = version_step(tx, workspace, &run_text, &key)?;
+        if step.fan_out.is_some() {
+            return Err(invalid(format!("step `{key}` fans out: start its items")));
+        }
         if step_status(tx, &run_text, &key)? != StepStatus::Pending {
             return Ok(false);
         }
@@ -1216,6 +1440,9 @@ pub fn close_step(
     database.writer().transact(move |tx| {
         let status = run_status(tx, workspace, &run_text)?;
         let step = version_step(tx, workspace, &run_text, &key)?;
+        if step.fan_out.is_some() {
+            return Err(invalid(format!("step `{key}` fans out: close its items")));
+        }
         if status.ended() {
             return Ok(false);
         }
@@ -1265,6 +1492,274 @@ pub fn close_step(
         append_with_payload(
             tx,
             closed_event,
+            StreamId::Plan(run),
+            "plan.step_closed",
+            &body,
+            now,
+        )?;
+        let unfinished: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM plan_run_steps
+             WHERE plan_run_id = ?1 AND status <> 'SUCCEEDED'",
+            params![run_text],
+            |row| row.get(0),
+        )?;
+        if unfinished == 0 {
+            tx.execute(
+                "UPDATE plan_runs SET status = 'SUCCEEDED', status_reason = NULL, ended_at = ?2
+                 WHERE id = ?1",
+                params![run_text, now.unix_millis()],
+            )?;
+            append_with_payload(
+                tx,
+                succeeded_event,
+                StreamId::Plan(run),
+                "plan.succeeded",
+                &json!({}),
+                now,
+            )?;
+        }
+        Ok(true)
+    })
+}
+
+/// The status of item `item` of step `key`, or a refusal naming no such item.
+fn item_status(
+    tx: &Transaction<'_>,
+    run: &str,
+    key: &str,
+    item: u32,
+) -> Result<StepStatus, LedgerError> {
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM plan_run_items
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+            params![run, key, item],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let status = status.ok_or_else(|| invalid(format!("step `{key}` has no item {item}")))?;
+    StepStatus::parse(&status).ok_or_else(|| invalid("a stored item status"))
+}
+
+/// Starts item `item` of a fan-out step (M6 T6.6): creates `new_run` (its task and first run)
+/// with `run.created` on the run's stream, and records the start with `plan.item_started` on the
+/// plan run's stream, in one transaction; the step is RUNNING from its first item on. Only while
+/// the plan run is RUNNING, the item PENDING and every step its step waits for SUCCEEDED, within
+/// the plan's parallel rules: an item never acts outside Delego, as its step's tools stay up to
+/// R2. Invariant: each item's task is created once, also across a crash. Returns `false`,
+/// writing nothing, when the item was started before.
+#[allow(clippy::too_many_arguments)]
+pub fn start_item(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    key: &str,
+    item: u32,
+    new_run: NewRun,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    if new_run.workspace != workspace {
+        return Err(invalid("an item's task is created in its plan's workspace"));
+    }
+    let key = key.to_string();
+    let run_text = run.to_string();
+    let [run_event, started_event] = events;
+    database.writer().transact(move |tx| {
+        if run_status(tx, workspace, &run_text)? != PlanRunStatus::Running {
+            return Err(invalid(format!("plan run `{run_text}` is not running")));
+        }
+        let step = version_step(tx, workspace, &run_text, &key)?;
+        if step.fan_out.is_none() {
+            return Err(invalid(format!("step `{key}` does not fan out")));
+        }
+        if item_status(tx, &run_text, &key, item)? != StepStatus::Pending {
+            return Ok(false);
+        }
+        for waited in &step.waits_for {
+            if step_status(tx, &run_text, waited)? != StepStatus::Succeeded {
+                return Err(invalid(format!(
+                    "step `{key}` waits for `{waited}`, which has not succeeded"
+                )));
+            }
+        }
+        check_room(tx, &run_text, false)?;
+        insert_run(tx, &new_run, run_event, now)?;
+        tx.execute(
+            "UPDATE plan_run_items SET status = 'RUNNING', task_id = ?4, started_at = ?5
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+            params![
+                run_text,
+                key,
+                item,
+                new_run.task.to_string(),
+                now.unix_millis()
+            ],
+        )?;
+        tx.execute(
+            "UPDATE plan_run_steps SET status = 'RUNNING', started_at = ?3
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND status = 'PENDING'",
+            params![run_text, key, now.unix_millis()],
+        )?;
+        tx.execute(
+            "UPDATE plan_runs SET next_step = NULL WHERE id = ?1 AND next_step = ?2",
+            params![run_text, key],
+        )?;
+        moves_again(tx, &run_text)?;
+        let body = json!({
+            "step": key,
+            "item": item,
+            "task_id": new_run.task.to_string(),
+            "run_id": new_run.run.to_string(),
+        });
+        append_with_payload(
+            tx,
+            started_event,
+            StreamId::Plan(run),
+            "plan.item_started",
+            &body,
+            now,
+        )?;
+        Ok(true)
+    })
+}
+
+/// Refuses outputs other than exactly one version of each path item `item` owns.
+fn check_item_outputs(
+    step: &PlanStep,
+    item: u32,
+    outputs: &[StepOutput],
+) -> Result<(), LedgerError> {
+    let owned = item_outputs(step, item);
+    for output in outputs {
+        if !owned.contains(&output.path) {
+            return Err(invalid(format!(
+                "step `{}` item {item} does not own `{}`",
+                step.key, output.path
+            )));
+        }
+    }
+    for path in &owned {
+        let versions = outputs.iter().filter(|output| &output.path == path).count();
+        if versions != 1 {
+            return Err(invalid(format!(
+                "step `{}` item {item} succeeds with one version of `{path}`, its own output",
+                step.key
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Closes a RUNNING item of a fan-out step (M6 T6.6), with `plan.item_closed` on the plan run's
+/// stream. A success records the exact version of each output the item owns; once every item
+/// succeeded, the step succeeds with all of them in item order (`plan.step_closed`), and the plan
+/// run SUCCEEDS (`plan.succeeded`) when it was the last step. A failure fails the step and makes
+/// the plan run wait for the person, with the reason. Returns `false`, writing nothing, when the
+/// item is not running or the plan run has ended.
+#[allow(clippy::too_many_arguments)]
+pub fn close_item(
+    database: &Database,
+    workspace: WorkspaceId,
+    run: PlanRunId,
+    key: &str,
+    item: u32,
+    close: StepClose,
+    events: [EventId; 3],
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let key = key.to_string();
+    let run_text = run.to_string();
+    let [item_event, step_event, succeeded_event] = events;
+    database.writer().transact(move |tx| {
+        let status = run_status(tx, workspace, &run_text)?;
+        let step = version_step(tx, workspace, &run_text, &key)?;
+        if step.fan_out.is_none() {
+            return Err(invalid(format!("step `{key}` does not fan out")));
+        }
+        if status.ended() {
+            return Ok(false);
+        }
+        match item_status(tx, &run_text, &key, item)? {
+            StepStatus::Running => {}
+            StepStatus::Pending => {
+                return Err(invalid(format!(
+                    "item {item} of step `{key}` is not running"
+                )));
+            }
+            // Closed before: a second close writes nothing.
+            _ => return Ok(false),
+        }
+        let body = match &close {
+            StepClose::Succeeded(outputs) => {
+                check_item_outputs(&step, item, outputs)?;
+                let recorded = serde_json::to_string(outputs)
+                    .map_err(|error| invalid(format!("an item's outputs: {error}")))?;
+                tx.execute(
+                    "UPDATE plan_run_items SET status = 'SUCCEEDED', reason = NULL,
+                                               outputs_json = ?4, ended_at = ?5
+                     WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+                    params![run_text, key, item, recorded, now.unix_millis()],
+                )?;
+                json!({"step": key, "item": item, "outcome": "SUCCEEDED", "outputs": outputs})
+            }
+            StepClose::Failed(reason) => {
+                let reason = short(reason);
+                tx.execute(
+                    "UPDATE plan_run_items SET status = 'FAILED', reason = ?4, ended_at = ?5
+                     WHERE plan_run_id = ?1 AND step_key = ?2 AND item = ?3",
+                    params![run_text, key, item, reason, now.unix_millis()],
+                )?;
+                let failed = short(&format!("item {item} failed: {reason}"));
+                tx.execute(
+                    "UPDATE plan_run_steps SET status = 'FAILED', reason = ?3, ended_at = ?4
+                     WHERE plan_run_id = ?1 AND step_key = ?2",
+                    params![run_text, key, failed, now.unix_millis()],
+                )?;
+                tx.execute(
+                    "UPDATE plan_runs SET status = 'WAITING', status_reason = ?2 WHERE id = ?1",
+                    params![run_text, short(&format!("step `{key}` {failed}"))],
+                )?;
+                json!({"step": key, "item": item, "outcome": "FAILED", "reason": reason})
+            }
+        };
+        append_with_payload(
+            tx,
+            item_event,
+            StreamId::Plan(run),
+            "plan.item_closed",
+            &body,
+            now,
+        )?;
+        if matches!(close, StepClose::Failed(_)) {
+            return Ok(true);
+        }
+        let open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM plan_run_items
+             WHERE plan_run_id = ?1 AND step_key = ?2 AND status <> 'SUCCEEDED'",
+            params![run_text, key],
+            |row| row.get(0),
+        )?;
+        if open > 0 {
+            return Ok(true);
+        }
+        // Every item succeeded: the step, with each item's outputs in item order.
+        let mut outputs: Vec<StepOutput> = Vec::new();
+        for record in items_of(tx, &run_text, &key)? {
+            outputs.extend(record.outputs);
+        }
+        let recorded = serde_json::to_string(&outputs)
+            .map_err(|error| invalid(format!("a step's outputs: {error}")))?;
+        tx.execute(
+            "UPDATE plan_run_steps SET status = 'SUCCEEDED', reason = NULL, outputs_json = ?3,
+                                       ended_at = ?4
+             WHERE plan_run_id = ?1 AND step_key = ?2",
+            params![run_text, key, recorded, now.unix_millis()],
+        )?;
+        let body = json!({"step": key, "outcome": "SUCCEEDED", "outputs": outputs});
+        append_with_payload(
+            tx,
+            step_event,
             StreamId::Plan(run),
             "plan.step_closed",
             &body,
@@ -1522,6 +2017,11 @@ pub fn stop_plan_run(
             params![run_text, now.unix_millis()],
         )?;
         tx.execute(
+            "UPDATE plan_run_items SET status = 'STOPPED', ended_at = ?2
+             WHERE plan_run_id = ?1 AND status = 'RUNNING'",
+            params![run_text, now.unix_millis()],
+        )?;
+        tx.execute(
             "UPDATE plan_runs SET status = 'STOPPED', status_reason = ?2, ended_at = ?3
              WHERE id = ?1",
             params![run_text, reason, now.unix_millis()],
@@ -1542,7 +2042,7 @@ pub fn stop_plan_run(
 /// The runs of a plan run's steps that have not ended.
 fn unfinished_runs(connection: &Connection, run: &str) -> Result<Vec<String>, LedgerError> {
     let mut statement = connection.prepare(
-        "SELECT r.id FROM plan_run_steps s JOIN runs r ON r.task_id = s.task_id
+        "SELECT r.id FROM plan_run_tasks s JOIN runs r ON r.task_id = s.task_id
          WHERE s.plan_run_id = ?1 AND r.status IN ('QUEUED', 'ACTIVE', 'WAITING')
          ORDER BY r.rowid",
     )?;
@@ -1656,7 +2156,7 @@ pub fn post_note(
         let found: Option<(String, String, String, String)> = tx
             .query_row(
                 "SELECT s.plan_run_id, s.step_key, s.status, p.status
-                 FROM runs r JOIN plan_run_steps s ON s.task_id = r.task_id
+                 FROM runs r JOIN plan_run_tasks s ON s.task_id = r.task_id
                  JOIN plan_runs p ON p.id = s.plan_run_id
                  WHERE r.id = ?1 AND p.workspace_id = ?2",
                 params![run_text, workspace.to_string()],
@@ -2128,6 +2628,11 @@ fn stop_in(
         params![run, now.unix_millis()],
     )?;
     tx.execute(
+        "UPDATE plan_run_items SET status = 'STOPPED', ended_at = ?2
+         WHERE plan_run_id = ?1 AND status = 'RUNNING'",
+        params![run, now.unix_millis()],
+    )?;
+    tx.execute(
         "UPDATE plan_runs SET status = 'STOPPED', status_reason = ?2, ended_at = ?3 WHERE id = ?1",
         params![run, reason, now.unix_millis()],
     )?;
@@ -2511,7 +3016,7 @@ fn step_of_run(
     Ok(connection
         .query_row(
             "SELECT s.plan_run_id, s.step_key
-             FROM runs r JOIN plan_run_steps s ON s.task_id = r.task_id
+             FROM runs r JOIN plan_run_tasks s ON s.task_id = r.task_id
              JOIN plan_runs p ON p.id = s.plan_run_id
              WHERE r.id = ?1 AND p.workspace_id = ?2",
             params![run, workspace.to_string()],

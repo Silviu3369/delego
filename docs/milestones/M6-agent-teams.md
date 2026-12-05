@@ -805,6 +805,27 @@ Done when: the tests pass in the UI suite.
 
 Done when: the tests pass and the recovery suite passes 20 consecutive runs with a fan-out in flight.
 
+**Status (5 Dec 2026).** Being built. Silviu decided (5 Dec 2026, each as recommended):
+- **An item reaches its run as data,** in a place of its own, under a sentence Delego writes. The brief stays the person's, the same for every item. The coordinator, a model, may add an item.
+- **Each item owns the step's outputs with `{n}` as its number** (`notes/read-{n}.md`: item 2 owns `notes/read-2.md`). A step that waits for the fan-out takes all of them as exact versions.
+- **A coordinator's rework names the item:** only that item runs again; the others keep their outputs.
+- **Only a fan-out's items run in parallel,** at most 3 at once. The other steps still run one after another.
+
+- **Part 1 (the ledger):**
+  - `PlanStep.fan_out` (its items and their limit, at most 12).
+  - Checks when a plan is written:
+    - an output names its item with `{n}` once, and no other step's does;
+    - the fan-out step's tools stay up to R2;
+    - it coordinates nothing and takes no fan-out's outputs;
+    - item paths are compared with every other step that may run at once.
+  - Migration 0028:
+    - `plan_run_steps` rebuilt with `fan_out` (the step's row has no task of its own);
+    - `plan_run_items`;
+    - a view `plan_run_tasks` through which every run is found to be a step's (notes, `artifact.read`, a stop's cancellations).
+  - `start_item` creates each item's task once, within 3 runs of the plan at once.
+  - `close_item` checks the item's own outputs. The step succeeds once every item did, with their outputs in item order. A failed item fails its step, and the plan waits.
+  - Tests: `crates/delego-ledger/tests/fan_out.rs`.
+
 ## T6.7 — Plans proposed by an agent (phase C)
 
 - **A first-party planning skill** proposes a plan from the person's goal before any untrusted data is read: its run reads no document, inbox file or tool server. The proposal is a draft version, checked as any version (T6.1).

@@ -977,6 +977,7 @@ async fn q24_artifact_read_refuses_an_output_its_coordinator_has_not_checked_yet
         outputs: outputs.iter().map(|path| path.to_string()).collect(),
         coordinates: Vec::new(),
         tools: Vec::new(),
+        fan_out: None,
     };
     // `read`; `check`, its coordinator; `side`, which waits for nothing: the world's run.
     let mut check = step("check", &["read"], &[]);

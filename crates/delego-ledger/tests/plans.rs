@@ -70,6 +70,7 @@ fn step(key: &str, waits_for: &[&str], outputs: &[&str]) -> PlanStep {
         inputs: Vec::new(),
         outputs: outputs.iter().map(|path| path.to_string()).collect(),
         coordinates: Vec::new(),
+        fan_out: None,
     }
 }
 

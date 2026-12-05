@@ -120,6 +120,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "plan_issues",
             "plan_moves",
             "plan_notes",
+            // A fan-out step's items (M6 T6.6).
+            "plan_run_items",
             "plan_run_steps",
             "plan_runs",
             "plans",

@@ -391,6 +391,8 @@ fn step_of(definition: &delego_protocol::PlanStepDefinition, agent: (String, u32
         coordinates: definition.coordinates.clone(),
         // Recorded by `fields_of` from the task Core resolves.
         tools: Vec::new(),
+        // The plan definition names a fan-out from M6 T6.6's protocol on.
+        fan_out: None,
     }
 }
 
@@ -1820,6 +1822,7 @@ mod tests {
             outputs: outputs.iter().map(|path| path.to_string()).collect(),
             coordinates: Vec::new(),
             tools: Vec::new(),
+            fan_out: None,
         }
     }
 
@@ -1835,6 +1838,8 @@ mod tests {
             ended_at: None,
             runs: vec![format!("run-{key}")],
             latest_run_status: None,
+            fan_out: false,
+            items: Vec::new(),
         }
     }
 

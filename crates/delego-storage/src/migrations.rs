@@ -150,6 +150,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0027_run_rowid_is_final.sql",
         sql: include_str!("../../../migrations/0027_run_rowid_is_final.sql"),
     },
+    Migration {
+        version: 28,
+        name: "0028_fan_out.sql",
+        sql: include_str!("../../../migrations/0028_fan_out.sql"),
+    },
 ];
 
 const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
