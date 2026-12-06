@@ -429,7 +429,7 @@ fn q23_at_most_three_items_run_at_once_and_trying_again_runs_only_the_failed_ite
 /// (Silviu, 6 Dec 2026, found in W4 live). Every item asks the person first, so it holds its
 /// budget until it is answered, whatever the timing.
 #[test]
-fn the_plans_limits_hold_for_a_fan_outs_items() {
+fn q24_the_plans_limits_hold_for_a_fan_outs_items() {
     let dir = fresh_dir("engine-fan-out", "limits");
     let _core = Core::start(&dir);
     let source = add_document(&dir);

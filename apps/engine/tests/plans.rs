@@ -312,7 +312,7 @@ fn a_plan_runs_its_steps_once_in_order_and_hands_each_its_inputs_exact_version()
 }
 
 #[test]
-fn a_spent_limit_makes_the_plan_wait_and_a_failed_step_can_be_tried_again_or_the_plan_stopped() {
+fn q24_a_spent_limit_makes_the_plan_wait_and_a_failed_step_is_tried_again_or_stopped() {
     let dir = fresh_dir("engine-plans", "waits");
     let _core = Core::start(&dir);
     let source = add_document(&dir);

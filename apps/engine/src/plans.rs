@@ -2517,7 +2517,7 @@ mod tests {
     /// Second independent review, 27 Nov 2026 (minor 4): a step that does not wait for a
     /// coordinator could read, from the board's artifact id, a version it may still send back.
     #[test]
-    fn the_board_hides_an_output_not_yet_checked_from_a_step_that_does_not_wait_for_its_check() {
+    fn q24_the_board_hides_an_unchecked_output_from_a_step_not_waiting_for_its_check() {
         let (mut plan, record) = fixture();
         // `board` coordinates `read`; `merge` waits for `read` and `board`; `side` waits for nothing.
         plan.fields.steps[1] = step("board", "INTERNAL", &["read"], &[]);
@@ -2897,7 +2897,7 @@ mod tests {
     /// Independent review, 27 Nov 2026 (finding 1): a CONFIDENTIAL coordinator's issue reached an
     /// INTERNAL step it sent back, and so that step's model.
     #[test]
-    fn an_issue_is_shown_only_to_a_step_whose_class_reaches_it() {
+    fn q24_an_issue_is_shown_only_to_a_step_whose_class_reaches_it() {
         let (mut plan, _) = fixture();
         plan.fields.steps[2].coordinates = vec!["read".to_string()];
         let issue = |id: &str, class: &str| delego_ledger::IssueRecord {
@@ -2954,7 +2954,7 @@ mod tests {
     }
 
     #[test]
-    fn the_board_lists_only_recorded_facts_and_hides_an_output_above_the_readers_class() {
+    fn q24_the_board_lists_only_recorded_facts_and_hides_an_output_above_the_readers_class() {
         let (plan, record) = fixture();
         let board = compose_board(&plan, &record, "merge", None, DataClass::Internal, &[]);
         assert!(
@@ -2980,7 +2980,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_is_shown_the_other_steps_notes_and_none_above_its_class() {
+    fn q24_a_step_is_shown_the_other_steps_notes_and_none_above_its_class() {
         let note = |seq: i64, step: &str, class: &str, text: &str| NoteRecord {
             plan_run_id: "plan-run".to_string(),
             seq,
@@ -3971,7 +3971,7 @@ mod tests {
     /// M6 T6.6: the board names a fan-out's items by number, status and version, never by their
     /// text, which a coordinator's model may have written.
     #[test]
-    fn the_board_shows_a_fan_outs_items_by_number_never_by_their_text() {
+    fn q24_the_board_shows_a_fan_outs_items_by_number_never_by_their_text() {
         let (plan, record) = fanned([
             StepStatus::Succeeded,
             StepStatus::Running,

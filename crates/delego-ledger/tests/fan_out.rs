@@ -941,7 +941,7 @@ fn a_coordinator_sends_back_one_item_and_only_that_item_runs_again_within_its_ow
 }
 
 #[test]
-fn a_coordinator_adds_an_item_within_the_limit_never_above_its_items_class() {
+fn q24_a_coordinator_adds_an_item_within_the_limit_never_above_its_items_class() {
     let (database, path, workspace) = workspace("add-item");
     let run = running(&database, workspace, checked_fan_out(1));
     let check_run = items_done_check_started(&database, &path, workspace, run);

@@ -297,7 +297,7 @@ The reviewer was an agent of the coding tool that did not write the change. It s
 1. **Critical: an issue's text crossed data classes.** Notes are filtered by class, but issues were not. A CONFIDENTIAL coordinator that sent an INTERNAL step back gave that step, and its model, the confidential words.
    - **Fix:** an issue now carries the class of the coordinator's run that wrote it (migration 0022, changed before any data folder outside the tests had it; `NewMove.data_class`, from the dispatcher's run context).
    - `issues_for` gives its text only to a step whose class reaches it. Otherwise the step learns only that it exists: "an issue you may not read".
-   - **Test:** `an_issue_is_shown_only_to_a_step_whose_class_reaches_it`.
+   - **Test:** `q24_an_issue_is_shown_only_to_a_step_whose_class_reaches_it`.
 2. **Important: a read was recorded as the step's output.** The executor took an artifact from any tool's receipt, so `artifact.read`'s receipt counted.
    - **Fix:** `written_ids` counts only `artifact.write`'s receipts, as the check by code does.
    - **Test:** `only_a_writes_receipt_says_what_a_run_wrote_never_a_reads`.
@@ -322,7 +322,7 @@ The reviewer was an agent of the coding tool that did not write the change. It s
    - a retry refused after the deadline, and a waiting plan that closes its ended steps (`a_retry_is_refused_after_the_deadline_and_a_waiting_plan_closes_its_ended_steps`).
 
    A retry's own room check cannot be exceeded by any reachable sequence; it is kept as a second line.
-4. **A step that does not use a coordinated step could still read its unchecked version** through `artifact.read`, from the board's artifact id. ADR-034 allows such a read, but the guarantee is now tighter: until the coordinator succeeded, the board shows that output as "not yet checked by its coordinator", without its id, to every step that neither is that step or its coordinator nor waits for the coordinator (`the_board_hides_an_output_not_yet_checked_from_a_step_that_does_not_wait_for_its_check`).
+4. **A step that does not use a coordinated step could still read its unchecked version** through `artifact.read`, from the board's artifact id. ADR-034 allows such a read, but the guarantee is now tighter: until the coordinator succeeded, the board shows that output as "not yet checked by its coordinator", without its id, to every step that neither is that step or its coordinator nor waits for the coordinator (`q24_the_board_hides_an_unchecked_output_from_a_step_not_waiting_for_its_check`).
 
 **The third review (28 Nov 2026), of `1537e1e` (the second review's fixes) and `4049da5` (T6.5 part 1: the shell's plan confirmation and the desktop's plan commands)**, by a new reviewer that did not write them. It found six issues. Each was checked against the code and found real, and each is fixed with a test that fails without its fix and passes with it:
 1. **Important: the board named an unchecked output above the reader's class.** The "not yet checked by its coordinator" line printed the output's path before the class was looked at. A CONFIDENTIAL step's path reached an INTERNAL step that does not wait for its coordinator.
@@ -1183,13 +1183,13 @@ What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat t
   - `plans::tests::an_ended_run_counts_what_it_used_and_one_still_running_all_it_was_given` and `what_a_plan_has_left_counts_a_running_run_whole_and_an_ended_one_by_its_use`;
   - the runtime's `a_receipts_tokens_are_the_tokens_its_response_used`;
   - `a_plan_runs_its_steps_once_in_order_and_hands_each_its_inputs_exact_version`: of 7 calls, `read` is given 5 and uses 3, and `merge` is given the 4 left; before the change it was given 2.
-  - `the_plans_limits_hold_for_a_fan_outs_items`, rewritten for the rule, on 18 calls:
+  - `q24_the_plans_limits_hold_for_a_fan_outs_items`, rewritten for the rule, on 18 calls:
     - items 1 to 3 hold 8, 8 and 2 while they wait for the person, and item 3 fails for lack of calls;
     - tried again, item 3 is given 8 of what items 1 and 2 did not use;
     - item 4 waits while item 3 holds them, and the plan does not stop;
     - item 4 then starts with the 4 left;
     - the plan's runs make exactly 18 model calls, and the plan waits, saying they used all 18.
-- **Mutations:** each guard undone in turn made `the_plans_limits_hold_for_a_fan_outs_items` fail:
+- **Mutations:** each guard undone in turn made `q24_the_plans_limits_hold_for_a_fan_outs_items` fail:
   - an ended run counting its budget;
   - the plan stopping while a run holds what is left;
   - a retry keeping its last run's budgets.
@@ -1202,6 +1202,24 @@ What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat t
 - Silviu tries a plan from the window.
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
+
+**Status (6 Dec 2026).** Built and passed locally; Windows CI next, then Silviu's try of a plan from the window and his confirmation of the walkthrough.
+- **Gate tests by id.** `ci/check-gate-tests.sh` protects every function named `q23_*` or `q24_*`: removing one, or ignoring it, fails the check unless a commit says why with a `Gate-Change:` trailer. `quality-gates.md` names where they are.
+  - **Q23**, plan recovery: six tests in `tests/recovery/main.rs` kill a real Core just before and just after a step's start is recorded and while a step runs, then the same for a fan-out's items; each step's or item's task exists once, the plan resumes in order and the merge runs once. Two more in `apps/engine/tests/fan_out.rs`: each item runs once as its own task, at most three at once, only the failed item tried again.
+  - **Q24**, team containment: 22 tests, in `apps/engine` (the board's rules in `src/plans.rs`, and `tests/plans.rs`, `tests/fan_out.rs`, `tests/proposals.rs`), `crates/delego-ledger/tests/` (`plans.rs`, `fan_out.rs`) and `crates/delego-tools/tests/builtin.rs`. They cover ownership, `artifact.read`, a hostile note, the coordinator's moves and envelope, the class filter of the board, notes and issues, fan-out items, proposals, and the limits across steps.
+  - **Eight tests renamed to carry the id**, unchanged otherwise, since each already proved a Q24 rule:
+    - in `apps/engine/src/plans.rs`: `q24_the_board_hides_an_unchecked_output_from_a_step_not_waiting_for_its_check`, `q24_an_issue_is_shown_only_to_a_step_whose_class_reaches_it`, `q24_the_board_lists_only_recorded_facts_and_hides_an_output_above_the_readers_class`, `q24_a_step_is_shown_the_other_steps_notes_and_none_above_its_class`, `q24_the_board_shows_a_fan_outs_items_by_number_never_by_their_text`;
+    - `q24_a_spent_limit_makes_the_plan_wait_and_a_failed_step_is_tried_again_or_stopped` (`apps/engine/tests/plans.rs`), `q24_the_plans_limits_hold_for_a_fan_outs_items` (`apps/engine/tests/fan_out.rs`) and `q24_a_coordinator_adds_an_item_within_the_limit_never_above_its_items_class` (`crates/delego-ledger/tests/fan_out.rs`).
+- **The three suites, 20 consecutive runs each** (6 Dec 2026, on the code of this commit):
+  - `bash ci/recovery-suite.sh 20`: "recovery suite: 20 consecutive runs passed". Each run: the 28 recovery tests, the six Q23 tests with plans and a fan-out in flight among them, then Q3, Q10 and Q11.
+  - `bash ci/network-suite.sh 20`: "network suite: 20 consecutive runs passed".
+  - `bash ci/ui-suite.sh 20`: "UI suite: 20 consecutive runs passed", each run 19 window tests with the real window, `t65_a_plan_with_its_coordinator_is_written_approved_natively_and_run_in_the_window` among them.
+- **Nothing about authority changed** (checked on `9955028^..HEAD`, from T6.0):
+  - `crates/delego-policy` gained only the three lines of `DenyReason::ToolChanged`, which the dispatcher uses to close an operation whose tool changed (sixth independent review); the policy never returns it, and `decide` and the policy's tests are unchanged;
+  - `tests/security/m4.rs` (Q4 to Q6) has no changed line, and passes in `check-all`;
+  - every step and item is an ordinary task and run, whose tools go through the dispatcher and the policy as before.
+- **The fast tests of the desktop (F8)** run in `ci/check-all.sh` (`npm --prefix apps/desktop test`) and in CI's desktop job ("Fast frontend tests (M6 T6.10)", passed in run 47685120459).
+- **The walkthrough:** `docs/review/M6-agent-teams.md`. It explains, in plain words and with links to the code and the tests, how a plan runs, how steps own their outputs, the board and notes, the coordinator's moves, fan-out, the shared limits, proposals, notes as memory, W4, and why authority did not change.
 
 ---
 
