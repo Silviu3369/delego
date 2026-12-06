@@ -1203,7 +1203,7 @@ What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat t
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
-**Status (6 Dec 2026).** Built and passed locally; Windows CI next, then Silviu's try of a plan from the window and his confirmation of the walkthrough.
+**Status (6 Dec 2026).** Done, but for Silviu's try of a plan from the window and his confirmation of the walkthrough. CI on Windows passed: run 47703582321 (commit `708f926`).
 - **Gate tests by id.** `ci/check-gate-tests.sh` protects every function named `q23_*` or `q24_*`: removing one, or ignoring it, fails the check unless a commit says why with a `Gate-Change:` trailer. `quality-gates.md` names where they are.
   - **Q23**, plan recovery: six tests in `tests/recovery/main.rs` kill a real Core just before and just after a step's start is recorded and while a step runs, then the same for a fan-out's items; each step's or item's task exists once, the plan resumes in order and the merge runs once. Two more in `apps/engine/tests/fan_out.rs`: each item runs once as its own task, at most three at once, only the failed item tried again.
   - **Q24**, team containment: 22 tests, in `apps/engine` (the board's rules in `src/plans.rs`, and `tests/plans.rs`, `tests/fan_out.rs`, `tests/proposals.rs`), `crates/delego-ledger/tests/` (`plans.rs`, `fan_out.rs`) and `crates/delego-tools/tests/builtin.rs`. They cover ownership, `artifact.read`, a hostile note, the coordinator's moves and envelope, the class filter of the board, notes and issues, fan-out items, proposals, and the limits across steps.
@@ -1226,11 +1226,11 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 ## M6 exit gate
 
 - [x] W4 runs end to end, scripted and once live, with its evidence recorded: T6.9 (6 Dec 2026), on Windows CI: run 47677314014
-- [ ] Q23 passes (plan recovery), and the recovery suite passes 20 consecutive runs with a plan in flight
-- [ ] Q24 passes (ownership, hostile note, coordinator moves, the board's class filter, limits across steps)
-- [ ] Nothing about authority changed: the policy tests and Q4 to Q6 pass unchanged, and every step's actions were decided as before
-- [ ] The fast tests of the desktop run in `check-all` and in CI (F8)
-- [ ] The recovery, network and UI suites each pass 20 consecutive local runs
+- [x] Q23 passes (plan recovery), and the recovery suite passes 20 consecutive runs with a plan in flight: T6.11 (6 Dec 2026), on Windows CI: run 47703582321
+- [x] Q24 passes (ownership, hostile note, coordinator moves, the board's class filter, limits across steps): T6.11 (6 Dec 2026), on Windows CI: run 47703582321
+- [x] Nothing about authority changed: the policy tests and Q4 to Q6 pass unchanged, and every step's actions were decided as before: T6.11 (6 Dec 2026), on Windows CI: run 47703582321
+- [x] The fast tests of the desktop run in `check-all` and in CI (F8): T6.10, in CI's desktop job since run 47685120459, and in run 47703582321
+- [x] The recovery, network and UI suites each pass 20 consecutive local runs: T6.11 (6 Dec 2026)
 - [ ] Silviu tries a plan from the window, and `docs/review/M6-agent-teams.md` is written and he confirms he can follow it
 
 Then M7's task list (daily-use hardening) is written in full, using what M6 taught us.
