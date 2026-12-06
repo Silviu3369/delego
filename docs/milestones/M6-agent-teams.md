@@ -1203,7 +1203,7 @@ What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat t
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
-**Status (6 Dec 2026).** Done, but for Silviu's try of a plan from the window and his confirmation of the walkthrough. CI on Windows passed: run 47703582321 (commit `708f926`).
+**Status (6 Dec 2026).** Done, but for Silviu's confirmation of the walkthrough; the plan was tried from the window at his request (below). CI on Windows passed: run 47703582321 (commit `708f926`).
 - **Gate tests by id.** `ci/check-gate-tests.sh` protects every function named `q23_*` or `q24_*`: removing one, or ignoring it, fails the check unless a commit says why with a `Gate-Change:` trailer. `quality-gates.md` names where they are.
   - **Q23**, plan recovery: six tests in `tests/recovery/main.rs` kill a real Core just before and just after a step's start is recorded and while a step runs, then the same for a fan-out's items; each step's or item's task exists once, the plan resumes in order and the merge runs once. Two more in `apps/engine/tests/fan_out.rs`: each item runs once as its own task, at most three at once, only the failed item tried again.
   - **Q24**, team containment: 22 tests, in `apps/engine` (the board's rules in `src/plans.rs`, and `tests/plans.rs`, `tests/fan_out.rs`, `tests/proposals.rs`), `crates/delego-ledger/tests/` (`plans.rs`, `fan_out.rs`) and `crates/delego-tools/tests/builtin.rs`. They cover ownership, `artifact.read`, a hostile note, the coordinator's moves and envelope, the class filter of the board, notes and issues, fan-out items, proposals, and the limits across steps.
@@ -1220,6 +1220,15 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
   - every step and item is an ordinary task and run, whose tools go through the dispatcher and the policy as before.
 - **The fast tests of the desktop (F8)** run in `ci/check-all.sh` (`npm --prefix apps/desktop test`) and in CI's desktop job ("Fast frontend tests (M6 T6.10)", passed in run 47685120459).
 - **The walkthrough:** `docs/review/M6-agent-teams.md`. It explains, in plain words and with links to the code and the tests, how a plan runs, how steps own their outputs, the board and notes, the coordinator's moves, fan-out, the shared limits, proposals, notes as memory, W4, and why authority did not change.
+- **A plan tried from the window** (6 Dec 2026, 23:49). Silviu asked Claude to run and test it in his place, through computer use ("ruleaza si testeaza tu in locul meu prin computer use"), and chose that the publication be approved.
+  - **The setup:** the release window, rebuilt from `708f926`, on the test data folder of T6.9's live run, with `deepseek-flash`. The plan was W4's first version, "Regional notes, merged and published": the one with 80 model calls that waited under the old rule of the limits (T6.9's first live finding).
+  - **Both confirmations in the native confirmation:** the plan's run, after reading its steps, models and limits, then the publication, after checking that its card named `reports/merged.json`, version 3, with the SHA-256 of the merge step's output and the repository `Silviu3369/delego-w2-test`.
+  - **The result:** plan run `01a24d8b-f250-7687-a2a6-812d8c03630a` SUCCEEDED in under two minutes, with 30 of its 80 model calls:
+    - the coordinator sent item 3 back with one issue (a finding that cited only a document's title), and marked it resolved after the item's second run;
+    - every one of its eight runs passed `run check`, and every event chain is intact, the plan run's 22 events included;
+    - the file in the repository, fetched at the receipt's commit `2a4fb36`, has the merged report's SHA-256 (`d70fab4a…`, 6,455 bytes).
+  - **The window** showed the board, the coordinator's two moves "checked by Delego against the plan", and the issue's text in the untrusted voice ("found by check's model · not verified").
+  - **Still Silviu's:** his confirmation that he can follow the walkthrough. The gate's last line is ticked then.
 
 ---
 
