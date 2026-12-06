@@ -1106,7 +1106,7 @@ Done when: W4 passes scripted and once live, with its evidence in this file.
 - **Scripted:** `apps/engine/tests/w4.rs` runs W4 through `ctl` on the fake repository and the fake server of every protocol family. `ci/check-all.sh` passed on the final code: 1,094 Rust tests and 33 fast window tests, 0 failures.
 - **Live:** W4 passed from the release window on `deepseek-flash` (`anthropic-messages`, the DeepSeek credit), on the third attempt. The first two attempts found two problems, below; the second one is fixed.
 - **Review:** T6.9 changed none of the security-critical crates (`delego-policy`, the `delego-tools` dispatcher, `delego-ledger`, `delego-win`). Its changes are in `delego-skills`, the fake model of `delego-models`, `delego-protocol`, Core, the window and the skills.
-- **CI on Windows** runs with the push to `main`.
+- **CI on Windows** passed: run 47677314014 (commit `22da380`).
 
 Silviu decided (6 Dec 2026, each as recommended):
 - **The publication is the plan's last step:** a Courier step, with the account chosen when the plan is written.
@@ -1183,7 +1183,7 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 
 ## M6 exit gate
 
-- [ ] W4 runs end to end, scripted and once live, with its evidence recorded
+- [x] W4 runs end to end, scripted and once live, with its evidence recorded: T6.9 (6 Dec 2026), on Windows CI: run 47677314014
 - [ ] Q23 passes (plan recovery), and the recovery suite passes 20 consecutive runs with a plan in flight
 - [ ] Q24 passes (ownership, hostile note, coordinator moves, the board's class filter, limits across steps)
 - [ ] Nothing about authority changed: the policy tests and Q4 to Q6 pass unchanged, and every step's actions were decided as before
