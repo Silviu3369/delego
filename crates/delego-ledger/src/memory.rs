@@ -14,10 +14,13 @@
 //!   expiry, and a kept item citing a document that has a newer version, added after the item
 //!   was last decided. Keeping it again after a look clears the review.
 //! - Every change is an event on the workspace stream, in the same transaction.
+//! - A step's note becomes a candidate only by the person's act ([`propose_note_as_memory`], M6
+//!   T6.8): only an observation, with exactly its text, its class, the run that wrote it and that
+//!   run's taint, resting on a passage that run could read. A note becomes at most one candidate.
 
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
-use delego_domain::{DataClass, EventId, MemoryItemId, RunId, Timestamp, WorkspaceId};
+use delego_domain::{DataClass, EventId, MemoryItemId, PlanRunId, RunId, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -74,6 +77,27 @@ pub struct MemoryProposal {
     pub key: String,
 }
 
+/// The note a memory item comes from (M6 T6.8): its plan run, its number there and its step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryNote {
+    pub plan_run_id: String,
+    pub seq: i64,
+    pub step_key: String,
+}
+
+/// The person's act of proposing a step's note as memory (M6 T6.8; Silviu, 6 Dec 2026).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteForMemory {
+    /// The candidate's id, if the note has none yet.
+    pub id: MemoryItemId,
+    pub workspace: WorkspaceId,
+    pub plan_run: PlanRunId,
+    /// The note's number in its plan run.
+    pub seq: i64,
+    /// Who proposed it: the person.
+    pub by: String,
+}
+
 /// One version of a memory item, as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryRecord {
@@ -91,6 +115,8 @@ pub struct MemoryRecord {
     pub expires_at: Option<Timestamp>,
     pub supersedes: Option<String>,
     pub created_at: Timestamp,
+    /// The note it comes from, if the person proposed a step's note (M6 T6.8).
+    pub note: Option<MemoryNote>,
 }
 
 fn invalid(reason: impl Into<String>) -> LedgerError {
@@ -241,6 +267,169 @@ pub fn propose_memory(
     })
 }
 
+fn note_json(note: &MemoryNote) -> Value {
+    json!({"plan_run_id": note.plan_run_id, "seq": note.seq, "step_key": note.step_key})
+}
+
+/// A step's note as stored in `plan_notes` (M6 T6.8): named fields, so no two columns can be
+/// swapped silently.
+struct StoredNote {
+    step_key: String,
+    /// The run that wrote it.
+    run: String,
+    kind: String,
+    text: String,
+    passage_json: Option<String>,
+    data_class: String,
+}
+
+/// Note `seq` of plan run `plan_run`, if that plan run is `workspace`'s. Another workspace's plan
+/// run reads as having no such note, so its existence is not revealed.
+fn stored_note(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    plan_run: &str,
+    seq: i64,
+) -> Result<Option<StoredNote>, LedgerError> {
+    let note = tx
+        .query_row(
+            "SELECT n.step_key, n.run_id, n.kind, n.text, n.passage_json, n.data_class
+             FROM plan_notes n JOIN plan_runs p ON p.id = n.plan_run_id
+             WHERE n.plan_run_id = ?1 AND n.seq = ?2 AND p.workspace_id = ?3",
+            params![plan_run, seq, workspace.to_string()],
+            |row| {
+                Ok(StoredNote {
+                    step_key: row.get(0)?,
+                    run: row.get(1)?,
+                    kind: row.get(2)?,
+                    text: row.get(3)?,
+                    passage_json: row.get(4)?,
+                    data_class: row.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(note)
+}
+
+/// The passage a stored note rests on, as a memory source: none, or exactly one
+/// `{"source_id", "passage"}`. Anything else is refused here, never read with a default.
+fn note_sources(passage_json: Option<&str>) -> Result<Vec<MemorySource>, LedgerError> {
+    let Some(passage_json) = passage_json else {
+        return Ok(Vec::new());
+    };
+    let malformed = || invalid("a stored note's passage is malformed");
+    let passage: Value = serde_json::from_str(passage_json).map_err(|_| malformed())?;
+    let source_id = passage["source_id"].as_str().ok_or_else(malformed)?;
+    let ordinal = passage["passage"].as_u64().ok_or_else(malformed)?;
+    let ordinal = u32::try_from(ordinal).map_err(|_| malformed())?;
+    Ok(vec![MemorySource {
+        source_id: source_id.to_string(),
+        passage: ordinal,
+    }])
+}
+
+/// The latest version of the item first proposed with `key`, if any: an item as it is now, so
+/// a note proposed again never answers a version the person has since corrected.
+fn latest_version_for_key(tx: &Connection, key: &str) -> Result<Option<String>, LedgerError> {
+    let id = tx
+        .query_row(
+            "SELECT id FROM memory_items
+             WHERE memory_id = (SELECT memory_id FROM memory_items WHERE proposal_key = ?1)
+             ORDER BY version DESC LIMIT 1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(id)
+}
+
+/// The person proposes a step's note as a memory candidate (M6 T6.8; Silviu, 6 Dec 2026): it is
+/// recorded as PROPOSED, with `memory.proposed`, and becomes memory only when the person keeps
+/// it. Invariants: only an observation of a plan run of `workspace`; exactly its text; the note's
+/// data class, never SECRET; the run that wrote it as the proposing run, with that run's taint;
+/// the passage it rests on, if any, one that run could read. A note becomes at most one
+/// candidate: proposing it again answers that item's latest version as it is, so a rejected one
+/// stays rejected.
+pub fn propose_note_as_memory(
+    database: &Database,
+    proposal: NoteForMemory,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<MemoryRecord, LedgerError> {
+    database.writer().transact(move |tx| {
+        let plan_run = proposal.plan_run.to_string();
+        let seq = proposal.seq;
+        let Some(note) = stored_note(tx, proposal.workspace, &plan_run, seq)? else {
+            return Err(invalid(format!("plan run `{plan_run}` has no note {seq}")));
+        };
+        // A note becomes at most one candidate, checked before anything else about it.
+        let key = format!("note:{plan_run}:{seq}");
+        if let Some(id) = latest_version_for_key(tx, &key)? {
+            return read(tx, &id, now)?.ok_or_else(|| invalid("the earlier proposal is gone"));
+        }
+        if note.kind != "OBSERVATION" {
+            return Err(invalid(
+                "only an observation becomes memory: a question or a blocker is not a fact to \
+                 remember",
+            ));
+        }
+        check_memory_statement(&note.text).map_err(invalid)?;
+        let class =
+            DataClass::parse(&note.data_class).ok_or_else(|| invalid("a stored note's class"))?;
+        if class == DataClass::Secret {
+            return Err(invalid("secret data is never kept as memory"));
+        }
+        let sources = note_sources(note.passage_json.as_deref())?;
+        check_sources(tx, proposal.workspace, class, &sources)?;
+        let taint: i64 = tx.query_row(
+            "SELECT taint FROM runs WHERE id = ?1",
+            params![note.run],
+            |row| row.get(0),
+        )?;
+        let origin = MemoryNote {
+            plan_run_id: plan_run.clone(),
+            seq,
+            step_key: note.step_key,
+        };
+        let id = proposal.id.to_string();
+        let sources = sources_json(&sources);
+        tx.execute(
+            "INSERT INTO memory_items (id, memory_id, version, workspace_id, statement,
+                                       sources_json, data_class, proposed_by_run, proposal_key,
+                                       tainted, status, created_at, note_json)
+             VALUES (?1, ?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'PROPOSED', ?9, ?10)",
+            params![
+                id,
+                proposal.workspace.to_string(),
+                note.text,
+                sources.to_string(),
+                class.as_str(),
+                note.run,
+                key,
+                taint,
+                now.unix_millis(),
+                note_json(&origin).to_string()
+            ],
+        )?;
+        let payload = json!({
+            "memory_item_id": id,
+            "memory_id": id,
+            "version": 1,
+            "run": note.run,
+            "tainted": taint == 1,
+            "data_class": class.as_str(),
+            "sources": sources,
+            "statement": note.text,
+            "note": {"plan_run_id": origin.plan_run_id, "seq": origin.seq, "step": origin.step_key},
+            "by": proposal.by,
+        });
+        let stream = StreamId::Workspace(proposal.workspace);
+        append_with_payload(tx, event_id, stream, "memory.proposed", &payload, now)?;
+        read(tx, &id, now)?.ok_or_else(|| invalid("the proposal is gone"))
+    })
+}
+
 /// The stored status of the latest version `id` of an item of `workspace`, or an error.
 fn decidable(tx: &Connection, workspace: WorkspaceId, id: &str) -> Result<String, LedgerError> {
     let found: Option<(String, String)> = tx
@@ -378,8 +567,8 @@ pub fn correct_memory(
             "INSERT INTO memory_items (id, memory_id, version, workspace_id, statement,
                                        sources_json, data_class, proposed_by_run, tainted,
                                        status, decided_by, decided_at, expires_at, supersedes,
-                                       created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'KEPT', ?10, ?11, ?12, ?13, ?11)",
+                                       created_at, note_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'KEPT', ?10, ?11, ?12, ?13, ?11, ?14)",
             params![
                 new,
                 old.memory_id,
@@ -393,7 +582,8 @@ pub fn correct_memory(
                 decided_by,
                 now.unix_millis(),
                 expires_at.map(Timestamp::unix_millis),
-                id
+                id,
+                old.note.as_ref().map(|note| note_json(note).to_string())
             ],
         )?;
         let payload = json!({
@@ -457,6 +647,7 @@ struct Row {
     expires_at: Option<i64>,
     supersedes: Option<String>,
     created_at: i64,
+    note: Option<String>,
 }
 
 fn corrupt(what: &str) -> LedgerError {
@@ -472,7 +663,7 @@ fn read(
         .query_row(
             "SELECT id, memory_id, version, statement, sources_json, data_class,
                     proposed_by_run, tainted, status, decided_by, decided_at, expires_at,
-                    supersedes, created_at, workspace_id
+                    supersedes, created_at, workspace_id, note_json
              FROM memory_items WHERE id = ?1",
             params![id],
             |row| {
@@ -492,6 +683,7 @@ fn read(
                         expires_at: row.get(11)?,
                         supersedes: row.get(12)?,
                         created_at: row.get(13)?,
+                        note: row.get(15)?,
                     },
                     row.get::<_, String>(14)?,
                 ))
@@ -521,6 +713,23 @@ fn read(
         "SUPERSEDED" => MemoryStatus::Superseded,
         _ => return Err(corrupt("status")),
     };
+    let note = match &row.note {
+        None => None,
+        Some(text) => {
+            let note: Value = serde_json::from_str(text).map_err(|_| corrupt("note"))?;
+            Some(MemoryNote {
+                plan_run_id: note["plan_run_id"]
+                    .as_str()
+                    .ok_or_else(|| corrupt("note"))?
+                    .to_string(),
+                seq: note["seq"].as_i64().ok_or_else(|| corrupt("note"))?,
+                step_key: note["step_key"]
+                    .as_str()
+                    .ok_or_else(|| corrupt("note"))?
+                    .to_string(),
+            })
+        }
+    };
     let decided_at = row.decided_at.map(Timestamp::from_unix_millis);
     let expires_at = row.expires_at.map(Timestamp::from_unix_millis);
     let status = match stored {
@@ -547,6 +756,7 @@ fn read(
         expires_at,
         supersedes: row.supersedes,
         created_at: Timestamp::from_unix_millis(row.created_at),
+        note,
     }))
 }
 

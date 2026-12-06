@@ -53,6 +53,7 @@
     "allow-memory-list",
     "allow-memory-keep",
     "allow-memory-reject",
+    "allow-memory-propose-note",
     "allow-memory-correct",
     "allow-routine-list",
     "allow-routine-get",

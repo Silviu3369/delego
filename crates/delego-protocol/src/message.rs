@@ -228,6 +228,8 @@ pub enum Message {
     MemoryRejected(MemoryRejected),
     MemoryCorrect(MemoryCorrect),
     MemoryCorrected(MemoryCorrected),
+    MemoryProposeNote(MemoryProposeNote),
+    MemoryNoteProposed(MemoryNoteProposed),
     RoutineAdd(RoutineAdd),
     RoutineAdded(RoutineAdded),
     RoutineUpdate(RoutineUpdate),
@@ -268,7 +270,7 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 149] = [
+    pub const KINDS: [&'static str; 151] = [
         "error",
         "health.get",
         "health.status",
@@ -382,6 +384,8 @@ impl Message {
         "memory.rejected",
         "memory.correct",
         "memory.corrected",
+        "memory.propose_note",
+        "memory.note_proposed",
         "routine.add",
         "routine.added",
         "routine.update",
@@ -536,6 +540,8 @@ impl Message {
             Message::MemoryRejected(_) => "memory.rejected",
             Message::MemoryCorrect(_) => "memory.correct",
             Message::MemoryCorrected(_) => "memory.corrected",
+            Message::MemoryProposeNote(_) => "memory.propose_note",
+            Message::MemoryNoteProposed(_) => "memory.note_proposed",
             Message::RoutineAdd(_) => "routine.add",
             Message::RoutineAdded(_) => "routine.added",
             Message::RoutineUpdate(_) => "routine.update",
@@ -691,6 +697,8 @@ impl Message {
             Message::MemoryRejected(body) => serde_json::to_value(body),
             Message::MemoryCorrect(body) => serde_json::to_value(body),
             Message::MemoryCorrected(body) => serde_json::to_value(body),
+            Message::MemoryProposeNote(body) => serde_json::to_value(body),
+            Message::MemoryNoteProposed(body) => serde_json::to_value(body),
             Message::RoutineAdd(body) => serde_json::to_value(body),
             Message::RoutineAdded(body) => serde_json::to_value(body),
             Message::RoutineUpdate(body) => serde_json::to_value(body),
@@ -874,6 +882,12 @@ impl Message {
             "memory.rejected" => parse("memory.rejected", body).map(Message::MemoryRejected),
             "memory.correct" => parse("memory.correct", body).map(Message::MemoryCorrect),
             "memory.corrected" => parse("memory.corrected", body).map(Message::MemoryCorrected),
+            "memory.propose_note" => {
+                parse("memory.propose_note", body).map(Message::MemoryProposeNote)
+            }
+            "memory.note_proposed" => {
+                parse("memory.note_proposed", body).map(Message::MemoryNoteProposed)
+            }
             "routine.add" => parse("routine.add", body).map(Message::RoutineAdd),
             "routine.added" => parse("routine.added", body).map(Message::RoutineAdded),
             "routine.update" => parse("routine.update", body).map(Message::RoutineUpdate),
@@ -1463,6 +1477,19 @@ pub struct MemoryItemView {
     /// The version this one corrected.
     pub supersedes: Option<String>,
     pub created_at_ms: i64,
+    /// The plan step's note it comes from, when the person proposed one (M6 T6.8): its words
+    /// are that step's model's, and `proposed_by_run` is the run that wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<MemoryNoteView>,
+}
+
+/// The note a memory item comes from (M6 T6.8): its plan run, its number there and its step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryNoteView {
+    pub plan_run_id: String,
+    pub seq: i64,
+    pub step: String,
 }
 
 /// Body of `memory.list`: no fields.
@@ -1531,6 +1558,24 @@ pub struct MemoryCorrect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryCorrected {
+    pub item: MemoryItemView,
+}
+
+/// Body of `memory.propose_note` (M6 T6.8; Silviu, 6 Dec 2026): the person proposes a plan
+/// step's observation as a memory candidate, with exactly its text. It only proposes: the item
+/// is kept only through `memory.keep`, so any client may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryProposeNote {
+    pub plan_run_id: String,
+    /// The note's number in its plan run.
+    pub seq: i64,
+}
+
+/// Body of `memory.note_proposed`: the candidate, PROPOSED (or the one the note already became).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryNoteProposed {
     pub item: MemoryItemView,
 }
 

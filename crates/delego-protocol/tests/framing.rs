@@ -806,6 +806,13 @@ fn round_trip_of_every_message_kind() {
         Message::MemoryCorrected(MemoryCorrected {
             item: memory_item(),
         }),
+        Message::MemoryProposeNote(delego_protocol::MemoryProposeNote {
+            plan_run_id: "p".to_string(),
+            seq: 2,
+        }),
+        Message::MemoryNoteProposed(delego_protocol::MemoryNoteProposed {
+            item: memory_item(),
+        }),
         Message::RoutineAdd(RoutineAdd {
             routine: routine_definition(),
         }),
@@ -1481,5 +1488,10 @@ fn memory_item() -> MemoryItemView {
         expires_at_ms: None,
         supersedes: None,
         created_at_ms: 1,
+        note: Some(delego_protocol::MemoryNoteView {
+            plan_run_id: "p".to_string(),
+            seq: 2,
+            step: "read".to_string(),
+        }),
     }
 }

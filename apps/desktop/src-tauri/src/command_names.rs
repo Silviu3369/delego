@@ -56,6 +56,7 @@ pub const COMMANDS: &[&str] = &[
     "memory_keep",
     "memory_reject",
     "memory_correct",
+    "memory_propose_note",
     "routine_list",
     "routine_get",
     "routine_add",

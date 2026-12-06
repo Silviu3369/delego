@@ -39,6 +39,17 @@
           "description": "This version's id.",
           "type": "string"
         },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryNoteView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plan step's note it comes from, when the person proposed one (M6 T6.8): its words\nare that step's model's, and `proposed_by_run` is the run that wrote it."
+        },
         "proposed_by_run": {
           "description": "The run whose model proposed it.",
           "type": [
@@ -84,6 +95,28 @@
         "tainted",
         "status",
         "created_at_ms"
+      ],
+      "type": "object"
+    },
+    "MemoryNoteView": {
+      "additionalProperties": false,
+      "description": "The note a memory item comes from (M6 T6.8): its plan run, its number there and its step.",
+      "properties": {
+        "plan_run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan_run_id",
+        "seq",
+        "step"
       ],
       "type": "object"
     }

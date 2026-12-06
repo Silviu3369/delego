@@ -156,6 +156,19 @@ pub struct MemoryPin {
     pub proposed_by_run: Option<String>,
     #[serde(default)]
     pub origin_tainted: bool,
+    /// The plan step's note it comes from, when the person proposed one (M6 T6.8): then
+    /// `proposed_by_run` is the run that wrote the note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_note: Option<MemoryNotePin>,
+}
+
+/// The note a kept memory item comes from (M6 T6.8): its plan run, its number and its step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryNotePin {
+    pub plan_run_id: String,
+    pub seq: i64,
+    pub step: String,
 }
 
 /// The agent a run follows (M5 T5.3). A task names `id`; when Core creates the run it pins the

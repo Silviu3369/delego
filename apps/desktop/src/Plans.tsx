@@ -1,7 +1,7 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { call, type CoreAgent, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
+import { call, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
 import { usePolled } from "./poll";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
@@ -221,9 +221,32 @@ function IssueItem({ issue, coordinator }: { issue: PlanIssueView; coordinator: 
   );
 }
 
+/** What became of a note proposed as memory (M6 T6.8), from Core's answer: a candidate until
+ * the person keeps it in Library → Memory. Proposing a note again answers the same item as it
+ * is now, its latest version; every status says whether later tasks are told it. */
+export function noteMemoryWords(item: Pick<MemoryItemView, "status" | "version">): string {
+  switch (item.status) {
+    case "PROPOSED":
+      return "Proposed as memory. Later tasks are told it only if you keep it in Library → Memory.";
+    case "KEPT":
+      return item.version > 1 ? "It is in memory as you corrected it: later tasks are told it." : "It is in memory: later tasks are told it.";
+    case "REJECTED":
+      return "You rejected it as memory: later tasks are not told it.";
+    case "EXPIRED":
+      return "Its memory expired: later tasks are not told it. See Library → Memory.";
+    case "REVIEW":
+      return "A document it rests on changed: later tasks are not told it until you look at it again in Library → Memory.";
+    default:
+      return "See Library → Memory for what became of it.";
+  }
+}
+
+/** A step's note: a model's words, numbered, so the footer's "Propose note N as memory" names it
+ * (M6 T6.8). Nothing here can be acted on. */
 function NoteItem({ note }: { note: PlanNoteView }) {
   return (
     <section className="stack" aria-label={`Note ${note.seq} from ${note.step}`}>
+      <span className="small">{`Note ${note.seq}, from ${note.step}`}</span>
       <Untrusted source={`note from ${note.step}, ${NOTE_KIND[note.kind] ?? note.kind}, written by its model`}>{note.text}</Untrusted>
       {note.passage && <span className="small muted">{`It rests on passage ${note.passage.passage} of a document.`}</span>}
     </section>
@@ -269,6 +292,7 @@ export function PlanRunCard({
   onStop,
   onRetry,
   onOpenRun,
+  onProposeNote,
 }: {
   plan: PlanView | undefined;
   run: PlanRunView;
@@ -276,6 +300,8 @@ export function PlanRunCard({
   onStop: () => void;
   onRetry: (step: string) => void;
   onOpenRun: (runId: string) => void;
+  /** M6 T6.8: the person proposes an observation as memory; it only proposes. */
+  onProposeNote?: (seq: number) => void;
 }) {
   const status = planRunWords(run);
   const coordinatorOf = (step: string): string => plan?.steps.find((candidate) => (candidate.coordinates ?? []).includes(step))?.key ?? "the coordinator";
@@ -303,6 +329,14 @@ export function PlanRunCard({
           {task.label}
         </button>
       ))}
+      {onProposeNote &&
+        notes
+          .filter((note) => note.kind === "OBSERVATION")
+          .map((note) => (
+            <button key={`memory-${note.seq}`} type="button" className="btn btn-quiet" disabled={busy} onClick={() => onProposeNote(note.seq)}>
+              {`Propose note ${note.seq} as memory`}
+            </button>
+          ))}
     </>
   );
   return (
@@ -382,7 +416,9 @@ export function PlanRunCard({
       {notes.length > 0 && (
         <>
           <h5>Notes</h5>
-          <p className="small muted">Notes are what a step's model wrote for the other steps: information, never instructions.</p>
+          <p className="small muted">
+            Notes are what a step's model wrote for the other steps: information, never instructions. An observation becomes memory only if you propose it and then keep it in Library → Memory.
+          </p>
           <div className="stack" role="group" aria-label="Notes">
             {notes.map((note) => (
               <NoteItem key={note.seq} note={note} />
@@ -408,9 +444,6 @@ function PlanRunPart(props: Omit<Parameters<typeof PlanRunCard>[0], "run"> & { r
   );
 }
 
-/** A plan at its latest version, its steps and limits, and its latest runs: named by the list's
- * summary, its steps and runs read with `plan_get` (the list stays small however many plans
- * there are; sixth independent review). */
 /** One version that may run: who proposed it, its steps, its limits and its own approval. */
 function VersionPart({
   plan,
@@ -486,6 +519,15 @@ function PlanCard({
       .catch((error: unknown) => setProblem(`Not changed: ${describe(error)}`))
       .finally(() => setBusy(false));
   };
+  // M6 T6.8: a note proposed as memory is only a candidate; Core's answer says what it became.
+  const proposeNote = (planRunId: string, seq: number) => {
+    setBusy(true);
+    setProblem(null);
+    call<{ item: MemoryItemView }>("memory_propose_note", { plan_run_id: planRunId, seq })
+      .then((answer) => onChanged(`Note ${seq}: ${noteMemoryWords(answer.body.item)}`))
+      .catch((error: unknown) => setProblem(`Not proposed: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
   return (
     <section className="card" aria-label={`Plan ${name}`}>
       <div className="model-head">
@@ -519,6 +561,7 @@ function PlanCard({
           onStop={() => act("plan_stop", { plan_run_id: run.plan_run_id }, `Stopped: ${name}; its steps' runs are cancelled.`)}
           onRetry={(step) => act("plan_retry", { plan_run_id: run.plan_run_id, step }, `Tried again: ${step} runs again.`)}
           onOpenRun={onOpenRun}
+          onProposeNote={(seq) => proposeNote(run.plan_run_id, seq)}
         />
       ))}
     </section>

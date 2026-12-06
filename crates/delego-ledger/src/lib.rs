@@ -38,9 +38,9 @@ pub use events::{
 };
 pub use leases::{Lease, claim, lease_holder, release, renew};
 pub use memory::{
-    MEMORY_SOURCES_MAX, MEMORY_STATEMENT_MAX_CHARS, MemoryProposal, MemoryRecord, MemorySource,
-    MemoryStatus, check_memory_statement, correct_memory, keep_memory, memory_item, memory_items,
-    propose_memory, reject_memory,
+    MEMORY_SOURCES_MAX, MEMORY_STATEMENT_MAX_CHARS, MemoryNote, MemoryProposal, MemoryRecord,
+    MemorySource, MemoryStatus, NoteForMemory, check_memory_statement, correct_memory, keep_memory,
+    memory_item, memory_items, propose_memory, propose_note_as_memory, reject_memory,
 };
 pub use operations::{
     Fence, NewOperation, OperationKind, OperationRecord, Proposal, ToolIdentity, idempotency_key,

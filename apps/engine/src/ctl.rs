@@ -539,6 +539,9 @@ pub enum MemoryCommand {
     },
     /// Rejects an item: later runs are not told it.
     Reject { id: String },
+    /// Proposes note N of a plan run, an observation, as a memory candidate with exactly its
+    /// text (M6 T6.8). It is kept only by `memory keep`.
+    FromNote { plan_run: String, seq: i64 },
     /// Corrects an item: a new version with this statement, kept; the old one superseded.
     /// Development builds only, as keeping.
     #[cfg(feature = "dev-approvals")]
@@ -851,6 +854,12 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Memory(MemoryCommand::Reject { id }) => {
             Message::MemoryReject(delego_protocol::MemoryReject {
                 memory_item_id: id.clone(),
+            })
+        }
+        CtlCommand::Memory(MemoryCommand::FromNote { plan_run, seq }) => {
+            Message::MemoryProposeNote(delego_protocol::MemoryProposeNote {
+                plan_run_id: plan_run.clone(),
+                seq: *seq,
             })
         }
         #[cfg(feature = "dev-approvals")]

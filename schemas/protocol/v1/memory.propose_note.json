@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `memory.propose_note` (M6 T6.8; Silviu, 6 Dec 2026): the person proposes a plan\nstep's observation as a memory candidate, with exactly its text. It only proposes: the item\nis kept only through `memory.keep`, so any client may send it.",
+  "properties": {
+    "plan_run_id": {
+      "type": "string"
+    },
+    "seq": {
+      "description": "The note's number in its plan run.",
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "plan_run_id",
+    "seq"
+  ],
+  "title": "MemoryProposeNote",
+  "type": "object"
+}

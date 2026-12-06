@@ -171,6 +171,16 @@ Reports (versions, producing task and agent, evidence, safe text preview), Docum
 
 As built (M5 T5.8, `Memory.tsx`): Library → Memory groups each fact at its latest version under "Proposed, waiting for your yes", "Needs a look" (a document it rests on changed, or it expired), "Kept" and "Rejected". A proposed fact is shown in the "not verified" voice ("Proposed by a task's model"), with where it comes from (a task's model, and whether that task had read content Delego cannot vouch for), its data class, "Open the task that proposed it" and "Show passage N" for each passage it rests on. "Keep it for" offers no end (the default), 30 days, 90 days or 1 year. "Keep…" and "Correct…" ("Your statement", then "Keep the correction…") open the native confirmation, which shows the statement from Core's record, where it comes from, what it rests on and until when ("Keep it", "Keep the correction"); "Reject" needs none. Earlier versions stay listed under the fact. Window test: `t58_a_fact_is_kept_corrected_and_rejected_in_the_window_and_the_next_run_is_told_it`.
 
+As built (M6 T6.8, `Plans.tsx`, `Memory.tsx`): a plan step's note proposed as memory.
+- **On the run's card:** the notes are numbered ("Note 1, from read"). The footer offers "Propose note N as memory" for each observation, never for a question or a blocker.
+- **Proposing only proposes.** The page then says, from Core's answer, what became of the item and whether later tasks are told it: "Proposed as memory. Later tasks are told it only if you keep it in Library → Memory.", or that it is in memory, rejected, expired, or waiting for a look.
+- **In Library → Memory:**
+  - such a fact is "A note of step read, written by its model · not verified";
+  - it comes from "note 2 of step read in a plan run; its words are that step's model's", and once you corrected it, from "your correction of note 2 of step read in a plan run, which that step's model wrote";
+  - it offers "Open the task that wrote it";
+  - keeping it is the same native confirmation.
+- **Fast tests:** `src/plans.test.tsx`.
+
 ### 4.8 Permissions
 
 Waiting for your answer; where documents may go (per class: only this computer, this computer and my network, also online models; Secret never); what each agent may do; standing permissions (M5 T5.17: each with what it lets run alone, its account by name, its fixed arguments, data class, until when and its uses, and "Revoke…"; one is made only from an approval's card, "Also allow the same action without asking" for 7, 30 or 90 days, or, for a public search that leaves this computer, "Also allow any question to this server without asking" (M5 T5.12), `security.md` §5.1); your answers; proof (check the record; export a verifiable record, M7).

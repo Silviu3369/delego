@@ -56,6 +56,7 @@ export type Command =
   | "memory_list"
   | "memory_keep"
   | "memory_reject"
+  | "memory_propose_note"
   | "memory_correct"
   | "routine_list"
   | "routine_get"
@@ -283,6 +284,9 @@ export type MemoryItemView = {
   expires_at_ms: number | null;
   supersedes: string | null;
   created_at_ms: number;
+  /** M6 T6.8: the plan step's note it comes from, when you proposed one; its words are that
+   * step's model's, and `proposed_by_run` is the run that wrote it. */
+  note?: { plan_run_id: string; seq: number; step: string } | null;
 };
 
 /** One version of a routine (M5 T5.9, T5.10), as Core lists it. */

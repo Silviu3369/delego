@@ -976,12 +976,24 @@ impl<G: ModelGateway> Engine<G> {
         // (Silviu, 21 Nov 2026); the manifest says which run proposed it and whether that run
         // was tainted. Not required: beyond the slot's budget the oldest are left out.
         for pin in &config.memory {
-            let provenance = match &pin.proposed_by_run {
-                Some(run) if pin.origin_tainted => {
-                    format!("memory kept by the person; proposed by run {run} (tainted)")
+            let tainted = if pin.origin_tainted { " (tainted)" } else { "" };
+            let provenance = match (&pin.from_note, &pin.proposed_by_run) {
+                // M6 T6.8: a plan step's note the person proposed and kept: its words are the
+                // step's model's until the person corrects it, then the person's.
+                (Some(note), Some(run)) if pin.version > 1 => format!(
+                    "memory corrected and kept by the person; first from note {} of step `{}` in \
+                     plan run {}, written by run {run}{tainted}",
+                    note.seq, note.step, note.plan_run_id
+                ),
+                (Some(note), Some(run)) => format!(
+                    "memory kept by the person; from note {} of step `{}` in plan run {}, \
+                     written by run {run}{tainted}",
+                    note.seq, note.step, note.plan_run_id
+                ),
+                (_, Some(run)) => {
+                    format!("memory kept by the person; proposed by run {run}{tainted}")
                 }
-                Some(run) => format!("memory kept by the person; proposed by run {run}"),
-                None => "memory kept by the person".to_string(),
+                (_, None) => "memory kept by the person".to_string(),
             };
             let mut entry = item(
                 format!("memory.{}", pin.memory_id),

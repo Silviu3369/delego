@@ -5,7 +5,8 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoreAgent, PlanItemView, PlanRunView, PlanView } from "./core";
-import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, originWords, planDefinition, planRunWords, proposerWords, runnableVersions } from "./Plans";
+import { memoryOriginWords } from "./Memory";
+import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, noteMemoryWords, originWords, planDefinition, planRunWords, proposerWords, runnableVersions } from "./Plans";
 
 afterEach(cleanup);
 
@@ -75,8 +76,8 @@ function runOf(status: string, override: Partial<PlanRunView> = {}): PlanRunView
   };
 }
 
-function card(run: PlanRunView, handlers: { onStop?: () => void; onRetry?: (step: string) => void; onOpenRun?: (id: string) => void } = {}) {
-  render(<PlanRunCard plan={PLAN} run={run} busy={false} onStop={handlers.onStop ?? (() => {})} onRetry={handlers.onRetry ?? (() => {})} onOpenRun={handlers.onOpenRun ?? (() => {})} />);
+function card(run: PlanRunView, handlers: { onStop?: () => void; onRetry?: (step: string) => void; onOpenRun?: (id: string) => void; onProposeNote?: (seq: number) => void } = {}) {
+  render(<PlanRunCard plan={PLAN} run={run} busy={false} onStop={handlers.onStop ?? (() => {})} onRetry={handlers.onRetry ?? (() => {})} onOpenRun={handlers.onOpenRun ?? (() => {})} onProposeNote={handlers.onProposeNote} />);
   return screen.getByRole("region", { name: /^Run of Read, then check, version 2/ });
 }
 
@@ -386,5 +387,54 @@ describe("a proposed version's fan-out", () => {
     const quoted = [...steps.querySelectorAll("blockquote.untrusted")].map((quote) => quote.textContent ?? "");
     expect(quoted.some((text) => text.includes(HOSTILE))).toBe(true);
     expect(steps.querySelectorAll("img, script, iframe")).toHaveLength(0);
+  });
+});
+
+// ---- M6 T6.8: notes proposed as memory (Silviu, 6 Dec 2026) ----
+
+describe("a note proposed as memory", () => {
+  it("is offered for an observation only, in the card's footer, by its number", () => {
+    const proposed: number[] = [];
+    const run = runOf("SUCCEEDED", {
+      notes: [
+        { seq: 1, step: "read", run_id: "run-read-1", kind: "OBSERVATION", text: HOSTILE, passage: null, data_class: "INTERNAL", created_at_ms: 1 },
+        { seq: 2, step: "read", run_id: "run-read-1", kind: "QUESTION", text: "Which quarter?", passage: null, data_class: "INTERNAL", created_at_ms: 2 },
+      ],
+    });
+    const shown = card(run, { onProposeNote: (seq) => proposed.push(seq) });
+    expect(within(shown).getByText("Note 1, from read")).toBeTruthy();
+    const button = within(shown).getByRole("button", { name: "Propose note 1 as memory" });
+    expect(button.closest("footer.dcard-act")).toBeTruthy();
+    expect(within(shown).queryByRole("button", { name: "Propose note 2 as memory" })).toBeNull();
+    // Nothing in the card's body can be acted on, the note's own text included.
+    expect(shown.querySelector(".dcard-body")?.querySelectorAll(CONTROLS)).toHaveLength(0);
+    fireEvent.click(button);
+    expect(proposed).toEqual([1]);
+  });
+
+  it("says what it became, from Core's answer, and whether later tasks are told it", () => {
+    expect(noteMemoryWords({ status: "PROPOSED", version: 1 })).toBe("Proposed as memory. Later tasks are told it only if you keep it in Library → Memory.");
+    expect(noteMemoryWords({ status: "REJECTED", version: 2 })).toBe("You rejected it as memory: later tasks are not told it.");
+    expect(noteMemoryWords({ status: "KEPT", version: 1 })).toBe("It is in memory: later tasks are told it.");
+    expect(noteMemoryWords({ status: "KEPT", version: 2 })).toBe("It is in memory as you corrected it: later tasks are told it.");
+    // Independent review of T6.8, finding 1: an expired item or one waiting for a look is not told.
+    expect(noteMemoryWords({ status: "EXPIRED", version: 1 })).toBe("Its memory expired: later tasks are not told it. See Library → Memory.");
+    expect(noteMemoryWords({ status: "REVIEW", version: 1 })).toBe(
+      "A document it rests on changed: later tasks are not told it until you look at it again in Library → Memory.",
+    );
+  });
+
+  it("says in Library → Memory which note it comes from and whose words they are", () => {
+    const note = { plan_run_id: "p1", seq: 2, step: "read" };
+    // Core cannot know who proposed it (independent review of T6.8, finding 3).
+    expect(memoryOriginWords({ proposed_by_run: "r1", tainted: true, version: 1, note })).toBe(
+      "note 2 of step read in a plan run; its words are that step's model's, after it read content Delego cannot vouch for",
+    );
+    // Once corrected, the words are the person's (finding 2).
+    expect(memoryOriginWords({ proposed_by_run: "r1", tainted: false, version: 2, note })).toBe(
+      "your correction of note 2 of step read in a plan run, which that step's model wrote",
+    );
+    expect(memoryOriginWords({ proposed_by_run: "r1", tainted: false, version: 1, note: null })).toBe("proposed by a task's model");
+    expect(memoryOriginWords({ proposed_by_run: null, tainted: false, version: 1 })).toBe("your own statement");
   });
 });

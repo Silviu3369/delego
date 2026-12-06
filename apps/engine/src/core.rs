@@ -609,6 +609,7 @@ impl CoreState {
                 | Message::MemoryKeep(_)
                 | Message::MemoryReject(_)
                 | Message::MemoryCorrect(_)
+                | Message::MemoryProposeNote(_)
                 | Message::RoutineAdd(_)
                 | Message::RoutineUpdate(_)
                 | Message::RoutineEnable(_)
@@ -756,6 +757,13 @@ impl CoreState {
             Message::MemoryReject(reject) => {
                 crate::memory::reject(&self.database, self.workspace, reject, client, self.now())
             }
+            Message::MemoryProposeNote(propose) => crate::memory::propose_note(
+                &self.database,
+                self.workspace,
+                propose,
+                client,
+                self.now(),
+            ),
             Message::MemoryCorrect(correct) => {
                 crate::memory::check_correct(&self.database, self.workspace, correct, self.now())
                     .and_then(|()| self.widening(&request.message, client))

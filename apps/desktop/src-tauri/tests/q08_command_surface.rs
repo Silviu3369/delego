@@ -274,6 +274,7 @@ fn listed_memory() -> MemoryItemView {
         expires_at_ms: None,
         supersedes: None,
         created_at_ms: 1_794_086_826_616,
+        note: None,
     }
 }
 
@@ -575,6 +576,13 @@ impl FakeCore {
                                             Message::MemoryRejected(MemoryRejected {
                                                 item: listed_memory(),
                                             })
+                                        }
+                                        Message::MemoryProposeNote(_) => {
+                                            Message::MemoryNoteProposed(
+                                                delego_protocol::MemoryNoteProposed {
+                                                    item: listed_memory(),
+                                                },
+                                            )
                                         }
                                         Message::MemoryList(_) => {
                                             Message::MemoryListing(MemoryListing {
@@ -909,6 +917,11 @@ fn valid(command: &str) -> (Value, &'static str) {
             "memory.keep",
         ),
         "memory_reject" => (json!({"memory_item_id": MEMORY_ITEM}), "memory.reject"),
+        // M6 T6.8: a plan step's observation proposed as memory; it only proposes.
+        "memory_propose_note" => (
+            json!({"plan_run_id": PLAN_RUN, "seq": 2}),
+            "memory.propose_note",
+        ),
         // M5 T5.10: enabling goes to Core as asked first; only a `confirmation_required` answer
         // opens the native confirmation.
         "routine_list" => (json!({}), "routine.list"),

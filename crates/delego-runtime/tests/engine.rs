@@ -336,6 +336,7 @@ fn kept(n: usize, statement: &str, tainted_origin: bool) -> MemoryPin {
         kept_at_ms: 1_793_500_000_000,
         proposed_by_run: Some(format!("run-{n}")),
         origin_tainted: tainted_origin,
+        from_note: None,
     }
 }
 
@@ -396,6 +397,50 @@ async fn kept_memory_is_told_in_its_own_slot_and_listed_in_the_manifest() {
         memory[0]["provenance"]
     );
     assert_eq!(manifest["tainted"], false, "memory taints nothing");
+}
+
+/// M6 T6.8: a kept note names the note it comes from and the run whose model wrote it; once the
+/// person corrected it, its words are the person's, and the manifest says so (independent
+/// review of T6.8, finding 2).
+#[tokio::test]
+async fn a_kept_note_names_its_note_and_a_corrected_one_says_the_words_are_the_persons() {
+    let note = |n: usize, version: u32| MemoryPin {
+        version,
+        from_note: Some(delego_runtime::MemoryNotePin {
+            plan_run_id: "plan-run-1".to_string(),
+            seq: 2,
+            step: "read".to_string(),
+        }),
+        ..kept(n, "Revenue grew 12% in Q3 2026.", true)
+    };
+    let w = world(
+        "memory-note",
+        Acceptance::default(),
+        |config, _| {
+            config.memory = vec![note(1, 1), note(2, 2)];
+        },
+        |_, _| ScriptedModel::new([ok(scripts::text("Done."))]),
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let manifest = &manifests(&w)[0];
+    let provenance: Vec<String> = manifest["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item["slot"] == "memory")
+        .map(|item| item["provenance"].as_str().expect("provenance").to_string())
+        .collect();
+    assert_eq!(
+        provenance,
+        vec![
+            "memory kept by the person; from note 2 of step `read` in plan run plan-run-1, \
+             written by run run-1 (tainted)"
+                .to_string(),
+            "memory corrected and kept by the person; first from note 2 of step `read` in plan \
+             run plan-run-1, written by run run-2 (tainted)"
+                .to_string(),
+        ]
+    );
 }
 
 #[tokio::test]

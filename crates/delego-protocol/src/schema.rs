@@ -12,16 +12,16 @@ use crate::message::{
     DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
     GrantList, GrantListing, GrantRevoke, GrantRevoked, HealthGet, HealthStatus, InboxAdd,
     InboxAdded, MemoryCorrect, MemoryCorrected, MemoryKeep, MemoryKept, MemoryList, MemoryListing,
-    MemoryReject, MemoryRejected, ModelEnable, ModelEnabled, ModelQualified, ModelQualify,
-    PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet, ProviderList,
-    ProviderListing, ProviderModelList, ProviderModels, ProviderRemove, ProviderRemoved,
-    ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated, ProviderView, RunAnswer,
-    RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked, RunEvents, RunGet, RunList,
-    RunListing, RunState, RunWatch, SkillEnable, SkillEnabled, SkillImport, SkillImported,
-    SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit, TaskSubmitted, ToolList,
-    ToolListing, ToolReview, ToolReviewed, ToolServerAdd, ToolServerAdded, ToolServerList,
-    ToolServerListing, ToolServerRefresh, ToolServerRefreshed, ToolServerRemove, ToolServerRemoved,
-    WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    MemoryNoteProposed, MemoryProposeNote, MemoryReject, MemoryRejected, ModelEnable, ModelEnabled,
+    ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet,
+    ProviderList, ProviderListing, ProviderModelList, ProviderModels, ProviderRemove,
+    ProviderRemoved, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated,
+    ProviderView, RunAnswer, RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked,
+    RunEvents, RunGet, RunList, RunListing, RunState, RunWatch, SkillEnable, SkillEnabled,
+    SkillImport, SkillImported, SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit,
+    TaskSubmitted, ToolList, ToolListing, ToolReview, ToolReviewed, ToolServerAdd, ToolServerAdded,
+    ToolServerList, ToolServerListing, ToolServerRefresh, ToolServerRefreshed, ToolServerRemove,
+    ToolServerRemoved, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use crate::message::{
     PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry,
@@ -288,6 +288,10 @@ enum Kind {
     MemoryCorrect,
     #[serde(rename = "memory.corrected")]
     MemoryCorrected,
+    #[serde(rename = "memory.propose_note")]
+    MemoryProposeNote,
+    #[serde(rename = "memory.note_proposed")]
+    MemoryNoteProposed,
     #[serde(rename = "routine.add")]
     RoutineAdd,
     #[serde(rename = "routine.added")]
@@ -512,6 +516,14 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("memory.rejected.json", value(schema_for!(MemoryRejected))),
         ("memory.correct.json", value(schema_for!(MemoryCorrect))),
         ("memory.corrected.json", value(schema_for!(MemoryCorrected))),
+        (
+            "memory.propose_note.json",
+            value(schema_for!(MemoryProposeNote)),
+        ),
+        (
+            "memory.note_proposed.json",
+            value(schema_for!(MemoryNoteProposed)),
+        ),
         ("routine.add.json", value(schema_for!(RoutineAdd))),
         ("routine.added.json", value(schema_for!(RoutineAdded))),
         ("routine.update.json", value(schema_for!(RoutineUpdate))),

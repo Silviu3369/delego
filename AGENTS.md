@@ -90,7 +90,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   (release builds start a plan in the desktop's native confirmation, M6 T6.5; events verify <plan-run> checks a plan run's own chain)
 #   (release builds enable in the desktop's native confirmation; a development Core reads a test clock from <data-dir>\dev-clock;
 #    "inbox": "NEW" in the file: each firing names the inbox files new since it last looked, no task when none is, M5 T5.10)
-# memory (M5 T5.7): memory list | reject <id>; memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
+# memory (M5 T5.7): memory list | reject <id> | from-note <plan-run> <n> (M6 T6.8: a step's observation, proposed); memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
 #   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
 #   [--model-calls N --tool-calls N --total-tokens N --max-output-tokens N --model-attempts N] | update <id> [same, --all-tools, --clear-model] | retire <id>

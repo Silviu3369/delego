@@ -497,6 +497,12 @@ async fn memory_reject(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "memory_reject", args).await
 }
 
+/// M6 T6.8: proposes a plan step's observation as memory; it is kept only in Library → Memory.
+#[tauri::command]
+async fn memory_propose_note(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "memory_propose_note", args).await
+}
+
 #[tauri::command]
 async fn memory_correct<R: Runtime>(
     app: AppHandle<R>,
@@ -853,6 +859,7 @@ pub fn build<R: Runtime>(
             memory_list,
             memory_keep,
             memory_reject,
+            memory_propose_note,
             memory_correct,
             routine_list,
             routine_get,

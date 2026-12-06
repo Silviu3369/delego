@@ -1,0 +1,137 @@
+{
+  "$defs": {
+    "MemoryItemView": {
+      "additionalProperties": false,
+      "description": "One version of a curated memory item (M5 T5.7, ADR-017; architecture.md §13.2).",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "decided_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_id": {
+          "description": "The item, across its versions.",
+          "type": "string"
+        },
+        "memory_item_id": {
+          "description": "This version's id.",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryNoteView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plan step's note it comes from, when the person proposed one (M6 T6.8): its words\nare that step's model's, and `proposed_by_run` is the run that wrote it."
+        },
+        "proposed_by_run": {
+          "description": "The run whose model proposed it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "description": "The passages it rests on: `{\"source_id\", \"passage\"}`."
+        },
+        "statement": {
+          "description": "Exactly what was proposed, or what the person corrected it to.",
+          "type": "string"
+        },
+        "status": {
+          "description": "`PROPOSED`, `KEPT`, `REJECTED`, `SUPERSEDED`, `EXPIRED` (a kept item past its expiry) or\n`REVIEW` (a kept item resting on a document that has a newer version).",
+          "type": "string"
+        },
+        "supersedes": {
+          "description": "The version this one corrected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tainted": {
+          "description": "Whether that run was tainted when it proposed it.",
+          "type": "boolean"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "memory_item_id",
+        "memory_id",
+        "version",
+        "statement",
+        "sources",
+        "data_class",
+        "tainted",
+        "status",
+        "created_at_ms"
+      ],
+      "type": "object"
+    },
+    "MemoryNoteView": {
+      "additionalProperties": false,
+      "description": "The note a memory item comes from (M6 T6.8): its plan run, its number there and its step.",
+      "properties": {
+        "plan_run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan_run_id",
+        "seq",
+        "step"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `memory.note_proposed`: the candidate, PROPOSED (or the one the note already became).",
+  "properties": {
+    "item": {
+      "$ref": "#/$defs/MemoryItemView"
+    }
+  },
+  "required": [
+    "item"
+  ],
+  "title": "MemoryNoteProposed",
+  "type": "object"
+}

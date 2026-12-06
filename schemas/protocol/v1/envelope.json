@@ -116,6 +116,8 @@
         "memory.rejected",
         "memory.correct",
         "memory.corrected",
+        "memory.propose_note",
+        "memory.note_proposed",
         "routine.add",
         "routine.added",
         "routine.update",

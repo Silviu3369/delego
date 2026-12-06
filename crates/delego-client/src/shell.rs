@@ -101,6 +101,8 @@ pub const COMMANDS: &[&str] = &[
     "memory_keep",
     "memory_reject",
     "memory_correct",
+    // M6 T6.8: the person proposes a plan step's observation as memory; it only proposes.
+    "memory_propose_note",
     "routine_list",
     "routine_get",
     "routine_add",
@@ -558,6 +560,14 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let reject: delego_protocol::MemoryReject = parse(args)?;
             check_identifier("memory_item_id", &reject.memory_item_id)?;
             (Message::MemoryReject(reject), "memory.rejected")
+        }
+        "memory_propose_note" => {
+            let propose: delego_protocol::MemoryProposeNote = parse(args)?;
+            check_identifier("plan_run_id", &propose.plan_run_id)?;
+            if propose.seq < 1 {
+                return Err(Rejection::invalid("seq is a note's number, from 1"));
+            }
+            (Message::MemoryProposeNote(propose), "memory.note_proposed")
         }
         "memory_correct" => {
             let correct: delego_protocol::MemoryCorrect = parse(args)?;
@@ -1409,6 +1419,29 @@ fn until_words(expires_at_ms: Option<i64>, now_ms: i64) -> String {
 
 /// Where an item comes from, in words.
 fn origin_words(item: &delego_protocol::MemoryItemView) -> String {
+    // M6 T6.8: a plan step's note proposed as memory: its words are that step's model's until
+    // the person corrects it. Who proposed it is not said: any client may send
+    // `memory.propose_note`, so Core cannot know it was the person (independent review).
+    if let (Some(note), Some(run)) = (&item.note, &item.proposed_by_run) {
+        let read = if item.tainted {
+            ", which had read content Delego cannot vouch for"
+        } else {
+            ""
+        };
+        let (step, plan_run, run) = (shown(&note.step), shown(&note.plan_run_id), shown(run));
+        if item.version > 1 {
+            return format!(
+                "your correction of note {} of step {step} in plan run {plan_run}; the note was \
+                 written by the model of task run {run}{read}",
+                note.seq
+            );
+        }
+        return format!(
+            "note {} of step {step} in plan run {plan_run}, written by the model of task run \
+             {run}{read}",
+            note.seq
+        );
+    }
     match &item.proposed_by_run {
         Some(run) if item.tainted => format!(
             "proposed by the model of task run {}, which had read content Delego cannot vouch for",
@@ -3630,7 +3663,102 @@ mod tests {
             expires_at_ms: None,
             supersedes: None,
             created_at_ms: 1,
+            note: None,
         }
+    }
+
+    /// M6 T6.8: an item the person proposed from a plan step's note says so, and whose words
+    /// they are, from Core's record.
+    #[test]
+    fn keeping_a_notes_memory_says_which_note_and_whose_words_they_are() {
+        let keep = prepare("memory_keep", json!({"memory_item_id": "m1"})).expect("valid");
+        let mut item = memory_item(true);
+        item.note = Some(delego_protocol::MemoryNoteView {
+            plan_run_id: "p1".to_string(),
+            seq: 2,
+            step: "read".to_string(),
+        });
+        let text = render_change(
+            &keep.message,
+            &Current::Memory {
+                item,
+                now_ms: 1_000_000,
+            },
+        )
+        .expect("text");
+        assert!(
+            text.content.contains(
+                "note 2 of step read in plan run p1, written by the model of task run r1, which \
+                 had read content Delego cannot vouch for"
+            ),
+            "{}",
+            text.content
+        );
+        // Core cannot know who sent `memory.propose_note`: any client may (independent review
+        // of T6.8, finding 3).
+        assert!(!text.content.contains("you proposed"), "{}", text.content);
+    }
+
+    /// M6 T6.8: once the person corrected a note's item, its words are the person's; the note
+    /// stays named as where it first came from (independent review of T6.8, finding 2).
+    #[test]
+    fn keeping_a_corrected_notes_memory_says_the_words_are_the_persons() {
+        let keep = prepare("memory_keep", json!({"memory_item_id": "m1-v2"})).expect("valid");
+        let mut item = memory_item(true);
+        item.memory_item_id = "m1-v2".to_string();
+        item.version = 2;
+        item.supersedes = Some("m1".to_string());
+        item.status = "REVIEW".to_string();
+        item.statement = "Revenue grew 12% in Q3.".to_string();
+        item.note = Some(delego_protocol::MemoryNoteView {
+            plan_run_id: "p1".to_string(),
+            seq: 2,
+            step: "read".to_string(),
+        });
+        let text = render_change(
+            &keep.message,
+            &Current::Memory {
+                item,
+                now_ms: 1_000_000,
+            },
+        )
+        .expect("text");
+        assert!(
+            text.content.contains(
+                "your correction of note 2 of step read in plan run p1; the note was written by \
+                 the model of task run r1, which had read content Delego cannot vouch for"
+            ),
+            "{}",
+            text.content
+        );
+    }
+
+    /// M6 T6.8: proposing a note as memory takes a plan run and a note's number, and only
+    /// proposes: no native confirmation.
+    #[test]
+    fn proposing_a_note_as_memory_is_checked_and_asks_nothing() {
+        let propose = prepare(
+            "memory_propose_note",
+            json!({"plan_run_id": "p1", "seq": 2}),
+        )
+        .expect("valid");
+        assert_eq!(propose.answer_kind, "memory.note_proposed");
+        assert!(delego_protocol::change_subject(&propose.message).is_none());
+        assert!(
+            prepare(
+                "memory_propose_note",
+                json!({"plan_run_id": "p1", "seq": 0})
+            )
+            .is_err()
+        );
+        assert!(prepare("memory_propose_note", json!({"plan_run_id": "", "seq": 1})).is_err());
+        assert!(
+            prepare(
+                "memory_propose_note",
+                json!({"plan_run_id": "p1", "seq": 1, "statement": "x"})
+            )
+            .is_err()
+        );
     }
 
     #[test]

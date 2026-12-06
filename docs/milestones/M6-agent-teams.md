@@ -1021,6 +1021,76 @@ The plan of the work, in four parts:
 
 Done when: the tests pass.
 
+**Status: done (6 Dec 2026).**
+- **Tests:** the three tests asked for pass, with the rest below, and `ci/check-all.sh` passed on the final code: 1,085 Rust tests and 30 fast window tests, 0 failures, the window tests included.
+- **Review:** the independent security review found no critical or important problem. Its five minor findings are fixed, each with a test that failed before the fix (below).
+- **CI on Windows** runs with the push to `main`.
+
+Silviu decided (6 Dec 2026, each as recommended):
+- **The person proposes a note as memory**, from the plan run's page; no model does.
+- **Only observations:** a question or a blocker is not a fact to remember.
+- **The statement is exactly the note's text.** The person can correct it later with "Correct…".
+
+What was built (architecture §13.2, "A plan step's note proposed as memory"):
+- **The ledger:**
+  - `propose_note_as_memory` (migration 0031, `memory_items.note_json`), in one transaction:
+    - finds the note only in a plan run of the workspace;
+    - makes each note at most one candidate, its proposal key the note's own;
+    - takes only an observation, exactly its text, and the note's class, never SECRET;
+    - records the run that wrote it and that run's taint;
+    - accepts the passage it rests on only if that run could read it;
+    - records `memory.proposed` with the note and who proposed it.
+  - A correction keeps where the item comes from.
+- **Core and `ctl`:**
+  - `memory.propose_note` / `ctl memory from-note <plan-run> <n>` only proposes, so it needs no confirmation.
+  - Keeping is `memory.keep`, completed in the native confirmation.
+  - Core pins a kept note with where it comes from (`MemoryPin.from_note`), and the manifest's provenance names the note, its step, its plan run and the run that wrote it.
+- **The shell, the desktop and the window:**
+  - the command `memory_propose_note`, checked (an identifier, a note's number from 1), with its permission, covered by Q8;
+  - the native confirmation says which note it comes from and whose words they are;
+  - the run's card numbers its notes and offers "Propose note N as memory" in its footer for each observation;
+  - Library → Memory says where such a fact comes from (`ux.md`).
+- **Tests:**
+  - the ledger's `crates/delego-ledger/tests/notes_memory.rs` (five tests);
+  - the manifest's words in `crates/delego-runtime/tests/engine.rs`;
+  - the shell's confirmation words;
+  - three fast tests in `src/plans.test.tsx`;
+  - through `ctl`, `a_steps_note_becomes_memory_only_on_the_persons_yes_and_a_later_run_is_told_it_with_its_source`:
+    - a step's model posts two observations, one of them planted, and a question;
+    - the question is refused;
+    - a run made before anything is kept is told nothing;
+    - the person keeps one and rejects the planted one, and proposing that one again leaves it rejected;
+    - a later run's manifest lists only the kept one, with its note as its source, and the planted text reaches no run.
+- **Independent security review of T6.8** (6 Dec 2026, the working tree against `e6c0259`): an agent that did not write the change, started without its context, following `docs/review/security-review.md`. It read only, with no build. It found no path that widens authority, crosses a class or a workspace, or makes a note memory without the person's yes.
+
+  Five minor findings, all real and fixed:
+  1. **Proposing a note again answered its first version.** The window could then say a corrected-then-rejected note was in memory, and an expired item or one under review was described as "already in memory".
+     - **Fixed:** the answer is the item's latest version (`latest_version_for_key`), and the window words every status, saying whether later tasks are told it.
+     - **Tests:** `proposing_a_corrected_note_again_answers_its_latest_version`; the window's `noteMemoryWords`.
+  2. **A corrected note's item still called its words the model's**, in the manifest, the native confirmation and the window.
+     - **Fixed:** once corrected, every surface says the person corrected it, naming the note it first came from ("memory corrected and kept by the person; first from note …").
+     - **Tests:** the runtime's `a_kept_note_names_its_note_and_a_corrected_one_says_the_words_are_the_persons`; the shell's `keeping_a_corrected_notes_memory_says_the_words_are_the_persons`; the window's `memoryOriginWords`.
+  3. **The native confirmation said "which you proposed"**, though any client may send `memory.propose_note`, a compromised WebView included.
+     - **Fixed:** no surface says who proposed it.
+     - **Tests:** the shell's test asserts the words are absent, and so does the window's.
+  4. **The docs** were not yet updated. They now are: architecture §13.2 and §14.1, the `security.md` threat table, `ux.md` and the commands in `AGENTS.md`.
+  5. **Simplicity in the ledger.** The note was read into a tuple of six strings, and a malformed stored passage was read with defaults.
+     - **Fixed:** a `StoredNote` with named fields, and small helpers (`stored_note`, `note_sources`, `latest_version_for_key`). A malformed passage is refused as such.
+     - **Test:** `a_stored_note_with_a_malformed_passage_is_refused_as_such`.
+
+  **Each guard removed in turn made a test fail:**
+  - only an observation;
+  - the note's passage checked;
+  - SECRET refused (the table's CHECK still refuses one, but without the reason);
+  - one candidate per note;
+  - this workspace only;
+  - the latest version answered;
+  - the writing run's taint;
+  - a malformed passage refused;
+  - a correction keeps its note;
+  - Core pinning where a kept note comes from;
+  - the manifest's and the confirmation's words for a corrected note.
+
 ## T6.9 — W4, the gate's workload
 
 - **W4:** several Investigators, one per document, as a fan-out.

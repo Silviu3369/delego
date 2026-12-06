@@ -15,9 +15,10 @@ use delego_ledger::check_memory_statement;
 use delego_ledger::{self as ledger, LedgerError, MemoryRecord, MemoryStatus};
 use delego_protocol::{
     ErrorCode, MemoryCorrect, MemoryCorrected, MemoryItemView, MemoryKeep, MemoryKept,
-    MemoryListing, MemoryReject, MemoryRejected, Message,
+    MemoryListing, MemoryNoteProposed, MemoryNoteView, MemoryProposeNote, MemoryReject,
+    MemoryRejected, Message,
 };
-use delego_runtime::{MemoryPin, RunConfig};
+use delego_runtime::{MemoryNotePin, MemoryPin, RunConfig};
 use delego_storage::Database;
 use serde_json::{Value, json};
 
@@ -61,6 +62,11 @@ pub fn view(record: &MemoryRecord) -> MemoryItemView {
         expires_at_ms: record.expires_at.map(Timestamp::unix_millis),
         supersedes: record.supersedes.clone(),
         created_at_ms: record.created_at.unix_millis(),
+        note: record.note.as_ref().map(|note| MemoryNoteView {
+            plan_run_id: note.plan_run_id.clone(),
+            seq: note.seq,
+            step: note.step_key.clone(),
+        }),
     }
 }
 
@@ -193,6 +199,40 @@ pub fn reject(
     }))
 }
 
+/// The person proposes a plan step's note as a memory candidate (M6 T6.8; Silviu, 6 Dec 2026):
+/// only an observation, with exactly its text. It only proposes, so any client may send it; the
+/// item is kept only through `memory.keep`, in the desktop's native confirmation.
+pub fn propose_note(
+    database: &Database,
+    workspace: WorkspaceId,
+    propose: &MemoryProposeNote,
+    client: Client,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let plan_run = propose.plan_run_id.parse().map_err(|_| {
+        (
+            ErrorCode::NotFound,
+            format!("no plan run `{}`", propose.plan_run_id),
+        )
+    })?;
+    let record = ledger::propose_note_as_memory(
+        database,
+        ledger::NoteForMemory {
+            id: MemoryItemId::new(&mut SystemIds),
+            workspace,
+            plan_run,
+            seq: propose.seq,
+            by: decider(client).to_string(),
+        },
+        event(),
+        now,
+    )
+    .map_err(refusal)?;
+    Ok(Message::MemoryNoteProposed(MemoryNoteProposed {
+        item: view(&record),
+    }))
+}
+
 pub fn correct(
     database: &Database,
     workspace: WorkspaceId,
@@ -254,6 +294,11 @@ pub fn pin_memory(
                 data_class: record.data_class,
                 proposed_by_run: record.proposed_by_run,
                 origin_tainted: record.tainted,
+                from_note: record.note.map(|note| delego_memory::FromNote {
+                    plan_run_id: note.plan_run_id,
+                    seq: note.seq,
+                    step: note.step_key,
+                }),
             })
         })
         .collect();
@@ -268,6 +313,11 @@ pub fn pin_memory(
             kept_at_ms: item.kept_at.unix_millis(),
             proposed_by_run: item.proposed_by_run,
             origin_tainted: item.origin_tainted,
+            from_note: item.from_note.map(|note| MemoryNotePin {
+                plan_run_id: note.plan_run_id,
+                seq: note.seq,
+                step: note.step,
+            }),
         })
         .collect();
     Ok(())

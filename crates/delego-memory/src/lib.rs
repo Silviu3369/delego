@@ -19,6 +19,16 @@ pub struct Kept {
     pub kept_at: Timestamp,
     pub proposed_by_run: Option<String>,
     pub origin_tainted: bool,
+    /// The plan step's note it comes from, when the person proposed one (M6 T6.8).
+    pub from_note: Option<FromNote>,
+}
+
+/// The note a kept item comes from (M6 T6.8): its plan run, its number there and its step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FromNote {
+    pub plan_run_id: String,
+    pub seq: i64,
+    pub step: String,
 }
 
 /// The kept items a run of `run_class` is told, newest kept first.
@@ -49,6 +59,7 @@ mod tests {
             kept_at: Timestamp::from_unix_millis(kept_at),
             proposed_by_run: None,
             origin_tainted: false,
+            from_note: None,
         }
     }
 

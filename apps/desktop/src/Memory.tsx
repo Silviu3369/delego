@@ -96,7 +96,7 @@ function FactCard({
         <Pill tone={status.tone}>{status.words}</Pill>
       </div>
       {item.status === "PROPOSED" ? (
-        <Untrusted source="Proposed by a task's model">{item.statement}</Untrusted>
+        <Untrusted source={item.note ? `A note of step ${item.note.step}, written by its model` : "Proposed by a task's model"}>{item.statement}</Untrusted>
       ) : (
         <p className="memory-statement">{item.statement}</p>
       )}
@@ -104,9 +104,7 @@ function FactCard({
         rows={[
           [
             "Where it comes from",
-            item.proposed_by_run === null
-              ? "your own statement"
-              : `proposed by a task's model${item.tainted ? ", after it read content Delego cannot vouch for" : ""}`,
+            memoryOriginWords(item),
           ],
           ["Data class", item.data_class],
           ...(item.decided_at_ms !== null && item.status !== "PROPOSED"
@@ -117,7 +115,7 @@ function FactCard({
       <div className="row">
         {item.proposed_by_run !== null && (
           <button type="button" className="btn btn-quiet" onClick={() => onOpenRun(item.proposed_by_run as string)}>
-            Open the task that proposed it
+            {item.note ? "Open the task that wrote it" : "Open the task that proposed it"}
           </button>
         )}
         {sourcesOf(item).map((source) => (
@@ -242,4 +240,17 @@ export function MemoryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void 
       })}
     </div>
   );
+}
+
+/** Where a memory item comes from, in words (M5 T5.8; M6 T6.8: a plan step's note proposed as
+ * memory, its words that step's model's until you correct it; who proposed it is not said, as
+ * Core cannot know it). */
+export function memoryOriginWords(item: Pick<MemoryItemView, "proposed_by_run" | "tainted" | "version" | "note">): string {
+  const read = item.tainted ? ", after it read content Delego cannot vouch for" : "";
+  if (item.note && item.proposed_by_run !== null) {
+    return item.version > 1
+      ? `your correction of note ${item.note.seq} of step ${item.note.step} in a plan run, which that step's model wrote${read}`
+      : `note ${item.note.seq} of step ${item.note.step} in a plan run; its words are that step's model's${read}`;
+  }
+  return item.proposed_by_run === null ? "your own statement" : `proposed by a task's model${read}`;
 }
