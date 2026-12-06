@@ -55,7 +55,7 @@ struct FirstParty {
     limits: AgentLimits,
 }
 
-fn first_party() -> [FirstParty; 5] {
+fn first_party() -> [FirstParty; 6] {
     [
         FirstParty {
             id: "delego/investigator",
@@ -127,6 +127,22 @@ fn first_party() -> [FirstParty; 5] {
                 model_calls: 6,
                 tool_calls: 4,
                 total_tokens: 120_000,
+                max_output_tokens: 8_000,
+                model_attempts: 2,
+            },
+        },
+        // M6 T6.9 (W4; Silviu, 6 Dec 2026): a plan's merge step. It reads the reports its step
+        // is given and the passages they cite, and writes one report; no search, no inbox.
+        FirstParty {
+            id: "delego/editor",
+            name: "Editor",
+            role: "Merges checked reports",
+            purpose: "Merges the reports of a plan's earlier steps into one, keeping only the findings it checks again at their sources.",
+            skill_id: "delego/merge-reports",
+            limits: AgentLimits {
+                model_calls: 16,
+                tool_calls: 30,
+                total_tokens: 400_000,
                 max_output_tokens: 8_000,
                 model_attempts: 2,
             },

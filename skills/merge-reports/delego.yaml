@@ -1,0 +1,18 @@
+# Delego manifest of the first-party merge-reports skill (M6 T6.9, W4; the Editor's).
+manifest: "1"
+id: delego/merge-reports
+version: 1.1.0
+tools:
+  - artifact.read
+  - source.read
+  - artifact.write
+requires:
+  - tool_calling
+schemas:
+  output: schemas/output.json
+limits:
+  model_calls: 16
+  tool_calls: 30
+  total_tokens: 400000
+  max_output_tokens: 8000
+evals: evals/cases.json

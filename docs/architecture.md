@@ -104,6 +104,24 @@ As decided (Silviu, 14 Nov 2026, M5 T5.0), W3 is a table extracted from document
   - **The rubric** (`delego_skills::evals::judge_table`) finds `no_table`, `not_json`, `not_a_table` (the schema's rules, columns named once), `empty_table`, `column_unknown` (a cell in an undeclared column, or a column twice in a row), `value_not_of_its_column`, `citation_unknown`, `citation_not_read` and `tool_outside_skill`.
   - **The run check.** `ctl run check` applies the same rubric to a run of this skill, with the checks W1 has (`delego_skills::acceptance`).
 
+**W4 — Agent teams.** M6's gate workload (ADR-034, §14). Several Investigators read one document each, as a fan-out. A coordinator checks each report against its brief and its checks by code. A merge step writes one report from the reports that passed, each finding with its passage. The merged report is published through W2, after the person's approval in the native confirmation.
+
+As decided (Silviu, 6 Dec 2026, M6 T6.9) and built:
+- **The Editor merges.** The first-party agent Editor (`delego/editor`) follows the skill `delego/merge-reports` (`skills/merge-reports`). Its tools are `artifact.read`, `source.read` and `artifact.write`: no search, no inbox. It reads every report its step is given, whole, and reads again every passage it cites. A citation in an input report is a claim, never a reading: no trust passes from one model's report to another's. Its output has the evidence report's shape.
+- **The merge's check by code** (`delego_skills::evals::judge_merge`) is W1's rubric plus:
+  - every citation is a passage the merge's own run read. A passage or an address seen only in an artifact counts as not read, since an artifact's text is what a run wrote (`Reads::from_receipts`);
+  - every input its plan step was given is read whole with `artifact.read`, from its start to its last part (`input_not_read`). `ctl run check` gives the rubric the step's pinned inputs;
+  - every citation is one an input report, read whole, made (`citation_not_in_inputs`, found live): the merge keeps its inputs' citations and adds none of its own.
+- **The publication is the plan's last step.**
+  - A Courier step names the account the person chose when writing the plan. Core refuses a plan with a step that runs once, whose agent uses a connector's tool and that names no account (`plans::fields_of`). Otherwise the publication would fail only after every other step had run. A fan-out step with such a tool is refused for its class.
+  - The step gets the merged report as its one input, its exact version. It acts outside Delego, so it runs alone (§14).
+  - The publication asks the person in its own native confirmation. It names the destination and the account, and shows the action's digest, which covers the hash of exactly the version the step was given; the window's card shows that version's path, number and SHA-256. Approving the plan's run approves no action.
+- **W2's check by code** takes the version a run was handed either as a task's hand-over or as a plan step's one input (`acceptance::handed_version`); `publish-report` 1.1.0 names either line. An Investigator in a plan writes at the path its step or item owns (`evidence-report` 1.1.0).
+- **Tests:**
+  - `apps/engine/tests/w4.rs` runs W4 through `ctl` on the fake repository and every protocol family's fake server. One fake model serves every run and answers each request from what it holds: the run's step task or item, and the ids Delego wrote into its instructions (`FakeProvider::start_responding`).
+  - The Editor's evals in `skill_evals` (2 positive, 7 negative) each run as a plan step given its inputs.
+- **Live** (6 Dec 2026, `deepseek-flash`, from the release window): passed, with the merged report published once to the disposable repository. The [evidence](milestones/evidence/M6-W4-live-deepseek-flash-anthropic-messages.json) and what was found on the way are in M6 T6.9.
+
 ---
 
 ## 2. Constraints

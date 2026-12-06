@@ -1102,6 +1102,74 @@ What was built (architecture §13.2, "A plan step's note proposed as memory"):
 
 Done when: W4 passes scripted and once live, with its evidence in this file.
 
+**Status: done (6 Dec 2026).**
+- **Scripted:** `apps/engine/tests/w4.rs` runs W4 through `ctl` on the fake repository and the fake server of every protocol family. `ci/check-all.sh` passed on the final code: 1,094 Rust tests and 33 fast window tests, 0 failures.
+- **Live:** W4 passed from the release window on `deepseek-flash` (`anthropic-messages`, the DeepSeek credit), on the third attempt. The first two attempts found two problems, below; the second one is fixed.
+- **Review:** T6.9 changed none of the security-critical crates (`delego-policy`, the `delego-tools` dispatcher, `delego-ledger`, `delego-win`). Its changes are in `delego-skills`, the fake model of `delego-models`, `delego-protocol`, Core, the window and the skills.
+- **CI on Windows** runs with the push to `main`.
+
+Silviu decided (6 Dec 2026, each as recommended):
+- **The publication is the plan's last step:** a Courier step, with the account chosen when the plan is written.
+- **The merge reads again every passage it cites**, with `source.read`; a citation in an input report is a claim, not a reading.
+- **A new first-party agent, Editor**, follows a new skill, `delego/merge-reports`.
+
+What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat table; `ux.md` §4.5):
+- **The Editor and its skill.**
+  - `delego/merge-reports` 1.1.0 has the tools `artifact.read`, `source.read` and `artifact.write`, with the evidence report's output schema.
+  - Its check by code (`judge_merge`) is W1's rubric plus three rules:
+    - every citation is a passage its own run read;
+    - every input the step was given is read whole (`input_not_read`);
+    - every citation is one an input made (`citation_not_in_inputs`, found live).
+  - `ctl run check` gives the rubric the step's pinned inputs.
+  - Nine eval cases, each run as a plan step given its inputs: 2 positive, 7 negative.
+- **A step that acts on an account.**
+  - A step that runs once and whose agent uses a connector's tool names its account when the plan is written. Core refuses the plan without one (`plans::fields_of`).
+  - Core's account listing names each connector's tool (`ConnectorView.tool`, the protocol schema updated).
+  - The window's plan form asks for the account. Its draft waits until every such step has one, and the plan shows what each step acts on.
+- **W2's check by code** takes the version a run was handed either as a task's hand-over or as a plan step's one input (`acceptance::handed_version`).
+  - `publish-report` 1.1.0 names either line.
+  - `evidence-report` 1.1.0 writes at the path its step or item owns.
+- **The fake model serves a whole plan.** `FakeProvider::start_responding` answers each request from what it holds: the run's task or item, and the ids Delego wrote into its instructions.
+- **Tests:**
+  - `w4_runs_end_to_end_through_ctl_on_every_protocol_family`, on every family:
+    - three items; the coordinator sends item 2 back once, and its second run covers what the first missed;
+    - the Editor merges the three reports, item 2's second version among them;
+    - the Courier gets the merged report as its one input, at its exact version, and the account the plan named;
+    - nothing is published before the person's approval, and the approval's subject carries that version's hash;
+    - exactly that report is published, once;
+    - the publication runs alone, after every other step and item ended, and at most three items run at once;
+    - every run passes `run check`, and every event chain is intact, the plan run's included;
+    - the token never reaches the model.
+  - `a_merge_reads_every_input_it_was_given` and `a_merge_cites_only_passages_its_inputs_cited` (`delego-skills`).
+  - The plan checks in `apps/engine/tests/plans.rs`, the Editor in `tests/agents.rs`, the gateway's fake in `crates/delego-models/tests/gateway.rs`, and fast tests in `src/plans.test.tsx` ("a step that acts on an account").
+
+**Live** ([evidence](evidence/M6-W4-live-deepseek-flash-anthropic-messages.json)), from the release window on a test data folder:
+- **The setup.** Three synthetic regional notes, INTERNAL, four passages each. The plan was written and run from Workflows: three Investigators as a fan-out, then the Coordinator, the Editor and the Courier on the account `w2-test` (`Silviu3369/delego-w2-test`).
+- **The two confirmations.** The plan's run was approved in its native confirmation. The publication was approved in its own native confirmation, after the window's card showed `reports/merged.json`, its version and SHA-256.
+- **The result.** The plan run **SUCCEEDED** with 24 model calls:
+  - the three items started within 2.1 s of each other;
+  - every one of its six runs passed `run check`, and every event chain is intact, the plan run's 15 events included;
+  - the file in the repository, fetched at the receipt's commit, has the merged report's SHA-256.
+- **Found live:**
+  1. **The plan's limits count what each step run is given, not what it used** (T6.1, `plans::left`).
+     - The first attempt waited after a minute, "the plan's model calls are spent", with 27 of its 80 calls used: one pass of this plan gives its runs 80 calls, with no room for rework.
+     - It was stopped from the window and written again with 200 calls and 5,000,000 tokens.
+     - **Not changed:** counting what an ended run used is a proposal for Silviu.
+     - In that attempt the Coordinator sent two reports back, each with an exact issue, and resolved the first.
+  2. **The Editor cited passage 0, the title, for every finding** (second attempt, `merge-reports` 1.0.0).
+     - It read each source from passage 0. `source.read` answers text without passage numbers, so it took each source for one passage.
+     - W1's rubric passed it, since passage 0 had been read. The publication was denied in the window, so nothing was published.
+     - **Fixed:**
+       - the check by code refuses a citation no input made (`citation_not_in_inputs`, with the test and the eval case `cites-a-passage-no-input-cited`);
+       - `merge-reports` 1.1.0 says that a read's text begins with the passage at `start`, and that a kept finding keeps its input's citations, unchanged.
+  3. **Left for M7 (daily-use hardening)**, none of them about authority:
+     - an Investigator first tried `inbox.read` with its document's name (first two attempts);
+     - the window cannot change a plan into a new version (only `ctl plan update` can);
+     - the approval card and the native confirmation name the account by its id, not its name, and the native confirmation shows "Artifacts: 1" and the action's digest, not the path;
+     - the plan's native confirmation writes "1 rework rounds" and "5000000 tokens";
+     - after the denied publication, the Control room listed the Courier's run as Done: the run ended normally, though its step failed its check by code;
+     - a plan run waiting for the person stayed WAITING past its deadline, saying so nowhere in the window.
+
 ## T6.11 — Gate tests and review walkthrough
 
 - Q23 and Q24 by id, protected by `ci/check-gate-tests.sh`.

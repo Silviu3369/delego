@@ -133,6 +133,32 @@ pub const SKILLS: &[Bundled] = &[
             ),
         ],
     },
+    // M6 T6.9 (W4): the Editor's, one report merged from the reports a plan step is given.
+    Bundled {
+        name: "merge-reports",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/merge-reports/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/merge-reports/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/merge-reports/delego.yaml"),
+            ),
+            (
+                "evals/cases.json",
+                include_bytes!("../../../skills/merge-reports/evals/cases.json"),
+            ),
+            (
+                "schemas/output.json",
+                include_bytes!("../../../skills/merge-reports/schemas/output.json"),
+            ),
+        ],
+    },
 ];
 
 pub fn package(bundled: &Bundled) -> Package {

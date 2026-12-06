@@ -108,6 +108,7 @@ cargo test -p delego-models --test conformance   # the qualification scenarios a
 cargo test -p delego-tools --test repository     # the repository connector's contract against its fake (T4.3)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test w2   # W2 through ctl on the fake repository (T4.4)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test w3   # W3 through ctl on the fake server of every protocol family (M5 T5.5)
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test w4   # W4 through ctl: fan-out, coordinator, Editor's merge, Courier's publication on the fake repository, every protocol family (M6 T6.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test security   # Q9, Q17 and, in development builds, Q4, Q5, Q6 (T4.5)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test grants   # a standing grant made with an approval, used, revoked (M5 T5.17)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test concurrency   # several runs at once: a long call delays no other run, at most four at once (M5 T5.19)
@@ -122,7 +123,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)
-cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4, plan-proposal M6 T6.7)
+cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4, plan-proposal M6 T6.7, merge-reports M6 T6.9 as a plan step given its inputs)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

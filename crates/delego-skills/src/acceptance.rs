@@ -173,6 +173,16 @@ pub fn check_run(
         .as_str()
         .or_else(|| pinned["skill"]["id"].as_str())
         .unwrap_or("");
+    // M6 T6.9: the inputs a plan step was given, as exact versions, for a merge's rubric.
+    let inputs: Vec<String> = pinned["plan"]["inputs"]
+        .as_array()
+        .map(|inputs| {
+            inputs
+                .iter()
+                .filter_map(|input| input["artifact_id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     problems.extend(output_problems(
         connection,
         data_dir,
@@ -180,6 +190,7 @@ pub fn check_run(
         rubric,
         &used,
         &skill_tools,
+        &inputs,
     )?);
     Ok(problems)
 }
@@ -233,6 +244,7 @@ fn output_problems(
     skill_id: &str,
     used: &[String],
     skill_tools: &[String],
+    inputs: &[String],
 ) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     let hashes = json_written(connection, run)?;
@@ -269,6 +281,7 @@ fn output_problems(
         &exists,
         used,
         skill_tools,
+        inputs,
     );
     for failure in &failures {
         problems.push(format!("rubric: {}", failure.as_str()));
@@ -298,10 +311,38 @@ fn output_noun(skill_id: &str) -> &'static str {
     }
 }
 
+/// The one artifact version Core handed the run to publish, as its id and SHA-256: a task's
+/// hand-over (M4 T4.4), or a plan step's one input, pinned as its exact version (M6 T6.9;
+/// Silviu, 6 Dec 2026). None, several, or one without a whole hash: the run was handed nothing
+/// it may publish.
+fn handed_version(pinned: &Value) -> Result<(String, String), String> {
+    let mut given: Vec<&Value> = Vec::new();
+    if !pinned["handover"].is_null() {
+        given.push(&pinned["handover"]);
+    }
+    if let Some(inputs) = pinned["plan"]["inputs"].as_array() {
+        given.extend(inputs);
+    }
+    let [version] = given.as_slice() else {
+        return Err(format!(
+            "the run was handed {} artifact versions, not one",
+            given.len()
+        ));
+    };
+    match (
+        version["artifact_id"].as_str(),
+        version["sha256"].as_str().filter(|hash| hash.len() == 64),
+    ) {
+        (Some(artifact), Some(sha256)) => Ok((artifact.to_string(), sha256.to_string())),
+        _ => Err("the run was handed no whole artifact version".to_string()),
+    }
+}
+
 /// W2 (M4 T4.4): exactly one publication, of exactly the handed-over version (its receipt, in
 /// the run's events, names that artifact and its hash, at a path Delego derived), and no other
 /// effect outside Delego: no other tool operation above R2 succeeded or was left unknown, and
-/// none outside the skill was proposed.
+/// none outside the skill was proposed. Since M6 T6.9 the version may be a plan step's one
+/// input ([`handed_version`]).
 fn check_publication(
     connection: &Connection,
     run: &str,
@@ -309,14 +350,14 @@ fn check_publication(
     skill_tools: &[String],
 ) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
-    let handover = &pinned["handover"];
-    let (Some(artifact), Some(sha256)) = (
-        handover["artifact_id"].as_str(),
-        handover["sha256"].as_str().filter(|hash| hash.len() == 64),
-    ) else {
-        problems.push("the run was handed no artifact version".to_string());
-        return Ok(problems);
+    let (artifact, sha256) = match handed_version(pinned) {
+        Ok(version) => version,
+        Err(problem) => {
+            problems.push(problem);
+            return Ok(problems);
+        }
     };
+    let (artifact, sha256) = (artifact.as_str(), sha256.as_str());
 
     // What each tool operation was, from `operation.proposed`.
     let mut tools = BTreeMap::new();
@@ -402,4 +443,38 @@ fn check_publication(
         }
     }
     Ok(problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handed_version;
+    use serde_json::json;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// M6 T6.9: the version a publication must publish is the one Core handed over: a task's
+    /// hand-over, or a plan step's one input. None, several, or a hash that is not one, and the
+    /// run was handed nothing it may publish.
+    #[test]
+    fn a_publication_is_handed_one_version_by_a_task_or_by_its_plan_steps_one_input() {
+        let given = |id: &str| json!({"artifact_id": id, "sha256": HASH, "path": "r.json"});
+        assert_eq!(
+            handed_version(&json!({"handover": given("a1")})),
+            Ok(("a1".to_string(), HASH.to_string()))
+        );
+        assert_eq!(
+            handed_version(&json!({"plan": {"inputs": [given("a2")]}})),
+            Ok(("a2".to_string(), HASH.to_string()))
+        );
+        for pinned in [
+            json!({}),
+            json!({"plan": {"inputs": []}}),
+            json!({"plan": {"inputs": [given("a2"), given("a3")]}}),
+            json!({"handover": given("a1"), "plan": {"inputs": [given("a2")]}}),
+            json!({"handover": {"artifact_id": "a1", "sha256": "short"}}),
+            json!({"plan": {"inputs": [{"artifact_id": "a2"}]}}),
+        ] {
+            assert!(handed_version(&pinned).is_err(), "{pinned}");
+        }
+    }
 }

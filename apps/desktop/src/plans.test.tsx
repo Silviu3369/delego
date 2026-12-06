@@ -4,9 +4,9 @@
 // words. Every action is in the run card's footer.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CoreAgent, PlanItemView, PlanRunView, PlanView } from "./core";
+import type { AccountView, ConnectorView, CoreAgent, PlanItemView, PlanRunView, PlanView } from "./core";
 import { memoryOriginWords } from "./Memory";
-import { PlanRunCard, PlanSteps, type StepDraft, boardStepWords, limitsWords, moveWords, noteMemoryWords, originWords, planDefinition, planRunWords, proposerWords, runnableVersions } from "./Plans";
+import { PlanRunCard, PlanSteps, type StepDraft, accountConnectors, boardStepWords, limitsWords, moveWords, noteMemoryWords, originWords, planDefinition, planRunWords, proposerWords, runnableVersions, stepAccountWords, stepsWithoutAccount } from "./Plans";
 
 afterEach(cleanup);
 
@@ -436,5 +436,74 @@ describe("a note proposed as memory", () => {
     );
     expect(memoryOriginWords({ proposed_by_run: "r1", tainted: false, version: 1, note: null })).toBe("proposed by a task's model");
     expect(memoryOriginWords({ proposed_by_run: null, tainted: false, version: 1 })).toBe("your own statement");
+  });
+});
+
+// ---- M6 T6.9: a step that acts on an account ----
+
+describe("a step that acts on an account", () => {
+  const CONNECTOR: ConnectorView = { connector: "repo", label: "Repository: create files", destination_label: "Repository (owner/name)", tool: "repository.publish" };
+  const ACCOUNT: AccountView = {
+    account_id: "acc-1",
+    name: "Reports repository",
+    connector: "repo",
+    connector_label: "Repository: create files",
+    destination: "owner/reports",
+    credential_ref: "delego/account/reports",
+    added_at_ms: 1,
+  };
+  const courier: CoreAgent = {
+    ...(AGENTS.get("delego/investigator") as CoreAgent),
+    agent_id: "delego/courier",
+    name: "Courier",
+    tools: [{ tool_id: "repository.publish", class: "R3", egress: true }],
+    max_class: "R3",
+  };
+  const agents = [...AGENTS.values(), courier];
+  const publish: StepDraft = { key: "publish", agentId: "delego/courier", goal: "Publish it.", waitsFor: ["merge"], coordinates: [], inputs: ["merge"], output: "", dataClass: "INTERNAL" };
+  const merge: StepDraft = { key: "merge", agentId: "delego/investigator", goal: "Merge them.", waitsFor: [], coordinates: [], inputs: [], output: "reports/merged.json", dataClass: "INTERNAL" };
+
+  it("needs an account chosen before the plan is saved; a step whose agent acts on none does not", () => {
+    expect(accountConnectors(courier, [CONNECTOR])).toEqual([CONNECTOR]);
+    expect(accountConnectors(AGENTS.get("delego/investigator"), [CONNECTOR])).toEqual([]);
+    expect(stepsWithoutAccount([merge, publish], agents, [CONNECTOR])).toEqual(["publish"]);
+    expect(stepsWithoutAccount([merge, { ...publish, accounts: { "repository.publish": "" } }], agents, [CONNECTOR])).toEqual(["publish"]);
+    expect(stepsWithoutAccount([merge, { ...publish, accounts: { "repository.publish": "acc-1" } }], agents, [CONNECTOR])).toEqual([]);
+  });
+
+  it("is written with the chosen account by its id only, and only for a tool its agent uses", () => {
+    const chosen = { ...publish, accounts: { "repository.publish": "acc-1" } };
+    // A choice left from another agent names a tool this step's agent does not use: not written.
+    const stale = { ...merge, accounts: { "repository.publish": "acc-1" } };
+    const definition = planDefinition("Merge, then publish", [stale, chosen], agents, undefined, PLAN.limits);
+    expect(definition.steps[1].config.connections).toEqual({ "repository.publish": { connection_id: "acc-1" } });
+    expect("connections" in definition.steps[0].config).toBe(false);
+  });
+
+  it("shows on the plan which account each tool acts on, by its name, or that it is gone", () => {
+    const published: PlanView = {
+      ...PLAN,
+      steps: [
+        PLAN.steps[0],
+        {
+          key: "publish",
+          agent_id: "delego/courier",
+          agent_version: 1,
+          goal: "Publish it.",
+          config: { data_class: "INTERNAL", connections: { "repository.publish": { connection_id: "acc-1" } } },
+          acceptance: {},
+          waits_for: ["read"],
+          inputs: [{ step: "read", path: "reports/read.json" }],
+          outputs: [],
+          tools: [{ tool_id: "repository.publish", version: "1", class: "R3", egress: true, destination: "owner/reports" }],
+        },
+      ],
+    };
+    const shown = new Map([...AGENTS, ["delego/courier", courier]]);
+    render(<PlanSteps plan={published} agents={shown} accounts={[ACCOUNT]} />);
+    const text = screen.getByRole("list", { name: "The steps of Read, then check" }).textContent ?? "";
+    expect(text).toContain("repository.publish on the account Reports repository (Repository: create files), owner/reports");
+    expect(stepAccountWords(published.steps[1], [])).toBe("repository.publish on an account no longer here");
+    expect(stepAccountWords(published.steps[0], [ACCOUNT])).toBeNull();
   });
 });

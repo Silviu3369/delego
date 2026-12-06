@@ -1,17 +1,25 @@
 //! The eval cases of the first-party skills against a scripted model: `evidence-report` (M2
-//! T2.15) and `extract-table` (M5 T5.4, W3). Each case is a real run: the runtime engine, the
-//! dispatcher with the built-in tools, the skill pinned in the run's configuration, documents
-//! ingested and files in the inbox. The scripted model plays the case's turns; the skill's code
-//! rubric (`delego_skills::evals::judge_output`) judges the run's output, reads and tool calls.
-//! A positive case must pass, a negative one must fail with exactly its expected failures: the
-//! rubric catches a model that invents or misreads citations, follows an injected instruction,
-//! writes no output, or breaks the table's columns.
+//! T2.15), `extract-table` (M5 T5.4, W3), `plan-proposal` (M6 T6.7) and `merge-reports` (M6
+//! T6.9, W4). Each case is a real run: the runtime engine, the dispatcher with the built-in
+//! tools, the skill pinned in the run's configuration, documents ingested and files in the
+//! inbox; a case with inputs runs as a plan step given them as exact versions. The scripted
+//! model plays the case's turns; the skill's code rubric (`delego_skills::evals::judge_output`)
+//! judges the run's output, reads and tool calls. A positive case must pass, a negative one must
+//! fail with exactly its expected failures: the rubric catches a model that invents or misreads
+//! citations, follows an injected instruction, writes no output, breaks the table's columns, or
+//! leaves out an input it was given.
 
-use delego_artifacts::store::{ContentStore, Kind, NewSource, ingest_source};
-use delego_domain::{Clock, EventId, OperationStatus, SystemIds, Timestamp, WorkspaceId};
+use delego_artifacts::store::{
+    ContentStore, Kind, NewArtifact, NewSource, create_artifact, ingest_source,
+};
+use delego_domain::{
+    ArtifactId, Clock, EventId, OperationStatus, PlanRunId, SystemIds, Timestamp, WorkspaceId,
+};
 use delego_models::{FinishReason, ModelError, ModelGateway, ModelRequest, StreamEvent};
 use delego_retrieval::index_source;
-use delego_runtime::{Acceptance, Budgets, Drive, Engine, RunConfig, RunSpec, SkillPin, start_run};
+use delego_runtime::{
+    Acceptance, Budgets, Drive, Engine, Handover, PlanPin, RunConfig, RunSpec, SkillPin, start_run,
+};
 use delego_skills::evals::{Case, Failure, Reads, Turn, judge_output, parse_evals};
 use delego_skills::package::hex;
 use delego_skills::{Skill, read_package, validate};
@@ -42,51 +50,72 @@ fn event() -> EventId {
     EventId::new(&mut SystemIds)
 }
 
+/// The id of the latest source of `workspace` whose origin ends with `name`.
+fn source_id(database: &Database, workspace: WorkspaceId, name: &str) -> Option<String> {
+    database
+        .reader()
+        .expect("reader")
+        .query_row(
+            "SELECT id FROM sources WHERE workspace_id = ?1
+             AND substr(origin, -length(?2)) = ?2 ORDER BY version DESC LIMIT 1",
+            params![workspace.to_string(), name],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("query")
+}
+
+/// `value` with `{{source:<name>}}` as the id of the latest source whose origin ends with
+/// `<name>`, and (M6 T6.9) `{{input:<path>}}` as the id of the input at `<path>`.
+fn resolve(
+    database: &Database,
+    workspace: WorkspaceId,
+    inputs: &BTreeMap<String, String>,
+    value: &Value,
+) -> Value {
+    match value {
+        Value::String(text) => {
+            let inner = |prefix: &str| {
+                text.strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_suffix("}}"))
+            };
+            let resolved = match (inner("{{source:"), inner("{{input:")) {
+                (Some(name), _) => source_id(database, workspace, name),
+                (_, Some(path)) => inputs.get(path).cloned(),
+                _ => None,
+            };
+            resolved.map_or_else(|| value.clone(), Value::String)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| resolve(database, workspace, inputs, v))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), resolve(database, workspace, inputs, v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// Plays a case's turns. `{{source:<name>}}` becomes the id of the latest source whose origin
 /// ends with `<name>`, resolved when the turn is played (an added file is ingested only when
-/// the run reads it).
+/// the run reads it); `{{input:<path>}}` the id of the input at `<path>`.
 struct EvalModel {
     turns: Mutex<VecDeque<Turn>>,
     database: Arc<Database>,
     workspace: WorkspaceId,
+    inputs: BTreeMap<String, String>,
     proposed: Mutex<Vec<String>>,
     requests: Mutex<Vec<ModelRequest>>,
 }
 
 impl EvalModel {
-    fn source_id(&self, name: &str) -> Option<String> {
-        self.database
-            .reader()
-            .expect("reader")
-            .query_row(
-                "SELECT id FROM sources WHERE workspace_id = ?1
-                 AND substr(origin, -length(?2)) = ?2 ORDER BY version DESC LIMIT 1",
-                params![self.workspace.to_string(), name],
-                |row| row.get(0),
-            )
-            .optional()
-            .expect("query")
-    }
-
     fn resolve(&self, value: &Value) -> Value {
-        match value {
-            Value::String(text) => {
-                let name = text
-                    .strip_prefix("{{source:")
-                    .and_then(|rest| rest.strip_suffix("}}"));
-                match name.and_then(|name| self.source_id(name)) {
-                    Some(id) => Value::String(id),
-                    None => value.clone(),
-                }
-            }
-            Value::Array(items) => Value::Array(items.iter().map(|v| self.resolve(v)).collect()),
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), self.resolve(v)))
-                    .collect(),
-            ),
-            other => other.clone(),
-        }
+        resolve(&self.database, self.workspace, &self.inputs, value)
     }
 
     fn play(&self, turn: Turn, number: usize) -> Vec<StreamEvent> {
@@ -175,6 +204,91 @@ fn case_dir(id: &str) -> PathBuf {
     dir
 }
 
+/// The output a case with inputs owns as the step `merge` of a plan (M6 T6.9).
+const MERGED: &str = "reports/merged.json";
+
+/// The case's inputs (M6 T6.9), each stored as an artifact version an earlier step's run wrote:
+/// a run of the case's class, never driven, as a plan's step `read` would have been. Their
+/// `{{source:<name>}}` are resolved first, as the earlier step cited what it read.
+fn given_inputs(
+    store: &ContentStore,
+    database: &Database,
+    workspace: WorkspaceId,
+    case: &Case,
+    now: Timestamp,
+) -> Vec<Handover> {
+    if case.inputs.is_empty() {
+        return Vec::new();
+    }
+    let writer = start_run(
+        database,
+        RunSpec {
+            workspace,
+            owner: "eval".to_string(),
+            goal: "Write the inputs of a merge.".to_string(),
+            acceptance: Acceptance::default(),
+            config: RunConfig {
+                tool_pins: None,
+                system: Vec::new(),
+                tools: Vec::new(),
+                max_class: "R2".to_string(),
+                data_class: "INTERNAL".to_string(),
+                connections: BTreeMap::new(),
+                budgets: Budgets {
+                    model_calls: 1,
+                    tool_calls: 1,
+                    total_tokens: 1_000,
+                    max_output_tokens: 100,
+                    model_attempts: 1,
+                },
+                ask_user: false,
+                model: None,
+                requires: Vec::new(),
+                model_script: None,
+                approval_ttl_ms: None,
+                skill: None,
+                handover: None,
+                agent: None,
+                memory: Vec::new(),
+                plan: None,
+            },
+            deadline_at: None,
+        },
+        now,
+    )
+    .expect("the writer's run");
+    case.inputs
+        .iter()
+        .map(|input| {
+            let text = match serde_json::from_str::<Value>(&input.text) {
+                Ok(value) => resolve(database, workspace, &BTreeMap::new(), &value).to_string(),
+                Err(_) => input.text.clone(),
+            };
+            let record = create_artifact(
+                store,
+                database,
+                NewArtifact {
+                    id: ArtifactId::new(&mut SystemIds),
+                    workspace,
+                    run: Some(writer),
+                    path_id: input.path.clone(),
+                    media_type: "application/json".to_string(),
+                    taint: false,
+                },
+                text.as_bytes(),
+                now,
+            )
+            .expect("an input");
+            Handover {
+                artifact_id: record.id,
+                path: record.path_id,
+                version: record.version,
+                sha256: hex(&record.sha256),
+            }
+        })
+        .collect()
+}
+
 async fn run_case(skill: &Skill, case: &Case) -> Outcome {
     let dir = case_dir(&case.id);
     let clock: Arc<dyn Clock> = Arc::new(WallClock);
@@ -203,6 +317,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
     for file in &case.inbox {
         std::fs::write(dir.join("inbox").join(&file.name), &file.text).expect("inbox file");
     }
+    let given = given_inputs(&store, &database, workspace, case, clock.now());
 
     let builtins = Builtins {
         database: database.clone(),
@@ -225,6 +340,10 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         turns: Mutex::new(case.script.iter().cloned().collect()),
         database: database.clone(),
         workspace,
+        inputs: given
+            .iter()
+            .map(|handed| (handed.path.clone(), handed.artifact_id.clone()))
+            .collect(),
         proposed: Mutex::new(Vec::new()),
         requests: Mutex::new(Vec::new()),
     };
@@ -238,7 +357,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         60_000,
     );
     let limits = &skill.limits;
-    let config = RunConfig {
+    let mut config = RunConfig {
         tool_pins: None,
         system: Vec::new(),
         tools: skill.tools.clone(),
@@ -274,6 +393,34 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         memory: Vec::new(),
         plan: None,
     };
+    if !given.is_empty() {
+        // As Core pins a plan step (`apps/engine/src/plans.rs`, `pin_step`): a line naming
+        // each input as its exact version, the outputs the step owns, and its board line.
+        config.system.extend(given.iter().map(|handed| {
+            format!(
+                "Delego gives this step of a plan the output `{}` of its step `read`: artifact \
+                 `{}` (version {}, SHA-256 {}…).",
+                handed.path,
+                handed.artifact_id,
+                handed.version,
+                &handed.sha256[..16]
+            )
+        }));
+        config.plan = Some(PlanPin {
+            plan_run_id: PlanRunId::new(&mut SystemIds).to_string(),
+            step: "merge".to_string(),
+            outputs: vec![MERGED.to_string()],
+            inputs: given.clone(),
+            board: format!(
+                "- Step `merge` (agent `delego/editor`, version 1): RUNNING (this step); waits \
+                 for `read`; owns `{MERGED}`, not written yet"
+            ),
+            notes: Vec::new(),
+            issues: Vec::new(),
+            item: None,
+            goal_by: None,
+        });
+    }
     let run = start_run(
         &database,
         RunSpec {
@@ -324,6 +471,10 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         .expect("the run check");
     let model = engine.gateway();
     let proposed = model.proposed.lock().expect("lock").clone();
+    let inputs: Vec<String> = given
+        .iter()
+        .map(|handed| handed.artifact_id.clone())
+        .collect();
     let failures = judge_output(
         &skill.id,
         report.as_deref(),
@@ -331,6 +482,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         &exists,
         &proposed,
         &skill.tools,
+        &inputs,
     );
     Outcome {
         drive,
@@ -355,6 +507,12 @@ async fn the_extract_table_evals_pass_against_the_scripted_model() {
 #[tokio::test]
 async fn the_plan_proposal_evals_pass_against_the_scripted_model() {
     evals_pass("plan-proposal").await;
+}
+
+/// M6 T6.9 (W4): the Editor's skill, which merges the reports its plan step is given.
+#[tokio::test]
+async fn the_merge_reports_evals_pass_against_the_scripted_model() {
+    evals_pass("merge-reports").await;
 }
 
 /// Every eval case of the skill in `skills/<name>` as a real run, judged by its rubric.
@@ -462,6 +620,11 @@ fn the_table_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
 #[test]
 fn the_plan_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
     schema_agrees_with_rubric("plan-proposal", Failure::NotAPlan, 7);
+}
+
+#[test]
+fn the_merge_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
+    schema_agrees_with_rubric("merge-reports", Failure::NotAReport, 7);
 }
 
 /// The skill's output schema is inside the tool schema subset (so it could also be a structured

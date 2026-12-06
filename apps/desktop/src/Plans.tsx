@@ -1,7 +1,7 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { call, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
+import { type AccountView, type ConnectorView, call, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
 import { usePolled } from "./poll";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
@@ -171,8 +171,23 @@ function toolsText(step: PlanStepView): string {
     .join("; ");
 }
 
+/** The accounts a step acts on (M6 T6.9), from its version's `config.connections`, each by the
+ * name the person gave it; one removed since is said so. */
+export function stepAccountWords(step: PlanStepView, accounts: AccountView[]): string | null {
+  const bindings = step.config.connections as Record<string, { connection_id?: string }> | undefined;
+  if (!bindings || Object.keys(bindings).length === 0) {
+    return null;
+  }
+  return Object.entries(bindings)
+    .map(([tool, binding]) => {
+      const account = accounts.find((candidate) => candidate.account_id === binding.connection_id);
+      return account ? `${tool} on the account ${account.name} (${account.connector_label}), ${account.destination}` : `${tool} on an account no longer here`;
+    })
+    .join("; ");
+}
+
 /** A plan version's steps, in order, each with what it may do. */
-export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string, CoreAgent> }) {
+export function PlanSteps({ plan, agents, accounts = [] }: { plan: PlanView; agents: Map<string, CoreAgent>; accounts?: AccountView[] }) {
   // M6 T6.7: a proposed version's step tasks are a model's words.
   const proposedBy = plan.origin ? (plan.origin.by === "PLANNER" ? "the Planner's model" : `step ${plan.origin.step ?? "?"}'s model`) : null;
   return (
@@ -180,12 +195,14 @@ export function PlanSteps({ plan, agents }: { plan: PlanView; agents: Map<string
       {plan.steps.map((step, index) => {
         const model = step.config.model as { provider: string; model: string } | undefined;
         const coordinates = step.coordinates ?? [];
+        const acts = stepAccountWords(step, accounts);
         return (
           <li key={step.key}>
             <h5>{`${index + 1}. ${step.key}: ${agentText(step, agents)}`}</h5>
             <Facts
               rows={[
                 ["What it may do", toolsText(step)],
+                ...(acts ? ([["Acts on", acts]] as [string, string][]) : []),
                 ...(proposedBy ? [] : ([["Task", step.goal]] as [string, string][])),
                 ...(step.waits_for.length > 0 ? ([["Waits for", step.waits_for.join(", ")]] as [string, string][]) : []),
                 ...(coordinates.length > 0 ? ([["Checks", `${coordinates.join(", ")}, as their coordinator`]] as [string, string][]) : []),
@@ -448,12 +465,14 @@ function PlanRunPart(props: Omit<Parameters<typeof PlanRunCard>[0], "run"> & { r
 function VersionPart({
   plan,
   agents,
+  accounts,
   busy,
   onRun,
   onOpenRun,
 }: {
   plan: PlanView;
   agents: Map<string, CoreAgent>;
+  accounts: AccountView[];
   busy: boolean;
   onRun: () => void;
   onOpenRun: (runId: string) => void;
@@ -472,7 +491,7 @@ function VersionPart({
           </div>
         </div>
       )}
-      <PlanSteps plan={plan} agents={agents} />
+      <PlanSteps plan={plan} agents={agents} accounts={accounts} />
       <Facts rows={[["Limits across its steps", limitsWords(plan.limits)]]} />
       <div className="row form-foot">
         <button type="button" className="btn btn-primary" disabled={busy} onClick={onRun} aria-label={by ? `Approve and run version ${plan.version}, proposed by ${by}…` : `Approve and run “${plan.name}”…`}>
@@ -489,11 +508,13 @@ function VersionPart({
 function PlanCard({
   summary,
   agents,
+  accounts,
   onChanged,
   onOpenRun,
 }: {
   summary: PlanSummaryView;
   agents: Map<string, CoreAgent>;
+  accounts: AccountView[];
   onChanged: (outcome: string) => void;
   onOpenRun: (runId: string) => void;
 }) {
@@ -544,6 +565,7 @@ function PlanCard({
           key={version.version}
           plan={version}
           agents={agents}
+          accounts={accounts}
           busy={busy}
           onOpenRun={onOpenRun}
           onRun={() => act("plan_start", { plan_id: summary.plan_id, version: version.version }, `Started: version ${version.version} runs its steps in order.`)}
@@ -580,7 +602,27 @@ export type StepDraft = {
   /** M6 T6.6: the items it runs once for, one per line; none for a step that runs once. */
   items?: string;
   maxItems?: number;
+  /** M6 T6.9: the account chosen for each tool of its agent that acts on one, by tool id. */
+  accounts?: Record<string, string>;
 };
+
+/** The connectors whose tool a step's agent uses (M6 T6.9): each needs an account of its own. */
+export function accountConnectors(agent: CoreAgent | undefined, connectors: ConnectorView[]): ConnectorView[] {
+  return connectors.filter((connector) => agent?.tools.some((tool) => tool.tool_id === connector.tool) ?? false);
+}
+
+/** The keys of the steps whose agent acts on an account and that have none chosen for it (M6
+ * T6.9): Core refuses such a plan, so the form says which before it is saved. A step that runs
+ * once for each item never acts on one (its tools stay up to R2). */
+export function stepsWithoutAccount(steps: StepDraft[], agents: CoreAgent[], connectors: ConnectorView[]): string[] {
+  return steps
+    .filter((step) => step.items === undefined)
+    .filter((step) => {
+      const agent = agents.find((candidate) => candidate.agent_id === step.agentId);
+      return accountConnectors(agent, connectors).some((connector) => !step.accounts?.[connector.tool]);
+    })
+    .map((step) => step.key.trim() || "?");
+}
 
 /** The items a step's draft names, one per line, without empty lines. */
 function itemsOf(step: StepDraft): string[] {
@@ -605,6 +647,12 @@ export function planDefinition(
       const config: Record<string, unknown> = { data_class: step.dataClass, ask_user: false, ...(agent ? { budgets: agent.limits } : {}) };
       if (model) {
         config.model = { provider: model.provider, model: model.model };
+      }
+      // M6 T6.9: the account chosen for each tool the step's agent uses, by its id only; Core
+      // fills its token's name and destination from its record.
+      const chosen = Object.entries(step.accounts ?? {}).filter(([tool, account]) => account && agent?.tools.some((candidate) => candidate.tool_id === tool));
+      if (chosen.length > 0) {
+        config.connections = Object.fromEntries(chosen.map(([tool, account]) => [tool, { connection_id: account }]));
       }
       const earlier = steps.slice(0, index);
       const items = itemsOf(step);
@@ -645,7 +693,17 @@ function toggled(list: string[], item: string, on: boolean): string[] {
 }
 
 /** A plan written in a form, saved as a draft (version 1); nothing runs until a run is approved. */
-function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome: string) => void }) {
+function PlanForm({
+  agents,
+  accounts,
+  connectors,
+  onAdded,
+}: {
+  agents: CoreAgent[];
+  accounts: AccountView[];
+  connectors: ConnectorView[];
+  onAdded: (outcome: string) => void;
+}) {
   const models = useModels();
   const [name, setName] = useState("Read, then check");
   const [steps, setSteps] = useState<StepDraft[]>(() => firstDraft(agents));
@@ -658,6 +716,7 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
   const [problem, setProblem] = useState<string | null>(null);
   const choice = models.models.find((model) => `${model.provider}/${model.model}` === modelKey) ?? models.models[0];
   const change = (index: number, patch: Partial<StepDraft>) => setSteps((all) => all.map((step, i) => (i === index ? { ...step, ...patch } : step)));
+  const unchosen = stepsWithoutAccount(steps, agents, connectors);
   const save = () => {
     setBusy(true);
     setProblem(null);
@@ -698,6 +757,28 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
               </select>
             </label>
             {agent && <p className="small muted">{`It may use: ${agent.tools.map((tool) => `${tool.tool_id} (${effectText(tool.class)})`).join(", ")}.`}</p>}
+            {step.items === undefined &&
+              accountConnectors(agent, connectors).map((connector) => {
+                const fitting = accounts.filter((account) => account.connector === connector.connector);
+                return fitting.length === 0 ? (
+                  <p key={connector.tool} className="small">{`It acts on an account of ${connector.label}: add one in Connections, Accounts, then choose it here.`}</p>
+                ) : (
+                  <label key={connector.tool} className="field">
+                    <span>{`Step ${index + 1} account for ${connector.tool}`}</span>
+                    <select value={step.accounts?.[connector.tool] ?? ""} onChange={(event) => change(index, { accounts: { ...(step.accounts ?? {}), [connector.tool]: event.target.value } })} disabled={busy}>
+                      <option value="">Choose an account</option>
+                      {fitting.map((account) => (
+                        <option key={account.account_id} value={account.account_id}>
+                          {`${account.name}: ${account.connector_label}, ${account.destination}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })}
+            {step.items === undefined && accountConnectors(agent, connectors).length > 0 && (
+              <p className="small muted">Each of its actions there still asks you, in a Windows confirmation that names the account and the exact version.</p>
+            )}
             <label className="field">
               <span>{`Step ${index + 1} task`}</span>
               <textarea value={step.goal} onChange={(event) => change(index, { goal: event.target.value })} rows={2} maxLength={4000} disabled={busy} />
@@ -827,10 +908,16 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
         <input type="number" min={1} value={minutes} onChange={(event) => setMinutes(Number(event.target.value))} disabled={busy} />
       </label>
       <div className="row form-foot">
-        <button type="button" className="btn btn-primary" disabled={busy || !name.trim() || steps.some((step) => !step.key.trim() || !step.goal.trim() || (step.items !== undefined && itemsOf(step).length === 0))} onClick={save}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy || !name.trim() || unchosen.length > 0 || steps.some((step) => !step.key.trim() || !step.goal.trim() || (step.items !== undefined && itemsOf(step).length === 0))}
+          onClick={save}
+        >
           Save the plan as a draft
         </button>
       </div>
+      {unchosen.length > 0 && <p className="small">{`Choose an account for ${unchosen.length === 1 ? "step" : "steps"} ${unchosen.join(", ")} first: ${unchosen.length === 1 ? "its agent acts" : "their agents act"} on one.`}</p>}
       <p className="small muted">Nothing runs until you approve a run of it in the Windows confirmation. Plans run only while Delego runs.</p>
       {problem && <p role="alert">{problem}</p>}
     </section>
@@ -840,6 +927,9 @@ function PlanForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome:
 /** The plans part of Workflows: each plan at its latest version, with its latest runs. */
 export function PlansPart({ agents, onOpenRun, onPropose }: { agents: CoreAgent[]; onOpenRun: (runId: string) => void; onPropose?: () => void }) {
   const listing = usePolled<{ plans: PlanSummaryView[]; runs: PlanRunView[] }>("plan_list");
+  // M6 T6.9: the accounts a step may act on, and which tool acts on each connector's.
+  const known = usePolled<{ accounts: AccountView[]; connectors: ConnectorView[] }>("account_list");
+  const accounts = known.value?.accounts ?? [];
   const [adding, setAdding] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
   const byId = new Map(agents.map((agent) => [agent.agent_id, agent]));
@@ -871,10 +961,10 @@ export function PlansPart({ agents, onOpenRun, onPropose }: { agents: CoreAgent[
           {outcome}
         </p>
       )}
-      {adding && agents.length > 0 && <PlanForm agents={agents} onAdded={changed} />}
+      {adding && agents.length > 0 && <PlanForm agents={agents} accounts={accounts} connectors={known.value?.connectors ?? []} onAdded={changed} />}
       {listing.value && plans.length === 0 && !adding && <p className="muted">No plan yet.</p>}
       {plans.map((summary) => (
-        <PlanCard key={summary.plan_id} summary={summary} agents={byId} onChanged={(text) => setOutcome(text)} onOpenRun={onOpenRun} />
+        <PlanCard key={summary.plan_id} summary={summary} agents={byId} accounts={accounts} onChanged={(text) => setOutcome(text)} onOpenRun={onOpenRun} />
       ))}
     </section>
   );

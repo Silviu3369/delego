@@ -146,6 +146,12 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "w3"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# W4 end to end through ctl on the fake repository and every protocol family's fake server
+# (M6 T6.9).
+[[test]]
+name = "w4"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

@@ -373,9 +373,15 @@ fn scout_skill(dir: &Path, version: &str, extra: &[&str]) -> PathBuf {
             for tool in extra {
                 tools.push_str(&format!("\n  - {tool}"));
             }
+            // The manifest's version line, whatever version the bundled skill is at.
+            let bundled = text
+                .lines()
+                .find(|line| line.starts_with("version: "))
+                .expect("a version line")
+                .to_string();
             text = text
                 .replace("id: delego/evidence-report", "id: test/scout")
-                .replace("version: 1.0.0", &format!("version: {version}"))
+                .replace(&bundled, &format!("version: {version}"))
                 .replace("  - artifact.write", &tools);
         }
         if path == "SKILL.md" {

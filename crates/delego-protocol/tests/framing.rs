@@ -484,6 +484,7 @@ fn round_trip_of_every_message_kind() {
                 connector: "connector-a".to_string(),
                 label: "A repository: create files".to_string(),
                 destination_label: "Repository (owner/name)".to_string(),
+                tool: "repository.publish".to_string(),
             }],
         }),
         Message::AccountGet(AccountGet {

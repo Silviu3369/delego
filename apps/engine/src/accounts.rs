@@ -110,6 +110,7 @@ pub fn list(database: &Database) -> Result<Message, Refusal> {
                 connector: info.id.to_string(),
                 label: info.label.to_string(),
                 destination_label: info.destination_label.to_string(),
+                tool: info.tool.to_string(),
             })
             .collect(),
     }))

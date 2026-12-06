@@ -60,9 +60,15 @@ fn copy_of_evidence_report(dir: &Path, version: &str) -> std::path::PathBuf {
         std::fs::create_dir_all(to.parent().expect("parent")).expect("dirs");
         let mut bytes = std::fs::read(source.join(path)).expect("read");
         if path == "delego.yaml" {
-            bytes = String::from_utf8(bytes)
-                .expect("text")
-                .replace("version: 1.0.0", &format!("version: {version}"))
+            // The manifest's version line, whatever version the bundled skill is at.
+            let text = String::from_utf8(bytes).expect("text");
+            let bundled = text
+                .lines()
+                .find(|line| line.starts_with("version: "))
+                .expect("a version line")
+                .to_string();
+            bytes = text
+                .replace(&bundled, &format!("version: {version}"))
                 .into_bytes();
         }
         std::fs::write(to, bytes).expect("write");
@@ -75,16 +81,18 @@ fn documents_and_skills_are_managed_through_ctl() {
     let dir = fresh_dir("engine-library", "manage");
     let _core = Core::start(&dir);
 
-    // The first-party skills are installed and enabled at start-up: W1's, W3's (M5 T5.4), a
-    // plan's coordinator's (M6 T6.4), the planner's (M6 T6.7) and W2's (M4 T4.4), by name.
+    // The first-party skills are installed and enabled at start-up: W1's, W3's (M5 T5.4), the
+    // Editor's merge (M6 T6.9), a plan's coordinator's (M6 T6.4), the planner's (M6 T6.7) and
+    // W2's (M4 T4.4), by name.
     let listing = ok(&dir, &["skill", "list"]);
     let skills = listing["skills"].as_array().expect("skills");
-    assert_eq!(skills.len(), 5, "{listing}");
+    assert_eq!(skills.len(), 6, "{listing}");
     assert_eq!(skills[0]["skill_id"], "delego/evidence-report");
     assert_eq!(skills[1]["skill_id"], "delego/extract-table");
-    assert_eq!(skills[2]["skill_id"], "delego/plan-coordinator");
-    assert_eq!(skills[3]["skill_id"], "delego/plan-proposal");
-    assert_eq!(skills[4]["skill_id"], "delego/publish-report");
+    assert_eq!(skills[2]["skill_id"], "delego/merge-reports");
+    assert_eq!(skills[3]["skill_id"], "delego/plan-coordinator");
+    assert_eq!(skills[4]["skill_id"], "delego/plan-proposal");
+    assert_eq!(skills[5]["skill_id"], "delego/publish-report");
     for skill in &skills[1..] {
         assert_eq!(
             (skill["trust"].as_str(), skill["status"].as_str()),
@@ -95,8 +103,14 @@ fn documents_and_skills_are_managed_through_ctl() {
         skills[1]["tools"],
         json!(["workspace.search", "source.read", "artifact.write"])
     );
+    // M6 T6.9: the Editor reads its inputs and their sources and writes one report: no search,
+    // no inbox, nothing outside Delego.
     assert_eq!(
         skills[2]["tools"],
+        json!(["artifact.read", "source.read", "artifact.write"])
+    );
+    assert_eq!(
+        skills[3]["tools"],
         json!([
             "artifact.read",
             "source.read",
@@ -112,8 +126,8 @@ fn documents_and_skills_are_managed_through_ctl() {
         ])
     );
     // M6 T6.7: the planner's only tool writes its proposal; it reads nothing.
-    assert_eq!(skills[3]["tools"], json!(["artifact.write"]));
-    assert_eq!(skills[4]["tools"], json!(["repository.publish"]));
+    assert_eq!(skills[4]["tools"], json!(["artifact.write"]));
+    assert_eq!(skills[5]["tools"], json!(["repository.publish"]));
     assert_eq!(
         (skills[0]["trust"].as_str(), skills[0]["status"].as_str()),
         (Some("FIRST_PARTY"), Some("ENABLED"))
@@ -211,8 +225,9 @@ fn documents_and_skills_are_managed_through_ctl() {
         .is_empty()
     );
 
-    // An imported version is validated, not enabled until the user enables it.
-    let copy = copy_of_evidence_report(&dir, "1.1.0");
+    // An imported version is validated, not enabled until the user enables it. (A version
+    // above the bundled 1.1.0.)
+    let copy = copy_of_evidence_report(&dir, "1.2.0");
     let imported = ok(&dir, &["skill", "import", copy.to_str().expect("p")])["skill"].clone();
     assert_eq!(
         (imported["trust"].as_str(), imported["status"].as_str()),
@@ -326,7 +341,7 @@ fn a_w1_run_follows_the_pinned_skill_and_writes_a_report_the_rubric_accepts() {
     let pinned: Value = serde_json::from_str(&pinned).expect("json");
     let skill = &pinned["skill"];
     assert_eq!(skill["id"], "delego/evidence-report");
-    assert_eq!(skill["version"], "1.0.0");
+    assert_eq!(skill["version"], "1.1.0");
     assert_eq!(skill["digest"].as_str().map(str::len), Some(64));
     assert!(
         skill["procedure"]
@@ -478,7 +493,7 @@ fn a_finished_w1_run_is_shown_from_core_with_its_report_and_cited_passages() {
     );
     let pinned = &shown["pinned"];
     assert_eq!(pinned["skill"]["id"], "delego/evidence-report");
-    assert_eq!(pinned["skill"]["version"], "1.0.0");
+    assert_eq!(pinned["skill"]["version"], "1.1.0");
     assert_eq!(pinned["skill"]["digest"].as_str().map(str::len), Some(64));
     assert!(pinned["skill"].get("procedure").is_none(), "{pinned}");
     assert_eq!(pinned["data_class"], "INTERNAL");
@@ -685,7 +700,7 @@ fn a_file_is_added_to_the_inbox_through_ctl_and_read_by_a_run() {
 fn a_skills_reference_is_read_on_demand_and_only_as_pinned() {
     let dir = fresh_dir("engine-library", "references");
     let _core = Core::start(&dir);
-    let copy = copy_of_evidence_report(&dir, "1.2.0");
+    let copy = copy_of_evidence_report(&dir, "1.3.0");
     std::fs::create_dir_all(copy.join("references")).expect("references");
     std::fs::write(
         copy.join("references").join("prices.md"),
@@ -725,7 +740,7 @@ fn a_skills_reference_is_read_on_demand_and_only_as_pinned() {
         )
         .expect("run");
     let pinned: Value = serde_json::from_str(&pinned).expect("json");
-    assert_eq!(pinned["skill"]["version"], "1.2.0");
+    assert_eq!(pinned["skill"]["version"], "1.3.0");
     let files = pinned["skill"]["files"].as_array().expect("files");
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0]["path"], "references/prices.md");

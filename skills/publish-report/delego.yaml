@@ -1,7 +1,7 @@
 # Delego manifest of the first-party publish-report skill (architecture.md §12, W2).
 manifest: "1"
 id: delego/publish-report
-version: 1.0.0
+version: 1.1.0
 tools:
   - repository.publish
 requires:

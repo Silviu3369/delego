@@ -55,12 +55,17 @@
         },
         "label": {
           "type": "string"
+        },
+        "tool": {
+          "description": "The tool that acts on an account of this connector (M6 T6.9): a plan step whose agent\nuses it names one of its accounts.",
+          "type": "string"
         }
       },
       "required": [
         "connector",
         "label",
-        "destination_label"
+        "destination_label",
+        "tool"
       ],
       "type": "object"
     }

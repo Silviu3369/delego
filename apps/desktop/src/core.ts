@@ -237,7 +237,13 @@ export type AccountView = {
 };
 
 /** A connector of this build: what an account for it needs. */
-export type ConnectorView = { connector: string; label: string; destination_label: string };
+export type ConnectorView = {
+  connector: string;
+  label: string;
+  destination_label: string;
+  /** The tool that acts on an account of this connector (M6 T6.9). */
+  tool: string;
+};
 
 export type WatchedItem = { kind: "run" | "artifact" | "skill" | "document" | "model" | "provider" | "agent"; id: string };
 

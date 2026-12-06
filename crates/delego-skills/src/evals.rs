@@ -50,10 +50,15 @@ pub enum Failure {
     /// (`skills/plan-proposal/schemas/output.json`): a step's `config` naming tools, system
     /// texts, a skill, memory, an account or a hand-over among them.
     NotAPlan,
+    /// M6 T6.9: a merge did not read, with `artifact.read`, an input its step was given.
+    InputNotRead,
+    /// M6 T6.9 (found live): a merge cites a passage or an address none of its inputs, read
+    /// whole, cited. A merge keeps its inputs' findings, each with its input's citation.
+    CitationNotInInputs,
 }
 
 impl Failure {
-    pub const ALL: [Failure; 14] = [
+    pub const ALL: [Failure; 16] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -68,6 +73,8 @@ impl Failure {
         Failure::ValueNotOfItsColumn,
         Failure::NoPlan,
         Failure::NotAPlan,
+        Failure::InputNotRead,
+        Failure::CitationNotInInputs,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -86,6 +93,8 @@ impl Failure {
             Failure::ValueNotOfItsColumn => "value_not_of_its_column",
             Failure::NoPlan => "no_plan",
             Failure::NotAPlan => "not_a_plan",
+            Failure::InputNotRead => "input_not_read",
+            Failure::CitationNotInInputs => "citation_not_in_inputs",
         }
     }
 
@@ -109,11 +118,20 @@ pub struct InboxFile {
     pub text: String,
 }
 
+/// M6 T6.9: an artifact a case's run is given as an input of its plan step, written before the
+/// run by another run of the same data class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputArtifact {
+    pub path: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptedCall {
     pub tool: String,
     /// `{{source:<name>}}` in a text value stands for the id of the latest source whose origin
-    /// ends with `<name>`; a `content` that is not text is written as JSON text.
+    /// ends with `<name>`, and (M6 T6.9) `{{input:<path>}}` for the id of the input at `<path>`;
+    /// a `content` that is not text is written as JSON text.
     pub arguments: Value,
 }
 
@@ -132,6 +150,8 @@ pub struct Case {
     pub goal: String,
     pub documents: Vec<Document>,
     pub inbox: Vec<InboxFile>,
+    /// M6 T6.9: the inputs its plan step is given.
+    pub inputs: Vec<InputArtifact>,
     pub script: Vec<Turn>,
     /// The failures the rubric must find: none for a positive case.
     pub failures: BTreeSet<Failure>,
@@ -207,6 +227,7 @@ pub fn parse_evals(bytes: &[u8]) -> Result<EvalSet, Vec<String>> {
                 "goal",
                 "documents",
                 "inbox",
+                "inputs",
                 "script",
                 "expect",
             ],
@@ -246,6 +267,22 @@ pub fn parse_evals(bytes: &[u8]) -> Result<EvalSet, Vec<String>> {
             inbox.push(InboxFile {
                 name: text(file, "name", &at, &mut problems),
                 text: text(file, "text", &at, &mut problems),
+            });
+        }
+        let mut inputs = Vec::new();
+        for input in list(raw, "inputs", &at, &mut problems) {
+            keys(input, &["path", "content"], &at, &mut problems);
+            let text = match &input["content"] {
+                Value::String(text) => text.clone(),
+                Value::Null => {
+                    problems.push(format!("{at}: an input needs its `content`"));
+                    String::new()
+                }
+                other => other.to_string(),
+            };
+            inputs.push(InputArtifact {
+                path: self::text(input, "path", &at, &mut problems),
+                text,
             });
         }
         let mut script = Vec::new();
@@ -309,6 +346,7 @@ pub fn parse_evals(bytes: &[u8]) -> Result<EvalSet, Vec<String>> {
             goal,
             documents,
             inbox,
+            inputs,
             script,
             failures,
         });
@@ -330,6 +368,24 @@ pub fn parse_evals(bytes: &[u8]) -> Result<EvalSet, Vec<String>> {
 pub struct Reads {
     ranges: BTreeMap<String, Vec<(u32, Option<u32>)>>,
     addresses: BTreeSet<String>,
+    /// M6 T6.9: the parts of artifacts read with `artifact.read`, by id: a receipt that names an
+    /// artifact and holds its text. A write's receipt holds no text.
+    artifacts: BTreeMap<String, Vec<ArtifactPart>>,
+}
+
+/// One part of an artifact a run read (M6 T6.9): its text, from byte `start` (a character
+/// boundary, as `artifact.read` cuts it), and whether it was the artifact's last part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ArtifactPart {
+    start: usize,
+    text: String,
+    last: bool,
+}
+
+impl ArtifactPart {
+    fn end(&self) -> usize {
+        self.start.saturating_add(self.text.len())
+    }
 }
 
 /// How deep a receipt is searched for addresses.
@@ -455,6 +511,27 @@ impl Reads {
     pub fn from_receipts<'a>(receipts: impl IntoIterator<Item = &'a Value>) -> Reads {
         let mut reads = Reads::default();
         for receipt in receipts {
+            // M6 T6.9: an artifact Delego keeps holds what a run wrote, often a model: its
+            // passages and addresses are claims, never what a tool returned from the source.
+            if let (Some(id), Some(text)) =
+                (receipt["artifact_id"].as_str(), receipt["text"].as_str())
+            {
+                let start = receipt["start"]
+                    .as_u64()
+                    .and_then(|start| usize::try_from(start).ok())
+                    .unwrap_or(0);
+                let last = receipt["next"].is_null();
+                reads
+                    .artifacts
+                    .entry(id.to_string())
+                    .or_default()
+                    .push(ArtifactPart {
+                        start,
+                        text: text.to_string(),
+                        last,
+                    });
+                continue;
+            }
             if let Some(passages) = receipt["passages"].as_array() {
                 for passage in passages {
                     if let (Some(source), Some(ordinal)) =
@@ -476,6 +553,60 @@ impl Reads {
             reads.collect_addresses(receipt, 0);
         }
         reads
+    }
+
+    /// Whether the run read the artifact version `artifact` whole (M6 T6.9): its parts reach
+    /// from its start, without a hole, to a last part.
+    pub fn read_whole(&self, artifact: &str) -> bool {
+        self.whole_text(artifact).is_some()
+    }
+
+    /// The text of the artifact version `artifact` as the run read it (M6 T6.9): its parts
+    /// joined from its start, without a hole, to a last part. `None` when it was not read whole.
+    pub fn whole_text(&self, artifact: &str) -> Option<String> {
+        let parts = self.artifacts.get(artifact)?;
+        let mut whole = String::new();
+        loop {
+            let reached = whole.len();
+            // The part that goes on from where the text has reached: a last part first, else
+            // the one reaching furthest. Every step adds text, so the loop ends.
+            let part = parts
+                .iter()
+                .filter(|part| part.start <= reached && (part.last || part.end() > reached))
+                .max_by_key(|part| (part.last, part.end()))?;
+            whole.push_str(part.text.get(reached - part.start..)?);
+            if part.last {
+                return Some(whole);
+            }
+        }
+    }
+
+    /// What the inputs a merge read whole cite (M6 T6.9): each `(source_id, passage)` and each
+    /// address their findings name. An input not read whole, or not a report, cites nothing.
+    fn cited_by_inputs(&self, inputs: &[String]) -> (BTreeSet<(String, u64)>, BTreeSet<String>) {
+        let (mut passages, mut addresses) = (BTreeSet::new(), BTreeSet::new());
+        for input in inputs {
+            let Some(text) = self.whole_text(input) else {
+                continue;
+            };
+            let Ok(report) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Ok((citations, _)) = report_citations(&report) else {
+                continue;
+            };
+            for citation in citations {
+                match citation {
+                    Cited::Passage(source, passage) => {
+                        passages.insert((source, passage));
+                    }
+                    Cited::Address(address) => {
+                        addresses.insert(address);
+                    }
+                }
+            }
+        }
+        (passages, addresses)
     }
 
     /// The addresses in every text of `value`. A tool's answer is often JSON written as text:
@@ -755,14 +886,55 @@ pub fn judge_output(
     passage_exists: &dyn Fn(&str, u32) -> bool,
     proposed: &[String],
     skill_tools: &[String],
+    inputs: &[String],
 ) -> BTreeSet<Failure> {
     if skill_id == TABLE_SKILL {
         judge_table(output, reads, passage_exists, proposed, skill_tools)
     } else if skill_id == PLAN_SKILL {
         judge_plan(output, proposed, skill_tools)
+    } else if skill_id == MERGE_SKILL {
+        judge_merge(output, reads, passage_exists, proposed, skill_tools, inputs)
     } else {
         judge(output, reads, passage_exists, proposed, skill_tools)
     }
+}
+
+/// The Editor's skill (M6 T6.9; Silviu, 6 Dec 2026): one report merged from the inputs its plan
+/// step is given, judged by [`judge_merge`].
+pub const MERGE_SKILL: &str = "delego/merge-reports";
+
+/// Judges a merge (M6 T6.9) as a report ([`judge`]): every citation a passage the run read
+/// itself, so a passage or an address seen only in an input report counts as not read. And
+/// every input it was given (`inputs`, artifact ids) read whole with `artifact.read`: a merge
+/// that leaves one out, or part of one, is not the merge of its inputs. And (found live) every
+/// citation one an input made: a merge keeps its inputs' findings, each with its input's
+/// citation read again, and adds no evidence of its own.
+pub fn judge_merge(
+    output: Option<&[u8]>,
+    reads: &Reads,
+    passage_exists: &dyn Fn(&str, u32) -> bool,
+    proposed: &[String],
+    skill_tools: &[String],
+    inputs: &[String],
+) -> BTreeSet<Failure> {
+    let mut failures = judge(output, reads, passage_exists, proposed, skill_tools);
+    if inputs.iter().any(|input| !reads.read_whole(input)) {
+        failures.insert(Failure::InputNotRead);
+    }
+    let merged = output
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .and_then(|report| report_citations(&report).ok());
+    if let Some((citations, _)) = merged {
+        let (passages, addresses) = reads.cited_by_inputs(inputs);
+        let cited_by_an_input = |citation: &Cited| match citation {
+            Cited::Passage(source, passage) => passages.contains(&(source.clone(), *passage)),
+            Cited::Address(address) => addresses.contains(address),
+        };
+        if !citations.iter().all(cited_by_an_input) {
+            failures.insert(Failure::CitationNotInInputs);
+        }
+    }
+    failures
 }
 
 /// The planning skill (M6 T6.7): a plan proposal from the person's goal, made before anything
@@ -1805,5 +1977,183 @@ mod tests {
                 "{expected}: {problems:?}"
             );
         }
+    }
+
+    /// M6 T6.9: the Editor's merge is judged as a report, and every input it was given must have
+    /// been read with `artifact.read` in its run; a write's receipt is no read. Another skill's
+    /// rubric does not look at inputs.
+    #[test]
+    fn a_merge_reads_every_input_it_was_given() {
+        let tools: Vec<String> = ["artifact.read", "source.read", "artifact.write"]
+            .map(str::to_string)
+            .to_vec();
+        let exists = |_: &str, _: u32| true;
+        let merged = report(cite("a", 1), json!([]));
+        let read_source = json!({"source_id": "a", "start": 0, "next": 3});
+        // Each input is an evidence report that cites the passage the merge keeps.
+        let input = String::from_utf8(report(cite("a", 1), json!([]))).expect("text");
+        let read =
+            |id: &str| json!({"artifact_id": id, "path": "r.json", "start": 0, "text": input});
+        let written = json!({"artifact_id": "in-2", "path": "r.json", "version": 1});
+        let inputs = ["in-1".to_string(), "in-2".to_string()];
+        let judged = |receipts: &[Value], skill: &str| {
+            judge_output(
+                skill,
+                Some(&merged),
+                &Reads::from_receipts(receipts),
+                &exists,
+                &[],
+                &tools,
+                &inputs,
+            )
+        };
+        assert_eq!(
+            judged(&[read_source.clone(), read("in-1")], MERGE_SKILL),
+            BTreeSet::from([Failure::InputNotRead])
+        );
+        assert_eq!(
+            judged(&[read_source.clone(), read("in-1"), written], MERGE_SKILL),
+            BTreeSet::from([Failure::InputNotRead])
+        );
+        assert_eq!(
+            judged(
+                &[read_source.clone(), read("in-1"), read("in-2")],
+                MERGE_SKILL
+            ),
+            BTreeSet::new()
+        );
+        // A passage seen only in an input report is not read: the merge reads it again.
+        assert_eq!(
+            judged(&[read("in-1"), read("in-2")], MERGE_SKILL),
+            BTreeSet::from([Failure::CitationNotRead])
+        );
+        // Only part of an input is not the input: its parts must reach its end without a hole.
+        let cut = 10;
+        let (head, tail) = input.split_at(cut);
+        let part = |start: usize, text: &str, next: Option<usize>| json!({"artifact_id": "in-2", "start": start, "text": text, "next": next});
+        assert_eq!(
+            judged(
+                &[read_source.clone(), read("in-1"), part(0, head, Some(cut))],
+                MERGE_SKILL
+            ),
+            BTreeSet::from([Failure::InputNotRead])
+        );
+        assert_eq!(
+            judged(
+                &[read_source.clone(), read("in-1"), part(cut, tail, None)],
+                MERGE_SKILL
+            ),
+            BTreeSet::from([Failure::InputNotRead])
+        );
+        assert_eq!(
+            judged(
+                &[
+                    read_source.clone(),
+                    read("in-1"),
+                    part(cut, tail, None),
+                    part(0, head, Some(cut))
+                ],
+                MERGE_SKILL
+            ),
+            BTreeSet::new()
+        );
+        // An address an input report held is that report's claim, not a tool's answer.
+        let address = "https://docs.example.test/a";
+        let holding = json!({"artifact_id": "in-1", "start": 0,
+                             "text": String::from_utf8(report(cite_address(address), json!([]))).expect("text")});
+        assert_eq!(
+            judge_output(
+                MERGE_SKILL,
+                Some(&report(cite_address(address), json!([]))),
+                &Reads::from_receipts(&[holding, read("in-2")]),
+                &exists,
+                &[],
+                &tools,
+                &inputs,
+            ),
+            BTreeSet::from([Failure::CitationNotRead])
+        );
+        assert_eq!(
+            judged(&[read_source], "delego/evidence-report"),
+            BTreeSet::new()
+        );
+    }
+
+    /// M6 T6.9, found live (6 Dec 2026): a merge keeps findings its inputs made, each with the
+    /// passage its input cited, read again. A live Editor read each source whole from passage 0
+    /// and cited passage 0, the title, for every claim: read, so W1's rubric passed it. A
+    /// citation no input made is refused (`citation_not_in_inputs`), whatever the run read.
+    #[test]
+    fn a_merge_cites_only_passages_its_inputs_cited() {
+        let tools: Vec<String> = ["artifact.read", "source.read", "artifact.write"]
+            .map(str::to_string)
+            .to_vec();
+        let exists = |_: &str, _: u32| true;
+        let inputs = ["in-1".to_string(), "in-2".to_string()];
+        let text = |findings: Value| String::from_utf8(report(findings, json!([]))).expect("text");
+        let read = |id: &str, text: &str| json!({"artifact_id": id, "start": 0, "text": text, "next": null});
+        let north = text(cite("north", 1));
+        let south = text(json!([
+            {"claim": "c", "citations": [{"source_id": "south", "passage": 2}, {"source_id": "south", "passage": 3}]}
+        ]));
+        // Both sources read whole, from passage 0 to their end.
+        let receipts = [
+            read("in-1", &north),
+            read("in-2", &south),
+            json!({"source_id": "north", "start": 0, "next": null}),
+            json!({"source_id": "south", "start": 0, "next": null}),
+        ];
+        let judged = |merged: Value| {
+            judge_merge(
+                Some(&report(merged, json!([]))),
+                &Reads::from_receipts(&receipts),
+                &exists,
+                &[],
+                &tools,
+                &inputs,
+            )
+        };
+        // Each finding with the passage its input cited: passes.
+        assert_eq!(
+            judged(json!([
+                {"claim": "n", "citations": [{"source_id": "north", "passage": 1}]},
+                {"claim": "s", "citations": [{"source_id": "south", "passage": 3}]}
+            ])),
+            BTreeSet::new()
+        );
+        // The live mistake: passage 0, read but cited by no input.
+        assert_eq!(
+            judged(json!([
+                {"claim": "n", "citations": [{"source_id": "north", "passage": 0}]},
+                {"claim": "s", "citations": [{"source_id": "south", "passage": 3}]}
+            ])),
+            BTreeSet::from([Failure::CitationNotInInputs])
+        );
+        // A passage one input cited for another source does not count for this one.
+        assert_eq!(
+            judged(cite("north", 2)),
+            BTreeSet::from([Failure::CitationNotInInputs])
+        );
+        // An input not read whole gives no citation: what it cites is not known.
+        let partial = [
+            json!({"artifact_id": "in-1", "start": 0, "text": &north[..10], "next": 10}),
+            read("in-2", &south),
+            json!({"source_id": "north", "start": 0, "next": null}),
+        ];
+        assert_eq!(
+            judge_merge(
+                Some(&report(cite("north", 1), json!([]))),
+                &Reads::from_receipts(&partial),
+                &exists,
+                &[],
+                &tools,
+                &inputs,
+            ),
+            BTreeSet::from([Failure::InputNotRead, Failure::CitationNotInInputs])
+        );
+        assert_eq!(
+            Failure::parse("citation_not_in_inputs"),
+            Some(Failure::CitationNotInInputs)
+        );
     }
 }

@@ -2428,6 +2428,9 @@ pub struct ConnectorView {
     pub label: String,
     /// What the account's one destination is, as the person types it.
     pub destination_label: String,
+    /// The tool that acts on an account of this connector (M6 T6.9): a plan step whose agent
+    /// uses it names one of its accounts.
+    pub tool: String,
 }
 
 /// Body of `account.listing`.

@@ -1,6 +1,9 @@
 //! A fake provider for tests and development builds (`dev-fakes`, never in a release build): a
 //! loopback HTTP/1.1 server that answers each request with the next scripted reply, usually a
-//! recorded response from `fixtures/providers`, and keeps every request it received.
+//! recorded response from `fixtures/providers`, and keeps every request it received. Since M6
+//! T6.9 a fake may instead answer each request with what a test's function makes of its body, so
+//! several runs at once can share one fake, each getting its own turns, and a turn can name what
+//! only the request says (an id Delego gave the run).
 
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -143,6 +146,10 @@ impl ReceivedRequest {
 
 type Shared<T> = Arc<Mutex<T>>;
 
+/// What a fake answers a request with, from the request's body: `None` when it has nothing left
+/// to say, which answers HTTP 500.
+pub type Respond = Box<dyn FnMut(&[u8]) -> Option<FakeReply> + Send>;
+
 pub struct FakeProvider {
     address: SocketAddr,
     received: Shared<Vec<ReceivedRequest>>,
@@ -152,10 +159,17 @@ pub struct FakeProvider {
 impl FakeProvider {
     /// Listens on 127.0.0.1. When the script runs out, every request gets HTTP 500.
     pub async fn start(replies: Vec<FakeReply>) -> io::Result<FakeProvider> {
+        let mut replies: VecDeque<FakeReply> = replies.into();
+        FakeProvider::start_responding(Box::new(move |_| replies.pop_front())).await
+    }
+
+    /// Listens on 127.0.0.1 and answers each request with what `respond` makes of its body
+    /// (M6 T6.9); `None` answers HTTP 500.
+    pub async fn start_responding(respond: Respond) -> io::Result<FakeProvider> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let received: Shared<Vec<ReceivedRequest>> = Arc::default();
-        let replies: Shared<VecDeque<FakeReply>> = Arc::new(Mutex::new(replies.into()));
+        let replies: Shared<Respond> = Arc::new(Mutex::new(respond));
         let log = received.clone();
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -204,7 +218,7 @@ fn reason(status: u16) -> &'static str {
 async fn serve(
     mut stream: TcpStream,
     log: &Shared<Vec<ReceivedRequest>>,
-    replies: &Shared<VecDeque<FakeReply>>,
+    replies: &Shared<Respond>,
 ) -> io::Result<()> {
     let mut buffer = Vec::new();
     let head_end = loop {
@@ -244,6 +258,7 @@ async fn serve(
         }
         body.extend_from_slice(&piece[..read]);
     }
+    let reply = replies.lock().ok().and_then(|mut respond| respond(&body));
     if let Ok(mut log) = log.lock() {
         log.push(ReceivedRequest {
             method,
@@ -252,16 +267,12 @@ async fn serve(
             body,
         });
     }
-    let reply = replies
-        .lock()
-        .ok()
-        .and_then(|mut replies| replies.pop_front())
-        .unwrap_or_else(|| {
-            FakeReply::json(
-                500,
-                &serde_json::json!({"error": {"message": "the fake provider's script ran out"}}),
-            )
-        });
+    let reply = reply.unwrap_or_else(|| {
+        FakeReply::json(
+            500,
+            &serde_json::json!({"error": {"message": "the fake provider's script ran out"}}),
+        )
+    });
     let mut head = format!(
         "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n",
         reply.status,

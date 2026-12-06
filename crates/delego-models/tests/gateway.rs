@@ -455,3 +455,71 @@ async fn a_providers_models_are_listed_with_get_and_every_page_read() {
         );
     }
 }
+
+/// M6 T6.9: a responding fake answers each request with what the test's function makes of its
+/// body, whatever order the requests arrive in: here, from the route whose marker the body names,
+/// and from the default turns when it names none. So several runs at once can share one fake,
+/// each getting its own turns.
+#[tokio::test]
+async fn a_responding_fake_answers_each_request_from_what_its_body_says() {
+    let reply = |text: &str| {
+        FakeReply::json(
+            200,
+            &json!({"choices": [{"index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": text}}], "model": "m"}),
+        )
+    };
+    let mut routes = [
+        ("north-region", vec![reply("north 1"), reply("north 2")]),
+        ("south-region", vec![reply("south 1")]),
+    ];
+    let mut default = vec![reply("default 1"), reply("default 2")];
+    let provider = FakeProvider::start_responding(Box::new(move |body| {
+        let text = String::from_utf8_lossy(body);
+        let turns = routes
+            .iter_mut()
+            .find(|(marker, _)| text.contains(marker))
+            .map_or(&mut default, |(_, turns)| turns);
+        (!turns.is_empty()).then(|| turns.remove(0))
+    }))
+    .await
+    .expect("fake provider");
+    let gateway = HttpGateway::new(
+        HttpClient::new(
+            EgressRules::loopback(),
+            EgressLimits::default(),
+            Arc::new(SystemLookup),
+        )
+        .expect("client"),
+        Box::new(OpenAiChat),
+        Endpoint {
+            base_url: provider.base_url("/v1"),
+            model: "m".to_string(),
+            auth: Auth::None,
+            options: AdapterOptions::default(),
+        },
+        Arc::new(MemoryCredentials::new(&[])),
+    );
+    let said = |text: &str| ModelRequest {
+        messages: vec![Message::User(text.into())],
+        ..hello()
+    };
+    let mut answers = Vec::new();
+    for asked in [
+        "about the south-region",
+        "hello",
+        "about the north-region",
+        "about the north-region again",
+        "hello again",
+    ] {
+        let answer = gateway.complete(&said(asked)).await.expect("reply");
+        answers.push(assemble(&answer.events).expect("assembled").text);
+    }
+    assert_eq!(
+        answers,
+        ["south 1", "default 1", "north 1", "north 2", "default 2"]
+    );
+    // Nothing left to say answers HTTP 500, never another route's turn.
+    assert!(gateway.complete(&said("the south-region")).await.is_err());
+    assert_eq!(provider.received().len(), 6);
+}

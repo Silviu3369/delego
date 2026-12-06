@@ -37,6 +37,7 @@ use delego_protocol::{
 use delego_runtime::{Handover, IssuePin, ItemPin, NotePin, PlanPin};
 use delego_storage::Database;
 use delego_tools::ToolDescriptor;
+use delego_tools::connectors::connectors;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -521,6 +522,21 @@ pub(crate) fn fields_of(
         classes.insert(step.key.clone(), data_class_of(&made)?);
         // What the run's confirmation shows, and all a run of this version lets it use.
         step.tools = tools_of(&made);
+        // M6 T6.9 (W4): a connector's tool acts only on an account the person chose when
+        // writing the plan, so its run's confirmation names it; a step that names none would
+        // fail only once its turn came, after every other step had run. A fan-out step with
+        // such a tool is refused for its class by the ledger (`check_fan_out`, gate Q24).
+        if step.fan_out.is_none()
+            && let Some(tool) = step.tools.iter().find(|tool| {
+                tool.connection.is_none()
+                    && connectors().iter().any(|info| info.tool == tool.tool_id)
+            })
+        {
+            return Err(invalid(format!(
+                "step `{}`: `{}` acts on an account: choose one for the step",
+                step.key, tool.tool_id
+            )));
+        }
     }
     for step in &fields.steps {
         for input in &step.inputs {

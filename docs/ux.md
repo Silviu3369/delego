@@ -155,6 +155,13 @@ As built (M6 T6.7, `Plans.tsx`, `RunView.tsx`), plans an agent proposed:
 - **A run's card** lists "Proposed changes" ("check proposed a change: saved as version 3, a draft. Nothing of it runs until you approve a run of it.", "… Delego is checking it.", "… Delego refused it.", with Delego's reason in the untrusted voice, since it may quote the model). Its move reads "check proposed a change to the plan (proposal 1); this run goes on as you approved it."
 - **The native confirmation** of a proposed version is titled in Delego's words ("Run version 2 of a plan step check's model proposed?"), labels the name as the model's ("… (its name, written by step check's model)") and says who proposed it ("Proposed by the Planner from your goal, before it read anything (its task's run …): its steps' tasks are a model's words.").
 
+As built (M6 T6.9, `Plans.tsx`), a step that acts on an account (W4's publication):
+- **The form** asks, for a step whose agent uses a connector's tool (Core's account listing names each connector's tool), "Step N account for repository.publish", listing that connector's accounts ("Reports repository: …, owner/reports"), with "Choose an account" first. A connector with no account says "It acts on an account of …: add one in Connections, Accounts, then choose it here." Under it: "Each of its actions there still asks you, in a Windows confirmation that names the account and the exact version."
+- **"Save the plan as a draft"** waits until every such step has its account, and says which step needs one ("Choose an account for step publish first: its agent acts on one."). Core refuses such a plan without one, too.
+- **On the plan**, the step says what it acts on ("Acts on: repository.publish on the account Reports repository (…), owner/reports", or "… on an account no longer here").
+- **The native confirmation** of the plan's run names the account and its destination, as since the third independent review; the publication then asks in its own native confirmation.
+- Fast tests: `src/plans.test.tsx` ("a step that acts on an account").
+
 ### 4.6 Connections
 
 Models (provider, where it runs, format, qualification per capability, a paused qualification and when it continues; adding a model with its key typed in the Windows credential prompt, T3.8), Tools (the catalogue, §5), Tool servers (MCP, §5.6), Accounts (M4 T4.2: each account's connector, its one destination and its token's name; "Add an account"; "Enter the token…" through the Windows prompt; "Remove…", which says that the token stays valid at the service until it expires or is revoked there).

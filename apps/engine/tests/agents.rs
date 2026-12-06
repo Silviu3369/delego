@@ -189,6 +189,8 @@ fn a_persons_agent_only_narrows_its_skill() {
             "Collator",
             "Coordinator",
             "Courier",
+            // M6 T6.9: the first-party merging agent.
+            "Editor",
             "Investigator",
             // M6 T6.7: the first-party planning agent.
             "Planner",

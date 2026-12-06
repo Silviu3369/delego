@@ -176,6 +176,24 @@ fn a_plan_is_checked_when_it_is_written_and_a_task_never_names_a_step() {
         d["steps"][0]["waits_for"] = json!(["merge"])
     });
     with("no steps", "at least one step", &|d| d["steps"] = json!([]));
+    // M6 T6.9: a step whose agent acts on an account names the account when the plan is
+    // written, so the person chose it before anything runs; otherwise its publication would
+    // fail only after every other step had run.
+    with(
+        "a publishing step with no account",
+        "acts on an account: choose one",
+        &|d| {
+            d["steps"].as_array_mut().expect("steps").push(json!({
+                "key": "publish", "agent_id": "delego/courier",
+                "goal": "Publish the merged report.",
+                "config": {"data_class": "INTERNAL",
+                           "budgets": {"model_calls": 4, "tool_calls": 2, "total_tokens": 60000,
+                                       "max_output_tokens": 2000, "model_attempts": 1}},
+                "waits_for": ["merge"],
+                "inputs": [{"step": "merge", "path": "reports/merged.json"}]
+            }))
+        },
+    );
     for (what, definition, words) in wrong {
         let path = file(&dir, "wrong", &definition);
         let message = refused(&dir, &["plan", "add", path.to_str().expect("path")]);
@@ -837,9 +855,15 @@ fn noter_version(dir: &Path, version: &str, extra: &[&str]) -> PathBuf {
             for tool in extra {
                 tools.push_str(&format!("\n  - {tool}"));
             }
+            // The manifest's version line, whatever version the bundled skill is at.
+            let bundled = text
+                .lines()
+                .find(|line| line.starts_with("version: "))
+                .expect("a version line")
+                .to_string();
             text = text
                 .replace("id: delego/evidence-report", "id: test/noter")
-                .replace("version: 1.0.0", &format!("version: {version}"))
+                .replace(&bundled, &format!("version: {version}"))
                 .replace("  - artifact.write", &tools);
         }
         if path == "SKILL.md" {
