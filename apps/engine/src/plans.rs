@@ -12,19 +12,24 @@
 //!   check by code passed and it wrote each output the step owns) and starts the next ready
 //!   step, one at a time in this task (M6 T6.1). The ledger creates each step's task once.
 //! - The plan's limits are shared by its steps' runs: each run is given at most what the plan has
-//!   not given its other steps' runs (their budgets are reserved, not measured), so the plan
-//!   never spends more than its limits. When nothing is left, the plan waits for the person.
+//!   left. A run that has not ended holds all it was given; one that ended counts what it used,
+//!   so what it did not use goes to the next runs (Silviu, 6 Dec 2026, found in W4 live). The
+//!   runs never use more than the plan's limits. When nothing is left and no run of the plan
+//!   still runs, the plan waits for the person; while one runs, the next step waits for it.
 //! - A later step is given an earlier step's output as its exact version (path, version,
 //!   SHA-256), pinned in its run as M4's hand-over is, and named in its system texts.
 
 use crate::approvals::Client;
 use crate::routines::{Made, Refusal, TaskMaker};
 use delego_domain::WorkspaceId;
-use delego_domain::{DataClass, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp};
+use delego_domain::{
+    DataClass, EventId, OperationId, PlanId, PlanRunId, RunId, RunStatus, SystemIds, TaskId,
+    Timestamp,
+};
 use delego_ledger::{
-    self as ledger, FanOut, ItemAgain, ItemRecord, LedgerError, NewRun, PlanFields, PlanLimits,
-    PlanOrigin, PlanRecord, PlanRunRecord, PlanRunStatus, PlanStep, StepClose, StepInput,
-    StepOutput, StepStatus, StepTool, StreamId,
+    self as ledger, FanOut, ItemAgain, ItemRecord, LedgerError, NewRun, OperationKind, PlanFields,
+    PlanLimits, PlanOrigin, PlanRecord, PlanRunRecord, PlanRunStatus, PlanStep, StepClose,
+    StepInput, StepOutput, StepStatus, StepTool, StreamId,
 };
 use delego_observability::failpoint;
 use delego_protocol::{
@@ -843,48 +848,113 @@ fn decider_short(client: Client) -> &'static str {
 
 // ---- Limits --------------------------------------------------------------------------------
 
-/// What a plan run has not yet given its steps' runs.
+/// What a plan run has left for its steps' next runs.
 struct Left {
     model_calls: u64,
     total_tokens: u64,
+    /// Whether a run of its steps has not ended: it holds all it was given, and gives back what
+    /// it did not use when it ends.
+    running: bool,
 }
 
-/// The plan's limits less the budgets pinned by every run of its steps so far.
+/// What one run of a plan's step counts against the plan's limits: (model calls, tokens).
+///
+/// Invariant (Silviu, 6 Dec 2026, found in W4 live): a run that has not ended counts all it
+/// was given, which it may still use; a run that ended counts what it used, as its own budget
+/// counted it: each model operation (`model_receipts` holds one entry per operation, `None`
+/// for one without a receipt) and the tokens each receipt reports. So the runs of a plan never
+/// use more than its limits, and what an ended run did not use goes to the next runs.
+fn counted(status: RunStatus, budgets: &Value, model_receipts: &[Option<Value>]) -> (u64, u64) {
+    if !status.is_terminal() {
+        return (
+            budgets["model_calls"].as_u64().unwrap_or(0),
+            budgets["total_tokens"].as_u64().unwrap_or(0),
+        );
+    }
+    let calls = u64::try_from(model_receipts.len()).unwrap_or(u64::MAX);
+    let tokens = model_receipts
+        .iter()
+        .flatten()
+        .map(delego_runtime::tokens_in_receipt)
+        .fold(0_u64, u64::saturating_add);
+    (calls, tokens)
+}
+
+/// The receipt of each model operation of `run`, in order; `None` for one that has none (it
+/// failed, or its outcome is unknown).
+fn model_receipts(
+    reader: &delego_storage::rusqlite::Connection,
+    run: RunId,
+) -> Result<Vec<Option<Value>>, String> {
+    let mut receipts = Vec::new();
+    for operation in ledger::operations_of(reader, run).map_err(|error| error.to_string())? {
+        if operation.kind != OperationKind::Model.as_str() {
+            continue;
+        }
+        let id: OperationId = operation
+            .id
+            .parse()
+            .map_err(|_| "a stored operation id".to_string())?;
+        receipts.push(ledger::receipt_of(reader, id).map_err(|error| error.to_string())?);
+    }
+    Ok(receipts)
+}
+
+/// The plan's limits less what every run of its steps so far holds or used ([`counted`]).
 fn left(database: &Database, record: &PlanRunRecord, limits: &PlanLimits) -> Result<Left, String> {
     let reader = database.reader().map_err(|error| error.to_string())?;
-    let (mut calls, mut tokens) = (0_u64, 0_u64);
+    let (mut calls, mut tokens, mut running) = (0_u64, 0_u64, false);
     for step in &record.steps {
         for text in &step.runs {
             let run: RunId = text.parse().map_err(|_| "a stored run id".to_string())?;
             let Some(stored) = ledger::run(&reader, run).map_err(|error| error.to_string())? else {
                 continue;
             };
-            let budgets = &stored.pinned_config["budgets"];
-            calls += budgets["model_calls"].as_u64().unwrap_or(0);
-            tokens += budgets["total_tokens"].as_u64().unwrap_or(0);
+            // Read only once the run ended: an ended run adds no operation.
+            let receipts = if stored.status.is_terminal() {
+                model_receipts(&reader, run)?
+            } else {
+                running = true;
+                Vec::new()
+            };
+            let (run_calls, run_tokens) =
+                counted(stored.status, &stored.pinned_config["budgets"], &receipts);
+            calls = calls.saturating_add(run_calls);
+            tokens = tokens.saturating_add(run_tokens);
         }
     }
     Ok(Left {
         model_calls: u64::from(limits.model_calls).saturating_sub(calls),
         total_tokens: limits.total_tokens.saturating_sub(tokens),
+        running,
     })
 }
 
 /// Why nothing more may start, if a limit is spent.
 fn spent(left: &Left, limits: &PlanLimits) -> Option<String> {
+    let what = if left.running { "used or hold" } else { "used" };
     if left.model_calls == 0 {
         return Some(format!(
-            "the plan's model calls are spent: its steps' runs were given all {}",
+            "the plan's model calls are spent: its steps' runs {what} all {}",
             limits.model_calls
         ));
     }
     if left.total_tokens == 0 {
         return Some(format!(
-            "the plan's tokens are spent: its steps' runs were given all {}",
+            "the plan's tokens are spent: its steps' runs {what} all {}",
             limits.total_tokens
         ));
     }
     None
+}
+
+/// A run started again (a retry, a rework, a coordinator again) is given its step's own
+/// budgets, as its task resolves them now, before they are fitted to what the plan has left:
+/// never only what its last run was given, which other runs holding theirs may have lowered.
+fn with_step_budgets(pinned: &mut Value, checked: &Made) {
+    if let Some(budgets) = checked.pinned_config.get("budgets") {
+        pinned["budgets"] = budgets.clone();
+    }
 }
 
 /// Lowers a run's budgets to what the plan has left.
@@ -898,7 +968,8 @@ fn fit(pinned: &mut Value, left: &Left) {
 }
 
 /// `plan.retry`: tries a failed step again, in a plan run that waits: a new run of the step's own
-/// task, with the configuration of its last run and what the plan has left.
+/// task, with the configuration of its last run and the step's own budgets within what the plan
+/// has left.
 pub fn retry(
     database: &Database,
     workspace: WorkspaceId,
@@ -967,6 +1038,7 @@ pub fn retry(
         .pinned_config;
     drop(reader);
     with_checked_tools(&mut pinned, &checked);
+    with_step_budgets(&mut pinned, &checked);
     let left = left(database, &record, &plan.fields.limits).map_err(internal)?;
     if let Some(reason) = spent(&left, &plan.fields.limits) {
         return Err((ErrorCode::Refused, reason));
@@ -996,8 +1068,8 @@ pub fn retry(
 }
 
 /// `plan.retry` of a fan-out step (M6 T6.6): a new run of each failed item's own task, with the
-/// configuration of its last run and, item after item, what the plan has left. The items that
-/// succeeded keep their outputs.
+/// configuration of its last run and the step's own budgets within, item after item, what the
+/// plan has left. The items that succeeded keep their outputs.
 fn retry_items(
     database: &Database,
     workspace: WorkspaceId,
@@ -1031,6 +1103,7 @@ fn retry_items(
             .ok_or_else(|| internal("the item's last run"))?
             .pinned_config;
         with_checked_tools(&mut pinned, checked);
+        with_step_budgets(&mut pinned, checked);
         fit(&mut pinned, &left);
         // The next item is given what this one was not.
         let budgets = &pinned["budgets"];
@@ -1791,8 +1864,9 @@ struct Prepared {
 
 /// A run of `step` (or of its `item`): its task resolved now, its budgets within what the plan
 /// has left, its inputs pinned. Holds the plan, with the reason, when the step cannot start as
-/// its version recorded it, and a task Core cannot make now is tried again (`not_now`): `None`
-/// then.
+/// its version recorded it or a limit is spent and no run of the plan still runs; a task Core
+/// cannot make now is tried again (`not_now`), and a step waits while a run that has not ended
+/// holds what is left: `None` then.
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     database: &Database,
@@ -1812,6 +1886,11 @@ fn prepare(
     };
     let left = left(database, record, &plan.fields.limits)?;
     if let Some(reason) = spent(&left, &plan.fields.limits) {
+        // A run of the plan that has not ended gives back what it does not use: the step waits
+        // for it, and the plan waits for the person only once none runs.
+        if left.running {
+            return Ok(None);
+        }
         return hold(reason);
     }
     let made = match step_task(maker, step) {
@@ -2002,8 +2081,9 @@ enum Again {
 }
 
 /// Runs `step` again as a new run of its own task: the configuration of its last run, with the
-/// board, the notes and the issues as they are now and its budgets within what the plan has
-/// left. Holds the plan, with the reason, when nothing is left. Returns whether a run was made.
+/// board, the notes and the issues as they are now and the step's own budgets within what the
+/// plan has left. Holds the plan, with the reason, when nothing is left and no run of the plan
+/// still runs; waits while one does. Returns whether a run was made.
 #[allow(clippy::too_many_arguments)]
 fn run_again(
     database: &Database,
@@ -2018,6 +2098,10 @@ fn run_again(
 ) -> Result<bool, String> {
     let left = left(database, record, &plan.fields.limits)?;
     if let Some(reason) = spent(&left, &plan.fields.limits) {
+        // As in `prepare`: while a run of the plan has not ended, wait for it.
+        if left.running {
+            return Ok(false);
+        }
         ledger::hold_plan_run(database, workspace, run_id, &reason, event(), now)
             .map_err(|error| error.to_string())?;
         return Ok(false);
@@ -2068,6 +2152,7 @@ fn run_again(
             .pinned_config
     };
     with_checked_tools(&mut pinned, &checked);
+    with_step_budgets(&mut pinned, &checked);
     let reader_class = pinned["data_class"]
         .as_str()
         .and_then(DataClass::parse)
@@ -3742,6 +3827,93 @@ mod tests {
         assert!(refused.1.contains("deadline"), "{}", refused.1);
         // Before it: a new run.
         assert!(retry(3_000).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Silviu, 6 Dec 2026 (found in W4 live): a run that ended counts what it used against its
+    /// plan's limits, as its own budget counted it (each model operation, and the tokens each
+    /// model receipt reports); one that has not ended counts all it was given, which it may
+    /// still use.
+    #[test]
+    fn an_ended_run_counts_what_it_used_and_one_still_running_all_it_was_given() {
+        let budgets = json!({"model_calls": 16, "total_tokens": 400_000});
+        let receipt = |usage: Value| {
+            Some(
+                json!({"v": 1, "text": "", "tool_calls": [], "opaque_sealed": null,
+                        "usage": usage, "finish": "STOP"}),
+            )
+        };
+        let receipts = [
+            receipt(json!({"input_tokens": 900, "output_tokens": 100, "total_tokens": 1_000})),
+            receipt(json!({"input_tokens": 300, "output_tokens": 50, "total_tokens": null})),
+            receipt(Value::Null),
+            // A call that failed, or whose outcome is unknown: no receipt, still a call.
+            None,
+        ];
+        for ended in [
+            RunStatus::Succeeded,
+            RunStatus::Failed,
+            RunStatus::Cancelled,
+            RunStatus::Expired,
+        ] {
+            assert_eq!(counted(ended, &budgets, &receipts), (4, 1_350), "{ended:?}");
+            assert_eq!(counted(ended, &budgets, &[]), (0, 0), "{ended:?}");
+        }
+        for running in [RunStatus::Queued, RunStatus::Active, RunStatus::Waiting] {
+            assert_eq!(
+                counted(running, &budgets, &receipts),
+                (16, 400_000),
+                "{running:?}"
+            );
+        }
+    }
+
+    /// A plan's limits less what its runs hold or used, from the record: a run not yet ended
+    /// holds its budgets, and gives back what it did not use once it ends.
+    #[test]
+    fn what_a_plan_has_left_counts_a_running_run_whole_and_an_ended_one_by_its_use() {
+        let (dir, database, workspace, run) = one_step_plan("left");
+        let limits = PlanLimits {
+            model_calls: 10,
+            total_tokens: 10_000,
+            rework_rounds: 0,
+            deadline_ms: 60_000,
+        };
+        let record_of = || {
+            let reader = database.reader().expect("reader");
+            ledger::plan_run(&reader, workspace, run).unwrap().unwrap()
+        };
+        // `a`'s run was given 1 call and 100 tokens, and has not ended.
+        let held = left(&database, &record_of(), &limits).expect("left");
+        assert_eq!(
+            (held.model_calls, held.total_tokens, held.running),
+            (9, 9_900, true)
+        );
+        // It ended without a model call: all it was given comes back.
+        end_the_runs(&dir, "SUCCEEDED");
+        let back = left(&database, &record_of(), &limits).expect("left");
+        assert_eq!(
+            (back.model_calls, back.total_tokens, back.running),
+            (10, 10_000, false)
+        );
+        // Nothing spent, so nothing holds the plan; a spent limit names what was used.
+        assert_eq!(spent(&back, &limits), None);
+        let none = Left {
+            model_calls: 0,
+            total_tokens: 10,
+            running: false,
+        };
+        let reason = spent(&none, &limits).expect("spent");
+        assert!(reason.contains("used all 10"), "{reason}");
+        let reason = spent(
+            &Left {
+                running: true,
+                ..none
+            },
+            &limits,
+        )
+        .expect("spent");
+        assert!(reason.contains("used or hold all 10"), "{reason}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

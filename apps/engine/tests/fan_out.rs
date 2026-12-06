@@ -424,35 +424,99 @@ fn q23_at_most_three_items_run_at_once_and_trying_again_runs_only_the_failed_ite
     assert!(most_at_once(&dir) <= 3, "at most three items at once");
 }
 
+/// The plan's limits hold across a fan-out's items. A run that has not ended holds all it was
+/// given; one that ended counts what it used, and what it did not use goes to the next runs
+/// (Silviu, 6 Dec 2026, found in W4 live). Every item asks the person first, so it holds its
+/// budget until it is answered, whatever the timing.
 #[test]
 fn the_plans_limits_hold_for_a_fan_outs_items() {
     let dir = fresh_dir("engine-fan-out", "limits");
     let _core = Core::start(&dir);
     let source = add_document(&dir);
-    // Twelve model calls: items 1 and 2 are given 5 each, item 3 the 2 left, item 4 nothing.
-    let (id, plan_run) = run_plan(&dir, &fanned(&source, 12, false));
-    let held = wait_for_plan(&dir, &id, |run| {
-        run["status"] == "WAITING" && items(run).iter().all(|item| item["status"] != "RUNNING")
+    // Eighteen model calls; each item may use 8 and uses 4 (its question, a search, a write,
+    // its answer).
+    let mut definition = fanned(&source, 18, true);
+    definition["steps"][0]["config"]["budgets"]["model_calls"] = json!(8);
+    let (id, plan_run) = run_plan(&dir, &definition);
+    let given = |item: &Value| {
+        pinned(&dir, &latest_run(item))["budgets"]["model_calls"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+
+    // Items 1 to 3 start while the others still hold theirs: 8, 8 and the 2 left.
+    let three = wait_for_plan(&dir, &id, |run| {
+        items(run)
+            .iter()
+            .filter(|item| item["latest_run_status"] == "WAITING")
+            .count()
+            == 3
     });
-    let items = items(&held);
-    assert_eq!(items[3]["status"], "PENDING", "{held}");
-    assert_eq!(items[3]["task_id"], Value::Null, "never started");
-    assert_eq!(count(&dir, "SELECT COUNT(*) FROM tasks"), 3);
-    let calls: Vec<u64> = items[..3]
-        .iter()
-        .map(|item| {
-            pinned(&dir, &latest_run(item))["budgets"]["model_calls"]
-                .as_u64()
-                .unwrap_or(0)
-        })
-        .collect();
-    assert_eq!(calls, [5, 5, 2]);
-    assert_eq!(held["steps"][1]["status"], "PENDING");
-    let message = refused(&dir, &["plan", "retry", &plan_run, "read"]);
-    assert!(
-        message.contains("model calls") || message.contains("has not failed"),
-        "{message}"
+    assert_eq!(
+        items(&three)[..3].iter().map(given).collect::<Vec<_>>(),
+        [8, 8, 2]
     );
+    assert_eq!(items(&three)[3]["task_id"], Value::Null, "never started");
+
+    // Item 3 runs out of its 2 calls and fails; items 1 and 2 use 4 each.
+    answer(&dir, &latest_run(&items(&three)[2]));
+    answer(&dir, &latest_run(&items(&three)[0]));
+    answer(&dir, &latest_run(&items(&three)[1]));
+    let failed = wait_for_plan(&dir, &id, |run| {
+        run["status"] == "WAITING"
+            && statuses(run) == ["SUCCEEDED", "SUCCEEDED", "FAILED", "PENDING"]
+    });
+    assert_eq!(
+        count(&dir, "SELECT COUNT(*) FROM operations WHERE kind = 'MODEL'"),
+        10
+    );
+
+    // Tried again, item 3 is given its step's own 8 calls: what items 1 and 2 did not use came
+    // back. While it holds them, nothing is left for item 4, which waits for it; the plan does
+    // not stop for the person.
+    let retried = ctl_ok(&dir, &["plan", "retry", &plan_run, "read"])["run"].clone();
+    assert_eq!(retried["status"], "RUNNING", "{retried}");
+    let asking = wait_for_plan(&dir, &id, |run| {
+        items(run)[2]["latest_run_status"] == "WAITING"
+    });
+    assert_eq!(given(&items(&asking)[2]), 8);
+    std::thread::sleep(Duration::from_secs(2));
+    let still = wait_for_plan(&dir, &id, |_| true);
+    assert_eq!(still["status"], "RUNNING", "{still}");
+    assert_eq!(items(&still)[3]["task_id"], Value::Null, "{still}");
+    assert_eq!(
+        failed["steps"][0]["items"][2]["task_id"],
+        items(&still)[2]["task_id"]
+    );
+
+    // Item 3 uses 4 of its 8: item 4 starts with the 4 left, and uses them all.
+    answer(&dir, &latest_run(&items(&asking)[2]));
+    let fourth = wait_for_plan(&dir, &id, |run| {
+        items(run)[3]["latest_run_status"] == "WAITING"
+    });
+    assert_eq!(given(&items(&fourth)[3]), 4);
+    answer(&dir, &latest_run(&items(&fourth)[3]));
+
+    // Every call of the plan is used, never one more: the merge does not start, and the plan
+    // waits for the person, saying why.
+    let held = wait_for_plan(&dir, &id, |run| {
+        run["status"] == "WAITING" && statuses(run) == ["SUCCEEDED"; 4]
+    });
+    assert_eq!(held["steps"][1]["status"], "PENDING", "{held}");
+    assert!(
+        held["status_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("model calls are spent: its steps' runs used all 18")),
+        "{held}"
+    );
+    assert_eq!(
+        count(&dir, "SELECT COUNT(*) FROM operations WHERE kind = 'MODEL'"),
+        18
+    );
+    assert_eq!(count(&dir, "SELECT COUNT(*) FROM tasks"), 4);
+    assert!(most_at_once(&dir) <= 3, "at most three items at once");
+    let message = refused(&dir, &["plan", "retry", &plan_run, "read"]);
+    assert!(message.contains("has not failed"), "{message}");
 }
 
 #[test]

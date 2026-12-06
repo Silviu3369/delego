@@ -233,7 +233,7 @@ fn a_plan_runs_its_steps_once_in_order_and_hands_each_its_inputs_exact_version()
     let dir = fresh_dir("engine-plans", "runs");
     let _core = Core::start(&dir);
     let source = add_document(&dir);
-    let plan = add_plan(&dir, &two_steps(&source, 8));
+    let plan = add_plan(&dir, &two_steps(&source, 7));
     let id = plan["plan_id"].as_str().expect("plan id").to_string();
 
     let started = ctl_ok(&dir, &["plan", "run", &id, "1"])["run"].clone();
@@ -288,14 +288,21 @@ fn a_plan_runs_its_steps_once_in_order_and_hands_each_its_inputs_exact_version()
         merge_pin["system"]
     );
 
-    // The plan's limits are shared: `read` was given 5 of its 8 model calls and 400,000 of its
-    // 600,000 tokens (the most its agent allows), `merge` what was left.
+    // The plan's limits are shared, and an ended run counts what it used (Silviu, 6 Dec 2026,
+    // found in W4 live): `read` was given 5 of the plan's 7 model calls and 400,000 of its
+    // 600,000 tokens (the most its agent allows), and used 3 calls and no tokens (the scripted
+    // model reports none). So `merge` was given the 4 calls left, and 400,000 tokens.
     let read_run = read["runs"][0].as_str().expect("run").to_string();
     let read_pin = pinned(&dir, &read_run);
     assert_eq!(read_pin["budgets"]["model_calls"], 5);
     assert_eq!(read_pin["budgets"]["total_tokens"], 400000);
-    assert_eq!(merge_pin["budgets"]["model_calls"], 3);
-    assert_eq!(merge_pin["budgets"]["total_tokens"], 200000);
+    assert_eq!(merge_pin["budgets"]["model_calls"], 4);
+    assert_eq!(merge_pin["budgets"]["total_tokens"], 400000);
+    assert_eq!(
+        count(&dir, "SELECT COUNT(*) FROM operations WHERE kind = 'MODEL'"),
+        6,
+        "within the plan's 7"
+    );
 
     // The plan run's own chain verifies.
     let verified = ctl_ok(&dir, &["events", "verify", &plan_run]);
@@ -310,8 +317,8 @@ fn a_spent_limit_makes_the_plan_wait_and_a_failed_step_can_be_tried_again_or_the
     let _core = Core::start(&dir);
     let source = add_document(&dir);
 
-    // Five model calls for the whole plan: `read` takes them all, nothing is left for `merge`.
-    let plan = add_plan(&dir, &two_steps(&source, 5));
+    // Three model calls for the whole plan: `read` uses them all, nothing is left for `merge`.
+    let plan = add_plan(&dir, &two_steps(&source, 3));
     let id = plan["plan_id"].as_str().expect("plan id").to_string();
     ctl_ok(&dir, &["plan", "run", &id, "1"]);
     let held = wait_for_plan(&dir, &id, |run| run["status"] == "WAITING");
@@ -320,7 +327,7 @@ fn a_spent_limit_makes_the_plan_wait_and_a_failed_step_can_be_tried_again_or_the
     assert!(
         held["status_reason"]
             .as_str()
-            .is_some_and(|r| r.contains("model calls")),
+            .is_some_and(|r| r.contains("model calls are spent: its steps' runs used all 3")),
         "{held}"
     );
 

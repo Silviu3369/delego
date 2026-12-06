@@ -124,14 +124,7 @@ pub(crate) fn response_from_json(
         }
         _ => return Err(malformed()),
     };
-    let usage = match &value["usage"] {
-        Value::Null => None,
-        usage => Some(Usage {
-            input_tokens: usage["input_tokens"].as_u64(),
-            output_tokens: usage["output_tokens"].as_u64(),
-            total_tokens: usage["total_tokens"].as_u64(),
-        }),
-    };
+    let usage = usage_of(&value["usage"]);
     Ok(AssembledResponse {
         text: text(&value["text"]).ok_or_else(malformed)?,
         tool_calls,
@@ -144,13 +137,40 @@ pub(crate) fn response_from_json(
     })
 }
 
-/// Tokens a response used, as reported; the total if given, else input plus output.
-pub(crate) fn tokens_used(response: &AssembledResponse) -> u64 {
-    response.usage.map_or(0, |usage| {
-        usage
-            .total_tokens
-            .unwrap_or_else(|| usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0))
+/// A receipt's `usage`, as stored.
+fn usage_of(value: &Value) -> Option<Usage> {
+    match value {
+        Value::Null => None,
+        usage => Some(Usage {
+            input_tokens: usage["input_tokens"].as_u64(),
+            output_tokens: usage["output_tokens"].as_u64(),
+            total_tokens: usage["total_tokens"].as_u64(),
+        }),
+    }
+}
+
+/// Tokens of a usage, as reported; the total if given, else input plus output.
+fn tokens_of(usage: Option<Usage>) -> u64 {
+    usage.map_or(0, |usage| {
+        usage.total_tokens.unwrap_or_else(|| {
+            usage
+                .input_tokens
+                .unwrap_or(0)
+                .saturating_add(usage.output_tokens.unwrap_or(0))
+        })
     })
+}
+
+/// Tokens a response used, as reported: what a run's budget counts.
+pub(crate) fn tokens_used(response: &AssembledResponse) -> u64 {
+    tokens_of(response.usage)
+}
+
+/// Tokens a model operation's receipt reports, counted as [`tokens_used`] counts its response,
+/// from `usage` alone: the sealed provider state is never opened. A plan counts with it what a
+/// run that ended used (Silviu, 6 Dec 2026, found in W4 live).
+pub fn tokens_in_receipt(receipt: &Value) -> u64 {
+    tokens_of(usage_of(&receipt["usage"]))
 }
 
 #[cfg(test)]
@@ -241,5 +261,54 @@ mod tests {
                 .contains("format")
         );
         assert!(response_from_json(&json!({"v": 1, "text": "x"}), &Reverse).is_err());
+    }
+
+    /// Silviu, 6 Dec 2026 (found in W4 live): a plan counts the tokens an ended run used, as the
+    /// run's own budget counted them, from its receipts alone: the same number, without opening
+    /// the sealed provider state.
+    #[test]
+    fn a_receipts_tokens_are_the_tokens_its_response_used() {
+        let usages = [
+            None,
+            Some(Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(2),
+                total_tokens: None,
+            }),
+            Some(Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(2),
+                total_tokens: Some(15),
+            }),
+            Some(Usage {
+                input_tokens: None,
+                output_tokens: Some(7),
+                total_tokens: None,
+            }),
+            Some(Usage {
+                input_tokens: None,
+                output_tokens: None,
+                total_tokens: None,
+            }),
+        ];
+        for usage in usages {
+            let response = AssembledResponse {
+                usage,
+                ..response()
+            };
+            let receipt = response_to_json(&response, &Reverse).expect("seal");
+            assert_eq!(
+                tokens_in_receipt(&receipt),
+                tokens_used(&response),
+                "{receipt}"
+            );
+        }
+        // Its sealed state is never opened: a changed one still answers its tokens.
+        let mut receipt = response_to_json(&response(), &Reverse).expect("seal");
+        receipt["opaque_sealed"] = json!("00");
+        assert_eq!(tokens_in_receipt(&receipt), 12);
+        // Anything else is no usage.
+        assert_eq!(tokens_in_receipt(&json!({"usage": "many"})), 0);
+        assert_eq!(tokens_in_receipt(&json!({})), 0);
     }
 }

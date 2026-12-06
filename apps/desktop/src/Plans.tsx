@@ -890,7 +890,7 @@ function PlanForm({
           ))}
         </select>
       </label>
-      <p className="small muted">Each run of a step is given its agent's own limits from what the plan has left, so each rework round needs room for the step and its coordinator to run again.</p>
+      <p className="small muted">Each run of a step is given its agent's own limits from what the plan has left. A run holds them while it runs and gives back what it did not use when it ends. Each rework round needs room for the step and its coordinator to run again.</p>
       <label className="field">
         <span>Model calls across its steps</span>
         <input type="number" min={1} value={modelCalls} onChange={(event) => setModelCalls(Number(event.target.value))} disabled={busy} />

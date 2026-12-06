@@ -112,7 +112,7 @@ Done when: the tests pass and the recovery suite passes 20 consecutive runs with
 - **The protocol:** `plan.add`, `plan.update`, `plan.list`, `plan.get`, `plan.start` (a change the native confirmation completes), `plan.stop` and `plan.retry`, each with its answer. The schemas are regenerated.
 - **Core** (`apps/engine/src/plans.rs`) checks a definition whole when it is written and checks a run whole before it starts. Its executor looks every second (`architecture.md` §14.1).
 - **The run configuration** gains `plan` (`PlanPin`). A task that names it is refused.
-- **The plan's limits:** each step's run is given at most what the plan has not given its other steps' runs (reserved budgets).
+- **The plan's limits:** each step's run is given at most what the plan has not given its other steps' runs (reserved budgets). Changed on 6 Dec 2026, after W4 live (T6.9): a run that ended counts what it used.
 - **`events verify`** checks a plan run's own chain.
 - **`ctl plan`:** `add`, `update`, `list`, `show`, `run` (development builds), `stop`, `retry`.
 - **Tests:** `apps/engine/tests/plans.rs`, through `ctl` with two steps on the scripted model:
@@ -1154,8 +1154,8 @@ What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat t
   1. **The plan's limits count what each step run is given, not what it used** (T6.1, `plans::left`).
      - The first attempt waited after a minute, "the plan's model calls are spent", with 27 of its 80 calls used: one pass of this plan gives its runs 80 calls, with no room for rework.
      - It was stopped from the window and written again with 200 calls and 5,000,000 tokens.
-     - **Not changed:** counting what an ended run used is a proposal for Silviu.
      - In that attempt the Coordinator sent two reports back, each with an exact issue, and resolved the first.
+     - **Changed after T6.9** (Silviu decided, 6 Dec 2026), as below the live findings.
   2. **The Editor cited passage 0, the title, for every finding** (second attempt, `merge-reports` 1.0.0).
      - It read each source from passage 0. `source.read` answers text without passage numbers, so it took each source for one passage.
      - W1's rubric passed it, since passage 0 had been read. The publication was denied in the window, so nothing was published.
@@ -1169,6 +1169,30 @@ What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat t
      - the plan's native confirmation writes "1 rework rounds" and "5000000 tokens";
      - after the denied publication, the Control room listed the Courier's run as Done: the run ended normally, though its step failed its check by code;
      - a plan run waiting for the person stayed WAITING past its deadline, saying so nowhere in the window.
+
+**After T6.9: a plan counts what an ended run used** (Silviu, 6 Dec 2026, from the first live finding above; architecture §14.1, "Limits shared, never exceeded"). ADR-034 says only that no further step starts once a limit is spent, so it is unchanged.
+- **The rule** (`plans::counted`, `plans::left`):
+  - a run that has not ended holds all it was given;
+  - a run that ended counts what it used, as its own budget counted it: each model operation, and the tokens each model receipt reports (`delego_runtime::tokens_in_receipt`, which shares one definition with the engine's count);
+  - so the runs of a plan never use more than its limits, and what an ended run did not use goes to the next runs.
+- **Two consequences, built with it:**
+  - **A limit spent while a run of the plan has not ended** no longer stops the plan for the person: the next step waits for that run, since it may give some back. Once no run of the plan runs, the plan waits for the person, saying its runs "used all N".
+  - **A run started again** (a retry, a rework, a coordinator again) is given its step's own budgets within what is left. Before, it kept its last run's, which runs holding theirs may have lowered.
+- **The window's plan form** says that a run holds its limits while it runs and gives back what it did not use.
+- **Tests, written first:**
+  - `plans::tests::an_ended_run_counts_what_it_used_and_one_still_running_all_it_was_given` and `what_a_plan_has_left_counts_a_running_run_whole_and_an_ended_one_by_its_use`;
+  - the runtime's `a_receipts_tokens_are_the_tokens_its_response_used`;
+  - `a_plan_runs_its_steps_once_in_order_and_hands_each_its_inputs_exact_version`: of 7 calls, `read` is given 5 and uses 3, and `merge` is given the 4 left; before the change it was given 2.
+  - `the_plans_limits_hold_for_a_fan_outs_items`, rewritten for the rule, on 18 calls:
+    - items 1 to 3 hold 8, 8 and 2 while they wait for the person, and item 3 fails for lack of calls;
+    - tried again, item 3 is given 8 of what items 1 and 2 did not use;
+    - item 4 waits while item 3 holds them, and the plan does not stop;
+    - item 4 then starts with the 4 left;
+    - the plan's runs make exactly 18 model calls, and the plan waits, saying they used all 18.
+- **Mutations:** each guard undone in turn made `the_plans_limits_hold_for_a_fan_outs_items` fail:
+  - an ended run counting its budget;
+  - the plan stopping while a run holds what is left;
+  - a retry keeping its last run's budgets.
 
 ## T6.11 — Gate tests and review walkthrough
 

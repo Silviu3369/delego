@@ -12,6 +12,7 @@ pub use config::{
     Acceptance, AgentPin, Budgets, ConnectionConfig, Handover, IssuePin, ItemPin, MemoryNotePin,
     MemoryPin, ModelPin, NotePin, PlanPin, RunConfig, SkillFilePin, SkillPin, ToolPin,
 };
+pub use conversation::tokens_in_receipt;
 pub use engine::{
     ASK_USER, Drive, Effect, Engine, EngineError, RunSpec, Summary, answer_approval, failpoints,
     start_run,
