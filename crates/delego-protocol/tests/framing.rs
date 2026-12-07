@@ -176,6 +176,11 @@ fn round_trip_of_every_message_kind() {
                 expires_at_ms: 1,
                 subject: serde_json::json!({"tool": "fake.write_idempotent"}),
                 any_question: false,
+                connection_name: Some(delego_protocol::ConnectionNameView {
+                    kind: "ACCOUNT".to_string(),
+                    name: "w2-test".to_string(),
+                    removed: false,
+                }),
             }],
         }),
         Message::ApprovalDecide(ApprovalDecide {
@@ -1338,10 +1343,24 @@ fn plan_view() -> PlanView {
                 destination: Some("https://docs.example.test/mcp".to_string()),
             }],
             fan_out: None,
+            // T7.2's independent review (finding 2): whose words its task and name are.
+            goal_by: Some(PlanOriginView {
+                by: "PLANNER".to_string(),
+                run_id: "planner-run".to_string(),
+                plan_run_id: None,
+                step: None,
+            }),
+            items_by: None,
         }],
         limits: plan_definition().limits,
         created_at_ms: 1_796_025_600_000,
         origin: Some(PlanOriginView {
+            by: "COORDINATOR".to_string(),
+            run_id: "run".to_string(),
+            plan_run_id: Some("r".to_string()),
+            step: Some("check".to_string()),
+        }),
+        name_by: Some(PlanOriginView {
             by: "COORDINATOR".to_string(),
             run_id: "run".to_string(),
             plan_run_id: Some("r".to_string()),

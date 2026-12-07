@@ -1,7 +1,7 @@
 # Delego manifest of the first-party evidence-report skill (architecture.md §12, W1).
 manifest: "1"
 id: delego/evidence-report
-version: 1.1.0
+version: 1.1.1
 tools:
   - workspace.search
   - source.read

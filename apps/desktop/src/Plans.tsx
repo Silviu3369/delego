@@ -1,7 +1,7 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { type AccountView, type ConnectorView, call, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
+import { type AccountView, type ConnectorView, call, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanLimitsView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
 import { usePolled } from "./poll";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
@@ -62,10 +62,67 @@ export function limitsWords(limits: PlanView["limits"]): string {
   const minutes = Math.round(limits.deadline_ms / 60000);
   return [
     plural(limits.model_calls, "model call", "model calls"),
-    `${limits.total_tokens.toLocaleString()} tokens`,
+    plural(limits.total_tokens, "token", "tokens"),
     plural(limits.rework_rounds, "rework round", "rework rounds"),
     plural(minutes, "minute", "minutes"),
   ].join(", ");
+}
+
+/** A plan run still open at or past its deadline, in words (M7 T7.2, found in W4 live): when it
+ * passed. No step of it starts after it (ADR-034's limits) and Core refuses a retry, so the person
+ * can only stop it. Nothing for a run before its deadline or one that ended. */
+export function deadlineWords(run: Pick<PlanRunView, "status" | "deadline_at_ms">, now: number): string | null {
+  if ((run.status === "RUNNING" || run.status === "WAITING") && now >= run.deadline_at_ms) {
+    return `Its deadline passed at ${localTime(run.deadline_at_ms)}: no step of it starts again. Stop it to end it.`;
+  }
+  return null;
+}
+
+/** The plan runs that need the person (M7 T7.2): each that waits for them, and each still open
+ * past its deadline, in Core's order. */
+export function plansNeedingYou(runs: PlanRunView[], now: number): PlanRunView[] {
+  return runs.filter((run) => run.status === "WAITING" || deadlineWords(run, now) !== null);
+}
+
+/** What a plan run that needs the person says in the Control room (M7 T7.2): why it waits, in
+ * Core's words, and when its deadline passed. */
+export function planNeedsText(run: PlanRunView, name: string, now: number): string {
+  const waits = run.status === "WAITING" ? `"${name}" waits for you: ${run.status_reason ?? "a step needs your decision"}.` : `"${name}" runs past its deadline.`;
+  const deadline = deadlineWords(run, now);
+  return deadline ? `${waits} ${deadline}` : waits;
+}
+
+/** The step (or item) of a plan run a task's run is the latest run of (M7 T7.2). */
+export type StepOfRun = { planRun: PlanRunView; step: string; item: number | null; status: string; reason: string | null };
+
+/** The plan step a run is the latest run of, from the plan runs Core listed (M7 T7.2): its
+ * step's, or its item's for a fan-out step. An earlier try is not: its step's status is its
+ * latest run's. Null for a run of no listed plan run. */
+export function planStepOfRun(runId: string, runs: PlanRunView[]): StepOfRun | null {
+  for (const planRun of runs) {
+    for (const step of planRun.steps) {
+      for (const item of step.items ?? []) {
+        if (item.runs.length > 0 && item.runs[item.runs.length - 1] === runId) {
+          return { planRun, step: step.key, item: item.item, status: item.status, reason: item.reason };
+        }
+      }
+      if ((step.items ?? []).length === 0 && step.runs.length > 0 && step.runs[step.runs.length - 1] === runId) {
+        return { planRun, step: step.key, item: null, status: step.status, reason: step.reason };
+      }
+    }
+  }
+  return null;
+}
+
+/** What a task's row says of its plan step (M7 T7.2, found in W4 live): that it failed, from the
+ * plan run's record, even when the run itself ended normally (a check by code that did not pass,
+ * an output it did not write); nothing for a step that did not fail. */
+export function failedStepLine(found: StepOfRun | null, planName: string): string | null {
+  if (!found || found.status !== "FAILED") {
+    return null;
+  }
+  const which = found.item !== null ? `${found.step}, item ${found.item},` : found.step;
+  return `Step ${which} of the plan "${planName}" failed: ${found.reason ?? "no reason given"}`;
 }
 
 /** A coordinator's move in Delego's words; the reason of a stop and the text of an added item
@@ -114,6 +171,57 @@ export function runnableVersions(versions: PlanView[]): PlanView[] {
   }
   const proposed = newest.filter((version) => version.version > base.version && version.origin?.by === "COORDINATOR").slice(0, 3);
   return [base, ...proposed];
+}
+
+/** A version's name wherever the window names it (T7.2's independent reviews): the person's own
+ * name, or Delego's words when a model wrote it: a proposed version's, or one the person kept word
+ * for word from a proposal (`name_by`, from Core). A model's name is shown only in the untrusted
+ * voice, never as a card's, a button's or a list's name. */
+export function versionName(plan: PlanView): string {
+  if (plan.origin) {
+    return `A plan ${proposerWords(plan.origin)} proposed`;
+  }
+  return plan.name_by ? `A plan ${proposerWords(plan.name_by)} proposed, changed by you` : plan.name;
+}
+
+/** What the window says when the person saves a planning agent's proposal as a draft (M6 T6.7):
+ * the version in Delego's words, never the name its model wrote (T7.2's third independent review,
+ * finding 2). */
+export function proposalSavedWords(plan: PlanView): string {
+  return `Saved as a draft: ${versionName(plan)}, version ${plan.version}. Check its steps in Workflows, then approve a run of it.`;
+}
+
+/** A plan's name wherever the window names the plan (T7.2's independent reviews, first, finding 1;
+ * second, finding 3): its newest version that is not a coordinator's (`runnableVersions`, which
+ * Core's `plan.get` always gives), by `versionName`. Never the latest version's name as such,
+ * which a coordinator's model may have written. Null until the versions are read. */
+export function planCardName(versions: PlanView[]): string | null {
+  const base = runnableVersions(versions)[0];
+  return base ? versionName(base) : null;
+}
+
+/** The words of the person's own version that are still, word for word, a proposal's (T7.2's
+ * independent review, finding 2), as Core says (`name_by`, each step's `goal_by` and
+ * `items_by`): "its name (the Planner's); step read's task (the Planner's)". Null when there are
+ * none, or when the version itself was proposed (its origin says so). */
+export function keptWords(plan: PlanView): string | null {
+  if (plan.origin) {
+    return null;
+  }
+  const whose = (origin: PlanOriginView) => `${proposerWords(origin) ?? "an agent"}'s`;
+  const kept: string[] = [];
+  if (plan.name_by) {
+    kept.push(`its name (${whose(plan.name_by)})`);
+  }
+  for (const step of plan.steps) {
+    if (step.goal_by) {
+      kept.push(`step ${step.key}'s task (${whose(step.goal_by)})`);
+    }
+    if (step.items_by) {
+      kept.push(`step ${step.key}'s items (${whose(step.items_by)})`);
+    }
+  }
+  return kept.length > 0 ? kept.join("; ") : null;
 }
 
 /** Who proposed a version, in a few words; none for the person's own. */
@@ -188,14 +296,18 @@ export function stepAccountWords(step: PlanStepView, accounts: AccountView[]): s
 
 /** A plan version's steps, in order, each with what it may do. */
 export function PlanSteps({ plan, agents, accounts = [] }: { plan: PlanView; agents: Map<string, CoreAgent>; accounts?: AccountView[] }) {
-  // M6 T6.7: a proposed version's step tasks are a model's words.
-  const proposedBy = plan.origin ? (plan.origin.by === "PLANNER" ? "the Planner's model" : `step ${plan.origin.step ?? "?"}'s model`) : null;
+  // M6 T6.7: a proposed version's step tasks are a model's words. T7.2's independent review
+  // (finding 2): so are a task or items the person kept word for word from a proposal (Core's
+  // `goal_by` and `items_by`).
+  const modelOf = (origin: PlanOriginView | undefined) => (origin ? (origin.by === "PLANNER" ? "the Planner's model" : `step ${origin.step ?? "?"}'s model`) : null);
   return (
-    <ol className="stack plan-steps" aria-label={`The steps of ${plan.name}`}>
+    <ol className="stack plan-steps" aria-label={`The steps of ${versionName(plan)}`}>
       {plan.steps.map((step, index) => {
         const model = step.config.model as { provider: string; model: string } | undefined;
         const coordinates = step.coordinates ?? [];
         const acts = stepAccountWords(step, accounts);
+        const proposedBy = modelOf(step.goal_by ?? plan.origin);
+        const itemsBy = modelOf(step.items_by ?? plan.origin);
         return (
           <li key={step.key}>
             <h5>{`${index + 1}. ${step.key}: ${agentText(step, agents)}`}</h5>
@@ -206,8 +318,8 @@ export function PlanSteps({ plan, agents, accounts = [] }: { plan: PlanView; age
                 ...(proposedBy ? [] : ([["Task", step.goal]] as [string, string][])),
                 ...(step.waits_for.length > 0 ? ([["Waits for", step.waits_for.join(", ")]] as [string, string][]) : []),
                 ...(coordinates.length > 0 ? ([["Checks", `${coordinates.join(", ")}, as their coordinator`]] as [string, string][]) : []),
-                ...(step.fan_out && !proposedBy ? ([["Runs", fanOutWords(step.fan_out)]] as [string, string][]) : []),
-                ...(step.fan_out && proposedBy
+                ...(step.fan_out && !itemsBy ? ([["Runs", fanOutWords(step.fan_out)]] as [string, string][]) : []),
+                ...(step.fan_out && itemsBy
                   ? ([["Runs", `Once for each of its ${plural(step.fan_out.items.length, "item", "items")} (at most ${step.fan_out.max_items}), at most 3 at once`]] as [string, string][])
                   : []),
                 ...(step.inputs.length > 0
@@ -219,7 +331,7 @@ export function PlanSteps({ plan, agents, accounts = [] }: { plan: PlanView; age
               ]}
             />
             {proposedBy && <Untrusted source={`its task, written by ${proposedBy}`}>{step.goal}</Untrusted>}
-            {proposedBy && step.fan_out && <Untrusted source={`its items, written by ${proposedBy}`}>{step.fan_out.items.join("\n")}</Untrusted>}
+            {itemsBy && step.fan_out && <Untrusted source={`its items, written by ${itemsBy}`}>{step.fan_out.items.join("\n")}</Untrusted>}
           </li>
         );
       })}
@@ -310,10 +422,13 @@ export function PlanRunCard({
   onRetry,
   onOpenRun,
   onProposeNote,
+  now = Date.now(),
 }: {
   plan: PlanView | undefined;
   run: PlanRunView;
   busy: boolean;
+  /** The time its deadline is compared with (M7 T7.2); now, unless a test says otherwise. */
+  now?: number;
   onStop: () => void;
   onRetry: (step: string) => void;
   onOpenRun: (runId: string) => void;
@@ -321,19 +436,25 @@ export function PlanRunCard({
   onProposeNote?: (seq: number) => void;
 }) {
   const status = planRunWords(run);
+  // T7.2's second independent review (finding 2): the run is named as its version is, never by a
+  // name a model wrote.
+  const planName = plan ? versionName(plan) : "a plan";
   const coordinatorOf = (step: string): string => plan?.steps.find((candidate) => (candidate.coordinates ?? []).includes(step))?.key ?? "the coordinator";
   const issues = run.issues ?? [];
   const moves = run.moves ?? [];
   const notes = run.notes ?? [];
   const open = run.status === "RUNNING" || run.status === "WAITING";
+  // M7 T7.2: past its deadline no step starts again and Core refuses a retry.
+  const deadline = deadlineWords(run, now);
   const actions = (
     <>
       {open && (
-        <button type="button" className="btn btn-quiet" disabled={busy} onClick={onStop} aria-label={`Stop this run of ${plan?.name ?? "the plan"}`}>
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={onStop} aria-label={`Stop this run of ${planName}`}>
           Stop
         </button>
       )}
       {run.status === "WAITING" &&
+        deadline === null &&
         run.steps
           .filter((step) => step.status === "FAILED")
           .map((step) => (
@@ -357,7 +478,7 @@ export function PlanRunCard({
     </>
   );
   return (
-    <DelegoCard label={`Run of ${plan?.name ?? run.plan_id}, version ${run.version}, started ${localTime(run.started_at_ms)}`} icon={ListChecks} tone={status.tone === "warn" ? "warn" : "plain"} aside={<Pill tone={status.tone}>{status.words}</Pill>} actions={actions}>
+    <DelegoCard label={`Run of ${planName}, version ${run.version}, started ${localTime(run.started_at_ms)}`} icon={ListChecks} tone={status.tone === "warn" ? "warn" : "plain"} aside={<Pill tone={status.tone}>{status.words}</Pill>} actions={actions}>
       <Facts
         rows={[
           ["Approved", run.approved_by],
@@ -365,6 +486,7 @@ export function PlanRunCard({
           ...(run.ended_at_ms !== null ? ([["Ended", localTime(run.ended_at_ms)]] as [string, string][]) : []),
         ]}
       />
+      {deadline && <p className="warning">{deadline}</p>}
       <h5>The work board</h5>
       {/* Each row is a named group whose parts stay separate texts, as the routines' firings
           are: a list item would join them, or hide them behind its name, for a screen reader. */}
@@ -478,6 +600,9 @@ function VersionPart({
   onOpenRun: (runId: string) => void;
 }) {
   const by = proposerWords(plan.origin);
+  // T7.2's independent review (finding 2): the person's version that keeps a proposal's words.
+  const kept = keptWords(plan);
+  const nameBy = plan.origin ? null : proposerWords(plan.name_by);
   return (
     <section className="stack" aria-label={by ? `Version ${plan.version}, proposed by ${by}` : `Version ${plan.version}`}>
       {plan.origin && (
@@ -491,11 +616,17 @@ function VersionPart({
           </div>
         </div>
       )}
+      {kept && (
+        <div className="stack" role="note" aria-label="Words a model proposed">
+          <p className="small">{`Version ${plan.version} is yours, changed from a proposed version. Kept word for word, so a model's words: ${kept}.`}</p>
+          {plan.name_by && <Untrusted source={`its name, written by ${nameBy ?? "an agent"}`}>{plan.name}</Untrusted>}
+        </div>
+      )}
       <PlanSteps plan={plan} agents={agents} accounts={accounts} />
       <Facts rows={[["Limits across its steps", limitsWords(plan.limits)]]} />
       <div className="row form-foot">
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={onRun} aria-label={by ? `Approve and run version ${plan.version}, proposed by ${by}…` : `Approve and run “${plan.name}”…`}>
-          {by ? `Approve and run version ${plan.version}…` : "Approve and run…"}
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={onRun} aria-label={by ? `Approve and run version ${plan.version}, proposed by ${by}…` : nameBy ? `Approve and run version ${plan.version}, its name written by ${nameBy}…` : `Approve and run “${plan.name}”…`}>
+          {by || nameBy ? `Approve and run version ${plan.version}…` : "Approve and run…"}
         </button>
       </div>
     </section>
@@ -508,24 +639,32 @@ function VersionPart({
 function PlanCard({
   summary,
   agents,
+  agentList,
   accounts,
+  connectors,
   onChanged,
   onOpenRun,
 }: {
   summary: PlanSummaryView;
   agents: Map<string, CoreAgent>;
+  agentList: CoreAgent[];
   accounts: AccountView[];
+  connectors: ConnectorView[];
   onChanged: (outcome: string) => void;
   onOpenRun: (runId: string) => void;
 }) {
   const shown = usePolled<{ versions: PlanView[]; runs: PlanRunView[] }>("plan_get", { plan_id: summary.plan_id });
   const [busy, setBusy] = useState(false);
+  // M7 T7.2 (found in W4 live): the window changes a plan into its next version.
+  const [changing, setChanging] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const versions = shown.value?.versions ?? [];
   const runnable = runnableVersions(versions);
   const base = runnable[0];
-  // A plan the Planner proposed is named by Delego, never by its model's name.
-  const name = base ? (base.origin ? `A plan ${proposerWords(base.origin)} proposed` : base.name) : summary.name;
+  // A plan the Planner proposed is named by Delego, never by its model's name; the summary's
+  // name is the latest version's, which a coordinator's model may have written (T7.2's second
+  // independent review, finding 3), so not even while the versions are read.
+  const name = planCardName(versions) ?? "A plan";
   const runs = (shown.value?.runs ?? []).slice(0, 3);
   const byVersion = new Map(versions.map((each) => [each.version, each]));
   const running = runs.some((run) => run.status === "RUNNING" || run.status === "WAITING");
@@ -557,7 +696,26 @@ function PlanCard({
         </span>
         <h4 className="grow">{base ? `${name}, version ${base.version}` : name}</h4>
         <Pill tone={running ? "live" : "plain"}>{running ? "A run is in progress" : "Not running"}</Pill>
+        {base && (
+          <button type="button" className="btn btn-quiet" onClick={() => setChanging((on) => !on)} aria-expanded={changing} aria-label={`Change the plan ${name}…`}>
+            Change this plan…
+          </button>
+        )}
       </div>
+      {changing && base && notInTheForm(base) !== null && <p className="small">{`This version cannot be changed in the window: ${notInTheForm(base)}.`}</p>}
+      {changing && base && notInTheForm(base) === null && (
+        <PlanForm
+          agents={agentList}
+          accounts={accounts}
+          connectors={connectors}
+          from={{ planId: summary.plan_id, plan: base }}
+          onAdded={(text) => {
+            setChanging(false);
+            onChanged(text);
+            shown.reload();
+          }}
+        />
+      )}
       {runnable.length === 0 && <p className="small muted">{`${summary.steps === 1 ? "1 step" : `${summary.steps} steps`}; reading them…`}</p>}
       {runnable.length > 1 && <p className="small">A coordinator proposed a change to this plan. Your version still runs as it is; each version runs only when you approve a run of it.</p>}
       {runnable.map((version) => (
@@ -604,6 +762,10 @@ export type StepDraft = {
   maxItems?: number;
   /** M6 T6.9: the account chosen for each tool of its agent that acts on one, by tool id. */
   accounts?: Record<string, string>;
+  /** M7 T7.2: for a step of a version being changed, its agent, config and acceptance as that
+   * version recorded them: what the form does not show (its limits, what `ctl` wrote) is kept
+   * unless the step is given another agent. */
+  kept?: { agentId: string; config: Record<string, unknown>; acceptance: unknown };
 };
 
 /** The connectors whose tool a step's agent uses (M6 T6.9): each needs an account of its own. */
@@ -644,7 +806,13 @@ export function planDefinition(
     name: name.trim(),
     steps: steps.map((step, index) => {
       const agent = agents.find((candidate) => candidate.agent_id === step.agentId);
-      const config: Record<string, unknown> = { data_class: step.dataClass, ask_user: false, ...(agent ? { budgets: agent.limits } : {}) };
+      // M7 T7.2: a changed version keeps its step's config beyond the form's fields, unless the
+      // step was given another agent; the accounts are the form's choice either way.
+      const kept = step.kept && step.kept.agentId === step.agentId ? step.kept : undefined;
+      const config: Record<string, unknown> = kept
+        ? { ...kept.config, data_class: step.dataClass }
+        : { data_class: step.dataClass, ask_user: false, ...(agent ? { budgets: agent.limits } : {}) };
+      delete config.connections;
       if (model) {
         config.model = { provider: model.provider, model: model.model };
       }
@@ -661,7 +829,7 @@ export function planDefinition(
         agent_id: step.agentId,
         goal: step.goal.trim(),
         config,
-        acceptance: {},
+        acceptance: kept ? kept.acceptance : {},
         waits_for: step.waitsFor.filter((key) => earlier.some((other) => other.key === key)),
         inputs: step.inputs.flatMap((key) => {
           const from = earlier.find((other) => other.key === key && other.output.trim());
@@ -674,6 +842,60 @@ export function planDefinition(
     }),
     limits,
   };
+}
+
+function modelOf(config: Record<string, unknown>): { provider: string; model: string } | undefined {
+  const model = config.model as { provider?: unknown; model?: unknown } | undefined;
+  return model && typeof model.provider === "string" && typeof model.model === "string" ? { provider: model.provider, model: model.model } : undefined;
+}
+
+/** Why the plan form cannot show a version as it is, or null when it can (M7 T7.2): the form
+ * gives each step one output, takes an earlier step's output whole, and one model for every step.
+ * A version it cannot show is not changed in the window, so the form never changes what it does
+ * not show. */
+export function notInTheForm(plan: PlanView): string | null {
+  for (const [index, step] of plan.steps.entries()) {
+    if (step.outputs.length > 1) {
+      return `step ${step.key} owns more than one output`;
+    }
+    const earlier = plan.steps.slice(0, index);
+    if (step.waits_for.some((key) => !earlier.some((other) => other.key === key))) {
+      return `step ${step.key} waits for a step after it`;
+    }
+    for (const input of step.inputs) {
+      const from = earlier.find((other) => other.key === input.step);
+      if (!from || from.outputs[0] !== input.path) {
+        return `step ${step.key} takes ${input.path}, not the output of ${input.step}`;
+      }
+    }
+  }
+  const models = new Set(plan.steps.map((step) => JSON.stringify(modelOf(step.config) ?? null)));
+  if (models.size > 1) {
+    return "its steps use different models";
+  }
+  return null;
+}
+
+/** A version in the plan form (M7 T7.2): its name, steps, model and limits, each step as the form
+ * shows it, with what the form does not show kept. Saved unchanged, it is the same plan. */
+export function draftOf(plan: PlanView): { name: string; steps: StepDraft[]; model: { provider: string; model: string } | undefined; limits: PlanLimitsView } {
+  const steps = plan.steps.map((step): StepDraft => {
+    const bindings = (step.config.connections ?? {}) as Record<string, { connection_id?: string }>;
+    return {
+      key: step.key,
+      agentId: step.agent_id,
+      goal: step.goal,
+      waitsFor: [...step.waits_for],
+      coordinates: [...(step.coordinates ?? [])],
+      inputs: step.inputs.map((input) => input.step),
+      output: step.outputs[0] ?? "",
+      dataClass: typeof step.config.data_class === "string" ? step.config.data_class : "INTERNAL",
+      ...(step.fan_out ? { items: step.fan_out.items.join("\n"), maxItems: step.fan_out.max_items } : {}),
+      accounts: Object.fromEntries(Object.entries(bindings).flatMap(([tool, binding]) => (binding.connection_id ? [[tool, binding.connection_id]] : []))),
+      kept: { agentId: step.agent_id, config: step.config, acceptance: step.acceptance },
+    };
+  });
+  return { name: plan.name, steps, model: plan.steps.length > 0 ? modelOf(plan.steps[0].config) : undefined, limits: { ...plan.limits } };
 }
 
 function firstDraft(agents: CoreAgent[]): StepDraft[] {
@@ -692,43 +914,65 @@ function toggled(list: string[], item: string, on: boolean): string[] {
   return on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item);
 }
 
-/** A plan written in a form, saved as a draft (version 1); nothing runs until a run is approved. */
+/** A plan written in a form, saved as a draft (version 1); nothing runs until a run is approved.
+ * M7 T7.2: given `from`, a version of a plan, the form opens it as it is and saves the plan's next
+ * version, a draft, checked by Core as `plan update` is; running it still needs its native
+ * confirmation. */
 function PlanForm({
   agents,
   accounts,
   connectors,
   onAdded,
+  from,
 }: {
   agents: CoreAgent[];
   accounts: AccountView[];
   connectors: ConnectorView[];
   onAdded: (outcome: string) => void;
+  from?: { planId: string; plan: PlanView };
 }) {
   const models = useModels();
-  const [name, setName] = useState("Read, then check");
-  const [steps, setSteps] = useState<StepDraft[]>(() => firstDraft(agents));
-  const [modelKey, setModelKey] = useState("");
-  const [modelCalls, setModelCalls] = useState(80);
-  const [totalTokens, setTotalTokens] = useState(2000000);
-  const [reworkRounds, setReworkRounds] = useState(1);
-  const [minutes, setMinutes] = useState(60);
+  const [draft] = useState(() => (from ? draftOf(from.plan) : null));
+  const keptModel = draft?.model;
+  const keptKey = keptModel ? `${keptModel.provider}/${keptModel.model}` : "";
+  const [name, setName] = useState(draft?.name ?? "Read, then check");
+  const [steps, setSteps] = useState<StepDraft[]>(() => draft?.steps ?? firstDraft(agents));
+  const [modelKey, setModelKey] = useState(keptKey);
+  const [modelCalls, setModelCalls] = useState(draft?.limits.model_calls ?? 80);
+  const [totalTokens, setTotalTokens] = useState(draft?.limits.total_tokens ?? 2000000);
+  const [reworkRounds, setReworkRounds] = useState(draft?.limits.rework_rounds ?? 1);
+  const [minutes, setMinutes] = useState(draft ? Math.round(draft.limits.deadline_ms / 60000) : 60);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const choice = models.models.find((model) => `${model.provider}/${model.model}` === modelKey) ?? models.models[0];
+  // A changed version keeps its model unless the person chooses another; never the first one
+  // listed in its place, even when its own is not enabled now.
+  const found = models.models.find((model) => `${model.provider}/${model.model}` === modelKey);
+  const choice = draft ? found : (found ?? models.models[0]);
+  const keptMissing = keptModel !== undefined && !models.models.some((model) => `${model.provider}/${model.model}` === keptKey);
   const change = (index: number, patch: Partial<StepDraft>) => setSteps((all) => all.map((step, i) => (i === index ? { ...step, ...patch } : step)));
   const unchosen = stepsWithoutAccount(steps, agents, connectors);
   const save = () => {
     setBusy(true);
     setProblem(null);
     const definition = planDefinition(name, steps, agents, choice, { model_calls: modelCalls, total_tokens: totalTokens, rework_rounds: reworkRounds, deadline_ms: minutes * 60000 });
-    call("plan_add", { plan: definition })
-      .then(() => onAdded(`Saved as a draft: approve a run of ${name.trim()} to start it.`))
+    const saved = from
+      ? call<{ plan: PlanView }>("plan_update", { plan_id: from.planId, plan: definition }).then((answer) => `Saved as version ${answer.body.plan.version}, a draft: approve a run of it to start it.`)
+      : call("plan_add", { plan: definition }).then(() => `Saved as a draft: approve a run of ${name.trim()} to start it.`);
+    saved
+      .then(onAdded)
       .catch((error: unknown) => setProblem(`Not saved: ${describe(error)}`))
       .finally(() => setBusy(false));
   };
+  const by = from ? proposerWords(from.plan.origin) : null;
+  // T7.2's independent review (finding 2): what the person leaves word for word stays the
+  // proposer's, as Core says when it saves the version; what they rewrite is theirs.
+  const kept = from ? keptWords(from.plan) : null;
   return (
-    <section className="card stack" aria-label="New plan">
-      <h3 className="block-title">New plan</h3>
+    <section className="card stack" aria-label={from ? "Change this plan" : "New plan"}>
+      <h3 className="block-title">{from ? `Change this plan: a new version from version ${from.plan.version}` : "New plan"}</h3>
+      {from && <p className="small muted">Saving makes the plan's next version, a draft. Runs already started go on as they were approved; nothing of the new version runs until you approve a run of it.</p>}
+      {by && <p className="small warning">{`Version ${from?.plan.version} was proposed by ${by}: its name, its steps' tasks and their items are a model's words. Read each before you save. Any you leave word for word stay ${by}'s, and Delego shows them as a model's; what you rewrite is yours.`}</p>}
+      {kept && <p className="small warning">{`Version ${from?.plan.version} keeps words a model proposed: ${kept}. Any you leave word for word stay a model's, and Delego shows them as such; what you rewrite is yours.`}</p>}
       <label className="field">
         <span>Plan name</span>
         <input value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={busy} />
@@ -881,8 +1125,9 @@ function PlanForm({
       )}
       <label className="field">
         <span>Model for its steps</span>
-        <select value={choice ? `${choice.provider}/${choice.model}` : ""} onChange={(event) => setModelKey(event.target.value)} disabled={busy}>
-          {models.models.length === 0 && <option value="">No model enabled: add one in Connections</option>}
+        <select value={choice ? `${choice.provider}/${choice.model}` : keptKey} onChange={(event) => setModelKey(event.target.value)} disabled={busy}>
+          {models.models.length === 0 && !keptMissing && <option value="">No model enabled: add one in Connections</option>}
+          {keptMissing && keptModel && <option value={keptKey}>{`${keptModel.model} of ${keptModel.provider}, as this version has it (not enabled now)`}</option>}
           {models.models.map((model) => (
             <option key={`${model.provider}/${model.model}`} value={`${model.provider}/${model.model}`}>
               {`${model.model} of ${model.provider}${model.locality ? `, ${localitiesText([model.locality])}` : ""}`}
@@ -914,7 +1159,7 @@ function PlanForm({
           disabled={busy || !name.trim() || unchosen.length > 0 || steps.some((step) => !step.key.trim() || !step.goal.trim() || (step.items !== undefined && itemsOf(step).length === 0))}
           onClick={save}
         >
-          Save the plan as a draft
+          {from ? "Save as a new version (a draft)" : "Save the plan as a draft"}
         </button>
       </div>
       {unchosen.length > 0 && <p className="small">{`Choose an account for ${unchosen.length === 1 ? "step" : "steps"} ${unchosen.join(", ")} first: ${unchosen.length === 1 ? "its agent acts" : "their agents act"} on one.`}</p>}
@@ -964,7 +1209,19 @@ export function PlansPart({ agents, onOpenRun, onPropose }: { agents: CoreAgent[
       {adding && agents.length > 0 && <PlanForm agents={agents} accounts={accounts} connectors={known.value?.connectors ?? []} onAdded={changed} />}
       {listing.value && plans.length === 0 && !adding && <p className="muted">No plan yet.</p>}
       {plans.map((summary) => (
-        <PlanCard key={summary.plan_id} summary={summary} agents={byId} accounts={accounts} onChanged={(text) => setOutcome(text)} onOpenRun={onOpenRun} />
+        <PlanCard
+          key={summary.plan_id}
+          summary={summary}
+          agents={byId}
+          agentList={agents}
+          accounts={accounts}
+          connectors={known.value?.connectors ?? []}
+          onChanged={(text) => {
+            setOutcome(text);
+            listing.reload();
+          }}
+          onOpenRun={onOpenRun}
+        />
       ))}
     </section>
   );

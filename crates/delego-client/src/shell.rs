@@ -32,16 +32,17 @@ use delego_protocol::ErrorCode;
 use delego_protocol::{
     AccountAdd, AccountGet, AccountList, AccountRemove, AccountResume, AgentGet, AgentList,
     ApprovalAnswer, ApprovalDecide, ApprovalList, ApprovalView, ArtifactGet, ArtifactList,
-    DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope, ErrorBody, EventsVerify,
-    GrantScope, HealthGet, InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd,
-    ProviderGet, ProviderList, ProviderModels, ProviderRemove, ProviderSetEnabled, ProviderTest,
-    RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList, RunWatch, SkillEnable, SkillImport,
-    SkillList, TaskBrief, TaskSubmit, ToolDecision, ToolList, ToolServerList, ToolServerView,
-    WatchlistGet, WatchlistSet, change_subject,
+    ConnectionNameView, DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope,
+    ErrorBody, EventsVerify, GrantScope, HealthGet, InboxAdd, Message, ModelEnable, ModelQualify,
+    PassageGet, ProviderAdd, ProviderGet, ProviderList, ProviderModels, ProviderRemove,
+    ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList,
+    RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit, ToolDecision, ToolList,
+    ToolServerList, ToolServerView, WatchlistGet, WatchlistSet, change_subject,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 
@@ -1248,6 +1249,10 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
     };
     // M6 T6.6: a fan-out step runs once for each item, each item its own task.
     let fan_out = match &step.step.fan_out {
+        Some(fan_out) if fan_out.items.len() == 1 => format!(
+            "; runs once for its 1 item (at most {}), at most 3 at once",
+            fan_out.max_items
+        ),
         Some(fan_out) => format!(
             "; runs once for each of its {} items (at most {}), at most 3 at once",
             fan_out.items.len(),
@@ -1303,6 +1308,39 @@ fn plan_origin_words(origin: Option<&delego_protocol::PlanOriginView>) -> String
         ),
         _ => "Proposed by an agent: its steps are a model's words.\n".to_string(),
     }
+}
+
+/// The words of a version the person saved that are still, word for word, a proposal's (T7.2's
+/// independent review, finding 2), from Core's record (`name_by`, each step's `goal_by`): one
+/// line, or nothing when the person proposed none of it or the version itself was proposed
+/// ([`plan_origin_words`] says that).
+fn plan_kept_words(plan: &delego_protocol::PlanView) -> String {
+    if plan.origin.is_some() {
+        return String::new();
+    }
+    let whose = |by: &delego_protocol::PlanOriginView| {
+        plan_proposer(Some(by)).unwrap_or_else(|| "an agent".to_string())
+    };
+    let mut kept = Vec::new();
+    if let Some(by) = &plan.name_by {
+        kept.push(format!("its name ({}'s)", whose(by)));
+    }
+    for step in &plan.steps {
+        if let Some(by) = &step.goal_by {
+            kept.push(format!(
+                "step {}'s task ({}'s)",
+                shown(&step.key),
+                whose(by)
+            ));
+        }
+    }
+    if kept.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Kept word for word from a proposed version, so a model's words: {}.\n",
+        kept.join("; ")
+    )
 }
 
 /// What a side-effect class lets a tool do, in words (ux.md §2.11).
@@ -1726,9 +1764,12 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 ));
             }
             // M6 T6.7 (independent review, finding 2): a proposed version's name is a model's
-            // words, so the title is Delego's and the name is labelled as the model's.
+            // words, so the title is Delego's and the name is labelled as the model's. T7.2's
+            // independent review (finding 2): so is a name the person kept, word for word, from a
+            // proposed version (`name_by`).
             let proposer = plan_proposer(plan.origin.as_ref());
-            let name = match &proposer {
+            let name_by = plan_proposer(plan.name_by.as_ref().or(plan.origin.as_ref()));
+            let name = match &name_by {
                 None => shown(&plan.name),
                 Some(by) => format!("{} (its name, written by {by})", shown(&plan.name)),
             };
@@ -1738,15 +1779,20 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
             }
             let limits = &plan.limits;
             (
-                match &proposer {
-                    None => format!("Run the plan {name}?"),
-                    Some(by) => format!("Run version {} of a plan {by} proposed?", plan.version),
+                match (&proposer, &name_by) {
+                    (None, None) => format!("Run the plan {name}?"),
+                    (Some(by), _) => {
+                        format!("Run version {} of a plan {by} proposed?", plan.version)
+                    }
+                    (None, Some(by)) => format!(
+                        "Run version {} of a plan changed from a version {by} proposed?",
+                        plan.version
+                    ),
                 },
                 format!(
-                    "Plan: {name}, version {version}\n{origin}\
+                    "Plan: {name}, version {version}\n{origin}{kept}\
                      Steps, each a task of its agent:\n{steps}\n\
-                     Limits across its steps: {calls} model calls, {tokens} tokens, {rounds} \
-                     rework rounds, {minutes} minutes\n\
+                     Limits across its steps: {calls}, {tokens}, {rounds}, {minutes}\n\
                      What it means: Delego runs these steps as tasks, each when the steps it \
                      waits for have succeeded, with no one watching in between. Each step may \
                      read your documents of its data class, send them to its model and write \
@@ -1755,11 +1801,21 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      Workflows.",
                     version = plan.version,
                     origin = plan_origin_words(plan.origin.as_ref()),
+                    kept = plan_kept_words(plan),
                     steps = lines.join("\n"),
-                    calls = limits.model_calls,
-                    tokens = limits.total_tokens,
-                    rounds = limits.rework_rounds,
-                    minutes = limits.deadline_ms / 60_000,
+                    // M7 T7.2 (found in W4 live): "1 rework round", "5,000,000 tokens".
+                    calls = counted(u64::from(limits.model_calls), "model call", "model calls"),
+                    tokens = counted(limits.total_tokens, "token", "tokens"),
+                    rounds = counted(
+                        u64::from(limits.rework_rounds),
+                        "rework round",
+                        "rework rounds"
+                    ),
+                    minutes = counted(
+                        u64::try_from(limits.deadline_ms / 60_000).unwrap_or(0),
+                        "minute",
+                        "minutes"
+                    ),
                 ),
                 "Run the plan".to_string(),
                 "I have checked its steps, their models and its limits".to_string(),
@@ -2192,31 +2248,63 @@ fn confirm_label(subject: &Value) -> String {
     label
 }
 
-/// Untrusted text as the confirmation may show it: no control characters (line breaks become
-/// spaces), no bidirectional formatting characters that could make a destination read as
-/// another, at most `MAX_SHOWN_CHARS` characters.
+/// Untrusted text as the confirmation may show it, at most `MAX_SHOWN_CHARS` characters: no
+/// control characters, no invisible ones (the bidirectional ones could make a destination read
+/// as another; the others could hide where a value ends; `delego_protocol::text::is_invisible`),
+/// and blank space as one space, or, for a run of more, counted ("‹8 spaces›", see [`blank_run`]):
+/// a run of blank space cannot push text to the start of a wrapped line, and the person sees
+/// how much of it is inside a value; none is kept at its ends (T7.2's independent reviews).
 pub fn shown(text: &str) -> String {
-    shown_up_to(text, MAX_SHOWN_CHARS)
+    cleaned(text, MAX_SHOWN_CHARS, true)
 }
 
-/// [`shown`], with room for `max` characters: a tool's description is shown whole.
+/// [`shown`], with room for `max` characters, and any run of blank space as one space: a tool's
+/// description, a routine's task or a memory's statement, whose paragraphs need no count.
 fn shown_up_to(text: &str, max: usize) -> String {
-    let bidi = |c: char| {
-        matches!(
-            c,
-            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'
-        )
-    };
-    let mut clean: String = text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !bidi(*c))
-        .collect();
-    if clean.chars().count() > max {
-        clean = clean.chars().take(max).collect();
-        clean.push('…');
+    cleaned(text, max, false)
+}
+
+/// A run of `many` blank characters as [`shown`] shows it. A no-break space inside, so the dialog
+/// never wraps a line in it, and single guillemets, which the dialog's font (Segoe UI) has (T7.2's
+/// third independent review, finding 3).
+fn blank_run(many: usize) -> String {
+    format!("\u{2039}{many}\u{A0}spaces\u{203A}")
+}
+
+/// The cleaning of [`shown`] and [`shown_up_to`]: blank space at either end left out; cut, with
+/// "…", before the first character, or the first count with its character, that does not fit in
+/// `max`, so a count is never cut in two.
+fn cleaned(text: &str, max: usize, count_runs: bool) -> String {
+    let mut clean = String::new();
+    let mut length = 0usize;
+    let mut blanks = 0usize;
+    for c in text.chars() {
+        if delego_protocol::text::is_blank(c) {
+            blanks += 1;
+            continue;
+        }
+        if c.is_control() || delego_protocol::text::is_invisible(c) {
+            continue;
+        }
+        // The blank space before `c`: none at the start, one space, or a counted run.
+        let gap: Cow<'static, str> = match blanks {
+            _ if length == 0 => Cow::Borrowed(""),
+            0 => Cow::Borrowed(""),
+            1 => Cow::Borrowed(" "),
+            _ if !count_runs => Cow::Borrowed(" "),
+            many => Cow::Owned(blank_run(many)),
+        };
+        blanks = 0;
+        let added = gap.chars().count() + 1;
+        if length + added > max {
+            clean.push('…');
+            return clean;
+        }
+        clean.push_str(&gap);
+        clean.push(c);
+        length += added;
     }
-    clean.trim().to_string()
+    clean
 }
 
 /// Why the policy asks for an approval, in plain words (T3.5, `ideas.md` I-2 part a), from the
@@ -2238,6 +2326,70 @@ fn field(subject: &Value, name: &str) -> String {
         Value::String(text) => shown(text),
         other => shown(&other.to_string()),
     }
+}
+
+/// The account or tool server line of an approval's confirmation (M7 T7.2): by the name the
+/// person gave it, which Core read by the subject's exact `connection` id; the id itself when
+/// Core names nothing for it; "none" when the subject names no account.
+fn account_line(subject: &Value, name: Option<&ConnectionNameView>) -> String {
+    let id = field(subject, "connection");
+    let Some(name) = name.filter(|_| id != "none") else {
+        return format!("Account: {id}");
+    };
+    let label = if name.kind == "TOOL_SERVER" {
+        "Tool server"
+    } else {
+        "Account"
+    };
+    let removed = if name.removed { " (removed)" } else { "" };
+    format!("{label}: {}{removed}", shown(&name.name))
+}
+
+/// Each artifact an approval binds, one line each (M7 T7.2): its path, version and the start
+/// of its SHA-256, from the subject; "Artifacts: none" when it binds none. All are shown: the
+/// digest binds every one. A model chose the path, so it is quoted: a path has no `"` (the path
+/// rules), so it cannot seem to end before it does (T7.2's independent review, finding 5).
+fn artifact_lines(subject: &Value) -> String {
+    let artifacts = subject["artifacts"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if artifacts.is_empty() {
+        return "Artifacts: none".to_string();
+    }
+    artifacts
+        .iter()
+        .map(|artifact| {
+            format!(
+                "Artifact: \"{path}\", version {version}, SHA-256 {sha}…",
+                path = field(artifact, "path_id"),
+                version = field(artifact, "version"),
+                sha = field(artifact, "sha256")
+                    .chars()
+                    .take(SHOWN_DIGEST_CHARS)
+                    .collect::<String>(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A count with its digits grouped in threes, "5,000,000" (M7 T7.2): the confirmations' text
+/// is English, so the separator is a comma whatever the computer's language.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A count and its noun, singular for one: "1 rework round", "5,000,000 tokens" (M7 T7.2).
+fn counted(n: u64, one: &str, many: &str) -> String {
+    format!("{} {}", grouped(n), if n == 1 { one } else { many })
 }
 
 /// The confirmation for `approval`, at `now_ms`: action, destination, account, payload,
@@ -2267,14 +2419,13 @@ pub fn render_confirmation(
     if left_ms <= 0 {
         return Err(Rejection::new("expired", "the approval has expired"));
     }
-    let artifacts = subject["artifacts"].as_array().map_or(0, Vec::len);
     let content = format!(
         "Action: {tool} ({operation}, class {class})\n\
          Why: {why}\n\
          Destination: {destination}\n\
-         Account: {account}\n\
+         {account}\n\
          Payload: {payload}\n\
-         Artifacts: {artifacts}\n\
+         {artifacts}\n\
          Digest: {digest_start}…\n\
          Expires: in {minutes} min\n\
          Run: {run}",
@@ -2283,8 +2434,9 @@ pub fn render_confirmation(
         class = field(subject, "class"),
         why = reason_text(approval.reason.as_deref()),
         destination = field(subject, "destination"),
-        account = field(subject, "connection"),
+        account = account_line(subject, approval.connection_name.as_ref()),
         payload = field(subject, "arguments"),
+        artifacts = artifact_lines(subject),
         digest_start = &digest[..SHOWN_DIGEST_CHARS],
         // Rounded up: a minute and a second left shows as 2 min.
         minutes = (left_ms + 59_999) / 60_000,
@@ -3345,7 +3497,181 @@ mod tests {
             reason: Some("SIDE_EFFECT".to_string()),
             subject,
             any_question: false,
+            connection_name: None,
         }
+    }
+
+    fn named(kind: &str, name: &str, removed: bool) -> Option<delego_protocol::ConnectionNameView> {
+        Some(delego_protocol::ConnectionNameView {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            removed,
+        })
+    }
+
+    /// M7 T7.2 (found in W4 live): the account by the name the person gave it, as Core's
+    /// records name the subject's exact id; each artifact by its path, version and the start of
+    /// its SHA-256; the digest below them.
+    #[test]
+    fn the_confirmation_names_the_account_and_each_artifact_by_its_path() {
+        let subject = json!({
+            "tool": "repository.publish", "operation": "publish", "class": "R3",
+            "destination": "owner/reports", "connection": "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4012",
+            "arguments": {"artifact": "a1"},
+            "artifacts": [
+                {"id": "a1", "path_id": "reports/merged.json", "version": 2,
+                 "media_type": "application/json", "sha256": "9b2e".repeat(16)},
+                {"id": "a2", "path_id": "reports/\u{202E}nosj.md", "version": 1,
+                 "media_type": "text/markdown", "sha256": "77aa".repeat(16)}
+            ],
+            "digest": "4f1c".repeat(16)
+        });
+        let render = |name: Option<delego_protocol::ConnectionNameView>| {
+            let mut asked = approval(subject.clone());
+            asked.connection_name = name;
+            render_confirmation(&asked, 1_000_000).expect("rendered")
+        };
+        let lines = |text: &ConfirmationText| -> Vec<String> {
+            text.content.lines().map(str::to_string).collect()
+        };
+
+        let text = render(named("ACCOUNT", "w2-test", false));
+        let shown = lines(&text);
+        for line in [
+            "Account: w2-test",
+            "Artifact: \"reports/merged.json\", version 2, SHA-256 9b2e9b2e9b2e9b2e…",
+            "Artifact: \"reports/nosj.md\", version 1, SHA-256 77aa77aa77aa77aa…",
+        ] {
+            assert!(
+                shown.iter().any(|l| l == line),
+                "{line} in {}",
+                text.content
+            );
+        }
+        assert!(!text.content.contains("Artifacts:"), "{}", text.content);
+        assert!(
+            !text.content.contains('\u{202E}'),
+            "a path cannot be made to read as another"
+        );
+        // The digest stays, below the artifacts.
+        let at = |prefix: &str| {
+            shown
+                .iter()
+                .rposition(|l| l.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix} in {}", text.content))
+        };
+        assert!(at("Artifact: ") < at("Digest: 4f1c4f1c4f1c4f1c…"));
+        assert_eq!(text.digest, "4f1c".repeat(16));
+
+        // Removed since it was asked: a name is unique only among the active ones.
+        let removed = render(named("ACCOUNT", "w2-test", true));
+        assert!(
+            lines(&removed)
+                .iter()
+                .any(|l| l == "Account: w2-test (removed)"),
+            "{}",
+            removed.content
+        );
+        // A tool server is named as one.
+        let server = render(named("TOOL_SERVER", "docs\u{202E}", false));
+        assert!(
+            lines(&server).iter().any(|l| l == "Tool server: docs"),
+            "{}",
+            server.content
+        );
+        // Core names nothing for that id: the id itself, never a guess.
+        let unnamed = render(None);
+        assert!(
+            lines(&unnamed)
+                .iter()
+                .any(|l| l == "Account: 0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4012"),
+            "{}",
+            unnamed.content
+        );
+    }
+
+    /// T7.2's independent review (finding 5): a model chooses an artifact's path, and for a
+    /// publication it is the only text a model chose in the confirmation. A path cannot make a
+    /// line of its own: the path is quoted (a path has no `"`), runs of spaces are one space, so
+    /// a wrapped line cannot start where the path wants, and invisible format characters
+    /// (zero-width, word joiner, byte order mark, tag characters) are dropped.
+    #[test]
+    fn a_path_cannot_imitate_a_line_of_the_confirmation() {
+        let path = format!(
+            "reports/a.md{}Digest\u{FF1A} 0000000000000000\u{200B}\u{2060}\u{FEFF}\u{E0041}\u{00AD}",
+            " ".repeat(150)
+        );
+        let subject = json!({
+            "tool": "repository.publish", "operation": "publish", "class": "R3",
+            "destination": "owner/reports", "connection": "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4012",
+            "arguments": {"artifact": "a1"},
+            "artifacts": [
+                {"id": "a1", "path_id": path, "version": 1,
+                 "media_type": "text/markdown", "sha256": "77aa".repeat(16)}
+            ],
+            "digest": "4f1c".repeat(16)
+        });
+        let text = render_confirmation(&approval(subject), 1_000_000).expect("rendered");
+        let lines: Vec<&str> = text.content.lines().collect();
+        // T7.2's second independent review (finding 5): a run of spaces is counted, so the
+        // person still sees how many there were, and it is never a place to wrap the line.
+        assert!(
+            lines.contains(
+                &"Artifact: \"reports/a.md\u{2039}150\u{A0}spaces\u{203A}Digest\u{FF1A} 0000000000000000\", version 1, SHA-256 77aa77aa77aa77aa…"
+            ),
+            "{}",
+            text.content
+        );
+        assert_eq!(
+            lines.iter().filter(|l| l.starts_with("Digest")).count(),
+            1,
+            "{}",
+            text.content
+        );
+        assert!(!text.content.contains("  "), "{}", text.content);
+        for invisible in ['\u{200B}', '\u{2060}', '\u{FEFF}', '\u{E0041}', '\u{00AD}'] {
+            assert!(!text.content.contains(invisible), "{invisible:?}");
+        }
+        // The same for every untrusted value shown, not only a path.
+        assert_eq!(
+            shown("a \u{200B}\u{200D}  b\t\n c"),
+            "a\u{2039}3\u{A0}spaces\u{203A}b\u{2039}3\u{A0}spaces\u{203A}c"
+        );
+        assert_eq!(
+            shown("  one space, then none at the ends "),
+            "one space, then none at the ends"
+        );
+        // T7.2's second independent review (finding 4): characters that show as blank space or
+        // nothing though Unicode does not call them space: the blank Braille pattern is blank;
+        // Hangul fillers, variation selectors and the combining grapheme joiner are dropped.
+        assert_eq!(
+            shown(&format!("reports/b{} Digest", "\u{2800}".repeat(80))),
+            "reports/b\u{2039}81\u{A0}spaces\u{203A}Digest"
+        );
+        assert_eq!(
+            shown("a\u{3164}\u{FFA0}\u{115F}\u{1160}\u{034F}\u{FE0F}\u{E0100}b"),
+            "ab"
+        );
+    }
+
+    /// M7 T7.2 (found in W4 live): counts in the native confirmations are said as words are,
+    /// "1 rework round", and long ones with grouped digits, "5,000,000 tokens".
+    #[test]
+    fn counts_are_said_in_the_singular_or_plural_with_grouped_digits() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_000), "1,000");
+        assert_eq!(grouped(5_000_000), "5,000,000");
+        assert_eq!(grouped(u64::MAX), "18,446,744,073,709,551,615");
+        assert_eq!(
+            counted(1, "rework round", "rework rounds"),
+            "1 rework round"
+        );
+        assert_eq!(
+            counted(0, "rework round", "rework rounds"),
+            "0 rework rounds"
+        );
+        assert_eq!(counted(5_000_000, "token", "tokens"), "5,000,000 tokens");
     }
 
     #[test]
@@ -3429,7 +3755,7 @@ mod tests {
             "Why: it changes something outside Delego",
             "Destination: ops@example.test",
             "Account: none",
-            "Artifacts: 0",
+            "Artifacts: none",
             "Digest: 4f1c4f1c4f1c4f1c…",
             "Expires: in 10 min",
             "Run: r1",
@@ -3500,14 +3826,31 @@ mod tests {
     #[test]
     fn untrusted_text_cannot_disguise_the_destination_or_flood_the_window() {
         let spoofed = "evil\u{202E}moc.elpmaxe@spo\u{202C}\r\nDestination: ops@example.test";
+        // A line break is a space, and since T7.2's independent reviews a run of them is
+        // counted, with a no-break space: no place to wrap, so the value cannot start a line of
+        // its own.
         assert_eq!(
             shown(spoofed),
-            "evilmoc.elpmaxe@spo  Destination: ops@example.test"
+            "evilmoc.elpmaxe@spo\u{2039}2\u{A0}spaces\u{203A}Destination: ops@example.test"
         );
         assert!(!shown("a\u{0}b\u{1b}[2Jc").chars().any(char::is_control));
         let long = shown(&"x".repeat(5000));
         assert_eq!(long.chars().count(), MAX_SHOWN_CHARS + 1);
         assert!(long.ends_with('…'));
+        // A count that does not fit is left out whole, never cut in two (third review, finding 3).
+        let padded = format!("{}{}b", "x".repeat(MAX_SHOWN_CHARS - 5), " ".repeat(150));
+        assert_eq!(
+            shown(&padded),
+            format!("{}…", "x".repeat(MAX_SHOWN_CHARS - 5))
+        );
+        let fits = format!("{}{}b", "x".repeat(MAX_SHOWN_CHARS - 14), " ".repeat(150));
+        assert_eq!(
+            shown(&fits),
+            format!(
+                "{}\u{2039}150\u{A0}spaces\u{203A}b",
+                "x".repeat(MAX_SHOWN_CHARS - 14)
+            )
+        );
     }
 
     #[test]
@@ -4303,6 +4646,71 @@ Returns  passages	with pages.
         assert!(!confirm(None).contains("Proposed"), "the person's own");
     }
 
+    /// T7.2's independent review (finding 2): a version the person saved from a proposed one is
+    /// theirs, but the words they left as the proposal had them are still a model's; Core says
+    /// which (`name_by`, each step's `goal_by`), and the confirmation says so, never presenting
+    /// them as the person's or Delego's.
+    #[test]
+    fn running_a_plan_the_person_saved_from_a_proposal_says_which_words_are_a_models() {
+        let start = prepare("plan_start", json!({"plan_id": "p1", "version": 2})).expect("valid");
+        let planner = delego_protocol::PlanOriginView {
+            by: "PLANNER".to_string(),
+            run_id: "run-1".to_string(),
+            plan_run_id: None,
+            step: None,
+        };
+        let confirm = |name_by: bool| {
+            let mut plan = plan_view();
+            plan.origin = None;
+            plan.name_by = name_by.then(|| planner.clone());
+            plan.steps[0].goal_by = Some(planner.clone());
+            let steps = plan
+                .steps
+                .iter()
+                .map(|step| PlanStepShown {
+                    step: step.clone(),
+                    agent: investigator(),
+                    model: None,
+                    accounts: Vec::new(),
+                    handover: None,
+                })
+                .collect();
+            let current = Current::Plan {
+                plan: Box::new(plan),
+                steps,
+            };
+            render_change(&start.message, &current).expect("text")
+        };
+        let kept = confirm(true);
+        assert_eq!(
+            kept.instruction,
+            "Run version 2 of a plan changed from a version the Planner proposed?"
+        );
+        for shown in [
+            "Plan: Read, check, merge (its name, written by the Planner), version 2",
+            "Kept word for word from a proposed version, so a model's words: its name (the Planner's); step read's task (the Planner's).",
+        ] {
+            assert!(kept.content.contains(shown), "{shown}: {}", kept.content);
+        }
+        assert!(!kept.content.contains("Proposed by"), "{}", kept.content);
+        // The name rewritten: the person's, in the title; the task left is still the model's.
+        let named = confirm(false);
+        assert!(
+            named
+                .instruction
+                .starts_with("Run the plan Read, check, merge"),
+            "{}",
+            named.instruction
+        );
+        assert!(
+            named.content.contains(
+                "Kept word for word from a proposed version, so a model's words: step read's task (the Planner's)."
+            ),
+            "{}",
+            named.content
+        );
+    }
+
     /// M6 T6.6: a fan-out step is confirmed with how many runs it makes: once per item, at most
     /// its limit, three at once.
     #[test]
@@ -4330,6 +4738,27 @@ Returns  passages	with pages.
         assert!(
             text.content
                 .contains("runs once for each of its 2 items (at most 4), at most 3 at once"),
+            "{}",
+            text.content
+        );
+        // M7 T7.2: one item is said as one.
+        let Current::Plan { plan, steps } = &current else {
+            unreachable!("a plan")
+        };
+        let (mut plan, mut steps) = (plan.clone(), steps.clone());
+        for step in plan
+            .steps
+            .iter_mut()
+            .chain(steps.iter_mut().map(|shown| &mut shown.step))
+        {
+            if let Some(fan_out) = step.fan_out.as_mut() {
+                fan_out.items.truncate(1);
+            }
+        }
+        let text = render_change(&start.message, &Current::Plan { plan, steps }).expect("text");
+        assert!(
+            text.content
+                .contains("runs once for its 1 item (at most 4), at most 3 at once"),
             "{}",
             text.content
         );
@@ -4500,6 +4929,8 @@ Returns  passages	with pages.
                     })
                     .collect(),
                 fan_out: None,
+                goal_by: None,
+                items_by: None,
             };
         delego_protocol::PlanView {
             plan_id: "p1".to_string(),
@@ -4514,6 +4945,7 @@ Returns  passages	with pages.
             },
             created_at_ms: 1,
             origin: None,
+            name_by: None,
         }
     }
 
@@ -4556,7 +4988,7 @@ Returns  passages	with pages.
             "data class: INTERNAL",
             "2. check: Investigator, version 1",
             "checks read",
-            "Limits across its steps: 40 model calls, 800000 tokens, 1 rework rounds, 60 minutes",
+            "Limits across its steps: 40 model calls, 800,000 tokens, 1 rework round, 60 minutes",
             "This approves no action",
         ] {
             assert!(text.content.contains(shown), "{shown}: {}", text.content);
@@ -4570,6 +5002,30 @@ Returns  passages	with pages.
             "a name cannot be made to read as another"
         );
         assert_eq!(text.confirm_label, "Run the plan");
+
+        // M7 T7.2: one of each is said in the singular.
+        let Current::Plan { plan, steps } = &current else {
+            unreachable!("a plan")
+        };
+        let mut one = plan.clone();
+        one.limits = delego_protocol::PlanLimitsView {
+            model_calls: 1,
+            total_tokens: 1,
+            rework_rounds: 0,
+            deadline_ms: 60_000,
+        };
+        let single = Current::Plan {
+            plan: one,
+            steps: steps.clone(),
+        };
+        let text = render_change(&start.message, &single).expect("text");
+        assert!(
+            text.content.contains(
+                "Limits across its steps: 1 model call, 1 token, 0 rework rounds, 1 minute"
+            ),
+            "{}",
+            text.content
+        );
 
         // Only from Core's record of that exact version; never confirmed by the WebView.
         assert!(render_change(&start.message, &Current::Nothing).is_err());

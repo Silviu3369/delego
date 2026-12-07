@@ -534,6 +534,52 @@ async fn inbox_read_ingests_an_untrusted_file_and_refuses_names_outside_the_inbo
     assert!(failed_definitely(&outcome), "{outcome:?}");
 }
 
+/// M7 T7.2 (found in W4 live): an Investigator called `inbox.read` with the name of a document
+/// already in the workspace, twice, before it searched. The tool's description and its refusal
+/// say that it reads only the files the person added to the inbox, and what reads a document
+/// instead, without naming another tool: a run is offered only some tools (M5 T5.18).
+#[tokio::test]
+async fn inbox_read_says_a_workspace_document_is_not_an_inbox_file() {
+    let world = world("inbox-document", Limits::default(), false);
+    let description = world
+        .dispatcher
+        .registry()
+        .descriptor(InboxRead::ID)
+        .expect("registered")
+        .description
+        .clone();
+    let outcome = world
+        .dispatch("d1", InboxRead::ID, &json!({"name": "north.md"}))
+        .await;
+    assert!(failed_definitely(&outcome), "{outcome:?}");
+    let reason: String = Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .query_row(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'operation.failed' ORDER BY e.gseq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("event");
+    let reason: Value = serde_json::from_str(&reason).expect("json");
+    let reason = reason["reason"].as_str().expect("reason").to_string();
+    for text in [&description, &reason] {
+        assert!(
+            text.contains("only files the person added to the inbox"),
+            "{text}"
+        );
+        assert!(
+            text.contains("a document already in the workspace is not one of them"),
+            "{text}"
+        );
+        assert!(text.contains("search the workspace"), "{text}");
+        for other in ["workspace.search", "source.read", "artifact.read"] {
+            assert!(!text.contains(other), "{other} named in: {text}");
+        }
+    }
+    assert!(reason.starts_with("no such file in the inbox"), "{reason}");
+}
+
 #[tokio::test]
 async fn artifact_write_records_versions_in_the_runs_workspace_and_refuses_bad_paths() {
     let mut world = world("artifact", Limits::default(), false);

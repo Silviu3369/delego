@@ -32,6 +32,19 @@ export function approvalText(approval: ApprovalView): string {
   return `Approval needed: ${tool}${destination}`;
 }
 
+/** The account or tool server an approval acts on, as the native confirmation names it (M7
+ * T7.2): by the name the person gave it, which Core read by the subject's exact id; the id itself
+ * when Core names nothing for it; "none" when the subject names no account. */
+export function connectionWords(approval: ApprovalView): [string, string] {
+  const subject = subjectOf(approval);
+  const id = typeof subject.connection === "string" && subject.connection !== "" ? subject.connection : null;
+  const named = approval.connection_name;
+  if (id === null || !named) {
+    return ["On which account", id ?? "none"];
+  }
+  return [named.kind === "TOOL_SERVER" ? "On which tool server" : "On which account", named.removed ? `${named.name} (removed)` : named.name];
+}
+
 /** The lifetimes a standing permission may be given (M5 T5.17; Core and the shell check them too). */
 const GRANT_CHOICES: (number | null)[] = [null, 7, 30, 90];
 
@@ -123,7 +136,7 @@ export function ApprovalRow({
                   <span className="code">{`${artifact.path_id ?? "?"}, version ${artifact.version ?? "?"}, sha256 ${(artifact.sha256 ?? "").slice(0, 16)}…`}</span>,
                 ] as [string, ReactNode],
             ),
-            ["On which account", typeof subject.connection === "string" ? subject.connection : "none"],
+            connectionWords(approval),
             ["Fingerprint (digest)", <span className="code">{`${approval.digest.slice(0, 16)}…`}</span>],
             ["Expires", `in ${minutesLeft(approval)} min`],
           ]}

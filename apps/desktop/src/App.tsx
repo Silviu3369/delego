@@ -154,6 +154,7 @@ function App() {
                 onAssign={assign}
                 onOpenPermissions={() => open({ name: "permissions" })}
                 onOpenToolServers={() => open({ name: "connections", tab: "servers" })}
+                onOpenWorkflows={() => open({ name: "workflows" })}
               />
             )}
             {place.name === "work" && <WorkBoard onOpenRun={openRun} onAssign={() => assign()} />}

@@ -419,6 +419,6 @@ pub fn propose(
     )
     .map_err(refusal)?;
     Ok(Message::PlanAdded(PlanAdded {
-        plan: crate::plans::view(&record),
+        plan: crate::plans::view(&record, &crate::plans::Writers::of(&[])),
     }))
 }

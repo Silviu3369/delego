@@ -260,6 +260,9 @@ export type ApprovalView = {
   /** M5 T5.12: approving may also allow any question this tool sends to its server, for a
    * public read; Core decides it from its own record. */
   any_question?: boolean;
+  /** M7 T7.2: the account or tool server the subject's `connection` names, as Core's records
+   * name that exact id: the name the person gave it, and whether it is removed. */
+  connection_name?: { kind: string; name: string; removed: boolean };
 };
 
 export type ArtifactSummary = {
@@ -502,6 +505,12 @@ export type PlanStepView = {
   /** Its task runs once for each item, each item its own task, at most three at once; each item
    * owns the outputs with `{n}` as its number (M6 T6.6). The items are the person's text. */
   fan_out?: { items: string[]; max_items: number };
+  /** Who wrote its task, when an agent did (T7.2's independent review, finding 2): the
+   * version's proposer, or, in the person's own version, the agent whose proposal had it word for
+   * word. Absent: the person's words. */
+  goal_by?: PlanOriginView;
+  /** Who wrote one of its items, when an agent did, as `goal_by`. */
+  items_by?: PlanOriginView;
 };
 
 export type PlanLimitsView = { model_calls: number; total_tokens: number; rework_rounds: number; deadline_ms: number };
@@ -516,6 +525,9 @@ export type PlanView = {
   created_at_ms: number;
   /** Who proposed it, when it was not the person (M6 T6.7): its steps' tasks are a model's words. */
   origin?: PlanOriginView;
+  /** Who wrote its name, when an agent did (T7.2's independent review, finding 2), as a step's
+   * `goal_by`. */
+  name_by?: PlanOriginView;
 };
 
 /** Who proposed a plan version (M6 T6.7): the Planner from the person's goal, or a coordinator

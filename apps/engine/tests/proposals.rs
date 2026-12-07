@@ -571,3 +571,128 @@ fn q24_a_coordinators_change_is_held_to_the_planners_shape() {
         "{shown}"
     );
 }
+
+/// A plan definition from a version as Core showed it, with its name, some steps' tasks and its
+/// tokens changed: what "Change this plan" in Workflows, or a file through `ctl plan update`,
+/// sends.
+fn changed(view: &Value, name: &str, goals: &[(&str, &str)], tokens: u64) -> Value {
+    let steps: Vec<Value> = view["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .map(|step| {
+            let key = step["key"].as_str().expect("key");
+            let goal = goals
+                .iter()
+                .find(|(which, _)| *which == key)
+                .map_or_else(|| step["goal"].clone(), |(_, goal)| json!(goal));
+            // A view leaves out a list that is empty.
+            let list = |field: &str| {
+                if step[field].is_null() {
+                    json!([])
+                } else {
+                    step[field].clone()
+                }
+            };
+            json!({
+                "key": key, "agent_id": step["agent_id"], "goal": goal,
+                "config": step["config"], "acceptance": step["acceptance"],
+                "waits_for": list("waits_for"), "inputs": list("inputs"),
+                "outputs": list("outputs"), "coordinates": list("coordinates")
+            })
+        })
+        .collect();
+    let mut limits = view["limits"].clone();
+    limits["total_tokens"] = json!(tokens);
+    json!({"name": name, "steps": steps, "limits": limits})
+}
+
+/// Saves `plan` as the next version of `id` through `ctl plan update`; the version Core shows.
+fn update(dir: &Path, id: &str, plan: &Value, file: &str) -> Value {
+    let path = dir.join(file);
+    std::fs::write(&path, plan.to_string()).expect("plan file");
+    ctl_ok(dir, &["plan", "update", id, path.to_str().expect("path")])["plan"].clone()
+}
+
+/// The pinned configuration of the first run of step `read` in the latest run of plan `id`.
+fn first_read_pin(dir: &Path, id: &str) -> (String, Value) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let shown = ctl_ok(dir, &["plan", "show", id])["runs"][0].clone();
+        if let Some(run) = shown["steps"][0]["runs"][0].as_str() {
+            let plan_run = shown["plan_run_id"].as_str().expect("plan run").to_string();
+            return (plan_run, pinned(dir, run));
+        }
+        assert!(std::time::Instant::now() < deadline, "{shown}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// T7.2's independent review (finding 2): saving a version an agent proposed as the person's
+/// next version, through "Change this plan" or `ctl plan update`, never makes the agent's words
+/// the person's. A name or task left word for word as the agent proposed it is still the
+/// agent's, in Core's view of the version (`name_by`, each step's `goal_by`), on the work board
+/// and in the step run's pin, which its manifest reads; what the person rewrote is theirs.
+#[test]
+fn a_proposed_plan_saved_by_the_person_keeps_whose_words_are_whose() {
+    let dir = fresh_dir("engine-proposals", "kept-words");
+    let _core = Core::start(&dir);
+    let run = planner_run(&dir, &read_then_check());
+    let proposed = ctl_ok(&dir, &args(&propose(&dir, &run)))["plan"].clone();
+    let id = proposed["plan_id"].as_str().expect("plan id").to_string();
+    let planner = json!({"by": "PLANNER", "run_id": run});
+    // A proposed version's words are its proposer's, and say so.
+    assert_eq!(proposed["name_by"], planner, "{proposed}");
+    assert_eq!(proposed["steps"][0]["goal_by"], planner, "{proposed}");
+
+    // Saved as it is, but for its limits: the person's version, every word still the Planner's.
+    let same = changed(&proposed, "Q3 revenue, checked", &[], 1_500_000);
+    let kept = update(&dir, &id, &same, "v2.json");
+    assert_eq!(kept["version"], 2);
+    assert!(kept["origin"].is_null(), "the person saved it: {kept}");
+    assert_eq!(kept["name_by"], planner, "{kept}");
+    for step in kept["steps"].as_array().expect("steps") {
+        assert_eq!(step["goal_by"], planner, "{step}");
+    }
+    let shown = ctl_ok(&dir, &["plan", "show", &id])["versions"].clone();
+    assert_eq!(
+        shown[1]["name_by"], planner,
+        "plan.get says the same: {shown}"
+    );
+
+    // Run: its step's run is told the Planner wrote its task; the board does not show its name.
+    ctl_ok(&dir, &["plan", "run", &id, "2"]);
+    let (plan_run, pin) = first_read_pin(&dir, &id);
+    assert_eq!(pin["plan"]["goal_by"], "the Planner", "{pin}");
+    let board = pin["plan"]["board"].as_str().unwrap_or("").to_string();
+    assert!(!board.contains("Q3 revenue, checked"), "{board}");
+    assert!(
+        board.contains("changed by the user from a version the Planner proposed"),
+        "{board}"
+    );
+    ctl_ok(&dir, &["plan", "stop", &plan_run]);
+
+    // The name and step read's task rewritten: those are the person's; step check's is not.
+    let rewritten = changed(
+        &kept,
+        "Revenue, my plan",
+        &[(
+            "read",
+            "Report how revenue moved in Q3, with each figure's passage.",
+        )],
+        1_500_000,
+    );
+    let mine = update(&dir, &id, &rewritten, "v3.json");
+    assert_eq!(mine["version"], 3);
+    assert!(mine["name_by"].is_null(), "{mine}");
+    assert!(mine["steps"][0]["goal_by"].is_null(), "{mine}");
+    assert_eq!(mine["steps"][1]["goal_by"], planner, "{mine}");
+    ctl_ok(&dir, &["plan", "run", &id, "3"]);
+    let (_, pin) = first_read_pin(&dir, &id);
+    assert!(pin["plan"]["goal_by"].is_null(), "{pin}");
+    let board = pin["plan"]["board"].as_str().unwrap_or("").to_string();
+    assert!(
+        board.contains("Plan `Revenue, my plan`, version 3"),
+        "{board}"
+    );
+}

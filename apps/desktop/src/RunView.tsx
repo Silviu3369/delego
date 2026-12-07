@@ -1,7 +1,8 @@
 import { Activity, ArrowLeft, KeyRound, ListChecks, PackageCheck, Pin } from "lucide-react";
 import { useEffect, useState } from "react";
 import { agentById, agentName } from "./presets";
-import { call, type AccountView, type ArtifactContent, type DocumentView, type PassageText, type Pinned } from "./core";
+import { call, type AccountView, type ArtifactContent, type DocumentView, type PassageText, type Pinned, type PlanView } from "./core";
+import { proposalSavedWords } from "./Plans";
 import { ApprovalRow } from "./Approvals";
 import { useBriefFlow, useModels } from "./Assign";
 import { BriefCard } from "./Brief";
@@ -292,8 +293,8 @@ function SaveProposal({ runId }: { runId: string }) {
     setBusy(true);
     setProblem(null);
     const config = model ? { model: { provider: model.provider, model: model.model } } : {};
-    call<{ plan: { name: string; version: number } }>("plan_propose", { run_id: runId, config })
-      .then((answer) => setOutcome(`Saved as a draft: ${answer.body.plan.name}, version ${answer.body.plan.version}. Check its steps in Workflows, then approve a run of it.`))
+    call<{ plan: PlanView }>("plan_propose", { run_id: runId, config })
+      .then((answer) => setOutcome(proposalSavedWords(answer.body.plan)))
       .catch((error: unknown) => setProblem(`Not saved: ${describe(error)}`))
       .finally(() => setBusy(false));
   };

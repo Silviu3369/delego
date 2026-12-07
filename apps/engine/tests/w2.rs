@@ -133,6 +133,8 @@ struct W2 {
     _core: Core,
     repository: Arc<FakeRepository>,
     account: String,
+    /// The name the account was added with.
+    account_name: String,
     report: (String, String),
     provider: String,
     /// Kept for the whole test: dropped, the fake model stops answering.
@@ -167,12 +169,13 @@ impl W2 {
             .as_str()
             .expect("connector")
             .to_string();
+        let account_name = format!("w2-{name}-{}", std::process::id());
         let added = ok(
             &dir,
             &[
                 "account",
                 "add",
-                &format!("w2-{name}-{}", std::process::id()),
+                &account_name,
                 "--connector",
                 &connector,
                 "--destination",
@@ -224,6 +227,7 @@ impl W2 {
             _core: core,
             repository,
             account,
+            account_name,
             report,
             provider: "fake".to_string(),
             model,
@@ -313,6 +317,11 @@ fn w2_publishes_the_handed_over_version_once_approved_receipted_and_checked() {
     assert_eq!(subject["destination"], REPOSITORY);
     assert_eq!(subject["connection"], w.account.as_str());
     assert_eq!(subject["artifacts"][0]["sha256"], w.report.1.as_str());
+    // M7 T7.2: the account by the name the person gave it, read by the subject's exact id.
+    assert_eq!(
+        approval["connection_name"],
+        json!({"kind": "ACCOUNT", "name": w.account_name, "removed": false})
+    );
     assert_eq!(done["status"], "SUCCEEDED", "{done}");
 
     // Exactly that version, once, at a path Delego derived from the operation.

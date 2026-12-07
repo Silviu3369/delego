@@ -103,6 +103,36 @@ fn ledger_refusal(error: LedgerError) -> Refusal {
     }
 }
 
+/// The account or tool server an approval's subject names by id (M7 T7.2), by the name the
+/// person gave it, so the card and the native confirmation name it as the person does. Both keep
+/// their row when removed, and Core never gives their ids to another, so the name read is the one
+/// that exact id had; `removed` says whether it is still active, since only active names are
+/// unique. The name is a label beside the record, not part of it: when the store cannot read it
+/// (the tool servers' table, thirteenth independent review), the approval is listed without it,
+/// and the card and the confirmation show the bound id, as before T7.2. The queue stays readable,
+/// so the person can still deny or approve each action.
+fn connection_name(
+    reader: &delego_storage::rusqlite::Connection,
+    subject: &serde_json::Value,
+) -> Option<delego_protocol::ConnectionNameView> {
+    let id = subject["connection"].as_str()?;
+    if let Ok(Some(account)) = ledger::account(reader, id) {
+        return Some(delego_protocol::ConnectionNameView {
+            kind: "ACCOUNT".to_string(),
+            name: account.name,
+            removed: account.removed_at.is_some(),
+        });
+    }
+    if let Ok(Some(server)) = ledger::tool_server(reader, id) {
+        return Some(delego_protocol::ConnectionNameView {
+            kind: "TOOL_SERVER".to_string(),
+            name: server.name,
+            removed: server.removed_at.is_some(),
+        });
+    }
+    None
+}
+
 fn internal(error: impl std::fmt::Display) -> Refusal {
     (ErrorCode::Internal, error.to_string())
 }
@@ -2153,6 +2183,7 @@ impl CoreState {
                     .as_str()
                     .and_then(|tool| tools.get(tool)),
             );
+            let connection_name = connection_name(&reader, &pending.subject);
             approvals.push(ApprovalView {
                 approval_id: pending.approval_id,
                 digest: pending.digest,
@@ -2162,6 +2193,7 @@ impl CoreState {
                 expires_at_ms: pending.expires_at.unix_millis(),
                 subject: pending.subject,
                 any_question,
+                connection_name,
             });
         }
         Ok(Message::ApprovalPending(ApprovalPending { approvals }))
@@ -2565,5 +2597,83 @@ mod stream_tests {
         for lease in [None, at(30_000), at(-1)] {
             assert!(!stream_complete(false, lease, NOW), "{lease:?}");
         }
+    }
+}
+
+/// T7.2's independent review (finding 4): the name an approval's view gives its account is the
+/// one Core's record of the subject's exact id has, whatever another account is called now.
+#[cfg(test)]
+mod connection_name_tests {
+    use super::connection_name;
+    use delego_domain::{Clock, ConnectionId, EventId, SystemIds, Timestamp, WorkspaceId};
+    use delego_ledger::{self as ledger, NewAccount};
+    use delego_storage::Database;
+    use serde_json::json;
+
+    const NOW: Timestamp = Timestamp::from_unix_millis(1_794_000_000_000);
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            NOW
+        }
+    }
+
+    fn event() -> EventId {
+        EventId::new(&mut SystemIds)
+    }
+
+    fn account(name: &str) -> NewAccount {
+        NewAccount {
+            id: ConnectionId::new(&mut SystemIds),
+            name: name.to_string(),
+            connector: "connector-a".to_string(),
+            destination: "owner/repository".to_string(),
+        }
+    }
+
+    #[test]
+    fn an_approval_names_the_account_its_exact_id_had() {
+        let dir = std::env::temp_dir().join(format!(
+            "delego-core-connection-name-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let database = Database::open(&dir.join("delego.db"), &FixedClock).expect("open");
+        let workspace = WorkspaceId::new(&mut SystemIds);
+        ledger::create_workspace(&database, workspace, "w", event(), NOW).expect("workspace");
+        let first = ledger::add_account(&database, workspace, account("acme"), event(), NOW)
+            .expect("first");
+        let named = |id: &str| {
+            let reader = database.reader().expect("reader");
+            connection_name(&reader, &json!({"connection": id}))
+        };
+
+        let shown = named(&first.id).expect("named");
+        assert_eq!(
+            (shown.kind.as_str(), shown.name.as_str(), shown.removed),
+            ("ACCOUNT", "acme", false)
+        );
+
+        // Removed, and its name given to a new account: the approval asked with the first one
+        // still names the first, said to be removed; the new one is another id.
+        ledger::remove_account(&database, workspace, &first.id, event(), NOW).expect("removed");
+        let second = ledger::add_account(&database, workspace, account("acme"), event(), NOW)
+            .expect("second");
+        assert_ne!(first.id, second.id);
+        let shown = named(&first.id).expect("named");
+        assert_eq!((shown.name.as_str(), shown.removed), ("acme", true));
+        let shown = named(&second.id).expect("named");
+        assert_eq!((shown.name.as_str(), shown.removed), ("acme", false));
+
+        // An id Core has no record of, or no account at all: no name, never a guess.
+        assert!(named("0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f4012").is_none());
+        let reader = database.reader().expect("reader");
+        assert!(connection_name(&reader, &json!({"tool": "t"})).is_none());
+        drop(reader);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

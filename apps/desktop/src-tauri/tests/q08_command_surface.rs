@@ -190,6 +190,8 @@ fn listed_plan() -> PlanView {
         coordinates: Vec::new(),
         tools: Vec::new(),
         fan_out: None,
+        goal_by: None,
+        items_by: None,
     };
     PlanView {
         plan_id: PLAN.to_string(),
@@ -204,6 +206,7 @@ fn listed_plan() -> PlanView {
         },
         created_at_ms: 1,
         origin: None,
+        name_by: None,
     }
 }
 
@@ -300,6 +303,7 @@ fn pending_approval() -> ApprovalView {
             "artifacts": [], "digest": DIGEST
         }),
         any_question: false,
+        connection_name: None,
     }
 }
 

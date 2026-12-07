@@ -12,6 +12,17 @@
         "approval_id": {
           "type": "string"
         },
+        "connection_name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionNameView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account or tool server the subject's `connection` names, as Core's records name it\n(M7 T7.2), so a confirmation names it as the person does. Core reads it by the subject's\nexact id, which it never gives to another account or server; `None` when the subject\nnames none, names an id Core has no record of, or Core cannot read it now (the card and\nthe confirmation then show the id)."
+        },
         "digest": {
           "description": "The action digest the approval binds to, from the approval's own record: 64 lowercase\nhexadecimal characters (M3 T3.4).",
           "type": "string"
@@ -45,6 +56,29 @@
         "expires_at_ms",
         "digest",
         "subject"
+      ],
+      "type": "object"
+    },
+    "ConnectionNameView": {
+      "additionalProperties": false,
+      "description": "An account or a tool server by the name the person gave it (M7 T7.2).",
+      "properties": {
+        "kind": {
+          "description": "`ACCOUNT` or `TOOL_SERVER`.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "removed": {
+          "description": "The person has removed it, before or after the approval was asked for. A name is unique\nonly among the active ones, so a removed one is said to be removed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "removed"
       ],
       "type": "object"
     }

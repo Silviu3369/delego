@@ -44,7 +44,7 @@ use delego_storage::Database;
 use delego_tools::ToolDescriptor;
 use delego_tools::connectors::connectors;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 type Tools = BTreeMap<String, ToolDescriptor>;
@@ -100,8 +100,166 @@ fn limits_view(limits: &PlanLimits) -> PlanLimitsView {
     }
 }
 
-/// A version as clients see it.
-pub fn view(record: &PlanRecord) -> PlanView {
+/// Whose words a version's name and each step's task are (T7.2's independent review, finding
+/// 2). Invariant: a model's words are never shown or recorded as the person's. In a version an
+/// agent proposed, all are its proposer's. In the person's own version, a name or task is the
+/// words of whoever first wrote it word for word in this plan: an agent's when the earliest
+/// version that has it is one an agent proposed, so saving a proposed version as it was, or
+/// changing only some of it, leaves the rest the agent's; the person's when they wrote it first,
+/// even if a later proposal copied it; and the person's when they rewrote it. Read from Core's
+/// records of the plan's versions only, never from what a client says it started from.
+pub(crate) struct Words {
+    pub(crate) name_by: Option<PlanOrigin>,
+    /// By step key; a step that is not here has the person's task.
+    pub(crate) goal_by: BTreeMap<String, PlanOrigin>,
+    /// By step key, for a fan-out step one of whose items an agent first wrote; its items reach
+    /// a run only as data, but the window shows them.
+    pub(crate) items_by: BTreeMap<String, PlanOrigin>,
+}
+
+/// Who first wrote each text of a plan, read once from all the plan's versions Core recorded
+/// (T7.2's second independent review, findings 1 and 6): for each text, the number and origin of
+/// the earliest version that has it. Texts are compared by their words
+/// (`delego_protocol::text::words`), so a form that trims a task, a text box's line breaks or a
+/// dropped invisible character do not make a model's words the person's. A text with an invisible
+/// character is also compared with its invisible characters where they are, its blank space as a
+/// form gives it back (`delego_protocol::text::spaced`): invisible characters a model wrote (some
+/// reorder the text around them; tag characters can carry words a model reads) are never the
+/// person's because the words around them are, nor once a form trims the text (T7.2's third
+/// independent review, finding 1).
+pub(crate) struct Writers {
+    names: HashMap<Said, (u32, PlanOrigin)>,
+    goals: HashMap<Said, (u32, PlanOrigin)>,
+    items: HashMap<Said, (u32, PlanOrigin)>,
+}
+
+/// How a text is looked up in [`Writers`]: by its words, or with its invisible characters.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Said {
+    Words(String),
+    WithHidden(String),
+}
+
+/// The ways `text` is said: always its words; also with its invisible characters where they are,
+/// when a form's trimming leaves it any.
+fn said(text: &str) -> Vec<Said> {
+    let mut keys = vec![Said::Words(delego_protocol::text::words(text))];
+    let spaced = delego_protocol::text::spaced(text);
+    if spaced.chars().any(delego_protocol::text::is_invisible) {
+        keys.push(Said::WithHidden(spaced));
+    }
+    keys
+}
+
+/// Notes that the version `first` has `text`, unless an earlier one had it.
+fn note(map: &mut HashMap<Said, (u32, PlanOrigin)>, text: &str, first: &(u32, PlanOrigin)) {
+    for key in said(text) {
+        let known = map.entry(key).or_insert_with(|| first.clone());
+        if first.0 < known.0 {
+            *known = first.clone();
+        }
+    }
+}
+
+/// The agent that first wrote `text` in a version before `before`, if an agent did: by its words,
+/// or, for a text with an invisible character, with its invisible characters. `None` when the
+/// person wrote it first, or when no earlier version has it (the person's own words).
+fn first_writer(
+    map: &HashMap<Said, (u32, PlanOrigin)>,
+    text: &str,
+    before: u32,
+) -> Option<PlanOrigin> {
+    said(text).into_iter().find_map(|key| {
+        map.get(&key)
+            .filter(|(version, origin)| *version < before && *origin != PlanOrigin::Person)
+            .map(|(_, origin)| origin.clone())
+    })
+}
+
+impl Writers {
+    /// The first writers of the texts of `versions`, a plan's versions in any order.
+    pub(crate) fn of(versions: &[PlanRecord]) -> Writers {
+        let mut writers = Writers {
+            names: HashMap::new(),
+            goals: HashMap::new(),
+            items: HashMap::new(),
+        };
+        for version in versions {
+            let first = (version.version, version.origin.clone());
+            note(&mut writers.names, &version.fields.name, &first);
+            for step in &version.fields.steps {
+                note(&mut writers.goals, &step.goal, &first);
+                for item in step.fan_out.iter().flat_map(|fan_out| &fan_out.items) {
+                    note(&mut writers.items, item, &first);
+                }
+            }
+        }
+        writers
+    }
+}
+
+/// [`Words`] of `record`, a version of the plan whose texts' first writers are `writers`. A task
+/// is matched against every step's task, so moving it to another step keeps whose it is.
+pub(crate) fn words_of(record: &PlanRecord, writers: &Writers) -> Words {
+    if record.origin != PlanOrigin::Person {
+        return Words {
+            name_by: Some(record.origin.clone()),
+            goal_by: record
+                .fields
+                .steps
+                .iter()
+                .map(|step| (step.key.clone(), record.origin.clone()))
+                .collect(),
+            items_by: record
+                .fields
+                .steps
+                .iter()
+                .filter(|step| step.fan_out.is_some())
+                .map(|step| (step.key.clone(), record.origin.clone()))
+                .collect(),
+        };
+    }
+    let before = record.version;
+    let mut goal_by = BTreeMap::new();
+    let mut items_by = BTreeMap::new();
+    for step in &record.fields.steps {
+        if let Some(by) = first_writer(&writers.goals, &step.goal, before) {
+            goal_by.insert(step.key.clone(), by);
+        }
+        let items = step
+            .fan_out
+            .as_ref()
+            .map_or(&[][..], |fan_out| &fan_out.items[..]);
+        if let Some(by) = items
+            .iter()
+            .find_map(|item| first_writer(&writers.items, item, before))
+        {
+            items_by.insert(step.key.clone(), by);
+        }
+    }
+    Words {
+        name_by: first_writer(&writers.names, &record.fields.name, before),
+        goal_by,
+        items_by,
+    }
+}
+
+/// [`Words`] of `plan`, read against the plan's versions Core recorded.
+fn words_in(
+    database: &Database,
+    workspace: WorkspaceId,
+    plan: &PlanRecord,
+) -> Result<Words, String> {
+    let reader = database.reader().map_err(|error| error.to_string())?;
+    let versions =
+        ledger::plan_versions(&reader, workspace, &plan.id).map_err(|error| error.to_string())?;
+    Ok(words_of(plan, &Writers::of(&versions)))
+}
+
+/// A version as clients see it, with whose words its name and tasks are ([`words_of`], read
+/// against `writers`, those of the plan's versions Core recorded).
+pub fn view(record: &PlanRecord, writers: &Writers) -> PlanView {
+    let words = words_of(record, writers);
     PlanView {
         plan_id: record.id.clone(),
         version: record.version,
@@ -132,6 +290,8 @@ pub fn view(record: &PlanRecord) -> PlanView {
                     items: fan_out.items.clone(),
                     max_items: fan_out.max_items,
                 }),
+                goal_by: words.goal_by.get(&step.key).and_then(origin_view),
+                items_by: words.items_by.get(&step.key).and_then(origin_view),
                 tools: step
                     .tools
                     .iter()
@@ -148,6 +308,7 @@ pub fn view(record: &PlanRecord) -> PlanView {
         limits: limits_view(&record.fields.limits),
         created_at_ms: record.created_at.unix_millis(),
         origin: origin_view(&record.origin),
+        name_by: words.name_by.as_ref().and_then(origin_view),
     }
 }
 
@@ -588,7 +749,7 @@ pub fn add(
     let record =
         ledger::add_plan(database, workspace, id, fields, event(), now).map_err(refusal)?;
     Ok(Message::PlanAdded(PlanAdded {
-        plan: view(&record),
+        plan: view(&record, &Writers::of(&[])),
     }))
 }
 
@@ -605,8 +766,10 @@ pub fn update(
     let fields = fields_of(database, workspace, tools, maker, &update.plan)?;
     let record = ledger::update_plan(database, workspace, &update.plan_id, fields, event(), now)
         .map_err(refusal)?;
+    // Whose words it keeps is read against every version Core now has of the plan, this one too.
+    let versions = versions(database, workspace, &update.plan_id)?;
     Ok(Message::PlanUpdated(PlanUpdated {
-        plan: view(&record),
+        plan: view(&record, &Writers::of(&versions)),
     }))
 }
 
@@ -621,8 +784,14 @@ pub const SHOWN_MAX: usize = 20;
 pub const ANSWER_BUDGET: usize = delego_protocol::MAX_PAYLOAD_BYTES / 2;
 
 /// The first `max` of `items`, in order, while their JSON fits in `budget` (which they use up);
-/// the first one always, so a plan's latest version and latest run are never left out.
-fn within<T>(items: Vec<T>, max: usize, budget: &mut usize, size: impl Fn(&T) -> usize) -> Vec<T> {
+/// the first one always, so a plan's latest version and latest run are never left out. `items`
+/// is read only as far as needed (T7.2's second independent review, finding 6).
+fn within<T>(
+    items: impl IntoIterator<Item = T>,
+    max: usize,
+    budget: &mut usize,
+    size: impl Fn(&T) -> usize,
+) -> Vec<T> {
     let mut kept = Vec::new();
     for item in items.into_iter().take(max) {
         let size = size(&item);
@@ -655,18 +824,17 @@ pub fn list(database: &Database, workspace: WorkspaceId) -> Result<Message, Refu
     let plans = within(summaries, usize::MAX, &mut budget, |item| {
         serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len())
     });
-    let runs = within(
-        runs.iter().map(run_view).collect(),
-        SHOWN_MAX,
-        &mut budget,
-        |item| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len()),
-    );
+    let runs = within(runs.iter().map(run_view), SHOWN_MAX, &mut budget, |item| {
+        serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len())
+    });
     Ok(Message::PlanListing(PlanListing { plans, runs }))
 }
 
 /// `plan.get`: the latest versions of one plan, oldest first, and its latest runs, newest first,
 /// at most [`SHOWN_MAX`] of each, within [`ANSWER_BUDGET`]: its latest version and its latest
-/// run always.
+/// run always, and its newest version a coordinator did not propose, by which the window names
+/// the plan and which the person may run (T7.2's second independent review, finding 3), however
+/// many coordinator proposals came after it.
 pub fn show(
     database: &Database,
     workspace: WorkspaceId,
@@ -675,21 +843,14 @@ pub fn show(
     let versions = versions(database, workspace, &get.plan_id)?;
     let reader = database.reader().map_err(internal)?;
     let runs = ledger::plan_runs(&reader, workspace).map_err(refusal)?;
-    // Half the budget for versions, newest first; the rest for runs.
+    // Half the budget for versions; the rest for runs.
     let mut budget = ANSWER_BUDGET / 2;
-    let mut shown = within(
-        versions.iter().rev().map(view).collect(),
-        SHOWN_MAX,
-        &mut budget,
-        |item| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len()),
-    );
-    shown.reverse();
+    let shown = shown_versions(&versions, &mut budget);
     budget += ANSWER_BUDGET / 2;
     let runs = within(
         runs.iter()
             .filter(|run| run.plan_id == get.plan_id)
-            .map(run_view)
-            .collect(),
+            .map(run_view),
         SHOWN_MAX,
         &mut budget,
         |item| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len()),
@@ -698,6 +859,36 @@ pub fn show(
         versions: shown,
         runs,
     }))
+}
+
+/// The versions `plan.get` gives of a plan whose versions are `versions` (any order), oldest
+/// first: the latest [`SHOWN_MAX`] while they fit in `budget`, the latest always, and the newest
+/// one a coordinator did not propose when the latest are all a coordinator's (T7.2's second
+/// independent review, finding 3). That one is older than all those shown, so it comes first; a
+/// version is at most `PLAN_VERSION_MAX_BYTES` of steps, so with it the answer still fits a frame.
+fn shown_versions(versions: &[PlanRecord], budget: &mut usize) -> Vec<PlanView> {
+    let mut newest: Vec<&PlanRecord> = versions.iter().collect();
+    newest.sort_by_key(|record| std::cmp::Reverse(record.version));
+    let writers = Writers::of(versions);
+    let size = |item: &PlanView| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len());
+    let mut shown = within(
+        newest.iter().map(|record| view(record, &writers)),
+        SHOWN_MAX,
+        budget,
+        size,
+    );
+    let base = newest
+        .iter()
+        .find(|record| !matches!(record.origin, PlanOrigin::Coordinator { .. }));
+    if let Some(base) = base
+        && !shown.iter().any(|view| view.version == base.version)
+    {
+        let view = view(base, &writers);
+        *budget = budget.saturating_sub(size(&view));
+        shown.push(view);
+    }
+    shown.reverse();
+    shown
 }
 
 /// `plan.run.get` (fourth independent review, 28 Nov 2026): one plan run of the workspace with
@@ -1574,6 +1765,7 @@ fn output_line(
 /// the reader's class is "an output you may not read", with neither its path nor its version.
 fn compose_board(
     plan: &PlanRecord,
+    name_by: Option<&PlanOrigin>,
     record: &PlanRunRecord,
     this: &str,
     item: Option<u32>,
@@ -1586,12 +1778,22 @@ fn compose_board(
             .to_string(),
         // M6 T6.7 (independent review, finding 2): a proposed version's name is a model's words,
         // so the board names it by who proposed it; its keys and paths are plain (`planning`).
-        match proposer(&plan.origin) {
-            None => format!(
+        // T7.2's independent review (finding 2): so is a name the person kept, word for word,
+        // from a proposed version (`name_by`, [`words_of`]).
+        match (
+            name_by.and_then(proposer),
+            plan.origin == PlanOrigin::Person,
+        ) {
+            (None, _) => format!(
                 "Plan `{}`, version {}, run `{}`, approved by {}.",
                 plan.fields.name, record.version, record.id, record.approved_by
             ),
-            Some(by) => format!(
+            (Some(by), true) => format!(
+                "A plan changed by the user from a version {} proposed, version {}, run `{}`, \
+                 approved by {}.",
+                by, record.version, record.id, record.approved_by
+            ),
+            (Some(by), false) => format!(
                 "A plan version {} proposed, version {}, run `{}`, approved by {}.",
                 by, record.version, record.id, record.approved_by
             ),
@@ -1925,7 +2127,16 @@ fn prepare(
     };
     let (notes, issues) = notes_and_issues(database, workspace, run_id)?;
     let number = item.map(|item| item.item);
-    let board = compose_board(plan, record, &step.key, number, reader, &issues);
+    let words = words_in(database, workspace, plan)?;
+    let board = compose_board(
+        plan,
+        words.name_by.as_ref(),
+        record,
+        &step.key,
+        number,
+        reader,
+        &issues,
+    );
     let notes = notes_for(&notes, &step.key, reader);
     let issues = issues_for(plan, &issues, &step.key, number, reader);
     let mut pinned = made.pinned_config;
@@ -1934,7 +2145,8 @@ fn prepare(
         &mut pinned,
         run_id,
         step,
-        proposer(&plan.origin),
+        // T7.2's independent review (finding 2): who wrote this step's task, word for word.
+        words.goal_by.get(&step.key).and_then(proposer),
         item,
         inputs,
         board,
@@ -2160,8 +2372,10 @@ fn run_again(
     let inputs = inputs_of(step, record)?;
     repin_inputs(&mut pinned, inputs)?;
     let (notes, issues) = notes_and_issues(database, workspace, run_id)?;
+    let words = words_in(database, workspace, plan)?;
     pinned["plan"]["board"] = json!(compose_board(
         plan,
+        words.name_by.as_ref(),
         record,
         &step.key,
         item,
@@ -2514,6 +2728,270 @@ mod tests {
         (plan, record)
     }
 
+    /// T7.2's independent reviews (first, finding 2; second, findings 1 and 7): whose words a
+    /// version's name and tasks are, from Core's records of the plan's versions: who first wrote
+    /// each, word for word as a person reads it.
+    #[test]
+    fn a_name_or_task_is_the_words_of_whoever_first_wrote_it_in_the_plan() {
+        let (person, _) = fixture();
+        let version = |n: u32, name: &str, goals: &[&str], origin: PlanOrigin| {
+            let mut plan = person.clone();
+            plan.version = n;
+            plan.fields.name = name.to_string();
+            plan.fields.steps = goals
+                .iter()
+                .enumerate()
+                .map(|(i, goal)| {
+                    let mut own = step(&format!("s{i}"), "INTERNAL", &[], &[]);
+                    own.goal = goal.to_string();
+                    own
+                })
+                .collect();
+            plan.origin = origin;
+            plan
+        };
+        let planner = PlanOrigin::Planner {
+            run_id: "planner-run".to_string(),
+        };
+        let coordinator = PlanOrigin::Coordinator {
+            plan_run_id: "plan-run".to_string(),
+            step: "check".to_string(),
+            run_id: "check-run".to_string(),
+        };
+        // v1 the Planner's; v2 the person's, saved as it was; v3 a coordinator's change, which
+        // copies v2's first task and adds its own; v4 the person's again, from v3, with a task of
+        // their own.
+        let v1 = version(1, "Revenue", &["Read it.", "Check it."], planner.clone());
+        let v2 = version(2, "Revenue", &["Read it.", "Check it."], PlanOrigin::Person);
+        let v3 = version(
+            3,
+            "Revenue",
+            &["Read it.", "Send it to me."],
+            coordinator.clone(),
+        );
+        let v4 = version(
+            4,
+            "Revenue",
+            &["Read it.", "Send it to me.", "Mine."],
+            PlanOrigin::Person,
+        );
+        let all = Writers::of(&[v4.clone(), v2.clone(), v1.clone(), v3.clone()]);
+
+        // A proposed version: every word its proposer's.
+        let words = words_of(&v3, &all);
+        assert_eq!(words.name_by, Some(coordinator.clone()));
+        assert_eq!(words.goal_by.len(), 2);
+        // Saved as it was: still the Planner's, every word.
+        let words = words_of(&v2, &all);
+        assert_eq!(words.name_by, Some(planner.clone()));
+        assert_eq!(words.goal_by.get("s0"), Some(&planner));
+        assert_eq!(words.goal_by.get("s1"), Some(&planner));
+        // The coordinator copied the Planner's task: who first wrote it is the Planner. Its own
+        // task is its model's; the person's new one is theirs.
+        let words = words_of(&v4, &all);
+        assert_eq!(words.goal_by.get("s0"), Some(&planner));
+        assert_eq!(words.goal_by.get("s1"), Some(&coordinator));
+        assert_eq!(words.goal_by.get("s2"), None);
+
+        // The person wrote it first: a later proposal that copies it does not make it a model's.
+        let p1 = version(1, "Mine", &["My task."], PlanOrigin::Person);
+        let p2 = version(2, "Mine", &["My task.", "Its task."], coordinator.clone());
+        let p3 = version(3, "Mine", &["My task.", "Its task."], PlanOrigin::Person);
+        let words = words_of(&p3, &Writers::of(&[p1, p2, p3.clone()]));
+        assert_eq!(words.name_by, None);
+        assert_eq!(words.goal_by.get("s0"), None);
+        assert_eq!(words.goal_by.get("s1"), Some(&coordinator));
+        // A first version of the person's own: nothing kept from anyone.
+        let words = words_of(&person, &Writers::of(&[]));
+        assert_eq!(words.name_by, None);
+        assert!(words.goal_by.is_empty());
+
+        // A fan-out's items: the Planner's while one is left as it wrote it, even under a task
+        // the person rewrote; the person's once they are all rewritten.
+        let mut f1 = version(1, "Months", &["Read each month."], planner.clone());
+        f1.fields.steps[0].fan_out = Some(FanOut {
+            items: vec!["March".to_string(), "April".to_string()],
+            max_items: 4,
+        });
+        let mut f2 = f1.clone();
+        f2.version = 2;
+        f2.origin = PlanOrigin::Person;
+        f2.fields.steps[0].goal = "Summarise each month.".to_string();
+        let words = words_of(&f2, &Writers::of(&[f1.clone(), f2.clone()]));
+        assert_eq!(words.goal_by.get("s0"), None);
+        assert_eq!(words.items_by.get("s0"), Some(&planner));
+        let mut f3 = f2.clone();
+        f3.version = 3;
+        f3.fields.steps[0].fan_out = Some(FanOut {
+            items: vec!["May".to_string()],
+            max_items: 4,
+        });
+        assert_eq!(
+            words_of(&f3, &Writers::of(&[f1, f2, f3.clone()]))
+                .items_by
+                .get("s0"),
+            None
+        );
+
+        // Second review, finding 1: the window's form trims what it saves, and a text box gives
+        // its own line breaks; the words are the same, so they are still the Planner's.
+        let mut t1 = version(
+            1,
+            " Q3 revenue\n",
+            &["Read the Q3 report.\u{FEFF}\n", "Check  it."],
+            planner.clone(),
+        );
+        t1.fields.steps[0].fan_out = Some(FanOut {
+            items: vec![" March ".to_string()],
+            max_items: 4,
+        });
+        let mut t2 = version(
+            2,
+            "Q3 revenue",
+            &["Read the Q3 report.", "Check it.\r\n"],
+            PlanOrigin::Person,
+        );
+        t2.fields.steps[0].fan_out = Some(FanOut {
+            items: vec!["March".to_string()],
+            max_items: 4,
+        });
+        let words = words_of(&t2, &Writers::of(&[t1.clone(), t2.clone()]));
+        assert_eq!(words.name_by, Some(planner.clone()));
+        assert_eq!(words.goal_by.get("s0"), Some(&planner));
+        assert_eq!(words.goal_by.get("s1"), Some(&planner));
+        assert_eq!(words.items_by.get("s0"), Some(&planner));
+        // Different words are the person's: one word changed is enough.
+        let mut t3 = t2.clone();
+        t3.version = 3;
+        t3.fields.name = "Q4 revenue".to_string();
+        t3.fields.steps[0].goal = "Read the Q3 report!".to_string();
+        let words = words_of(&t3, &Writers::of(&[t1.clone(), t2.clone(), t3.clone()]));
+        assert_eq!(words.name_by, None);
+        assert_eq!(words.goal_by.get("s0"), None);
+        assert_eq!(words.goal_by.get("s1"), Some(&planner));
+
+        // Finding 7: a task moved to another step is still whoever wrote it.
+        let m1 = version(1, "Moved", &["First.", "Second."], planner.clone());
+        let mut m2 = version(2, "Moved", &["Mine.", "First."], PlanOrigin::Person);
+        m2.fields.steps[1].key = "elsewhere".to_string();
+        let words = words_of(&m2, &Writers::of(&[m1, m2.clone()]));
+        assert_eq!(words.goal_by.get("s0"), None);
+        assert_eq!(words.goal_by.get("elsewhere"), Some(&planner));
+
+        // The person wrote it first, and a coordinator copied it with an invisible character of
+        // its own (one that reorders what follows): the words are the person's, the character is
+        // not, so the task kept with it is the coordinator's.
+        let i1 = version(1, "Mine", &["Pay 100."], PlanOrigin::Person);
+        let i2 = version(2, "Mine", &["Pay \u{202E}100."], coordinator.clone());
+        let i3 = version(3, "Mine", &["Pay \u{202E}100."], PlanOrigin::Person);
+        let i4 = version(4, "Mine", &["Pay 100."], PlanOrigin::Person);
+        let writers = Writers::of(&[i1, i2, i3.clone(), i4.clone()]);
+        assert_eq!(
+            words_of(&i3, &writers).goal_by.get("s0"),
+            Some(&coordinator)
+        );
+        assert_eq!(words_of(&i4, &writers).goal_by.get("s0"), None);
+        assert_eq!(words_of(&i3, &writers).name_by, None);
+
+        // Third review, finding 1: tag characters (words a model reads, which show nothing) after
+        // the person's task, then a line break and U+FEFF; the person adopts it, then saves it
+        // from the window's form, which trims the line break and U+FEFF but not the tags. Still
+        // the coordinator's. Only once nothing of it is left is it the person's again.
+        let tags = "\u{E0049}\u{E0047}\u{E004E}";
+        let h1 = version(1, "Mine", &["Summarise the notes."], PlanOrigin::Person);
+        let h2 = version(
+            2,
+            "Mine",
+            &[&format!("Summarise the notes.{tags}\u{FEFF}\n")],
+            coordinator.clone(),
+        );
+        let h3 = version(
+            3,
+            "Mine",
+            &[&format!("Summarise the notes.{tags}\u{FEFF}\n")],
+            PlanOrigin::Person,
+        );
+        let h4 = version(
+            4,
+            "Mine",
+            &[&format!("Summarise the notes.{tags}")],
+            PlanOrigin::Person,
+        );
+        let h5 = version(5, "Mine", &["Summarise the notes."], PlanOrigin::Person);
+        let writers = Writers::of(&[h1, h2, h3.clone(), h4.clone(), h5.clone()]);
+        for kept in [&h3, &h4] {
+            assert_eq!(
+                words_of(kept, &writers).goal_by.get("s0"),
+                Some(&coordinator),
+                "version {}",
+                kept.version
+            );
+        }
+        assert_eq!(words_of(&h5, &writers).goal_by.get("s0"), None);
+        // The person's own invisible character, changed by a coordinator into another: the
+        // coordinator's.
+        let j1 = version(1, "Mine", &["a\u{200B}b"], PlanOrigin::Person);
+        let j2 = version(2, "Mine", &["a\u{202E}b"], coordinator.clone());
+        let j3 = version(3, "Mine", &["a\u{202E}b "], PlanOrigin::Person);
+        let j4 = version(4, "Mine", &["a\u{200B}b"], PlanOrigin::Person);
+        let writers = Writers::of(&[j1, j2, j3.clone(), j4.clone()]);
+        assert_eq!(
+            words_of(&j3, &writers).goal_by.get("s0"),
+            Some(&coordinator)
+        );
+        assert_eq!(words_of(&j4, &writers).goal_by.get("s0"), None);
+    }
+
+    /// T7.2's second independent review (finding 3): however many changes a coordinator proposed
+    /// after it, `plan.get` gives the newest version the person wrote or saved, which the window
+    /// names the plan by and the person may run; when it is among the latest, only once.
+    #[test]
+    fn a_plans_answer_keeps_the_version_the_person_may_run() {
+        let (person, _) = fixture();
+        let coordinator = PlanOrigin::Coordinator {
+            plan_run_id: "plan-run".to_string(),
+            step: "check".to_string(),
+            run_id: "check-run".to_string(),
+        };
+        let latest = u32::try_from(SHOWN_MAX).expect("small") + 5;
+        let versions: Vec<PlanRecord> = (1..=latest)
+            .map(|n| {
+                let mut version = person.clone();
+                version.version = n;
+                // The person's v1 and v2; every later one a coordinator's.
+                if n > 2 {
+                    version.origin = coordinator.clone();
+                }
+                version
+            })
+            .collect();
+        let mut budget = ANSWER_BUDGET / 2;
+        let shown = shown_versions(&versions, &mut budget);
+        let numbers: Vec<u32> = shown.iter().map(|view| view.version).collect();
+        assert_eq!(numbers.len(), SHOWN_MAX + 1);
+        assert_eq!(numbers[0], 2, "the person's newest, first: {numbers:?}");
+        assert_eq!(
+            numbers[1],
+            latest + 1 - u32::try_from(SHOWN_MAX).expect("small")
+        );
+        assert_eq!(numbers.last(), Some(&latest));
+        assert!(shown[0].origin.is_none());
+        assert!(budget < ANSWER_BUDGET / 2);
+
+        // Among the latest: once, in its place.
+        let few: Vec<PlanRecord> = versions.iter().take(5).cloned().collect();
+        let mut budget = ANSWER_BUDGET / 2;
+        let numbers: Vec<u32> = shown_versions(&few, &mut budget)
+            .iter()
+            .map(|view| view.version)
+            .collect();
+        assert_eq!(numbers, vec![1, 2, 3, 4, 5]);
+        // A plan with no version of the person's: the latest, as before.
+        let mut budget = ANSWER_BUDGET / 2;
+        let theirs: Vec<PlanRecord> = versions.iter().skip(2).cloned().collect();
+        assert_eq!(shown_versions(&theirs, &mut budget).len(), SHOWN_MAX);
+    }
+
     /// Second independent review, 27 Nov 2026 (minor 4): a step that does not wait for a
     /// coordinator could read, from the board's artifact id, a version it may still send back.
     #[test]
@@ -2529,14 +3007,14 @@ mod tests {
         record
             .steps
             .push(stored("side", StepStatus::Running, Vec::new()));
-        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
+        let side = compose_board(&plan, None, &record, "side", None, DataClass::Internal, &[]);
         assert!(
             side.contains("`notes/read.md`: not yet checked by its coordinator"),
             "{side}"
         );
         assert!(!side.contains("artifact-notes/read.md"), "{side}");
         for reader in ["board", "merge", "read"] {
-            let board = compose_board(&plan, &record, reader, None, DataClass::Internal, &[]);
+            let board = compose_board(&plan, None, &record, reader, None, DataClass::Internal, &[]);
             assert!(
                 board.contains("artifact `artifact-notes/read.md`"),
                 "{reader}: {board}"
@@ -2544,7 +3022,7 @@ mod tests {
         }
         // Once its coordinator succeeded, every step may see it.
         record.steps[1].status = StepStatus::Succeeded;
-        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
+        let side = compose_board(&plan, None, &record, "side", None, DataClass::Internal, &[]);
         assert!(side.contains("artifact `artifact-notes/read.md`"), "{side}");
     }
 
@@ -2826,11 +3304,19 @@ mod tests {
             stored("side", StepStatus::Running, Vec::new()),
             stored("check", StepStatus::Pending, Vec::new()),
         ];
-        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
+        let side = compose_board(&plan, None, &record, "side", None, DataClass::Internal, &[]);
         assert!(!side.contains("acme-merger"), "{side}");
         assert!(side.contains("owns an output you may not read"), "{side}");
         // A reader of its class is told only that it is not yet checked.
-        let peer = compose_board(&plan, &record, "side", None, DataClass::Confidential, &[]);
+        let peer = compose_board(
+            &plan,
+            None,
+            &record,
+            "side",
+            None,
+            DataClass::Confidential,
+            &[],
+        );
         assert!(
             peer.contains("`reports/acme-merger.md`: not yet checked by its coordinator"),
             "{peer}"
@@ -2838,7 +3324,7 @@ mod tests {
         assert!(!peer.contains("artifact-reports/acme-merger.md"), "{peer}");
         // Not written yet, it is not named either.
         record.steps[0] = stored("secret", StepStatus::Running, Vec::new());
-        let side = compose_board(&plan, &record, "side", None, DataClass::Internal, &[]);
+        let side = compose_board(&plan, None, &record, "side", None, DataClass::Internal, &[]);
         assert!(!side.contains("acme-merger"), "{side}");
     }
 
@@ -2956,7 +3442,15 @@ mod tests {
     #[test]
     fn q24_the_board_lists_only_recorded_facts_and_hides_an_output_above_the_readers_class() {
         let (plan, record) = fixture();
-        let board = compose_board(&plan, &record, "merge", None, DataClass::Internal, &[]);
+        let board = compose_board(
+            &plan,
+            None,
+            &record,
+            "merge",
+            None,
+            DataClass::Internal,
+            &[],
+        );
         assert!(
             board.contains("- Step `read` (agent `delego/investigator`, version 1): SUCCEEDED")
         );
@@ -2972,7 +3466,15 @@ mod tests {
         assert!(board.contains("approved by desktop (native confirmation)"));
 
         // A reader of the higher class sees it.
-        let board = compose_board(&plan, &record, "merge", None, DataClass::Confidential, &[]);
+        let board = compose_board(
+            &plan,
+            None,
+            &record,
+            "merge",
+            None,
+            DataClass::Confidential,
+            &[],
+        );
         assert!(
             board.contains("`notes/board-minutes.md`: version 2"),
             "{board}"
@@ -3977,7 +4479,15 @@ mod tests {
             StepStatus::Running,
             StepStatus::Pending,
         ]);
-        let board = compose_board(&plan, &record, "merge", None, DataClass::Internal, &[]);
+        let board = compose_board(
+            &plan,
+            None,
+            &record,
+            "merge",
+            None,
+            DataClass::Internal,
+            &[],
+        );
         assert!(board.contains("fans out over 3 items"), "{board}");
         assert!(
             board.contains("item 1 SUCCEEDED owns `notes/read-1.md`: version 2"),
@@ -3994,7 +4504,15 @@ mod tests {
         let (mut plan, mut record) = (plan, record);
         plan.fields.steps[0].task = json!({"config": {"data_class": "CONFIDENTIAL"}});
         record.steps[0].items[0].outputs[0].data_class = "CONFIDENTIAL".to_string();
-        let board = compose_board(&plan, &record, "merge", None, DataClass::Internal, &[]);
+        let board = compose_board(
+            &plan,
+            None,
+            &record,
+            "merge",
+            None,
+            DataClass::Internal,
+            &[],
+        );
         assert!(!board.contains("notes/read-1.md"), "{board}");
         assert!(board.contains("item 1 SUCCEEDED owns an output you may not read"));
     }

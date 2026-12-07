@@ -139,11 +139,33 @@
         "goal": {
           "type": "string"
         },
+        "goal_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanOriginView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who wrote its task, when an agent did (T7.2's independent review, finding 2): the\nversion's proposer, or, in the person's own version, the agent whose proposal had this\ntask word for word. `None`: the person's words."
+        },
         "inputs": {
           "items": {
             "$ref": "#/$defs/PlanInput"
           },
           "type": "array"
+        },
+        "items_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanOriginView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who wrote one of its fan-out items, when an agent did, as `goal_by`: they reach a run\nonly as data, but the window shows them."
         },
         "key": {
           "type": "string"
@@ -225,6 +247,17 @@
         },
         "name": {
           "type": "string"
+        },
+        "name_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanOriginView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who wrote its name, when an agent did (T7.2's independent review, finding 2): as each\nstep's `goal_by`. A version the person saved from a proposed one keeps the proposer's\nwords where they were left word for word."
         },
         "origin": {
           "anyOf": [

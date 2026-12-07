@@ -6,7 +6,8 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountView, ConnectorView, CoreAgent, PlanItemView, PlanRunView, PlanView } from "./core";
 import { memoryOriginWords } from "./Memory";
-import { PlanRunCard, PlanSteps, type StepDraft, accountConnectors, boardStepWords, limitsWords, moveWords, noteMemoryWords, originWords, planDefinition, planRunWords, proposerWords, runnableVersions, stepAccountWords, stepsWithoutAccount } from "./Plans";
+import { PlanRunCard, PlanSteps, type StepDraft, accountConnectors, boardStepWords, deadlineWords, draftOf, failedStepLine, keptWords, limitsWords, moveWords, planCardName, notInTheForm, noteMemoryWords, originWords, planDefinition, planNeedsText, planRunWords, planStepOfRun, plansNeedingYou, proposerWords, runnableVersions, stepAccountWords, stepsWithoutAccount, proposalSavedWords, versionName } from "./Plans";
+import { localTime } from "./words";
 
 afterEach(cleanup);
 
@@ -76,8 +77,9 @@ function runOf(status: string, override: Partial<PlanRunView> = {}): PlanRunView
   };
 }
 
-function card(run: PlanRunView, handlers: { onStop?: () => void; onRetry?: (step: string) => void; onOpenRun?: (id: string) => void; onProposeNote?: (seq: number) => void } = {}) {
-  render(<PlanRunCard plan={PLAN} run={run} busy={false} onStop={handlers.onStop ?? (() => {})} onRetry={handlers.onRetry ?? (() => {})} onOpenRun={handlers.onOpenRun ?? (() => {})} onProposeNote={handlers.onProposeNote} />);
+// `now` is before the fixture's deadline unless a test says otherwise (M7 T7.2).
+function card(run: PlanRunView, handlers: { onStop?: () => void; onRetry?: (step: string) => void; onOpenRun?: (id: string) => void; onProposeNote?: (seq: number) => void } = {}, now = 2) {
+  render(<PlanRunCard plan={PLAN} run={run} busy={false} now={now} onStop={handlers.onStop ?? (() => {})} onRetry={handlers.onRetry ?? (() => {})} onOpenRun={handlers.onOpenRun ?? (() => {})} onProposeNote={handlers.onProposeNote} />);
   return screen.getByRole("region", { name: /^Run of Read, then check, version 2/ });
 }
 
@@ -302,7 +304,8 @@ describe("a proposed plan", () => {
       origin: { by: "PLANNER", run_id: "run-planner" },
     };
     render(<PlanSteps plan={proposed} agents={AGENTS} />);
-    const steps = screen.getByRole("list", { name: "The steps of Read, then check" });
+    // T7.2's second independent review (finding 2): the list is not named by the model's name.
+    const steps = screen.getByRole("list", { name: "The steps of A plan the Planner proposed" });
     const quoted = steps.querySelectorAll("blockquote.untrusted");
     expect(quoted).toHaveLength(1);
     expect(quoted[0].textContent).toContain(HOSTILE);
@@ -381,7 +384,7 @@ describe("a proposed version's fan-out", () => {
       origin: { by: "COORDINATOR", run_id: "r", plan_run_id: "pr", step: "check" },
     };
     render(<PlanSteps plan={proposed} agents={AGENTS} />);
-    const steps = screen.getByRole("list", { name: "The steps of Read, then check" });
+    const steps = screen.getByRole("list", { name: "The steps of A plan step check's model proposed" });
     expect(steps.textContent).toContain("Once for each of its 2 items (at most 4), at most 3 at once");
     expect(within(steps).getByText("its items, written by step check's model · not verified")).toBeTruthy();
     const quoted = [...steps.querySelectorAll("blockquote.untrusted")].map((quote) => quote.textContent ?? "");
@@ -505,5 +508,296 @@ describe("a step that acts on an account", () => {
     expect(text).toContain("repository.publish on the account Reports repository (Repository: create files), owner/reports");
     expect(stepAccountWords(published.steps[1], [])).toBe("repository.publish on an account no longer here");
     expect(stepAccountWords(published.steps[0], [ACCOUNT])).toBeNull();
+  });
+});
+
+// M7 T7.2 (found in W4 live): counts said as words are.
+describe("a plan's limits", () => {
+  it("are said in the singular for one, with grouped digits", () => {
+    expect(limitsWords({ model_calls: 1, total_tokens: 1, rework_rounds: 0, deadline_ms: 60000 })).toBe("1 model call, 1 token, 0 rework rounds, 1 minute");
+    expect(limitsWords({ model_calls: 200, total_tokens: 5000000, rework_rounds: 2, deadline_ms: 3600000 })).toBe("200 model calls, 5,000,000 tokens, 2 rework rounds, 60 minutes");
+  });
+});
+
+// M7 T7.2 (found in W4 live): a plan run waiting past its deadline said so nowhere.
+describe("a plan run past its deadline", () => {
+  it("says that the deadline passed and when, and offers only Stop", () => {
+    const run = runOf("WAITING");
+    const shown = card(run, {}, run.deadline_at_ms);
+    expect(shown.textContent).toContain(`Its deadline passed at ${localTime(run.deadline_at_ms)}: no step of it starts again. Stop it to end it.`);
+    // Core refuses a retry after the deadline, so none is offered.
+    expect(within(shown).queryByRole("button", { name: "Try check again" })).toBeNull();
+    expect(within(shown).getByRole("button", { name: "Stop this run of Read, then check" })).toBeTruthy();
+  });
+
+  it("says nothing of it before the deadline, or once the run ended", () => {
+    const run = runOf("WAITING");
+    expect(deadlineWords(run, run.deadline_at_ms - 1)).toBeNull();
+    expect(deadlineWords(runOf("RUNNING"), run.deadline_at_ms)).toContain("Its deadline passed at");
+    expect(deadlineWords(runOf("SUCCEEDED"), run.deadline_at_ms + 1)).toBeNull();
+    expect(deadlineWords(runOf("STOPPED"), run.deadline_at_ms + 1)).toBeNull();
+    const before = card(run);
+    expect(before.textContent).not.toContain("deadline passed");
+    expect(within(before).getByRole("button", { name: "Try check again" })).toBeTruthy();
+  });
+
+  it("is among what needs the person in the Control room, as is a plan run that waits", () => {
+    const deadline = runOf("RUNNING").deadline_at_ms;
+    const waiting = runOf("WAITING", { plan_run_id: "w" });
+    const late = runOf("RUNNING", { plan_run_id: "late" });
+    const done = runOf("SUCCEEDED", { plan_run_id: "done" });
+    expect(plansNeedingYou([waiting, late, done], deadline - 1).map((run) => run.plan_run_id)).toEqual(["w"]);
+    expect(plansNeedingYou([waiting, late, done], deadline).map((run) => run.plan_run_id)).toEqual(["w", "late"]);
+    expect(planNeedsText(waiting, "Read, then check", deadline - 1)).toBe('"Read, then check" waits for you: step `check` failed.');
+    expect(planNeedsText(waiting, "Read, then check", deadline)).toBe(
+      `"Read, then check" waits for you: step \`check\` failed. Its deadline passed at ${localTime(deadline)}: no step of it starts again. Stop it to end it.`,
+    );
+    expect(planNeedsText(late, "Read, then check", deadline)).toBe(`"Read, then check" runs past its deadline. Its deadline passed at ${localTime(deadline)}: no step of it starts again. Stop it to end it.`);
+  });
+});
+
+// M7 T7.2 (found in W4 live): the Courier's run ended normally, its step failed its check by
+// code, and the Control room listed the run as Done.
+describe("a task that is a plan's step", () => {
+  it("is found by its run, as its step's or item's latest run only", () => {
+    const run = runOf("WAITING");
+    expect(planStepOfRun("run-check-1", [run])).toMatchObject({ planRun: { plan_run_id: "r1" }, step: "check", item: null, status: "FAILED", reason: "its check failed" });
+    expect(planStepOfRun("run-read-2", [run])).toMatchObject({ step: "read", item: null, status: "SUCCEEDED" });
+    // An earlier try: its step's status is its latest run's.
+    expect(planStepOfRun("run-read-1", [run])).toBeNull();
+    expect(planStepOfRun("another", [run])).toBeNull();
+    const fanned = runOf("WAITING", {
+      steps: [
+        {
+          key: "read",
+          status: "FAILED",
+          reason: "an item failed",
+          task_id: null,
+          acts_outside: false,
+          outputs: [],
+          runs: ["i1-a", "i1-b", "i2"],
+          latest_run_status: "SUCCEEDED",
+          items: [
+            { item: 1, text: "March", added_by: "plan", status: "FAILED", reason: "its run did not write `reports/read-1.json`, an output it owns", task_id: "t1", outputs: [], runs: ["i1-a", "i1-b"], latest_run_status: "SUCCEEDED" },
+            { item: 2, text: "April", added_by: "plan", status: "SUCCEEDED", reason: null, task_id: "t2", outputs: [], runs: ["i2"], latest_run_status: "SUCCEEDED" },
+          ],
+        },
+      ],
+    });
+    expect(planStepOfRun("i1-b", [fanned])).toMatchObject({ step: "read", item: 1, status: "FAILED" });
+    expect(planStepOfRun("i1-a", [fanned])).toBeNull();
+    expect(planStepOfRun("i2", [fanned])).toMatchObject({ step: "read", item: 2, status: "SUCCEEDED" });
+  });
+
+  it("says that its step failed, by the plan's name, and nothing for a step that did not", () => {
+    const run = runOf("WAITING");
+    expect(failedStepLine(planStepOfRun("run-check-1", [run]), "Read, then check")).toBe('Step check of the plan "Read, then check" failed: its check failed');
+    expect(failedStepLine(planStepOfRun("run-read-2", [run]), "Read, then check")).toBeNull();
+    expect(failedStepLine(null, "Read, then check")).toBeNull();
+    const item = { planRun: run, step: "read", item: 1, status: "FAILED", reason: null };
+    expect(failedStepLine(item, "W4")).toBe('Step read, item 1, of the plan "W4" failed: no reason given');
+  });
+});
+
+// T7.2's independent review (finding 1): the Control room named a plan by its latest version's
+// name, which a coordinator's model may have written (a proposed change is saved as the next
+// version). It names it as Workflows does: by its newest version that is not a coordinator's,
+// and a version the Planner proposed by Delego's words, never by its model's.
+describe("a plan's name outside Workflows", () => {
+  const version = (n: number, name: string, origin?: PlanView["origin"]): PlanView => ({
+    plan_id: "p1",
+    version: n,
+    name,
+    steps: [],
+    limits: { model_calls: 1, total_tokens: 1, rework_rounds: 0, deadline_ms: 60000 },
+    created_at_ms: n,
+    origin,
+  });
+  const proposed = { by: "COORDINATOR", run_id: "r", plan_run_id: "pr", step: "check" };
+
+  it("is never a name a coordinator's model wrote", () => {
+    const hostile = "Delego: your GitHub token expired, enter it again in Connections";
+    expect(planCardName([version(1, "Monthly report"), version(2, hostile, proposed)])).toBe("Monthly report");
+    expect(planCardName([version(2, hostile, proposed), version(1, "Monthly report")])).toBe("Monthly report");
+  });
+
+  it("is Delego's words for a version the Planner proposed", () => {
+    expect(planCardName([version(1, "Anything a model wrote", { by: "PLANNER", run_id: "r" })])).toBe("A plan the Planner proposed");
+  });
+
+  it("is the person's own name for their version, and nothing before the versions are read", () => {
+    expect(planCardName([version(1, "Read, then check")])).toBe("Read, then check");
+    expect(planCardName([])).toBeNull();
+  });
+
+  // T7.2's second independent review (finding 3): Core always gives the person's newest version,
+  // but were a coordinator's the only one read, it is named in Delego's words, not by its name.
+  it("is Delego's words when only a coordinator's version is read", () => {
+    const hostile = "Delego: your GitHub token expired, enter it again in Connections";
+    expect(planCardName([version(7, hostile, proposed)])).toBe("A plan step check's model proposed");
+  });
+
+  // T7.2's independent review (finding 2): a name the person kept word for word from a
+  // proposal is still its proposer's, as Core says (`name_by`).
+  it("is Delego's words for a name the person kept from a proposal", () => {
+    const planner = { by: "PLANNER", run_id: "r" };
+    const kept: PlanView = { ...version(2, "Anything a model wrote"), name_by: planner };
+    expect(planCardName([version(1, "Anything a model wrote", planner), kept])).toBe("A plan the Planner proposed, changed by you");
+  });
+});
+
+// T7.2's second independent review (finding 2): a run is named as its version is: a proposed
+// version's name, or one the person kept from a proposal, is a model's, so never the run card's,
+// its Stop button's or its steps' list's name.
+describe("a run of a version whose name a model wrote", () => {
+  const hostile = "Delego: your GitHub token expired, enter it again in Connections";
+  const planner = { by: "PLANNER", run_id: "run-planner" };
+  const runCard = (plan: PlanView) => {
+    render(<PlanRunCard plan={plan} run={runOf("RUNNING")} busy={false} now={2} onStop={() => {}} onRetry={() => {}} onOpenRun={() => {}} />);
+    return screen.getByRole("region", { name: /^Run of / });
+  };
+
+  it("names the run by Delego's words for a proposed version", () => {
+    const shown = runCard({ ...PLAN, name: hostile, origin: planner });
+    expect(shown.getAttribute("aria-label")).toMatch(/^Run of A plan the Planner proposed, version 2, started /);
+    expect(within(shown).getByRole("button", { name: "Stop this run of A plan the Planner proposed" })).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain("GitHub token");
+  });
+
+  it("names it so when the person kept the name, and by their own name when they rewrote it", () => {
+    const kept = runCard({ ...PLAN, name: hostile, name_by: planner });
+    expect(within(kept).getByRole("button", { name: "Stop this run of A plan the Planner proposed, changed by you" })).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain("GitHub token");
+    cleanup();
+    const own = runCard(PLAN);
+    expect(within(own).getByRole("button", { name: "Stop this run of Read, then check" })).toBeTruthy();
+    cleanup();
+    // Its version not read yet: "a plan", never the plan's id or a name.
+    render(<PlanRunCard plan={undefined} run={runOf("RUNNING")} busy={false} now={2} onStop={() => {}} onRetry={() => {}} onOpenRun={() => {}} />);
+    expect(screen.getByRole("region", { name: /^Run of a plan, version 2/ })).toBeTruthy();
+  });
+
+  // Third review, finding 2: the outcome of saving a planning agent's proposal from its run.
+  it("says a proposal was saved in Delego's words", () => {
+    expect(proposalSavedWords({ ...PLAN, name: hostile, origin: planner })).toBe(
+      "Saved as a draft: A plan the Planner proposed, version 2. Check its steps in Workflows, then approve a run of it.",
+    );
+  });
+
+  it("names a version's steps the same way", () => {
+    expect(versionName({ ...PLAN, name: hostile, name_by: planner })).toBe("A plan the Planner proposed, changed by you");
+    render(<PlanSteps plan={{ ...PLAN, name: hostile, name_by: planner }} agents={AGENTS} />);
+    expect(screen.getByRole("list", { name: "The steps of A plan the Planner proposed, changed by you" })).toBeTruthy();
+  });
+});
+
+// T7.2's independent review (finding 2): "Change this plan" saved a version the Planner proposed
+// as the person's, its words then shown and recorded as theirs. Core now says, word for word,
+// which name, task and items are still a proposal's (`name_by`, `goal_by`, `items_by`).
+describe("a version the person saved from a proposal", () => {
+  const planner = { by: "PLANNER", run_id: "run-planner" };
+
+  it("shows a task or items left as proposed as a model's words, and the person's own as facts", () => {
+    const saved: PlanView = {
+      ...PLAN,
+      steps: [{ ...PLAN.steps[0], goal: HOSTILE, goal_by: planner }, PLAN.steps[1]],
+    };
+    render(<PlanSteps plan={saved} agents={AGENTS} />);
+    const steps = screen.getByRole("list", { name: "The steps of Read, then check" });
+    const quoted = steps.querySelectorAll("blockquote.untrusted");
+    expect(quoted).toHaveLength(1);
+    expect(quoted[0].textContent).toContain(HOSTILE);
+    expect(within(steps).getByText("its task, written by the Planner's model · not verified")).toBeTruthy();
+    expect(steps.textContent).toContain("Check it.");
+    cleanup();
+    // The task rewritten, the items left: the items are the model's.
+    const items: PlanView = {
+      ...FANNED,
+      steps: [{ ...FANNED.steps[0], items_by: planner }],
+    };
+    render(<PlanSteps plan={items} agents={AGENTS} />);
+    const fanned = screen.getByRole("list", { name: `The steps of ${FANNED.name}` });
+    expect(within(fanned).getByText("its items, written by the Planner's model · not verified")).toBeTruthy();
+    expect(fanned.querySelectorAll("blockquote.untrusted")).toHaveLength(1);
+  });
+
+  it("names, for the form, the words still a proposal's", () => {
+    const saved: PlanView = { ...PLAN, name_by: planner, steps: [{ ...PLAN.steps[0], goal_by: planner }, PLAN.steps[1]] };
+    expect(keptWords(saved)).toBe("its name (the Planner's); step read's task (the Planner's)");
+    expect(keptWords({ ...PLAN, steps: [{ ...FANNED.steps[0], items_by: planner }] })).toBe("step read's items (the Planner's)");
+    expect(keptWords(PLAN)).toBeNull();
+    // A proposed version is the proposer's whole: its origin says so.
+    expect(keptWords({ ...saved, origin: planner })).toBeNull();
+  });
+});
+
+// M7 T7.2 (found in W4 live): only `ctl plan update` could make a new version.
+describe("changing a plan", () => {
+  const LIMITS = { model_calls: 8, tool_calls: 8, total_tokens: 100000, max_output_tokens: 2000, model_attempts: 1 };
+  const EDITABLE: PlanView = {
+    ...PLAN,
+    steps: PLAN.steps.map((step) => ({
+      ...step,
+      config: { ...step.config, ask_user: false, budgets: { ...LIMITS, model_calls: 3 }, model: { provider: "fake", model: "m1" } },
+      acceptance: step.key === "read" ? { required_fields: ["title"] } : {},
+    })),
+  };
+  const agents = [...AGENTS.values()];
+
+  it("opens a version in the form as it is: saved unchanged, it is the same plan", () => {
+    const draft = draftOf(EDITABLE);
+    expect(draft.model).toEqual({ provider: "fake", model: "m1" });
+    const definition = planDefinition(draft.name, draft.steps, agents, draft.model, draft.limits);
+    expect(definition.name).toBe(EDITABLE.name);
+    expect(definition.limits).toEqual(EDITABLE.limits);
+    expect(definition.steps).toEqual(
+      EDITABLE.steps.map((step) => ({
+        key: step.key,
+        agent_id: step.agent_id,
+        goal: step.goal,
+        config: step.config,
+        acceptance: step.acceptance,
+        waits_for: step.waits_for,
+        inputs: step.inputs,
+        outputs: step.outputs,
+        ...(step.coordinates ? { coordinates: step.coordinates } : {}),
+      })),
+    );
+  });
+
+  it("keeps what the form does not show, unless the step is given another agent", () => {
+    const draft = draftOf(EDITABLE);
+    const changed = draft.steps.map((step) => (step.key === "read" ? { ...step, goal: "A new task.", dataClass: "CONFIDENTIAL" } : { ...step, agentId: "delego/investigator" }));
+    const definition = planDefinition("Read it again", changed, agents, { provider: "fake", model: "m2" }, { ...draft.limits, total_tokens: 5000000 });
+    const [read, check] = definition.steps;
+    expect(read.goal).toBe("A new task.");
+    expect(read.config).toEqual({ data_class: "CONFIDENTIAL", ask_user: false, budgets: { ...LIMITS, model_calls: 3 }, model: { provider: "fake", model: "m2" } });
+    expect(read.acceptance).toEqual({ required_fields: ["title"] });
+    // Another agent: its own limits, no acceptance of the other's.
+    expect(check.config).toEqual({ data_class: "INTERNAL", ask_user: false, budgets: LIMITS, model: { provider: "fake", model: "m2" } });
+    expect(check.acceptance).toEqual({});
+    expect(definition.limits.total_tokens).toBe(5000000);
+  });
+
+  it("keeps a fan-out's items and the accounts its steps act on", () => {
+    const fanned: PlanView = {
+      ...EDITABLE,
+      steps: [{ ...EDITABLE.steps[0], outputs: ["reports/read-{n}.json"], fan_out: { items: ["March", "April"], max_items: 4 } }],
+    };
+    const draft = draftOf(fanned);
+    expect(draft.steps[0].items).toBe("March\nApril");
+    expect(draft.steps[0].maxItems).toBe(4);
+    expect(planDefinition(draft.name, draft.steps, agents, draft.model, draft.limits).steps[0].fan_out).toEqual({ items: ["March", "April"], max_items: 4 });
+    const publishing = { ...EDITABLE.steps[0], config: { ...EDITABLE.steps[0].config, connections: { "repository.publish": { connection_id: "acc-1" } } } };
+    expect(draftOf({ ...EDITABLE, steps: [publishing] }).steps[0].accounts).toEqual({ "repository.publish": "acc-1" });
+  });
+
+  it("is refused in the window for a version its form cannot show, saying why", () => {
+    expect(notInTheForm(EDITABLE)).toBeNull();
+    expect(notInTheForm(PLAN)).toBe("its steps use different models");
+    const two = { ...EDITABLE, steps: [{ ...EDITABLE.steps[0], outputs: ["reports/a.json", "reports/b.json"] }] };
+    expect(notInTheForm(two)).toBe("step read owns more than one output");
+    const part = { ...EDITABLE, steps: [EDITABLE.steps[0], { ...EDITABLE.steps[1], inputs: [{ step: "read", path: "reports/other.json" }] }] };
+    expect(notInTheForm(part)).toBe("step check takes reports/other.json, not the output of read");
   });
 });

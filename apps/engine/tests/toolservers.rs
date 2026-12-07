@@ -380,6 +380,11 @@ fn an_approved_tool_server_tool_runs_through_the_dispatcher() {
     assert_eq!(approval["reason"], "TAINTED_EGRESS");
     assert_eq!(approval["subject"]["connection"], server_id.as_str());
     assert_eq!(approval["subject"]["destination"], server.url());
+    // M7 T7.2: the server by the name the person gave it, read by the subject's exact id.
+    assert_eq!(
+        approval["connection_name"],
+        json!({"kind": "TOOL_SERVER", "name": "docs", "removed": false})
+    );
     assert_eq!(
         server
             .methods()
@@ -1315,6 +1320,9 @@ fn only_what_narrows_works_while_the_approved_tools_cannot_be_read() {
     // The approval stays, offering no permission for any question; one is refused.
     let approval = approval_of(&dir, &public);
     assert_eq!(approval["any_question"], false, "{approval}");
+    // M7 T7.2: the server's name is a label read beside the queue; while it cannot be read the
+    // approval is listed without it (the confirmation shows the bound id), never refused.
+    assert!(approval["connection_name"].is_null(), "{approval}");
     let id = approval["approval_id"].as_str().expect("id").to_string();
     let reason = refused(
         &dir,
@@ -1343,5 +1351,11 @@ fn only_what_narrows_works_while_the_approved_tools_cannot_be_read() {
             [],
         )
         .expect("mend the store");
-    assert_eq!(approval_of(&dir, &public)["any_question"], true);
+    let approval = approval_of(&dir, &public);
+    assert_eq!(approval["any_question"], true);
+    assert_eq!(
+        approval["connection_name"],
+        json!({"kind": "TOOL_SERVER", "name": "docs", "removed": false}),
+        "{approval}"
+    );
 }

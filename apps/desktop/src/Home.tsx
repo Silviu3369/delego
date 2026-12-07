@@ -1,7 +1,8 @@
-import { CircleCheck, CircleQuestionMark, FileText, KeyRound, Wrench } from "lucide-react";
+import { CircleCheck, CircleQuestionMark, FileText, KeyRound, ListChecks, Wrench } from "lucide-react";
 import { AGENTS, agentName, cap, useYourAgents, type AgentPreset } from "./presets";
 import { AgentTile } from "./Agents";
-import type { ApprovalView, ArtifactSummary, RunSummary, ToolServerView } from "./core";
+import type { ApprovalView, ArtifactSummary, PlanRunView, PlanSummaryView, PlanView, RunSummary, ToolServerView } from "./core";
+import { type StepOfRun, failedStepLine, planCardName, planNeedsText, planStepOfRun, plansNeedingYou } from "./Plans";
 import { changedTools } from "./ToolServers";
 import { ApprovalRow } from "./Approvals";
 import { QuestionCard } from "./Conversation";
@@ -15,14 +16,51 @@ import { TERMINAL, eventWithKind, localTime, stateWords, statusText, waitingText
 // questions from agents, unknown outcomes, runs waiting for an account, tools changed since the
 // person reviewed them: M5 T5.12) always first, then the agents, the work in progress
 // with what each did last, what finished recently, the latest outputs and the engine. All read
-// from Core, nothing kept between openings.
+// from Core, nothing kept between openings. M7 T7.2 (found in W4 live): a plan run that waits
+// for the person, or is past its deadline, is in Needs you; a task whose plan step failed says
+// so on its row, even when its run ended normally.
 
-function RunCard({ summary, yours, onOpen }: { summary: RunSummary; yours: AgentPreset[]; onOpen: () => void }) {
+/** A task's state on its row (M7 T7.2): a run that ended normally whose plan step failed is not
+ * shown as Done. */
+export function runRowWords(status: string, waitingReason: string | null, stepFailed: boolean): ReturnType<typeof stateWords> {
+  return stepFailed && status === "SUCCEEDED" ? { words: "Its plan step failed", tone: "bad" } : stateWords(status, waitingReason);
+}
+
+/** A plan's name as Workflows shows it (T7.2's independent review, finding 1), read with its
+ * versions: never the latest version's name, which a coordinator's model may have written. */
+function usePlanName(planId: string): string {
+  const shown = usePolled<{ versions: PlanView[] }>("plan_get", { plan_id: planId });
+  return planCardName(shown.value?.versions ?? []) ?? "a plan";
+}
+
+/** The line under a task's row whose plan step failed, from the plan run's record. */
+export function PlanStepFailed({ found }: { found: StepOfRun }) {
+  const name = usePlanName(found.planRun.plan_id);
+  return <p className="warning">{failedStepLine(found, name)}</p>;
+}
+
+/** A plan run that waits for the person or is past its deadline, in Needs you. */
+export function PlanWaits({ run, now, onOpenWorkflows }: { run: PlanRunView; now: number; onOpenWorkflows: () => void }) {
+  const name = usePlanName(run.plan_id);
+  return (
+    <DelegoCard label="A plan waits for you" icon={ListChecks} tone="warn"
+      actions={
+        <button type="button" className="btn" onClick={onOpenWorkflows}>
+          Open Workflows
+        </button>
+      }
+    >
+      <p>{planNeedsText(run, name, now)}</p>
+    </DelegoCard>
+  );
+}
+
+function RunCard({ summary, yours, failedStep, onOpen }: { summary: RunSummary; yours: AgentPreset[]; failedStep: StepOfRun | null; onOpen: () => void }) {
   const run = useRun(summary.run_id);
   const status = run.state ?? summary;
   const waiting = waitingText(status.waiting_reason);
   const last = run.events.length > 0 ? run.events[run.events.length - 1] : null;
-  const plain = stateWords(status.status, status.waiting_reason);
+  const plain = runRowWords(status.status, status.waiting_reason, failedStep !== null);
   return (
     <article className={`run-card tone-${plain.tone}`} aria-label={`Run ${summary.run_id}`}>
       <div className="run-card-top">
@@ -30,6 +68,7 @@ function RunCard({ summary, yours, onOpen }: { summary: RunSummary; yours: Agent
         <Pill tone={plain.tone}>{plain.words}</Pill>
       </div>
       {waiting && <p className={status.waiting_reason === "RECONCILIATION" ? "warning" : "muted"}>{waiting}</p>}
+      {failedStep && <PlanStepFailed found={failedStep} />}
       {/* One text per line, so a screen reader (and the Q12 test) reads each as a whole. */}
       <div className="run-facts">
         <p>{`Run ${summary.run_id}`}</p>
@@ -54,6 +93,7 @@ export function Home({
   onAssign,
   onOpenPermissions,
   onOpenToolServers,
+  onOpenWorkflows,
 }: {
   version: string;
   onOpenRun: (runId: string) => void;
@@ -61,6 +101,7 @@ export function Home({
   onAssign: (agentId?: string) => void;
   onOpenPermissions: () => void;
   onOpenToolServers: () => void;
+  onOpenWorkflows: () => void;
 }) {
   const runs = usePolled<{ runs: RunSummary[] }>("run_list");
   const yours = useYourAgents();
@@ -68,6 +109,17 @@ export function Home({
   const reports = usePolled<{ artifacts: ArtifactSummary[] }>("artifact_list");
   const servers = usePolled<{ servers: ToolServerView[] }>("tool_server_list");
   const changed = (servers.value?.servers ?? []).map((server) => ({ server, tools: changedTools(server) })).filter((entry) => entry.tools.length > 0);
+  // M7 T7.2: the latest plan runs, from Core: those that need the person, and each task's step.
+  // A plan is named as Workflows names it, read with its versions (`usePlanName`), never by
+  // the list's name of its latest version (T7.2's independent review, finding 1).
+  const plans = usePolled<{ plans: PlanSummaryView[]; runs: PlanRunView[] }>("plan_list");
+  const planRuns = plans.value?.runs ?? [];
+  const now = Date.now();
+  const waitingPlans = plansNeedingYou(planRuns, now);
+  const failedStep = (runId: string) => {
+    const found = planStepOfRun(runId, planRuns);
+    return found?.status === "FAILED" ? found : null;
+  };
   const pending = approvals.value?.approvals ?? [];
   const all = runs.value?.runs ?? [];
   const unknown = all.filter((r) => r.waiting_reason === "RECONCILIATION");
@@ -75,7 +127,7 @@ export function Home({
   const accounts = all.filter((r) => r.waiting_reason === "CONNECTION_REQUIRED");
   const live = all.filter((r) => !TERMINAL.includes(r.status));
   const finished = all.filter((r) => TERMINAL.includes(r.status));
-  const needs = pending.length + unknown.length + questions.length + accounts.length + changed.length;
+  const needs = pending.length + unknown.length + questions.length + accounts.length + changed.length + waitingPlans.length;
 
   return (
     <section className="page" aria-labelledby="control-title">
@@ -147,6 +199,9 @@ export function Home({
               <p>{`"${run.goal}" waits for an account: enter a new token for it in Connections, Accounts. Nothing was sent.`}</p>
             </DelegoCard>
           ))}
+          {waitingPlans.map((run) => (
+            <PlanWaits key={run.plan_run_id} run={run} now={now} onOpenWorkflows={onOpenWorkflows} />
+          ))}
           {changed.map(({ server, tools }) => (
             <DelegoCard key={server.server_id} label="A tool changed" icon={Wrench} tone="auth"
               actions={
@@ -182,7 +237,7 @@ export function Home({
         {runs.value !== null && live.length === 0 && <p className="muted">No run is working now.</p>}
         <div className="run-grid">
           {live.map((run) => (
-            <RunCard key={run.run_id} summary={run} yours={yours.agents} onOpen={() => onOpenRun(run.run_id)} />
+            <RunCard key={run.run_id} summary={run} yours={yours.agents} failedStep={failedStep(run.run_id)} onOpen={() => onOpenRun(run.run_id)} />
           ))}
         </div>
       </section>
@@ -194,7 +249,7 @@ export function Home({
           </h3>
           <div className="run-grid">
             {finished.map((run) => (
-              <RunCard key={run.run_id} summary={run} yours={yours.agents} onOpen={() => onOpenRun(run.run_id)} />
+              <RunCard key={run.run_id} summary={run} yours={yours.agents} failedStep={failedStep(run.run_id)} onOpen={() => onOpenRun(run.run_id)} />
             ))}
           </div>
         </section>

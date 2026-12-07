@@ -156,6 +156,90 @@ Six small things found in W4 live (M6 T6.9). None is about authority.
 
 Done when: the tests pass and the UI suite passes 20 consecutive runs.
 
+**Status (7 Dec 2026).** Done. Each item as asked, with two corrections to item 6's wording:
+1. **The account by its name; the artifacts by their paths.**
+   - Core's `approval.pending` view adds `connection_name`: the account's or tool server's name, read by the subject's exact `connection` id, and whether it is removed. Accounts and tool servers keep their rows when removed, and their names are unique only among active ones, so a removed one is marked "(removed)".
+   - The name is a label: the subject, the digest, the dispatcher and the pinned configuration are unchanged. With no name, the id is shown, as before. That includes a store that cannot read the name now: the approval queue stays readable, as the thirteenth independent review requires. `check-all` found this when the tool servers' table was unreadable.
+   - The native confirmation shows "Account: <name>" or "Tool server: <name>", then one line per artifact ("Artifact: "<path>", version N, SHA-256 <16 hex>…"), every one the digest binds, then the digest.
+   - The approval card says "On which account" or "On which tool server" with the same name.
+2. **Numbers in the plan's native confirmation.** "40 model calls, 800,000 tokens, 1 rework round, 60 minutes": singular for one, digits grouped by commas, as the text is English. A fan-out of one item says "its 1 item". The plan's card in Workflows says "1 token" and "tokens" the same way.
+3. **A plan step's run in the Control room.** A task whose plan step failed its check by code says "Its plan step failed" on its row, with "Step <key>[, item N,] of the plan "<name>" failed: <reason>" from the plan run's record. The plan is named as its Workflows card names it. Only the step's latest run is marked, so an earlier run that was sent back is not.
+4. **A plan run past its deadline.** Its card says "Its deadline passed at <time>: no step of it starts again. Stop it to end it." and offers no "Try … again", since Core refuses a retry after the deadline. In the Control room, a plan run that waits for the person, or is past its deadline, is a card in Needs you ("A plan waits for you", "Open Workflows"), counted with the rest.
+5. **Changing a plan from the window.**
+   - "Change this plan…" on a plan's card opens its latest version in the T6.5 form, as it is. "Save as a new version (a draft)" sends `plan_update`, which Core checks as `ctl plan update`. It answers "Saved as version N, a draft: approve a run of it to start it.", and the new version runs only after the native confirmation.
+   - The form never changes what it does not show. Each step keeps its config and acceptance while its agent is unchanged. The version's model is kept, even one not enabled now (offered as "as this version has it (not enabled now)"), never replaced by the first model listed.
+   - A version the form cannot hold as it is, is not opened. The card says why: a step owns more than one output, waits for a later step, takes an input that is not another step's output, or the steps use different models. `ctl plan update` changes those.
+   - A version an agent proposed (M6 T6.7) says so in the form. What the person leaves word for word stays the proposer's words (the review's finding 2, below).
+6. **`inbox.read` called with a document's name.** Two corrections to the wording above:
+   - There is no `inbox.list`: `inbox.read` takes a file's name, and the inbox's files are named in the task (T3.9) or a routine's firing (T5.10).
+   - A tool's description names no other tool (T5.18), because a run is offered only some tools. So its description and its "not found" refusal say, in words, that it reads only files the person added to the inbox, that a document already in the workspace is not one of them, and to search the workspace for it and read it by its source id.
+   - The tool's schema is unchanged, so its version and digest are too.
+   - The evidence-report skill's eval gains `names-a-document-not-an-inbox-file`: the model tries `inbox.read` with a workspace document's name, is refused, searches and writes its report. The skill is now version 1.1.1, as its package changed.
+
+**Tests.**
+- The shell's tests (`delego-client`, 44): the account named and each artifact by its path, the singular and plural with grouped digits, the plan's limits and a one-item fan-out.
+- Core: `w2` and `toolservers` check `connection_name` for an account and a tool server.
+- `builtin`: `inbox_read_says_a_workspace_document_is_not_an_inbox_file` (the words, and no other tool named).
+- `skill_evals`: the new case.
+- Vitest (59 with the reviews' cases): `approvals.test.tsx`, `home.test.tsx` and new cases in `plans.test.tsx` (limits in words, a run past its deadline, a task that is a plan's step, changing a plan).
+- Window test `t72_a_plan_is_changed_in_the_window_into_its_next_version`: a plan written in Workflows is changed into version 2, and through `ctl` version 1 is unchanged, version 2 has the new task and limits and everything else of version 1, and nothing runs.
+
+**Independent review (7 Dec 2026).**
+- **Scope.** A reviewer agent, without the author's context, reviewed the change by `docs/review/security-review.md`.
+- **Verdict.** The native confirmation still shows only Core's record of the exact action the digest binds. The name is a faithful label for the bound id, every bound artifact is listed, and nothing new lets the WebView decide an approval or start a plan.
+- **Findings.** Each was verified and fixed with a test:
+  1. **Important: a model's plan name in the Control room.** The Control room named a plan by its latest version's name. A coordinator's model may have written that name, and it was shown inside Delego's own card ("A plan waits for you") and on a task's row.
+     - Fix: Home names a plan as Workflows does (`planCardName`, read with the plan's versions): the newest version that is not a coordinator's, and a version the Planner proposed in Delego's words.
+     - Vitest: `a plan's name outside Workflows`.
+  2. **Important, Silviu's decision: "Change this plan" made a proposal the person's.** It turned a version the Planner proposed into the person's own, even saved unchanged. Its name and tasks were then shown, and recorded in each step run's manifest, as the person's. That contradicted Q24 (`security.md` §14). Silviu chose to keep the provenance.
+     - Core now says, from its records of the plan's versions, whose words a version's name, each step's task and its fan-out items are (`words_of`: `name_by`, `goal_by`, `items_by`). In a version an agent proposed, they are its proposer's. In the person's version, a text is the words of whoever first wrote it word for word in that plan: the agent's when the earliest version that has it is a proposal; the person's when they wrote it first (a later proposal that copies it changes nothing) or rewrote it.
+     - These words are shown as the model's in the Workflows card ("Version N is yours, changed from a proposed version. Kept word for word, so a model's words: …", in the untrusted voice), the plan's name ("A plan the Planner proposed, changed by you"), the form's warning, the native confirmation (title "Run version N of a plan changed from a version the Planner proposed?", "(its name, written by the Planner)" and a "Kept word for word…" line), the work board, and the step run's `goal_by`, which its manifest reads.
+     - No change in the ledger: the view, the board and the pin read the versions Core already keeps.
+     - Tests:
+       - `a_name_or_task_is_the_words_of_whoever_first_wrote_it_in_the_plan` (engine unit);
+       - `a_proposed_plan_saved_by_the_person_keeps_whose_words_are_whose` (`proposals`: saved as it was, then with its name and one task rewritten, through `ctl plan update`; the view, the board and the pin);
+       - `running_a_plan_the_person_saved_from_a_proposal_says_which_words_are_a_models` (shell);
+       - Vitest `a version the person saved from a proposal`.
+  3. **Minor: "(removed since this was asked)" could be untrue.** An account can be removed before an approval is asked for. It now says "(removed)".
+  4. **Minor: no Core test of the name's lookup.** Added `an_approval_names_the_account_its_exact_id_had`: an account removed and its name given to a new one, an unknown id, no account.
+  5. **Minor: a path could imitate a line of the confirmation.** An artifact's path, chosen by a model, could push a fake "Digest" line onto a wrapped line with spaces and invisible characters. Now:
+     - the path is quoted;
+     - `shown` drops every format character (Unicode Cf);
+     - any run of spaces or line breaks becomes one space.
+     - Test: `a_path_cannot_imitate_a_line_of_the_confirmation`. `untrusted_text_cannot_disguise_the_destination_or_flood_the_window` now expects one space where a line break and a carriage return were two.
+  6. **Minor: the form's title named a version number Core may not give.** It now says "Change this plan: a new version from version N". Core's answer gives the number.
+
+**Second independent review (7 Dec 2026).**
+- **Scope.** A second reviewer agent, without the author's context, reviewed the first review's fixes and the change as it then stood, by `docs/review/security-review.md`.
+- **Findings.** Each was verified and fixed with a test:
+  1. **Important: the form's trimming lost the provenance.** The window's form trims a name, a task and an item before it saves them (JavaScript's `trim` also drops U+FEFF), and a text box gives its own line breaks. Core compared texts exactly, so a proposal saved unchanged could become the person's words.
+     - Fix: Core compares the words as a person reads them (`delego_protocol::text::words`, new: invisible characters left out, blank space of any kind and length as one space, none at the ends). The module is in `delego-protocol`, which Core and the shell both use: `architecture.md` §6 does not let the shell's client depend on `delego-domain` (`check-all`'s Q7 test said so when it was first put there). A text with an invisible character is also compared exactly, so invisible characters a model added to the person's words (some reorder what follows) stay the model's.
+     - Test: `a_name_or_task_is_the_words_of_whoever_first_wrote_it_in_the_plan` gains a trimmed name, a task with U+FEFF and a line break, a CRLF, an item with spaces, one word changed, a task moved to another step, and the person's task copied by a coordinator with U+202E.
+  2. **Important: a model's name on a plan run's card.** The run's card, its Stop button's label and a version's steps' list were named by the version's name, which a model may have written.
+     - Fix: the window names a version only by `versionName`: the person's own name, or "A plan the Planner proposed", "A plan step check's model proposed", "A plan the Planner proposed, changed by you". A run whose version is not read yet is "a plan".
+     - Vitest: `a run of a version whose name a model wrote`; the proposed versions' steps' lists.
+  3. **Minor: a plan with only a coordinator's versions in view.** The Workflows card fell back to the summary's name, the latest version's.
+     - Fix: Core's `plan.get` always gives the person's newest version, however many changes a coordinator proposed after it (`shown_versions`); the window names a coordinator's version in Delego's words, and a plan whose versions are not read yet "A plan".
+     - Tests: `a_plans_answer_keeps_the_version_the_person_may_run`; Vitest `is Delego's words when only a coordinator's version is read`.
+  4. **Minor: blank glyphs and default-ignorable characters in the confirmation.** The blank Braille pattern (U+2800) shows as space and Hangul fillers, variation selectors, the combining grapheme joiner and tag characters show nothing, but `shown` kept them.
+     - Fix: `shown` drops every character `delego_protocol::text::is_invisible` names (Unicode 16.0's format characters and default-ignorable code points) and treats `is_blank` ones as space.
+  5. **Minor: one space hid how much blank space a value had.** `shown` now counts a run of two or more ("‹150 spaces›"; its form since the third review, below); a tool's description, a routine's task and a memory's statement keep one space.
+     - Tests: `a_path_cannot_imitate_a_line_of_the_confirmation`, `untrusted_text_cannot_disguise_the_destination_or_flood_the_window`.
+  6. **Minor, performance.** `words_of` read every earlier version for every text, and `plan.get` built a view of every version. Core now reads a plan's first writers once (`Writers`) and builds only the views it gives (`within` takes any iterator).
+  7. **Tests.** Added: the run card with a proposed or kept name, the Control room's wiring (`a plan in the Control room`, with a mocked `plan_get`), and a task moved to another step. A redundant assertion (versions after the one read) was dropped: the earliest version with a text is never after the one that has it.
+
+**Third independent review (7 Dec 2026).**
+- **Scope.** A third reviewer agent, without the author's context, reviewed the fixes for the second review's findings, by `docs/review/security-review.md`. It verified fixes 2 to 6 as correct, and that `plan.get` stays far below a frame with the added version.
+- **Findings.** Each was verified and fixed with a test:
+  1. **Important: a model's invisible characters became the person's after the form's trim.** A coordinator could append tag characters (words a model reads, which show nothing), then a line break, to the person's task. Once the person adopted it, a later save from the window's form trimmed the line break; the words were the person's and the exact text was in no earlier version, so the task became the person's.
+     - Fix: a text with an invisible character is compared with its invisible characters where they are, and its blank space as a form gives it back (`delego_protocol::text::spaced`: blank space as one space, none at the ends, U+FEFF as blank space). So the coordinator's characters stay its own through a trim; a different invisible character is a different text.
+     - Tests: `a_name_or_task_is_the_words_of_whoever_first_wrote_it_in_the_plan` (tags with a line break and U+FEFF, adopted, then trimmed: still the coordinator's; the person's own invisible character replaced by a coordinator's: the coordinator's) and `a_text_spaced_as_a_form_gives_it_back_keeps_its_invisible_characters`.
+  2. **Minor: one more place named a version by its model's name.** Saving a planning agent's proposal from its run said "Saved as a draft: <its name>…" (since M6 T6.7). It now says "Saved as a draft: A plan the Planner proposed, version N…" (`proposalSavedWords`). Vitest: `says a proposal was saved in Delego's words`.
+  3. **Nit: the count could wrap and be cut in two.** The count had a space inside, so the dialog could wrap in it, and the cut at 600 characters could fall inside it. Its brackets (U+27E8, U+27E9) are not in Segoe UI, the dialog's font. It is now "‹150 spaces›": single guillemets, which Segoe UI has, and a no-break space; the cut comes before a count that does not fit, whole. The docs no longer say that a single space cannot wrap or that blank space at a value's ends is counted. Test: `untrusted_text_cannot_disguise_the_destination_or_flood_the_window`.
+  4. **Nit: the prepended concatenation marks show.** U+0600-0605, U+06DD, U+070F, U+0890-0891, U+08E2, U+110BD and U+110CD are format characters that show as a sign over the digits after them; `is_invisible` no longer names them, so the confirmation keeps them. Test: `invisible_characters_are_the_format_and_default_ignorable_ones`.
+
+**Checks.** `ci/check-all.sh`: every check passed. `ci/ui-suite.sh 20`: 20 consecutive runs passed, each with all 20 window tests, `t72_a_plan_is_changed_in_the_window_into_its_next_version` among them. The three reviews changed no crate the security rules name as critical (`delego-policy`, the dispatcher, `delego-ledger`, `delego-win`); the third review's fixes were not reviewed again.
+
 ## T7.3 — Backups
 
 - **What a backup holds** (`architecture.md` §11.4):

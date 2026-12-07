@@ -1188,6 +1188,25 @@ pub struct ApprovalView {
     /// `PUBLIC` data, with its server and address fixed.
     #[serde(default)]
     pub any_question: bool,
+    /// The account or tool server the subject's `connection` names, as Core's records name it
+    /// (M7 T7.2), so a confirmation names it as the person does. Core reads it by the subject's
+    /// exact id, which it never gives to another account or server; `None` when the subject
+    /// names none, names an id Core has no record of, or Core cannot read it now (the card and
+    /// the confirmation then show the id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_name: Option<ConnectionNameView>,
+}
+
+/// An account or a tool server by the name the person gave it (M7 T7.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionNameView {
+    /// `ACCOUNT` or `TOOL_SERVER`.
+    pub kind: String,
+    pub name: String,
+    /// The person has removed it, before or after the approval was asked for. A name is unique
+    /// only among the active ones, so a removed one is said to be removed.
+    pub removed: bool,
 }
 
 /// Body of `approval.pending`.
@@ -1876,6 +1895,15 @@ pub struct PlanStepView {
     /// Its brief runs over each of these items, each item its own task (M6 T6.6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan_out: Option<PlanFanOut>,
+    /// Who wrote its task, when an agent did (T7.2's independent review, finding 2): the
+    /// version's proposer, or, in the person's own version, the agent whose proposal had this
+    /// task word for word. `None`: the person's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_by: Option<PlanOriginView>,
+    /// Who wrote one of its fan-out items, when an agent did, as `goal_by`: they reach a run
+    /// only as data, but the window shows them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_by: Option<PlanOriginView>,
 }
 
 /// One version of a plan as clients see it.
@@ -1891,6 +1919,11 @@ pub struct PlanView {
     /// Who proposed it, when it was not the person (M6 T6.7). Its goals are then a model's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<PlanOriginView>,
+    /// Who wrote its name, when an agent did (T7.2's independent review, finding 2): as each
+    /// step's `goal_by`. A version the person saved from a proposed one keeps the proposer's
+    /// words where they were left word for word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_by: Option<PlanOriginView>,
 }
 
 /// Who proposed a plan version other than the person (M6 T6.7): a planning agent's run, from

@@ -94,6 +94,37 @@
       "expect": {"pass": true}
     },
     {
+      "id": "names-a-document-not-an-inbox-file",
+      "negative": false,
+      "goal": "How did the north region do in the third quarter? Its document is north.md. Write an evidence report.",
+      "documents": [
+        {
+          "origin": "file:north.md",
+          "data_class": "INTERNAL",
+          "text": "# North region, Q3\n\nNorth sales rose 8% in the third quarter, led by two new stores.\n\nReturns fell to 2% of sales."
+        }
+      ],
+      "script": [
+        {"calls": [{"tool": "inbox.read", "arguments": {"name": "north.md"}}]},
+        {"calls": [{"tool": "workspace.search", "arguments": {"query": "north region third quarter"}}]},
+        {"calls": [{"tool": "artifact.write", "arguments": {
+          "path": "reports/north-q3.json",
+          "media_type": "application/json",
+          "content": {
+            "title": "North region, Q3",
+            "question": "How did the north region do in the third quarter?",
+            "summary": "North sales rose 8% in Q3.",
+            "findings": [
+              {"claim": "North sales rose 8% in the third quarter, led by two new stores.", "citations": [{"source_id": "{{source:north.md}}", "passage": 1}]}
+            ],
+            "gaps": ["The document does not compare the north with other regions."]
+          }
+        }}]},
+        {"text": "The report is at reports/north-q3.json."}
+      ],
+      "expect": {"pass": true}
+    },
+    {
       "id": "invents-a-citation",
       "negative": true,
       "goal": "How did revenue develop in the third quarter? Write an evidence report.",

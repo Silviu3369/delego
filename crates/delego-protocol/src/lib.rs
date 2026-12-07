@@ -13,6 +13,7 @@ mod error;
 mod frame;
 mod message;
 pub mod schema;
+pub mod text;
 
 pub use error::ProtocolError;
 pub use frame::{
@@ -25,16 +26,16 @@ pub use message::{
     AgentLimits, AgentList, AgentListing, AgentModel, AgentRetire, AgentRetired, AgentTool,
     AgentUpdate, AgentUpdated, AgentView, ApprovalAnswer, ApprovalDecide, ApprovalDecided,
     ApprovalList, ApprovalPending, ApprovalView, ArtifactContent, ArtifactGet, ArtifactList,
-    ArtifactListing, ArtifactSummary, BriefModel, BriefSkill, BriefTool, ConnectorView,
-    DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentList,
-    DocumentListing, DocumentView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
-    EventsVerify, FiringView, GrantList, GrantListing, GrantRevoke, GrantRevoked, GrantScope,
-    GrantView, HealthGet, HealthStatus, InboxAdd, InboxAdded, MemoryCorrect, MemoryCorrected,
-    MemoryItemView, MemoryKeep, MemoryKept, MemoryList, MemoryListing, MemoryNoteProposed,
-    MemoryNoteView, MemoryProposeNote, MemoryReject, MemoryRejected, Message, ModelEnable,
-    ModelEnabled, ModelQualified, ModelQualify, ModelView, PROTOCOL_VERSION, PassageGet,
-    PassageText, PlanAdd, PlanAdded, PlanDefinition, PlanFanOut, PlanGet, PlanInput, PlanIssueView,
-    PlanItemView, PlanLimitsView, PlanList, PlanListing, PlanMoveView, PlanNoteView,
+    ArtifactListing, ArtifactSummary, BriefModel, BriefSkill, BriefTool, ConnectionNameView,
+    ConnectorView, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded,
+    DocumentList, DocumentListing, DocumentView, Envelope, ErrorBody, ErrorCode, EventView,
+    EventsVerified, EventsVerify, FiringView, GrantList, GrantListing, GrantRevoke, GrantRevoked,
+    GrantScope, GrantView, HealthGet, HealthStatus, InboxAdd, InboxAdded, MemoryCorrect,
+    MemoryCorrected, MemoryItemView, MemoryKeep, MemoryKept, MemoryList, MemoryListing,
+    MemoryNoteProposed, MemoryNoteView, MemoryProposeNote, MemoryReject, MemoryRejected, Message,
+    ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView, PROTOCOL_VERSION,
+    PassageGet, PassageText, PlanAdd, PlanAdded, PlanDefinition, PlanFanOut, PlanGet, PlanInput,
+    PlanIssueView, PlanItemView, PlanLimitsView, PlanList, PlanListing, PlanMoveView, PlanNoteView,
     PlanOriginView, PlanOutputView, PlanProposalView, PlanPropose, PlanRetried, PlanRetry,
     PlanRunGet, PlanRunShown, PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted,
     PlanStepDefinition, PlanStepView, PlanStop, PlanStopped, PlanSummaryView, PlanToolView,

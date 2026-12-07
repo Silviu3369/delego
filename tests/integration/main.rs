@@ -3188,3 +3188,126 @@ fn t65_a_plan_with_its_coordinator_is_written_approved_natively_and_run_in_the_w
     window.press_when_shown(MAIN_WINDOW, "Open the task of read");
     window.wait_for(&[format!("Run {latest}"), "Status: SUCCEEDED".to_string()]);
 }
+
+/// M7 T7.2 in the real window (found in W4 live: only `ctl plan update` could make a new
+/// version). A plan written in Workflows is changed with "Change this plan…", which opens its
+/// version in the form as it is. Saved, it is the plan's version 2, a draft: the task and the
+/// limits changed, everything else as version 1 had it, and version 1 unchanged. Nothing runs.
+#[test]
+fn t72_a_plan_is_changed_in_the_window_into_its_next_version() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "plan-change");
+    let _core = Core::start(&dir);
+    let family = FAMILIES[0];
+    let provider = fake_provider(qualification(family));
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+
+    // Version 1, written in the form.
+    let window = Desktop::open(&desktop, &dir);
+    window.open_place("Workflows", "New plan…", || {
+        window.press(MAIN_WINDOW, "New plan\u{2026}")
+    });
+    window.when_shown("the first step's task", || {
+        window.fill(
+            "Step 1 task",
+            "How did revenue develop in Q3? Write an evidence report.",
+        )
+    });
+    window.press_when_shown(MAIN_WINDOW, "Save the plan as a draft");
+    window.wait_for(&[
+        "Saved as a draft: approve a run of Read, then check to start it.".to_string(),
+        "Read, then check, version 1".to_string(),
+        "80 model calls, 2,000,000 tokens, 1 rework round, 60 minutes".to_string(),
+    ]);
+    let plan = until_ctl(&dir, &["plan", "list"], |body| {
+        body["plans"][0]["plan_id"].as_str().map(str::to_string)
+    });
+    let first = answered(&dir, &["plan", "show", &plan])["versions"][0].clone();
+
+    // Changed in the form: larger limits and another task for its first step.
+    window.press_when_shown(MAIN_WINDOW, "Change the plan Read, then check\u{2026}");
+    // Its title is shown in capitals (the style's); the line below it is plain text.
+    window.wait_for(&[
+        "Saving makes the plan's next version, a draft. Runs already started go on as they were approved; nothing of the new version runs until you approve a run of it."
+            .to_string(),
+    ]);
+    for (field, value) in [
+        ("Tokens across its steps", "5000000"),
+        ("Rework rounds", "2"),
+        (
+            "Step 1 task",
+            "How did costs develop in Q3? Write an evidence report.",
+        ),
+    ] {
+        window.when_shown(field, || window.fill(field, value));
+    }
+    window.press_when_shown(MAIN_WINDOW, "Save as a new version (a draft)");
+    window.wait_for(&[
+        "Saved as version 2, a draft: approve a run of it to start it.".to_string(),
+        "Read, then check, version 2".to_string(),
+        "80 model calls, 5,000,000 tokens, 2 rework rounds, 60 minutes".to_string(),
+    ]);
+
+    let shown = answered(&dir, &["plan", "show", &plan]);
+    let versions = shown["versions"].as_array().expect("versions");
+    assert_eq!(versions.len(), 2, "{shown}");
+    assert_eq!(versions[0], first, "version 1 is unchanged");
+    let second = &versions[1];
+    assert_eq!(second["version"], 2);
+    assert_eq!(second["name"], first["name"]);
+    assert_eq!(second["limits"]["total_tokens"], 5_000_000);
+    assert_eq!(second["limits"]["rework_rounds"], 2);
+    assert_eq!(
+        second["limits"]["model_calls"],
+        first["limits"]["model_calls"]
+    );
+    assert_eq!(
+        second["limits"]["deadline_ms"],
+        first["limits"]["deadline_ms"]
+    );
+    assert_eq!(
+        second["steps"][0]["goal"],
+        "How did costs develop in Q3? Write an evidence report."
+    );
+    assert_eq!(second["steps"][1]["goal"], first["steps"][1]["goal"]);
+    for (index, step) in second["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .enumerate()
+    {
+        let was = &first["steps"][index];
+        for field in [
+            "key",
+            "agent_id",
+            "config",
+            "acceptance",
+            "waits_for",
+            "inputs",
+            "outputs",
+            "coordinates",
+        ] {
+            assert_eq!(step[field], was[field], "step {index}'s {field}");
+        }
+    }
+    assert_eq!(shown["runs"], json!([]), "nothing runs");
+}

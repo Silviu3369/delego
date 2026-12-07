@@ -226,7 +226,7 @@ fn documents_and_skills_are_managed_through_ctl() {
     );
 
     // An imported version is validated, not enabled until the user enables it. (A version
-    // above the bundled 1.1.0.)
+    // above the bundled 1.1.1.)
     let copy = copy_of_evidence_report(&dir, "1.2.0");
     let imported = ok(&dir, &["skill", "import", copy.to_str().expect("p")])["skill"].clone();
     assert_eq!(
@@ -341,7 +341,7 @@ fn a_w1_run_follows_the_pinned_skill_and_writes_a_report_the_rubric_accepts() {
     let pinned: Value = serde_json::from_str(&pinned).expect("json");
     let skill = &pinned["skill"];
     assert_eq!(skill["id"], "delego/evidence-report");
-    assert_eq!(skill["version"], "1.1.0");
+    assert_eq!(skill["version"], "1.1.1");
     assert_eq!(skill["digest"].as_str().map(str::len), Some(64));
     assert!(
         skill["procedure"]
@@ -493,7 +493,7 @@ fn a_finished_w1_run_is_shown_from_core_with_its_report_and_cited_passages() {
     );
     let pinned = &shown["pinned"];
     assert_eq!(pinned["skill"]["id"], "delego/evidence-report");
-    assert_eq!(pinned["skill"]["version"], "1.1.0");
+    assert_eq!(pinned["skill"]["version"], "1.1.1");
     assert_eq!(pinned["skill"]["digest"].as_str().map(str::len), Some(64));
     assert!(pinned["skill"].get("procedure").is_none(), "{pinned}");
     assert_eq!(pinned["data_class"], "INTERNAL");
