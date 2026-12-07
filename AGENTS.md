@@ -16,8 +16,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M6 — `docs/milestones/M6-agent-teams.md`.** (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584; M5's on 1 Dec 2026, Windows CI run 46649720238, with Silviu's confirmation of its walkthrough.)
-Silviu started M6 on 27 Nov 2026 on its own branch `m6`, before M5's gate passed; on 1 Dec 2026, once it passed, `main` was moved forward to `m6`, and M6 goes on on `main` as usual.
+**Current milestone: M7 — daily-use hardening (`docs/architecture.md` §21).** Its task list, `docs/milestones/M7-daily-use-hardening.md`, is written first, in full, using what M6 taught us; then its tasks are done in order. (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584; M5's on 1 Dec 2026, Windows CI run 46649720238; M6's on 7 Dec 2026, Windows CI run 47703582321; M5's and M6's each with Silviu's confirmation of its walkthrough.)
 Update this line when a milestone gate passes.
 
 ## How to work

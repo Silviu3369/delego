@@ -1,6 +1,6 @@
 # M6 — Agent teams
 
-Status: **current, on `main`.** Silviu started M6 on its own branch `m6` on 27 Nov 2026, before M5's gate passed. On 1 Dec 2026, once that gate passed (Windows CI run 46649720238 and his confirmation of M5's walkthrough), `main` was moved forward to `m6`, and M6 goes on on `main`.
+Status: **gate passed on 7 Dec 2026** (Windows CI run 47703582321 and Silviu's confirmation of the walkthrough); M7 is next. Silviu started M6 on its own branch `m6` on 27 Nov 2026, before M5's gate passed. On 1 Dec 2026, once that gate passed (Windows CI run 46649720238 and his confirmation of M5's walkthrough), `main` was moved forward to `m6`, and M6 goes on on `main`.
 
 The task list was drafted on 21 Nov 2026 and written in full on 27 Nov 2026 (T6.0). Daily-use hardening, numbered M6 until 21 Nov 2026, is now M7 with the same content (`architecture.md` §21).
 
@@ -1203,7 +1203,7 @@ What was built (architecture §1, "W4 — Agent teams"; `security.md`'s threat t
 
 Done when: the gates pass on Windows CI and the walkthrough is written.
 
-**Status (6 Dec 2026).** Done, but for Silviu's confirmation of the walkthrough; the plan was tried from the window at his request (below). CI on Windows passed: run 47703582321 (commit `708f926`).
+**Status (7 Dec 2026).** Done. Silviu confirmed on 7 Dec 2026 that he can follow the walkthrough; the plan was tried from the window at his request on 6 Dec (below). CI on Windows passed: run 47703582321 (commit `708f926`).
 - **Gate tests by id.** `ci/check-gate-tests.sh` protects every function named `q23_*` or `q24_*`: removing one, or ignoring it, fails the check unless a commit says why with a `Gate-Change:` trailer. `quality-gates.md` names where they are.
   - **Q23**, plan recovery: six tests in `tests/recovery/main.rs` kill a real Core just before and just after a step's start is recorded and while a step runs, then the same for a fan-out's items; each step's or item's task exists once, the plan resumes in order and the merge runs once. Two more in `apps/engine/tests/fan_out.rs`: each item runs once as its own task, at most three at once, only the failed item tried again.
   - **Q24**, team containment: 22 tests, in `apps/engine` (the board's rules in `src/plans.rs`, and `tests/plans.rs`, `tests/fan_out.rs`, `tests/proposals.rs`), `crates/delego-ledger/tests/` (`plans.rs`, `fan_out.rs`) and `crates/delego-tools/tests/builtin.rs`. They cover ownership, `artifact.read`, a hostile note, the coordinator's moves and envelope, the class filter of the board, notes and issues, fan-out items, proposals, and the limits across steps.
@@ -1228,11 +1228,13 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
     - every one of its eight runs passed `run check`, and every event chain is intact, the plan run's 22 events included;
     - the file in the repository, fetched at the receipt's commit `2a4fb36`, has the merged report's SHA-256 (`d70fab4a…`, 6,455 bytes).
   - **The window** showed the board, the coordinator's two moves "checked by Delego against the plan", and the issue's text in the untrusted voice ("found by check's model · not verified").
-  - **Still Silviu's:** his confirmation that he can follow the walkthrough. The gate's last line is ticked then.
+  - **Silviu confirmed** that he can follow the walkthrough (7 Dec 2026), and the gate's last line is ticked.
 
 ---
 
 ## M6 exit gate
+
+**Passed on 7 Dec 2026.** Windows CI run 47703582321 (push of `708f926` to `main`) passed every job; the plan was tried from the window on 6 Dec, and Silviu confirmed he can follow the walkthrough on 7 Dec.
 
 - [x] W4 runs end to end, scripted and once live, with its evidence recorded: T6.9 (6 Dec 2026), on Windows CI: run 47677314014
 - [x] Q23 passes (plan recovery), and the recovery suite passes 20 consecutive runs with a plan in flight: T6.11 (6 Dec 2026), on Windows CI: run 47703582321
@@ -1240,6 +1242,6 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] Nothing about authority changed: the policy tests and Q4 to Q6 pass unchanged, and every step's actions were decided as before: T6.11 (6 Dec 2026), on Windows CI: run 47703582321
 - [x] The fast tests of the desktop run in `check-all` and in CI (F8): T6.10, in CI's desktop job since run 47685120459, and in run 47703582321
 - [x] The recovery, network and UI suites each pass 20 consecutive local runs: T6.11 (6 Dec 2026)
-- [ ] Silviu tries a plan from the window, and `docs/review/M6-agent-teams.md` is written and he confirms he can follow it
+- [x] Silviu tries a plan from the window, and `docs/review/M6-agent-teams.md` is written and he confirms he can follow it: the plan run by Claude in the release window through computer use at his request, with both native confirmations as he chose (6 Dec 2026; T6.11's status), and his confirmation of the walkthrough (7 Dec 2026)
 
 Then M7's task list (daily-use hardening) is written in full, using what M6 taught us.
