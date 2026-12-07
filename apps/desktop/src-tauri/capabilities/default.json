@@ -75,6 +75,10 @@
     "allow-plan-stop",
     "allow-plan-retry",
     "allow-plan-propose",
+    "allow-backup-list",
+    "allow-backup-now",
+    "allow-backup-choose",
+    "allow-backup-verify",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

@@ -98,6 +98,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "approvals",
             "artifacts",
             "attempts",
+            // Backups Core made (M7 T7.3).
+            "backups",
             "data_policies",
             // Tools disabled in the catalogue (M5 T5.13).
             "disabled_tools",
@@ -654,4 +656,66 @@ fn migration_12_keeps_every_operation_attempt_and_approval() {
             .is_err(),
         "an attempt of no operation"
     );
+}
+
+/// M7 T7.3: a backup's copy of the database is the database at one instant, made while the
+/// writer goes on; opened to be read, it leaves nothing beside it, so a backup folder holds only
+/// what its manifest lists.
+#[test]
+fn a_snapshot_is_the_database_at_one_instant_and_reading_it_leaves_nothing_beside_it() {
+    let path = fresh_path("snapshot-into");
+    let database = std::sync::Arc::new(Database::open(&path, &NOW).expect("open"));
+    let writing = {
+        let database = database.clone();
+        std::thread::spawn(move || {
+            for n in 0..200 {
+                database
+                    .writer()
+                    .write(move |tx| {
+                        tx.execute(
+                            "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', ?2)",
+                            params![format!("w-{n}"), n],
+                        )?;
+                        Ok(())
+                    })
+                    .expect("write");
+            }
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let folder = path.parent().expect("dir").join("copy");
+    std::fs::create_dir_all(&folder).expect("copy dir");
+    let copy = folder.join("delego.db");
+    database
+        .snapshot_into(&copy)
+        .expect("snapshot while writing");
+    writing.join().expect("writer thread");
+
+    let read = delego_storage::open_snapshot(&copy).expect("open the copy");
+    assert_eq!(
+        schema_version(&read).expect("version"),
+        MIGRATIONS.last().expect("one").version
+    );
+    // One instant: the rows are 0..n, with no gap.
+    let (count, largest): (i64, Option<i64>) = read
+        .query_row(
+            "SELECT count(*), max(created_at) FROM workspaces",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("count");
+    assert_eq!(largest.map_or(0, |n| n + 1), count);
+    assert!(
+        read.execute("DELETE FROM workspaces", []).is_err(),
+        "read only"
+    );
+    drop(read);
+    let beside: Vec<String> = std::fs::read_dir(&folder)
+        .expect("list")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(beside, ["delego.db"]);
+    // A copy never replaces a file.
+    assert!(database.snapshot_into(&copy).is_err());
 }

@@ -152,6 +152,12 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "w4"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# Backups through ctl (M7 T7.3, gate Q15's part): the scripted model, the backups' test clock and
+# failpoints that hold or cut off a backup.
+[[test]]
+name = "backup"
+required-features = ["dev-approvals", "dev-fakes", "failpoints"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

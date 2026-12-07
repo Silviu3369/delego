@@ -89,6 +89,8 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #   (release builds start a plan in the desktop's native confirmation, M6 T6.5; events verify <plan-run> checks a plan run's own chain)
 #   (release builds enable in the desktop's native confirmation; a development Core reads a test clock from <data-dir>\dev-clock;
 #    "inbox": "NEW" in the file: each firing names the inbox files new since it last looked, no task when none is, M5 T5.10)
+# backups (M7 T7.3): backup now [--to <folder outside the data folder>] | list | verify <folder>
+#   (a development Core reads the backups' time from <data-dir>\dev-backup-clock)
 # memory (M5 T5.7): memory list | reject <id> | from-note <plan-run> <n> (M6 T6.8: a step's observation, proposed); memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
 #   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
@@ -119,6 +121,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test proposals 
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test catalogue   # a disabled tool refused for every new call, also in a running task; enabled again (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test studio   # a skill written from a template: enabled only after its trial passed; an agent uses it (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test recovery q14_   # gate Q14 with Core's test clock (M5 T5.9)
+cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test backup   # backups (M7 T7.3, gate Q15's part): in flight, verify, no secret, the content lock, cut off, 7 kept
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)

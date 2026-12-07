@@ -11,6 +11,10 @@
 //! marked by a file `<name>.hit` in the directory named by `DELEGO_FAILPOINTS_STATE`, written
 //! and synced before the abort. A supervised process restarted after the crash then passes the
 //! same point (recovery tests, gate Q1). Without that directory, `abort-once` does nothing.
+//!
+//! `wait` holds the step (M7 T7.3): it writes `<name>.reached` in the same directory, then waits
+//! while a file `<name>.wait` is there, so a test can act while a step is half done and let it go
+//! by deleting that file. Without that directory, `wait` does nothing.
 
 /// The environment variable that configures failpoints.
 pub const ENV: &str = "DELEGO_FAILPOINTS";
@@ -45,6 +49,7 @@ pub fn hit(name: &str) -> Action {
         return match action.trim() {
             "abort" => std::process::abort(),
             "abort-once" => abort_once(name),
+            "wait" => wait_while_held(name),
             "error" => Action::Error,
             "drop" => Action::DropResponse,
             _ => Action::Continue,
@@ -70,6 +75,20 @@ fn abort_once(name: &str) -> Action {
         // Already hit (or the directory is unusable): carry on.
         Err(_) => Action::Continue,
     }
+}
+
+/// Marks `name` as reached and waits while `<name>.wait` exists, looking every 20 ms.
+#[cfg(feature = "failpoints")]
+fn wait_while_held(name: &str) -> Action {
+    let Some(dir) = std::env::var_os(STATE_ENV) else {
+        return Action::Continue;
+    };
+    let dir = std::path::Path::new(&dir);
+    let _ = std::fs::write(dir.join(format!("{name}.reached")), b"");
+    while dir.join(format!("{name}.wait")).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Action::Continue
 }
 
 /// Checks failpoint `name`. Without the `failpoints` feature this is always `Continue`.

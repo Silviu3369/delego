@@ -432,3 +432,51 @@ fn bytes_are_read_back_only_when_they_match_their_hash() {
         "changed bytes are refused: {refused:?}"
     );
 }
+
+/// M7 T7.3 (gate Q15): a backup holds the content store while it copies; start-up reconciliation,
+/// which deletes content no row refers to, waits for it. Here the row of a file the backup's copy
+/// of the database still refers to is gone from the live database (as retention, T7.9, will
+/// delete rows), so reconciliation would delete the file the backup has yet to copy.
+#[test]
+fn q15_reconciliation_waits_for_a_backup_that_still_copies() {
+    let (root, database, workspace) = fresh("held");
+    let store = ContentStore::new(&root);
+    let record = create_artifact(
+        &store,
+        &database,
+        new_artifact(workspace, "a.md"),
+        BYTES,
+        NOW,
+    )
+    .expect("artifact");
+    let path = store.path_of(delego_artifacts::store::Kind::Artifact, &record.sha256);
+    let id = record.id.clone();
+    database
+        .writer()
+        .write(move |tx| {
+            tx.execute("DELETE FROM artifacts WHERE id = ?1", params![id])?;
+            Ok(())
+        })
+        .expect("the row removed");
+
+    let hold = store.hold_for_copy().expect("a backup holds the store");
+    let database = std::sync::Arc::new(database);
+    let reconciling = {
+        let database = database.clone();
+        let root = root.clone();
+        std::thread::spawn(move || reconcile(&ContentStore::new(&root), &database))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(path.exists(), "deleted while a backup still copies it");
+    assert!(!reconciling.is_finished(), "reconciliation did not wait");
+    // A second backup may hold the store at the same time.
+    let second = store.hold_for_copy().expect("another copy");
+    drop(second);
+    drop(hold);
+    let found = reconciling
+        .join()
+        .expect("thread")
+        .expect("reconcile after the backup");
+    assert_eq!(found.orphans_removed, 1);
+    assert!(!path.exists());
+}

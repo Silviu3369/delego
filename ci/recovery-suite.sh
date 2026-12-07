@@ -8,6 +8,8 @@
 #     since M6 T6.1 gate Q23 (q23_*): plans, Core killed around a step's start and while a
 #     step's run is in its model call; since M6 T6.6 also with a fan-out in flight (around an
 #     item's start, and while items are in their model calls)
+#     since M7 T7.3 a backup made during it (q15_*): Core aborted before the backup's manifest
+#     with a run in its model call and an approval pending
 #   - Q3: crates/delego-tools/tests/dispatcher.rs; Q10, Q11: crates/delego-runtime/tests/engine.rs
 # Usage: bash ci/recovery-suite.sh [runs]
 set -euo pipefail

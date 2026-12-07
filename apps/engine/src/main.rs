@@ -4,6 +4,7 @@
 mod accounts;
 mod agents;
 mod approvals;
+mod backup;
 mod brief;
 mod catalogue;
 mod clock;

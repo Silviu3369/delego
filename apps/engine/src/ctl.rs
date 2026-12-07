@@ -64,6 +64,8 @@ pub enum CtlCommand {
     Artifact(ArtifactCommand),
     #[command(subcommand)]
     Passage(PassageCommand),
+    #[command(subcommand)]
+    Backup(BackupCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
@@ -78,6 +80,21 @@ pub enum ArtifactCommand {
     List,
     /// One artifact with its content, checked against its hash.
     Show { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCommand {
+    /// Makes a backup now (M7 T7.3): in the data folder's `backups`, where the newest 7
+    /// automatic and requested ones are kept; or in `--to <folder>`, outside the data folder,
+    /// where it holds the documents in clear and Delego never removes it.
+    Now {
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+    /// The backups, newest first, and the last automatic one that failed.
+    List,
+    /// Checks a backup folder against its manifest: a file missing, changed or added.
+    Verify { folder: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1086,6 +1103,20 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Inbox(InboxCommand::Add { path }) => Message::InboxAdd(InboxAdd {
             path: absolute(path)?,
         }),
+        CtlCommand::Backup(BackupCommand::Now { to }) => {
+            Message::BackupMake(delego_protocol::BackupMake {
+                to: to.as_deref().map(absolute).transpose()?,
+            })
+        }
+        CtlCommand::Backup(BackupCommand::List) => {
+            Message::BackupList(delego_protocol::BackupList {})
+        }
+        CtlCommand::Backup(BackupCommand::Verify { folder }) => {
+            Message::BackupVerify(delego_protocol::BackupVerify {
+                backup_id: None,
+                folder: Some(absolute(folder)?),
+            })
+        }
         CtlCommand::Skill(SkillCommand::Import { path }) => Message::SkillImport(SkillImport {
             path: absolute(path)?,
         }),
@@ -1156,6 +1187,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::ProviderTested(tested) if !tested.ok => return Ok(1),
             Message::ProviderModelList(listed) if listed.error.is_some() => return Ok(1),
             Message::RunChecked(checked) if !checked.passed => return Ok(1),
+            Message::BackupVerified(verified) if !verified.ok => return Ok(1),
             Message::RunEvents(events) if watching && !events.finished => continue,
             _ => return Ok(0),
         }

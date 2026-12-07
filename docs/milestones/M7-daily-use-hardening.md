@@ -269,6 +269,44 @@ Done when: the tests pass and the UI suite passes 20 consecutive runs.
 
 Done when: the tests pass, `architecture.md` §11.4 says what was built, and the recovery suite passes 20 consecutive runs with a backup made during it.
 
+**Status (7 Dec 2026).** Done, as `architecture.md` §11.4 ("As built (M7 T7.3…)") describes. In short:
+- **The copy.**
+  - The database is copied by SQLite's `VACUUM INTO` (`Database::snapshot_into`), with the features already enabled.
+  - Artifacts and sources are copied under their own hashes, each one hashed again as it is copied.
+  - Skill packages are rows of the database (`skill_files`), so the copy holds them with no folder of their own.
+  - `manifest.json` is written last; the folder keeps its `.partial-` name until then.
+- **The lock.** The content store's `content.lock` is held shared while a backup copies and exclusive while start-up reconciliation deletes (`hold_for_copy`, `hold_for_delete`). Retention (T7.9) is to take the same exclusive hold.
+- **The record.** Migration 0032 adds the table `backups`: one row per backup, with its last check and, once removed, when.
+- **Core.** Core makes and verifies a backup on a blocking thread, one at a time, and the scheduler makes the daily one.
+- **The window.** Settings → Engine shows the backups, with "Back up now", "Back up to…" (the folder dialog `delego-win` already had for a skill's folder, so `delego-win` is unchanged) and "Verify". The WebView names a backup only by its id and sees a folder only by its own name.
+
+Choices made where the task left room, each written in §11.4:
+- A backup the person asks for in the data folder counts with the daily ones toward the 7 kept, so asking often does not fill the disk.
+- When no daily backup exists yet, the first is due 24 hours after the workspace was created.
+- A development build reads the backups' time from a clock of its own (`dev-backup-clock`), so a test moves a day ahead without moving routines.
+- "Back up to…" refuses a folder inside the data folder: a backup there is the kind "Back up now" makes, and Delego would never remove it.
+- A content file that is missing or no longer hashes to its name fails the backup. No backup is made that could not be restored whole.
+- The inbox folder is not copied: it holds the person's own files, and what a run read from it is already a source in the copy.
+- The kinds `BEFORE_UPDATE` and `BEFORE_MIGRATION` are kept apart (3), but only T7.5 and T7.8 make them.
+
+**Tests.**
+- `apps/engine/tests/backup.rs` (gate Q15's part, 6):
+  - `q15_a_backup_made_with_a_run_in_its_model_call_and_an_approval_pending_holds_both`;
+  - `q15_a_changed_missing_or_added_file_is_reported_by_backup_verify`;
+  - `q15_a_backup_holds_no_secret`: a test token stored, used by an approved run, then every byte of a backup in the data folder and of one made with `--to` searched for it;
+  - `q15_reconciliation_does_not_delete_a_file_a_running_backup_still_copies`: the backup held in its copy by the new failpoint action `wait`;
+  - `q15_a_backup_cut_off_before_its_manifest_leaves_no_complete_looking_folder`;
+  - `q15_a_daily_backup_is_made_when_the_newest_is_a_day_old_and_only_seven_are_kept`.
+- `backup.rs` unit tests: the 3 made before a change kept apart from the 7, verify finding a change, the paths a manifest may name, a chosen folder inside the data folder refused.
+- `delego-storage`: a snapshot taken while a writer goes on; `delego-artifacts`: reconciliation waits for a backup that still copies.
+- The recovery suite: `q15_core_killed_during_a_backup_leaves_no_complete_backup_and_the_work_recovers`. Core is killed once at `backup.before_manifest` while a run waits for its approval. After the restart, the approval is unchanged, the run finishes with one effect, and the next backup verifies and removes the partial folder.
+- The shell and Q8: `backup_now`, `backup_list` and `backup_verify` take no path, and `backup_choose` takes the folder from the dialog only. Every answer names a backup's folder by its last component.
+- Vitest (62): `backups.test.tsx`.
+
+**Review.** No crate the security rules name as critical (`delego-policy`, the dispatcher, `delego-ledger`, `delego-win`) changed, so no independent review was required.
+
+**Checks.** `ci/check-all.sh`: every check passed. `ci/recovery-suite.sh 20`: 20 consecutive runs passed, each with all 29 recovery tests, the q15 backup case among them.
+
 ## T7.4 — Restore
 
 - **Into an empty data folder only.** A restore refuses a folder that holds a database, so it never overwrites anything.

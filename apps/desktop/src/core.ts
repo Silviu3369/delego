@@ -78,7 +78,12 @@ export type Command =
   | "account_remove"
   | "key_enter"
   | "token_enter"
-  | "inbox_choose";
+  | "inbox_choose"
+  // M7 T7.3: backups; "Back up to..." chooses its folder in the shell's dialog.
+  | "backup_list"
+  | "backup_now"
+  | "backup_choose"
+  | "backup_verify";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -103,6 +108,24 @@ export function call<Body>(
 }
 
 export type HealthStatus = { version: string };
+
+/** One backup (M7 T7.3). Its folder is named by its own name only, never by its path. */
+export type BackupView = {
+  backup_id: string;
+  kind: string;
+  in_data_folder: boolean;
+  folder: string;
+  made_at_ms: number;
+  files: number;
+  bytes: number;
+  checked_at_ms?: number;
+  /** What differed from its manifest when last checked; empty: it verified. */
+  problems?: string[];
+};
+
+export type BackupListing = { backups: BackupView[]; last_failure?: { at_ms: number; reason: string } };
+
+export type BackupVerified = { ok: boolean; problems: string[]; files: number; bytes: number; backup?: BackupView };
 
 export type RunSummary = {
   run_id: string;

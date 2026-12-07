@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `backup.verify`: checks a backup against its manifest, by its id (one Delego made) or\nby its folder (a full path; `ctl` only). Exactly one of them.",
+  "properties": {
+    "backup_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "folder": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "BackupVerify",
+  "type": "object"
+}

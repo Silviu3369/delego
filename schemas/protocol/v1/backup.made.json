@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "BackupView": {
+      "additionalProperties": false,
+      "description": "One backup (M7 T7.3, architecture.md §11.4): when it was made, where, its size, and whether\nit verified against its manifest when last checked.",
+      "properties": {
+        "backup_id": {
+          "type": "string"
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checked_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "files": {
+          "description": "The files it holds, its manifest included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "folder": {
+          "description": "Its folder. The desktop's WebView is given only the folder's own name, never a path\n(security.md §7).",
+          "type": "string"
+        },
+        "in_data_folder": {
+          "description": "In Delego's data folder (`backups`), or in a folder the person chose (\"Back up to…\"),\nwhere it holds the documents in clear.",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "`DAILY`, `REQUESTED`, `BEFORE_UPDATE` or `BEFORE_MIGRATION`.",
+          "type": "string"
+        },
+        "made_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "problems": {
+          "description": "What differed from its manifest when it was last checked; empty: it verified.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "backup_id",
+        "kind",
+        "in_data_folder",
+        "folder",
+        "made_at_ms",
+        "files",
+        "bytes"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `backup.made`.",
+  "properties": {
+    "backup": {
+      "$ref": "#/$defs/BackupView"
+    }
+  },
+  "required": [
+    "backup"
+  ],
+  "title": "BackupMade",
+  "type": "object"
+}

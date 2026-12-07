@@ -962,6 +962,31 @@ fn round_trip_of_every_message_kind() {
             run_id: "run".to_string(),
             config: serde_json::json!({"model": {"provider": "local", "model": "m"}}),
         }),
+        Message::BackupMake(BackupMake {
+            to: Some(r"D:\Backups".to_string()),
+        }),
+        Message::BackupMade(BackupMade {
+            backup: backup_view(),
+        }),
+        Message::BackupList(BackupList {}),
+        Message::BackupListing(BackupListing {
+            backups: vec![backup_view()],
+            last_failure: Some(BackupFailure {
+                at_ms: 2,
+                reason: "the disk is full".to_string(),
+            }),
+        }),
+        Message::BackupVerify(BackupVerify {
+            backup_id: Some("b".to_string()),
+            folder: None,
+        }),
+        Message::BackupVerified(BackupVerified {
+            ok: false,
+            problems: vec!["missing: delego.db".to_string()],
+            files: 3,
+            bytes: 4096,
+            backup: Some(backup_view()),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1366,6 +1391,20 @@ fn plan_view() -> PlanView {
             plan_run_id: Some("r".to_string()),
             step: Some("check".to_string()),
         }),
+    }
+}
+
+fn backup_view() -> BackupView {
+    BackupView {
+        backup_id: "b".to_string(),
+        kind: "REQUESTED".to_string(),
+        in_data_folder: true,
+        folder: r"C:\Data\backups\delego-backup-20261207T100000Z-requested-0a1b2c3d".to_string(),
+        made_at_ms: 1,
+        files: 3,
+        bytes: 4096,
+        checked_at_ms: Some(1),
+        problems: Some(Vec::new()),
     }
 }
 

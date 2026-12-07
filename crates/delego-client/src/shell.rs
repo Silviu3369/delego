@@ -126,6 +126,12 @@ pub const COMMANDS: &[&str] = &[
     "plan_retry",
     // M6 T6.7: the person saves a planning agent's proposal as a draft; nothing runs.
     "plan_propose",
+    // M7 T7.3: backups. "Back up to…" chooses its folder in the shell's dialog; the WebView
+    // names a backup only by its id.
+    "backup_list",
+    "backup_now",
+    "backup_choose",
+    "backup_verify",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -665,6 +671,37 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             check_proposal_choices(&propose.config)?;
             (Message::PlanPropose(propose), "plan.added")
         }
+        // M7 T7.3: backups. A backup made in the data folder, or, through `backup_choose`, in
+        // the folder the person chose in the shell's dialog; one checked by its id only. The
+        // WebView never names a folder (security.md §7).
+        "backup_list" => (
+            Message::BackupList(parse::<delego_protocol::BackupList>(args)?),
+            "backup.listing",
+        ),
+        "backup_now" => {
+            parse::<BackupArgs>(args)?;
+            (
+                Message::BackupMake(delego_protocol::BackupMake { to: None }),
+                "backup.made",
+            )
+        }
+        "backup_choose" => {
+            parse::<BackupArgs>(args)?;
+            return Err(dialog_command());
+        }
+        "backup_verify" => {
+            let verify: delego_protocol::BackupVerify = parse(args)?;
+            if verify.folder.is_some() {
+                return Err(Rejection::invalid(
+                    "the window names a backup by its id, never by its folder",
+                ));
+            }
+            let Some(id) = &verify.backup_id else {
+                return Err(Rejection::invalid("`backup_id` is required"));
+            };
+            check_identifier("backup_id", id)?;
+            (Message::BackupVerify(verify), "backup.verified")
+        }
         // M5 T5.13: disabling a tool narrows; enabling it again goes through [`change`].
         "tool_disable" => {
             let disable: delego_protocol::ToolDisable = parse(args)?;
@@ -743,7 +780,31 @@ pub fn answer(prepared: &Prepared, answer: &Envelope) -> Result<Value, Rejection
     let body = answer.message.body().map_err(|error| {
         Rejection::new("unexpected_answer", format!("unreadable answer: {error}"))
     })?;
-    Ok(serde_json::json!({"kind": answer.message.kind(), "body": for_webview(body)}))
+    let mut body = for_webview(body);
+    if prepared.answer_kind.starts_with("backup.") {
+        name_backup_folders(&mut body);
+    }
+    Ok(serde_json::json!({"kind": answer.message.kind(), "body": body}))
+}
+
+/// A backup's folder as the WebView may see it (M7 T7.3, security.md §7): its own name, never
+/// the path to it, in the backups of `backup.made`, `backup.listing` and `backup.verified`.
+fn name_backup_folders(body: &mut Value) {
+    let name = |backup: &mut Value| {
+        if let Some(Value::String(folder)) = backup.get_mut("folder") {
+            *folder = folder
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_string();
+        }
+    };
+    if let Some(backup) = body.get_mut("backup") {
+        name(backup);
+    }
+    if let Some(Value::Array(backups)) = body.get_mut("backups") {
+        backups.iter_mut().for_each(name);
+    }
 }
 
 /// A change that widens where data may go carries what the native confirmation showed; only
@@ -2480,6 +2541,8 @@ pub enum Pick {
     InboxFile,
     /// Where to save a table's CSV copy (M5 T5.6); the shell writes the file.
     TableCsv,
+    /// A folder for a backup, outside Delego's data folder (M7 T7.3).
+    BackupFolder,
 }
 
 /// Shows the native dialog for a `Pick` and answers, once the person has closed it, with the
@@ -2504,6 +2567,11 @@ struct SkillImportArgs {}
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InboxArgs {}
+
+/// The WebView's arguments of `backup_now` and `backup_choose` (M7 T7.3): none, never a folder.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupArgs {}
 
 fn document_args(args: Value) -> Result<DocumentArgs, Rejection> {
     let asked: DocumentArgs = parse(args)?;
@@ -2588,6 +2656,28 @@ pub async fn add_to_inbox(
     let prepared = Prepared {
         message: Message::InboxAdd(InboxAdd { path }),
         answer_kind: "inbox.added",
+    };
+    let envelope = link
+        .request(prepared.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&prepared, &envelope)
+}
+
+/// Makes a backup in a folder the person chooses for the WebView ("Back up to…", M7 T7.3): the
+/// person chooses the folder in the shell's native dialog, and only then is `backup.make` sent
+/// with it. Core answers with the backup, which reaches the WebView with its folder's own name.
+pub async fn backup_to(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    parse::<BackupArgs>(args)?;
+    let choice = choose(Pick::BackupFolder)?.await.unwrap_or(None);
+    let to = chosen(choice, "no folder was chosen; no backup was made")?;
+    let prepared = Prepared {
+        message: Message::BackupMake(delego_protocol::BackupMake { to: Some(to) }),
+        answer_kind: "backup.made",
     };
     let envelope = link
         .request(prepared.message.clone())
@@ -3397,8 +3487,79 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_is_named_by_its_id_and_reaches_the_webview_with_its_folders_name_only() {
+        // M7 T7.3: the WebView never names a folder; it checks a backup by its id.
+        for (command, args) in [
+            ("backup_now", json!({"to": "C:\\Backups"})),
+            ("backup_choose", json!({"to": "C:\\Backups"})),
+            ("backup_verify", json!({"folder": "C:\\Backups"})),
+            (
+                "backup_verify",
+                json!({"backup_id": "b1", "folder": "C:\\Backups"}),
+            ),
+            ("backup_verify", json!({})),
+            ("backup_verify", json!({"backup_id": "a b"})),
+            ("backup_list", json!({"all": true})),
+        ] {
+            let refused = prepare(command, args).expect_err("refused");
+            assert_eq!(refused.code, "invalid_argument", "{command}");
+        }
+        let verify = prepare("backup_verify", json!({"backup_id": "b1"})).expect("by its id");
+        assert_eq!(verify.answer_kind, "backup.verified");
+        let now = prepare("backup_now", json!({})).expect("now");
+        assert!(matches!(
+            &now.message,
+            Message::BackupMake(make) if make.to.is_none()
+        ));
+
+        let backup = |folder: &str| delego_protocol::BackupView {
+            backup_id: "b1".to_string(),
+            kind: "DAILY".to_string(),
+            in_data_folder: false,
+            folder: folder.to_string(),
+            made_at_ms: 1,
+            files: 3,
+            bytes: 4096,
+            checked_at_ms: None,
+            problems: None,
+        };
+        let listing = prepare("backup_list", json!({})).expect("list");
+        let answered = crate::wire::reply(
+            &crate::wire::request(listing.message.clone()),
+            Message::BackupListing(delego_protocol::BackupListing {
+                backups: vec![
+                    backup("C:\\Users\\me\\Delego\\backups\\delego-backup-a"),
+                    backup("D:/Backups/delego-backup-b"),
+                ],
+                last_failure: None,
+            }),
+        );
+        let shown = answer(&listing, &answered).expect("answer");
+        assert_eq!(shown["body"]["backups"][0]["folder"], "delego-backup-a");
+        assert_eq!(shown["body"]["backups"][1]["folder"], "delego-backup-b");
+        assert!(!shown.to_string().contains("Users"), "{shown}");
+        let checked = crate::wire::reply(
+            &crate::wire::request(verify.message.clone()),
+            Message::BackupVerified(delego_protocol::BackupVerified {
+                ok: true,
+                problems: Vec::new(),
+                files: 3,
+                bytes: 4096,
+                backup: Some(backup("C:\\Users\\me\\Backups\\delego-backup-c")),
+            }),
+        );
+        let shown = answer(&verify, &checked).expect("answer");
+        assert_eq!(shown["body"]["backup"]["folder"], "delego-backup-c");
+    }
+
+    #[test]
     fn a_file_or_folder_is_chosen_in_the_shell_never_named_by_the_webview() {
-        for command in ["document_choose", "skill_choose", "inbox_choose"] {
+        for command in [
+            "document_choose",
+            "skill_choose",
+            "inbox_choose",
+            "backup_choose",
+        ] {
             let named = prepare(command, json!({"path": "C:\\Users\\me\\q3.md"}))
                 .expect_err("a path from the WebView");
             assert_eq!(named.code, "invalid_argument", "{command}");

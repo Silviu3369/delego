@@ -37,3 +37,25 @@ pub fn routine_now(data: &Path) -> i64 {
     let _ = data;
     SystemClock.now().unix_millis()
 }
+
+/// The file of the backups' test clock in the data directory (development builds only).
+#[cfg(feature = "dev-fakes")]
+pub const DEV_BACKUP_CLOCK_FILE: &str = "dev-backup-clock";
+
+/// The time backups are made and found due by (M7 T7.3), in UTC milliseconds: the system clock.
+/// A development build with `dev-fakes` reads it instead from the file `dev-backup-clock` in the
+/// data directory when that file holds a number, so the backup tests can move a day ahead; a
+/// release build never reads the file. A clock of its own, not the routines' (`dev-clock`): a
+/// routine test that moves its clock makes no backup.
+pub fn backup_now(data: &Path) -> i64 {
+    #[cfg(feature = "dev-fakes")]
+    if let Some(ms) = std::fs::read_to_string(data.join(DEV_BACKUP_CLOCK_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<i64>().ok())
+    {
+        return ms;
+    }
+    #[cfg(not(feature = "dev-fakes"))]
+    let _ = data;
+    SystemClock.now().unix_millis()
+}

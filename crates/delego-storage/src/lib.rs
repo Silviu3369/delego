@@ -121,4 +121,45 @@ impl Database {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Copies the database, as it is at one instant, into a new file at `target` (M7 T7.3, a
+    /// backup): SQLite's `VACUUM INTO`, on a connection of its own with no transaction open,
+    /// whose output "is a consistent snapshot of the original database"
+    /// (sqlite.org/lang_vacuum.html, checked 7 Dec 2026). It is not a write: the writer goes on
+    /// meanwhile. `target` must not exist; it is never replaced. The copy is then set to a
+    /// rollback journal, so reading it later ([`open_snapshot`]) leaves nothing beside it.
+    pub fn snapshot_into(&self, target: &Path) -> Result<(), StorageError> {
+        if target.exists() {
+            return Err(StorageError::Sqlite(rusqlite::Error::InvalidPath(
+                target.to_path_buf(),
+            )));
+        }
+        let name = target
+            .to_str()
+            .ok_or_else(|| StorageError::Sqlite(rusqlite::Error::InvalidPath(target.into())))?;
+        let source = connection::open(&self.path, connection::Access::Copy)?;
+        source.execute("VACUUM INTO ?1", [name])?;
+        drop(source);
+        let copy = rusqlite::Connection::open_with_flags(
+            target,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let mode: String =
+            copy.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(StorageError::Sqlite(rusqlite::Error::InvalidQuery));
+        }
+        Ok(())
+    }
+}
+
+/// Opens a copy made by [`Database::snapshot_into`] to read it: read only and `query_only`, with
+/// its rollback journal, so nothing is written beside it.
+pub fn open_snapshot(path: &Path) -> Result<rusqlite::Connection, StorageError> {
+    let connection = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.pragma_update(None, "query_only", true)?;
+    Ok(connection)
 }

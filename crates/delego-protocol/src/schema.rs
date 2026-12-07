@@ -24,8 +24,9 @@ use crate::message::{
     ToolServerRemoved, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use crate::message::{
-    PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry,
-    PlanRunGet, PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate,
+    BackupList, BackupListing, BackupMade, BackupMake, BackupVerified, BackupVerify, PlanAdd,
+    PlanAdded, PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet,
+    PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate,
     PlanUpdated, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable,
     RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate,
     RoutineUpdated, SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable,
@@ -364,6 +365,18 @@ enum Kind {
     PlanRunShown,
     #[serde(rename = "plan.propose")]
     PlanPropose,
+    #[serde(rename = "backup.make")]
+    BackupMake,
+    #[serde(rename = "backup.made")]
+    BackupMade,
+    #[serde(rename = "backup.list")]
+    BackupList,
+    #[serde(rename = "backup.listing")]
+    BackupListing,
+    #[serde(rename = "backup.verify")]
+    BackupVerify,
+    #[serde(rename = "backup.verified")]
+    BackupVerified,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -560,5 +573,11 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("plan.retried.json", value(schema_for!(PlanRetried))),
         ("plan.run.get.json", value(schema_for!(PlanRunGet))),
         ("plan.run.shown.json", value(schema_for!(PlanRunShown))),
+        ("backup.make.json", value(schema_for!(BackupMake))),
+        ("backup.made.json", value(schema_for!(BackupMade))),
+        ("backup.list.json", value(schema_for!(BackupList))),
+        ("backup.listing.json", value(schema_for!(BackupListing))),
+        ("backup.verify.json", value(schema_for!(BackupVerify))),
+        ("backup.verified.json", value(schema_for!(BackupVerified))),
     ]
 }

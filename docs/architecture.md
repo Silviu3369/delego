@@ -624,6 +624,37 @@ Decided (Silviu, 7 Dec 2026, M7 T7.0):
 - **"Back up to…".** It writes a backup to a folder the person chooses.
 - **Not encrypted**, like the database itself. The window says that a copy outside the data folder holds the documents in clear.
 
+As built (M7 T7.3, `apps/engine/src/backup.rs`, migration 0032):
+- **What a backup holds.** A folder with:
+  - `delego.db`: the database at one instant, copied by SQLite's `VACUUM INTO` (`Database::snapshot_into`), which needs no new `rusqlite` feature. It runs on a connection of its own with no transaction open, and its output is one consistent snapshot. The writer goes on meanwhile. The copy is then set to a rollback journal, so reading it later leaves nothing beside it.
+  - The artifacts and sources that copy's rows refer to, under the names they have in the data folder (`artifacts/<aa>/<sha256>`, `sources/<aa>/<sha256>`). Skill packages are rows of the database (`skill_files`), so the copy holds them.
+  - `manifest.json` (`delego-backup/1`): each file's SHA-256 and size, the schema version, Delego's version, the backup's id, kind and time, and the head of every event stream (its last `seq` and hash), as the copy has them.
+- **What it never holds.** Keys and tokens live in Credential Manager, never in the data folder, and a backup reads only the data folder. The inbox folder is the person's own files and is not copied; what a run read from it is a source, so the backup has it. Gate Q15's part `q15_a_backup_holds_no_secret` stores a test token, uses it in a run and searches every byte of two backups for it.
+- **Made while work goes on.**
+  - Content files never change once written, so they are copied after the database. Each is hashed as it is copied, and must hash to its name, or no backup is made.
+  - The copy holds the content store's lock (`content.lock`, shared; `ContentStore::hold_for_copy`). Start-up reconciliation deletes only under the same lock, exclusive (`hold_for_delete`), and retention will too (T7.9). So no file the copy refers to is deleted before the backup has copied it.
+  - The folder is written as `.partial-<name>` and renamed to `delego-backup-<UTC time>-<kind>-<id>` only after its manifest, written last and synced, is on disk. A backup cut off by a crash never looks complete. The next backup removes the `.partial-` folders in the data folder's `backups`.
+  - Core makes one backup at a time, on a blocking thread, so it goes on serving meanwhile.
+- **When.**
+  - Daily: Core's scheduler looks every second. A daily backup is due when the newest one, or before the first the workspace itself, is more than 24 hours old. A failed one is tried again after an hour, and Settings shows why it failed.
+  - On request: "Back up now", or `ctl backup now`.
+  - Before an update (T7.8) and before a migration (T7.5): the kinds exist (`BEFORE_UPDATE`, `BEFORE_MIGRATION`); those tasks make them.
+  - A development build reads the backups' time from `dev-backup-clock` in the data folder, a clock of its own, so a test can move a day ahead.
+- **Kept.**
+  - In `<data folder>\backups`, the newest 7 daily and requested backups, and apart from them the newest 3 made before an update or a migration.
+  - Older ones are removed when a backup is made, only if their folder is directly in `backups` and named by Delego. Their row stays, marked removed.
+  - A backup in a folder the person chose is never removed by Delego.
+- **"Back up to…".** The shell shows the Windows folder dialog (`Pick::BackupFolder`). Core refuses a folder inside its data folder: a backup there is what "Back up now" makes.
+- **Checked.** `backup verify` reads the manifest and every file it lists. It reports a file that is missing, changed (size or SHA-256, or a content file whose hash is not its name) or added, and a manifest whose SHA-256 is no longer the one Delego recorded when it made the backup. A manifest that names anything but `delego.db` or a content file under its own hash is refused, so it can name nothing outside its folder. Every backup is checked when it is made, and again on request. The last check is recorded (`backups.checked_at`, `problems_json`).
+- **Where it is seen.**
+  - `ctl backup now [--to <folder>]`, `backup list`, `backup verify <folder>`.
+  - Settings → Engine lists the backups: when, why, where, size and whether each verifies. It has "Back up now", "Back up to…" and "Verify".
+- **Tests.**
+  - `apps/engine/tests/backup.rs` (`q15_*`): a run in its model call and a pending approval in the copy with the same digest, and the manifest's heads; a changed, missing or added file; no secret; reconciliation waits for a backup held in its copy (failpoint `backup.copying=wait`); cut off before the manifest (failpoint `backup.before_manifest`); daily backups with the test clock and only 7 kept.
+  - `apps/engine/src/backup.rs`: the 3 made before a change, kept apart.
+  - The recovery suite: `q15_core_killed_during_a_backup_leaves_no_complete_backup_and_the_work_recovers`.
+- **Not yet built.** Restore (T7.4) reads this manifest.
+
 ---
 
 ## 12. Skills

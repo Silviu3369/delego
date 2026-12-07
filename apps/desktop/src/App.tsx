@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AgentPage, AgentsPlace } from "./Agents";
 import { Permissions } from "./Approvals";
+import { BackupsCard } from "./Backups";
 import { AssignWork } from "./Assign";
 import { call, type ApprovalView, type HealthStatus } from "./core";
 import { ConnectionsPlace } from "./Connections";
@@ -62,6 +63,7 @@ function SettingsPlace({ version }: { version: string }) {
       <section className="card">
         <h3 className="block-title">Engine</h3>
         <p>{`Delego engine ${version}. Closing this window does not stop any work; the engine keeps running.`}</p>
+        <BackupsCard />
       </section>
       <section className="card">
         <h3 className="block-title">Watchlist</h3>

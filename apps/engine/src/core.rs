@@ -169,6 +169,8 @@ struct CoreState {
     /// The routines' due firings decided again for an error that may pass (fifteenth
     /// independent review, 30 Nov 2026).
     deferred: std::sync::Mutex<crate::routines::Deferred>,
+    /// Backups (M7 T7.3): one at a time, the daily one in the background.
+    backups: Arc<crate::backup::Backups>,
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -227,6 +229,10 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     let builtin_tools = crate::tools::builtin_ids(&paths, &database, &tool_clock);
     tracing::info!(pipe = %name, "listening");
 
+    let backups = Arc::new(crate::backup::Backups::new(
+        database.clone(),
+        paths.data.clone(),
+    ));
     let state = Arc::new(CoreState {
         database,
         workspace,
@@ -239,6 +245,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         tools,
         builtin_tools,
         deferred: std::sync::Mutex::new(crate::routines::Deferred::default()),
+        backups,
     });
     let supervised = paths.clone();
     std::thread::spawn(move || supervise_worker(&supervised));
@@ -328,7 +335,8 @@ fn supervise_worker(paths: &Paths) {
 }
 
 /// Every second: requeues runs whose retry delay passed, runs whose approval was decided but not
-/// requeued (Core stopped in between), and runs whose approval expired undecided.
+/// requeued (Core stopped in between), and runs whose approval expired undecided; and starts the
+/// daily backup when it is due (M7 T7.3).
 async fn schedule(state: Arc<CoreState>) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -355,6 +363,8 @@ async fn schedule(state: Arc<CoreState>) {
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "plans"),
         }
+        // M7 T7.3: the daily backup, made beside the work, never in this loop.
+        state.backups.tick();
     }
 }
 
@@ -546,6 +556,11 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
             }
             Message::ToolServerAdd(_) | Message::ToolServerRefresh(_) => {
                 let answer = state.tool_server_discovery(&envelope, client).await;
+                write_envelope(&mut pipe, &answer).await
+            }
+            // M7 T7.3: copying and reading every file of a backup takes its time.
+            Message::BackupMake(_) | Message::BackupVerify(_) => {
+                let answer = state.backup_request(&envelope).await;
                 write_envelope(&mut pipe, &answer).await
             }
             _ => {
@@ -999,6 +1014,8 @@ impl CoreState {
             Message::RoutineGet(get) => {
                 crate::routines::show(&self.database, self.workspace, get, self.routine_now())
             }
+            // M7 T7.3.
+            Message::BackupList(_) => crate::backup::listing(&self.backups),
             _ => Err((
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),
@@ -1036,6 +1053,27 @@ impl CoreState {
             result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
         let answer = reply(request, message);
         self.remember(request, &answer);
+        answer
+    }
+
+    /// `backup.make` and `backup.verify` (M7 T7.3): made or checked on a blocking thread, as
+    /// they copy or read every file of a backup; Core goes on serving meanwhile. A backup made is
+    /// remembered as any change, so a request sent again gets the same answer, not a second one.
+    async fn backup_request(&self, request: &Envelope) -> Envelope {
+        let making = matches!(request.message, Message::BackupMake(_));
+        if making && let Some(answer) = self.remembered(request.id) {
+            return answer;
+        }
+        let (backups, message) = (self.backups.clone(), request.message.clone());
+        let result = tokio::task::spawn_blocking(move || crate::backup::answer(&backups, &message))
+            .await
+            .unwrap_or_else(|error| Err(internal(error)));
+        let message =
+            result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
+        let answer = reply(request, message);
+        if making {
+            self.remember(request, &answer);
+        }
         answer
     }
 

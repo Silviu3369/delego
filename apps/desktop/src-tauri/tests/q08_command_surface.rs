@@ -23,13 +23,13 @@ use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
 use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, AgentLimits, AgentTool, AgentView,
-    ApprovalDecided, ApprovalPending, ApprovalView, ArtifactContent, DataPolicyState,
-    DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope, HealthStatus, InboxAdded,
-    MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected, Message,
-    PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView, PlanView, ProviderAdded,
-    ProviderView, RoutineEnabled, RoutineShown, RoutineView, ServerToolView, SkillImported,
-    SkillView, ToolDecision, ToolEnabled, ToolListing, ToolReviewed, ToolServerAdded,
-    ToolServerListing, ToolServerView, ToolView, change_subject,
+    ApprovalDecided, ApprovalPending, ApprovalView, ArtifactContent, BackupMade, BackupView,
+    DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope, HealthStatus,
+    InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected,
+    Message, PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView, PlanView,
+    ProviderAdded, ProviderView, RoutineEnabled, RoutineShown, RoutineView, ServerToolView,
+    SkillImported, SkillView, ToolDecision, ToolEnabled, ToolListing, ToolReviewed,
+    ToolServerAdded, ToolServerListing, ToolServerView, ToolView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -407,6 +407,25 @@ impl FakeCore {
                                                 .clone()
                                                 .unwrap_or_else(|| "INTERNAL".to_string()),
                                             passages: 1,
+                                        })
+                                    }
+                                    // M7 T7.3: a backup in the folder the person chose.
+                                    Message::BackupMake(make) => {
+                                        Message::BackupMade(BackupMade {
+                                            backup: BackupView {
+                                                backup_id: "b".to_string(),
+                                                kind: "REQUESTED".to_string(),
+                                                in_data_folder: make.to.is_none(),
+                                                folder: format!(
+                                                    "{}\\delego-backup-20261207T100000Z-requested-0a1b2c3d",
+                                                    make.to.clone().unwrap_or_default()
+                                                ),
+                                                made_at_ms: 1,
+                                                files: 3,
+                                                bytes: 4096,
+                                                checked_at_ms: Some(1),
+                                                problems: Some(Vec::new()),
+                                            },
                                         })
                                     }
                                     Message::InboxAdd(add) => Message::InboxAdded(InboxAdded {
@@ -906,6 +925,11 @@ fn valid(command: &str) -> (Value, &'static str) {
         "document_choose" => (json!({"data_class": "CONFIDENTIAL"}), "document.add"),
         "skill_choose" => (json!({}), "skill.import"),
         "inbox_choose" => (json!({}), "inbox.add"),
+        // M7 T7.3: backups; "Back up to…" sends the folder the shell's dialog chose.
+        "backup_list" => (json!({}), "backup.list"),
+        "backup_now" => (json!({}), "backup.make"),
+        "backup_choose" => (json!({}), "backup.make"),
+        "backup_verify" => (json!({"backup_id": run}), "backup.verify"),
         // M5 T5.6: the shell first reads the table from Core.
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
         "grant_list" => (json!({}), "grant.list"),
@@ -1813,6 +1837,10 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
         ("document_choose", json!({"data_class": "TOP SECRET"})),
         ("inbox_choose", json!({"path": "C:\\Users\\me\\note.md"})),
         ("inbox_choose", json!({"name": "note.md"})),
+        ("backup_choose", json!({"to": "C:\\Users\\me\\Backups"})),
+        ("backup_now", json!({"to": "C:\\Users\\me\\Backups"})),
+        ("backup_verify", json!({"folder": "C:\\Users\\me\\Backups"})),
+        ("backup_verify", json!({})),
     ] {
         let refused = invoke(&main, command, json!({"args": args}), LOCAL).expect_err("refused");
         assert_eq!(refused["code"], "invalid_argument", "{command} {refused}");
@@ -1859,6 +1887,29 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
     assert_eq!(inboxed["body"]["name"], "q3.md", "{inboxed}");
     assert!(!inboxed.to_string().contains("private-folder"), "{inboxed}");
 
+    // M7 T7.3: "Back up to…": the folder chosen in the shell's dialog goes to Core; the answer
+    // names the backup's folder by its own name only.
+    let backed_up = invoke(&main, "backup_choose", json!({"args": {}}), LOCAL).expect("backup");
+    assert_eq!(shown.lock().expect("log").last(), Some(&Pick::BackupFolder));
+    match &core.received().last().expect("sent").message {
+        Message::BackupMake(make) => {
+            assert_eq!(
+                make.to.as_deref(),
+                Some(folder.join("q3.md").to_str().expect("path"))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(backed_up["kind"], "backup.made", "{backed_up}");
+    assert_eq!(
+        backed_up["body"]["backup"]["folder"],
+        "delego-backup-20261207T100000Z-requested-0a1b2c3d"
+    );
+    assert!(
+        !backed_up.to_string().contains("private-folder"),
+        "{backed_up}"
+    );
+
     // The person closed the dialog without choosing: nothing reaches Core.
     let before = core.received().len();
     let none: ChoosePath = Arc::new(|_, _| None);
@@ -1869,6 +1920,8 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
     let refused = invoke(&nothing, "skill_choose", json!({"args": {}}), LOCAL).expect_err("none");
     assert_eq!(refused["code"], "not_chosen", "{refused}");
     let refused = invoke(&nothing, "inbox_choose", json!({"args": {}}), LOCAL).expect_err("none");
+    assert_eq!(refused["code"], "not_chosen", "{refused}");
+    let refused = invoke(&nothing, "backup_choose", json!({"args": {}}), LOCAL).expect_err("none");
     assert_eq!(refused["code"], "not_chosen", "{refused}");
     assert_eq!(core.received().len(), before, "nothing reached Core");
 }

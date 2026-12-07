@@ -30,7 +30,8 @@ pub enum Kind {
 }
 
 impl Kind {
-    const fn folder(self) -> &'static str {
+    /// The folder of the data directory it is kept in.
+    pub const fn folder(self) -> &'static str {
         match self {
             Kind::Artifact => "artifacts",
             Kind::Source => "sources",
@@ -142,6 +143,19 @@ pub struct ContentStore {
     hook: Option<Hook>,
 }
 
+/// The file in the data directory whose lock [`ContentHold`] takes.
+pub const CONTENT_LOCK: &str = "content.lock";
+
+/// A hold on the content store ([`ContentStore::hold_for_copy`], [`ContentStore::hold_for_delete`]):
+/// a lock on one file, released when this is dropped or the process ends.
+pub struct ContentHold(std::fs::File);
+
+impl Drop for ContentHold {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl ContentStore {
     /// The store under the data directory `root`.
     pub fn new(root: impl Into<PathBuf>) -> ContentStore {
@@ -165,6 +179,33 @@ impl ContentStore {
 
     fn staging(&self) -> PathBuf {
         self.root.join("staging")
+    }
+
+    /// The file whose lock keeps content from being deleted while a backup copies it (M7 T7.3).
+    fn lock_file(&self) -> Result<std::fs::File, StoreError> {
+        std::fs::create_dir_all(&self.root)?;
+        Ok(std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join(CONTENT_LOCK))?)
+    }
+
+    /// Holds the content store for a backup's copy (M7 T7.3): until the hold is dropped, nothing
+    /// that deletes content ([`reconcile`]; retention, T7.9) runs, in this process or another.
+    /// Several copies may hold it at once. Waits while content is being deleted.
+    pub fn hold_for_copy(&self) -> Result<ContentHold, StoreError> {
+        let file = self.lock_file()?;
+        file.lock_shared()?;
+        Ok(ContentHold(file))
+    }
+
+    /// Holds the content store to delete from it: waits until no backup copies it, and keeps any
+    /// from starting until the hold is dropped.
+    pub fn hold_for_delete(&self) -> Result<ContentHold, StoreError> {
+        let file = self.lock_file()?;
+        file.lock()?;
+        Ok(ContentHold(file))
     }
 
     /// Where the bytes with this hash are kept.
@@ -550,7 +591,9 @@ pub struct Reconciled {
     pub damaged: Vec<String>,
 }
 
-fn referenced(connection: &Connection, kind: Kind) -> Result<BTreeSet<String>, StoreError> {
+/// The hashes (lowercase hex) of the content of `kind` the database's rows refer to; a backup
+/// copies these files (M7 T7.3).
+pub fn referenced(connection: &Connection, kind: Kind) -> Result<BTreeSet<String>, StoreError> {
     let mut statement =
         connection.prepare(&format!("SELECT DISTINCT sha256 FROM {}", kind.table()))?;
     let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
@@ -562,8 +605,11 @@ fn referenced(connection: &Connection, kind: Kind) -> Result<BTreeSet<String>, S
 }
 
 /// At start-up, before anything writes: removes unfinished staging files and content no row
-/// refers to, and checks that every row's bytes are in place and unchanged.
+/// refers to, and checks that every row's bytes are in place and unchanged. It deletes only while
+/// it holds the store for deleting (M7 T7.3): a file a backup's copy of the database refers to is
+/// never deleted while that backup copies it.
 pub fn reconcile(store: &ContentStore, database: &Database) -> Result<Reconciled, StoreError> {
+    let _hold = store.hold_for_delete()?;
     let mut found = Reconciled::default();
     if let Ok(entries) = std::fs::read_dir(store.staging()) {
         for entry in entries.flatten() {

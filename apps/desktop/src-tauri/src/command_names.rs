@@ -79,4 +79,10 @@ pub const COMMANDS: &[&str] = &[
     "plan_retry",
     // M6 T6.7: a planning agent's proposal saved as a draft.
     "plan_propose",
+    // M7 T7.3: backups. "Back up to…" chooses its folder in the shell's dialog; the WebView
+    // names a backup only by its id.
+    "backup_list",
+    "backup_now",
+    "backup_choose",
+    "backup_verify",
 ];

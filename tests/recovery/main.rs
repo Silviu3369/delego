@@ -11,7 +11,8 @@
 //!
 //! Since M5 T5.9 also gate Q14 (routines) and since M6 T6.1 gate Q23 (plans): Core aborted as it
 //! records a routine's firing or a plan step's start, or killed while a step's run is in its
-//! model call.
+//! model call. Since M7 T7.3 a backup made during the suite (q15_*): Core aborted before the
+//! backup's manifest, with a run in its model call and an approval pending.
 //!
 //! Loop it: `bash ci/recovery-suite.sh 20`.
 #![cfg(windows)]
@@ -1655,4 +1656,88 @@ fn q23_core_killed_while_a_fan_outs_items_run_resumes_them_and_merges_once() {
         merge_created >= last_item,
         "`merge` began before every item closed"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// M7 T7.3: a backup made during the recovery suite (gate Q15's part). Core aborts as the backup
+// would write its manifest, with a run in its model call and an approval pending; after its
+// restart the work recovers and the next backup is complete.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn q15_core_killed_during_a_backup_leaves_no_complete_backup_and_the_work_recovers() {
+    let dir = fresh_dir("recovery-q15", "backup");
+    let points = dir.join("failpoints");
+    std::fs::create_dir_all(&points).expect("failpoints");
+    let core = Core::start_with_env(
+        &dir,
+        &[
+            ("DELEGO_FAILPOINTS", "backup.before_manifest=abort-once"),
+            ("DELEGO_FAILPOINTS_STATE", points.to_str().expect("path")),
+        ],
+    );
+    let waiting = submit(
+        &dir,
+        &task(
+            IDEMPOTENT,
+            json!([write(IDEMPOTENT, "ops@example.test"), done()]),
+            None,
+        ),
+    );
+    wait_for_run(&dir, &waiting, |body| body["waiting_reason"] == "APPROVAL");
+    let thinking = submit(&dir, &beside());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !in_model_call(&dir, &thinking) {
+        assert!(
+            Instant::now() < deadline,
+            "the run never began its model call"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let before = pending_approvals(&dir);
+    assert_eq!(before.len(), 1);
+
+    let (code, _, _) = ctl(&dir, &["backup", "now"]);
+    assert_ne!(code, Some(0), "Core aborted before the manifest");
+    drop(core); // its job stops the worker too
+    let left: Vec<String> = std::fs::read_dir(dir.join("backups"))
+        .expect("backups")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with(".partial-"), "{left:?}");
+    assert!(
+        !dir.join("backups")
+            .join(&left[0])
+            .join("manifest.json")
+            .exists()
+    );
+
+    let _core = Core::start(&dir);
+    assert_eq!(
+        pending_approvals(&dir),
+        before,
+        "the same approval, still pending"
+    );
+    wait_for_run_up_to(&dir, &thinking, Duration::from_secs(90), |body| {
+        body["status"] == "SUCCEEDED"
+    });
+    let approval = before[0]["approval_id"].as_str().expect("id").to_string();
+    let (code, answer) = decide(&dir, &approval, "approve");
+    assert_eq!(code, Some(0), "{answer}");
+    wait_for_run(&dir, &waiting, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(effects(&dir).len(), 1);
+
+    let (code, lines, stderr) = ctl(&dir, &["backup", "now"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let backup = &lines[0]["body"]["backup"];
+    assert_eq!(backup["problems"], json!([]), "{backup}");
+    let left: Vec<String> = std::fs::read_dir(dir.join("backups"))
+        .expect("backups")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with("delego-backup-"), "{left:?}");
 }

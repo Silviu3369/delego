@@ -266,11 +266,17 @@ pub enum Message {
     PlanRunGet(PlanRunGet),
     PlanRunShown(PlanRunShown),
     PlanPropose(PlanPropose),
+    BackupMake(BackupMake),
+    BackupMade(BackupMade),
+    BackupList(BackupList),
+    BackupListing(BackupListing),
+    BackupVerify(BackupVerify),
+    BackupVerified(BackupVerified),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 151] = [
+    pub const KINDS: [&'static str; 157] = [
         "error",
         "health.get",
         "health.status",
@@ -422,6 +428,12 @@ impl Message {
         "plan.run.get",
         "plan.run.shown",
         "plan.propose",
+        "backup.make",
+        "backup.made",
+        "backup.list",
+        "backup.listing",
+        "backup.verify",
+        "backup.verified",
     ];
 
     /// The `kind` field for this message.
@@ -578,6 +590,12 @@ impl Message {
             Message::PlanRetried(_) => "plan.retried",
             Message::PlanRunGet(_) => "plan.run.get",
             Message::PlanRunShown(_) => "plan.run.shown",
+            Message::BackupMake(_) => "backup.make",
+            Message::BackupMade(_) => "backup.made",
+            Message::BackupList(_) => "backup.list",
+            Message::BackupListing(_) => "backup.listing",
+            Message::BackupVerify(_) => "backup.verify",
+            Message::BackupVerified(_) => "backup.verified",
         }
     }
 
@@ -735,6 +753,12 @@ impl Message {
             Message::PlanRetried(body) => serde_json::to_value(body),
             Message::PlanRunGet(body) => serde_json::to_value(body),
             Message::PlanRunShown(body) => serde_json::to_value(body),
+            Message::BackupMake(body) => serde_json::to_value(body),
+            Message::BackupMade(body) => serde_json::to_value(body),
+            Message::BackupList(body) => serde_json::to_value(body),
+            Message::BackupListing(body) => serde_json::to_value(body),
+            Message::BackupVerify(body) => serde_json::to_value(body),
+            Message::BackupVerified(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -924,6 +948,12 @@ impl Message {
             "plan.retried" => parse("plan.retried", body).map(Message::PlanRetried),
             "plan.run.get" => parse("plan.run.get", body).map(Message::PlanRunGet),
             "plan.run.shown" => parse("plan.run.shown", body).map(Message::PlanRunShown),
+            "backup.make" => parse("backup.make", body).map(Message::BackupMake),
+            "backup.made" => parse("backup.made", body).map(Message::BackupMade),
+            "backup.list" => parse("backup.list", body).map(Message::BackupList),
+            "backup.listing" => parse("backup.listing", body).map(Message::BackupListing),
+            "backup.verify" => parse("backup.verify", body).map(Message::BackupVerify),
+            "backup.verified" => parse("backup.verified", body).map(Message::BackupVerified),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -2242,6 +2272,95 @@ pub struct PlanRunGet {
 #[serde(deny_unknown_fields)]
 pub struct PlanRunShown {
     pub run: PlanRunView,
+}
+
+/// One backup (M7 T7.3, architecture.md §11.4): when it was made, where, its size, and whether
+/// it verified against its manifest when last checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupView {
+    pub backup_id: String,
+    /// `DAILY`, `REQUESTED`, `BEFORE_UPDATE` or `BEFORE_MIGRATION`.
+    pub kind: String,
+    /// In Delego's data folder (`backups`), or in a folder the person chose ("Back up to…"),
+    /// where it holds the documents in clear.
+    pub in_data_folder: bool,
+    /// Its folder. The desktop's WebView is given only the folder's own name, never a path
+    /// (security.md §7).
+    pub folder: String,
+    pub made_at_ms: i64,
+    /// The files it holds, its manifest included.
+    pub files: u64,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at_ms: Option<i64>,
+    /// What differed from its manifest when it was last checked; empty: it verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problems: Option<Vec<String>>,
+}
+
+/// Body of `backup.make`: a backup now (M7 T7.3), in the data folder, or in the folder `to`
+/// names (a full path, outside the data folder). The desktop's shell sends `to` from the
+/// Windows folder dialog; the WebView never names a path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupMake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+/// Body of `backup.made`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupMade {
+    pub backup: BackupView,
+}
+
+/// Body of `backup.list`: no fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupList {}
+
+/// An automatic backup that failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupFailure {
+    pub at_ms: i64,
+    pub reason: String,
+}
+
+/// Body of `backup.listing`: the backups not removed, newest first (at most 50), and the last
+/// automatic one that failed, until one succeeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupListing {
+    pub backups: Vec<BackupView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<BackupFailure>,
+}
+
+/// Body of `backup.verify`: checks a backup against its manifest, by its id (one Delego made) or
+/// by its folder (a full path; `ctl` only). Exactly one of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupVerify {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// Body of `backup.verified`: whether every file the manifest lists is there, unchanged, and
+/// nothing else is; what differs; and the backup as now recorded, when Delego made it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupVerified {
+    pub ok: bool,
+    pub problems: Vec<String>,
+    pub files: u64,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupView>,
 }
 
 /// Body of `tool.disable`: the person disables a tool in the catalogue (M5 T5.13). It narrows, so

@@ -15,6 +15,9 @@ pub(crate) enum Access {
     /// Opened read-write at the file level (a reader of a WAL database may need to create the
     /// shared-memory file) but `query_only`, so SQL that writes is refused.
     ReadOnly,
+    /// Only for `VACUUM INTO` (M7 T7.3, [`crate::Database::snapshot_into`]), which `query_only`
+    /// refuses though it changes nothing in the database; nothing else is run on it.
+    Copy,
 }
 
 pub(crate) fn open(path: &Path, access: Access) -> Result<Connection, StorageError> {

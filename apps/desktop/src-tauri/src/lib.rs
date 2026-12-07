@@ -132,6 +132,10 @@ pub fn native_chooser() -> ChoosePath {
                 title: "Delego: add a file to the inbox",
                 filters: &documents,
             },
+            // M7 T7.3: "Back up to…"; Core refuses a folder inside its data folder.
+            Pick::BackupFolder => delego_win::files::Choice::Folder {
+                title: "Delego: choose a folder for the backup",
+            },
             // M5 T5.6: where to save a table's CSV copy; the shell writes it.
             Pick::TableCsv => {
                 let save = delego_win::files::Save {
@@ -672,6 +676,33 @@ async fn skill_choose<R: Runtime>(
     shell::import_skill(link.inner(), args, &ask).await
 }
 
+/// Makes a backup in a folder the person chooses in the native dialog (M7 T7.3).
+#[tauri::command]
+async fn backup_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::backup_to(link.inner(), args, &ask).await
+}
+
+#[tauri::command]
+async fn backup_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "backup_list", args).await
+}
+
+#[tauri::command]
+async fn backup_now(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "backup_now", args).await
+}
+
+#[tauri::command]
+async fn backup_verify(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "backup_verify", args).await
+}
+
 #[tauri::command]
 async fn document_list(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "document_list", args).await
@@ -878,6 +909,10 @@ pub fn build<R: Runtime>(
             plan_add,
             plan_update,
             plan_start,
+            backup_list,
+            backup_now,
+            backup_choose,
+            backup_verify,
             plan_stop,
             plan_retry,
             plan_propose,
