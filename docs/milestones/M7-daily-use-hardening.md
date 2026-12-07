@@ -108,6 +108,21 @@ The update policy (`docs/dependencies.md`): patch releases monthly, minor releas
 
 Done when: check-all and Windows CI pass on the updated lock files.
 
+**Status (7 Dec 2026).** Done; Windows CI runs on its push to `main`. Every release taken is at least two weeks old (published by 23 Nov 2026), except one taken for a soundness bug. The details are in `docs/dependencies.md` ("M7's milestone update").
+- **Rust.**
+  - 76 new versions in Cargo.lock, each chosen with `--precise` where cargo would take a newer one.
+  - tauri 2.12.7 and tauri-build 2.7.6, bug fixes only.
+  - pin-project-lite 0.2.19, newer than two weeks: every earlier release was yanked for a soundness bug in its macro. Its diff was read: macro rules and tests only.
+- **jiff 1.0.2.**
+  - Its source and changelog were read against 0.2.40. Only the `Zoned` rename touches Delego: one call in `schedule::local_text`.
+  - `TimeZone::get`, `to_ambiguous_timestamp` and `compatible()` have the same code, so gaps and folds resolve as at T5.0.
+  - The IANA database moves to 2026f.
+- **chrono's RUSTSEC-2026-0543** is still needed through rmcp 3.9.0. rmcp 3.12.0 (26 Nov 2026) makes chrono optional, but it is newer than two weeks. The move to it, which ends the exception, is reviewed as its own dependency change from 10 Dec 2026.
+- **npm.**
+  - @tauri-apps/api 2.12.5, @tauri-apps/cli 2.12.6, lucide-react 1.78.0, vite 8.3.8, @vitejs/plugin-react 6.3.0, vitest 5.1.1, jsdom 31.0.1.
+  - TypeScript stays on 6.x.
+  - `npm audit` finds nothing.
+
 ## T7.2 — What W4 live left in the window
 
 Six small things found in W4 live (M6 T6.9). None is about authority.

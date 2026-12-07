@@ -38,9 +38,9 @@ publish = false
 # Shared third-party versions. Each entry is listed in docs/dependencies.md first.
 [workspace.dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
-# Routines (M5 T5.9): IANA time zones from the bundled database, no system calls. An exact pin:
-# 1.0 (15 Nov 2026) is newer than two weeks; the move to it is reviewed at a milestone update.
-jiff = { version = "=0.2.40", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# Routines (M5 T5.9): IANA time zones from the bundled database, no system calls. An exact pin,
+# moved to 1.0 at M7's milestone update (T7.1, docs/dependencies.md).
+jiff = { version = "=1.0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 proptest = "1.12.0"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 schemars = { version = "1.2.3", features = ["uuid1"] }
@@ -50,9 +50,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 # Exact pins (ADR-007): a Tauri upgrade is a deliberate change, a major one needs its own ADR.
-tauri = "=2.12.5"
+tauri = "=2.12.7"
 tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync"] }
-tauri-build = "=2.7.4"
+tauri-build = "=2.7.6"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
 uuid = { version = "1.29.0", features = ["v7", "serde"] }

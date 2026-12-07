@@ -209,7 +209,7 @@ pub fn next(trigger: Trigger, zone: &TimeZone, after_ms: i64) -> Result<i64, Str
 /// An instant as the routine's zone shows it, RFC 9557: `2027-03-28T03:30:00+02:00[Europe/Brussels]`.
 pub fn local_text(zone: &TimeZone, ms: i64) -> String {
     match timestamp(ms) {
-        Ok(instant) => instant.to_zoned(zone.clone()).to_string(),
+        Ok(instant) => instant.to_zoned_datetime(zone.clone()).to_string(),
         Err(error) => error,
     }
 }
