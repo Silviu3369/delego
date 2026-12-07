@@ -39,7 +39,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 027 | Vendor independence: no single model vendor or AI coding tool | Accepted |
 | 028 | Containment of local MCP servers | Proposed |
 | 029 | Licence exceptions for transitive dependencies | Accepted |
-| 030 | Update mechanism | Open |
+| 030 | Update mechanism | Accepted |
 | 031 | Capability intake from public sources | Accepted |
 | 032 | Command Center as an agent platform; watchlist instead of a fixed layout | Accepted |
 | 033 | An operation that waits for its account | Accepted |
@@ -295,10 +295,26 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 
 ## ADR-030 — Update mechanism
 
-**Status.** Open. Decided in M7 (daily-use hardening; numbered M6 until 21 Nov 2026).
+**Status.** Accepted (Silviu, 7 Dec 2026, M7 T7.0).
 **Constraint.** The desktop shell has no network access, so the Tauri updater plugin running in the shell would break the network rule.
 **Options.** Updates fetched by the engine through a reviewed adapter; a separate signed updater executable; manual updates only.
 **Fixed regardless.** Signed packages verified before install; no update that breaks the Q16 guarantees for active runs and approvals.
+**Decision.** Updates come from a file. Delego needs no network for them.
+1. **The package.** The developer builds the package of a new version: the installer and a manifest naming the product, the version and the installer's SHA-256. The manifest is signed with Delego's own Ed25519 key. The key is kept in Windows Credential Manager and seen by no one. Its public half is compiled into each build.
+2. **The check.** The person chooses the file in Settings. Core copies it into the data folder and checks the copy. It refuses a package that:
+   - is unsigned or signed with another key;
+   - has a changed byte;
+   - names another product;
+   - is not newer than the running version.
+3. **The install.** The person confirms in the native confirmation (ADR-012). Then, in order:
+   - Core records the intent and makes a backup.
+   - Core and its worker stop.
+   - The shell checks the copy's hash again, starts the installer silently, and exits.
+   - The new version migrates behind its own backup and recovers. Runs continue and pending approvals stay pending (Q16).
+4. **Not yet.** Looking for updates on the internet waits for a public place to publish them, which needs a public release (ADR-025). It would then be fetched by the engine through a reviewed adapter; the shell stays without network. Microsoft's Authenticode signature (a paid certificate or Azure Artifact Signing) also waits for a public release, since Silviu wants no new expense. Until then, Windows warns about an unknown publisher on the first install.
+
+**Why.** It keeps every network rule as it is and costs nothing. It also tests what matters most for daily use: the package is ours, and no run or approval is lost.
+**Consequences.** M7 T7.6 to T7.8 (the installer, the key and the package check, the update), T7.14 (Q16 on a clean Windows runner). The package check decides what code is installed, so it is reviewed independently like the security-critical crates. Losing the key means the next version is installed by hand; rotating it is a later decision.
 
 ## ADR-031 — Capability intake from public sources
 

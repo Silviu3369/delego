@@ -1,0 +1,451 @@
+# M7 — Daily-use hardening
+
+Status: **task list written on 7 Dec 2026** (T7.0), the day M6's gate passed (Windows CI run 47703582321 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T7.1.
+
+## Goal
+
+Delego can be used every day, on Silviu's own computer, without a developer standing by. It is installed from a package, updated from a package, and its data survives a broken disk, a new computer and an update while work is in progress. Old run content goes away on a schedule. When something waits for the person, Windows says so. When something goes wrong, the person can see what and save it for whoever helps.
+
+The objective is `architecture.md` §21's:
+- installer;
+- signing;
+- backup and restore;
+- migrations;
+- updates (ADR-030);
+- retention;
+- diagnostics;
+- run bundle export;
+- bounded relationship view.
+
+To these, Silviu added Windows notifications and a tray icon (T7.0), and W4 live left six small things in the window (M6 T6.9).
+
+Authority does not change. The policy, approvals, grants, data classes, localities and the native confirmations of ADR-012 stay exactly as M6 left them. M7 adds no tool and no connector, and no new way for anything to leave the computer.
+
+## Built on M6 and earlier
+
+- **Startup reconciliation** of the content store (T2.12): staging files and orphans are removed, missing or changed bytes are reported. A restore leans on it.
+- **The migration runner** (`delego-storage`, `migrations::migrate`):
+  - one transaction;
+  - the foreign keys checked before the commit;
+  - a database newer than the build refused (`StorageError::NewerSchema`);
+  - a recorded history that names another file refused.
+- **The event chain** (T1.2, `architecture.md` §15.1) covers each payload's hash, not the payload. Payloads (`payloads`, migration 0002) were built to expire, and `events verify` still passes after they do.
+- **Opaque provider state** is sealed with DPAPI before it is stored (`delego_models::StateSealer`, `DpapiSealer`, `delego-runtime`'s conversation receipts).
+- **An operation that waits for its account** (ADR-033, M5 T5.1).
+- **The native confirmations** (ADR-012) and the Windows open and save dialogs in `delego-win` (T3.7, T5.6).
+- **The shell** starts the `delego-engine.exe` beside it (`apps/desktop/src-tauri/src/lib.rs`).
+- **The release desktop** is built with `npm run tauri build -- --no-bundle`; no installer is made yet. The workspace version is still `0.0.0`.
+- **Logs** go to `<data dir>\logs` (`--log-dir`). Nothing deletes them yet.
+- **ring 0.17.14** is already in the dependency graph, as rustls's crypto provider (`docs/dependencies.md`).
+
+## Words
+
+- **Package.** What installs or updates Delego: the installer, plus a manifest that names the product, its version and the installer's SHA-256, signed with Delego's key.
+- **Backup.** A consistent set: the database at one instant, the sources, artifacts and skill packages it refers to, and a manifest with the hash of every file and the head of every event stream.
+- **Run bundle.** One run's proof, exported: its events, context manifests, receipts, the artifacts it produced, their hashes and the chain head (`architecture.md` §15.1).
+- **Payload.** A run's content: model messages, tool results, the passages it read, sealed opaque state. Retention deletes payloads. Their hashes stay in the chain.
+- **Tombstone.** The row that says a payload was deleted, when and under which rule. It keeps the payload's hash.
+
+## How to work in M7
+
+As in M6:
+- **Tests first** for every invariant.
+- **One task at a time**, each commit naming its task.
+- **`bash ci/check-all.sh`** before every commit. The commit goes ahead only on its `exit 0`.
+- **Independent review.** Each change to `delego-policy`, the `delego-tools` dispatcher, `delego-ledger` and `delego-win` is reviewed by an independent agent, following `docs/review/security-review.md`. The same goes for the package check (T7.7, T7.8), since it decides what code is installed. M7 should need no change in `delego-policy`. If one seems needed, stop and ask.
+- **Silviu's data.** Silviu's real data folder (`%LOCALAPPDATA%\Delego`) is never opened, backed up, restored or migrated by a test or a walkthrough. Every trial uses a test data folder.
+- **Nothing installed on Silviu's computer** without his yes at that moment.
+- **CI.** The clean-machine workflow (T7.14) runs by hand, only for the gate, inside the month's budget (`AGENTS.md`).
+- **No live model runs** are planned. If one is needed, it uses DeepSeek's credit and synthetic documents.
+
+---
+
+## T7.0 — Decisions
+
+- ADR-030, the update mechanism.
+- How packages are signed, with no new expense.
+- Where the clean Windows machine of the gate comes from.
+- Notifications and a tray icon: in M7 or later (`ux.md` §9).
+- How long run content is kept.
+- How backups are made and kept.
+
+Done when: the decisions are recorded and this task list is written in full.
+
+**Status (7 Dec 2026).** Done. Silviu decided, each as recommended:
+- **Updates come from a file** (ADR-030, accepted).
+  - The package of a new version is built by the developer and handed to Delego as a file.
+  - Core checks its signature with Delego's key and makes a backup. The person confirms the install in the native confirmation.
+  - The installer then runs, and runs and approvals continue after it.
+  - Delego needs no network for this, and the shell keeps none.
+  - Looking for updates on the internet waits for a public place to publish them, which needs a public release (ADR-025) first.
+- **Delego's own key signs packages, at no cost.**
+  - The key is an Ed25519 key, kept in Windows Credential Manager. No one sees it.
+  - It signs each package's manifest. Delego refuses a package that is unsigned, signed with another key, changed, or older than the running version.
+  - Microsoft's Authenticode signature (a paid certificate or Azure Artifact Signing) waits until before a public release. Until then, Windows warns about an unknown publisher on the first install.
+- **The clean machine is GitHub's Windows runner, at the gate only.**
+  - It is a separate workflow, run by hand (T7.14). One job installs version N, makes runs and an approval, backs up and updates. Another job, on a fresh runner, restores and verifies a run bundle.
+  - The manual part is done on Silviu's computer, through computer use, in a test data folder (T7.15).
+- **Notifications and a tray icon are in M7** (T7.12).
+  - A Windows notification goes out for what waits for the person: an approval, a question, a plan step.
+  - In Settings, the person chooses pop up, quietly or off.
+  - They come from the shell's Rust side. The WebView gets no new permission.
+- **Run content is kept 90 days after the run ends** (T7.9).
+  - Then its payloads are deleted. Its artifacts, its summary and its event chain stay, so it still verifies.
+  - The period can be changed in Settings. A run bundle exported before keeps everything.
+- **Backups are automatic and not encrypted** (T7.3).
+  - One is made every day and before every update, in the data folder, and the last 7 are kept. "Back up to…" writes one to a folder the person chooses.
+  - They are not encrypted, like the database itself. The window says that a copy outside the data folder holds the documents in clear.
+  - No key or token is ever in a backup.
+
+## T7.1 — Dependencies at the milestone's start
+
+The update policy (`docs/dependencies.md`): patch releases monthly, minor releases at each milestone, security advisories at once.
+- **Rust.** Minor updates within each pinned requirement, each with its row in `docs/dependencies.md`, and `cargo deny check` and `cargo audit` passing.
+- **jiff 1.0** (15 Nov 2026) is reviewed now, as its row says. The move is made only if its API for what T5.9 uses (zone by name, local time to instant with `compatible()`, instant to local time) is unchanged in meaning, read in its source and changelog; otherwise it is recorded why not.
+- **chrono's RUSTSEC-2026-0543** (unmaintained) is checked again.
+- **npm.** Minor updates of the desktop's locked packages, at least two weeks old, with `npm audit --audit-level=moderate`.
+- **Tests.** The full `ci/check-all.sh` and one Windows CI run on `main` after the update.
+
+Done when: check-all and Windows CI pass on the updated lock files.
+
+## T7.2 — What W4 live left in the window
+
+Six small things found in W4 live (M6 T6.9). None is about authority.
+
+1. **The account by its name; the artifacts by their paths.**
+   - Today the approval card and the native confirmation name the account by its id. The native confirmation also shows "Artifacts: 1" and the action's digest.
+   - After: both name the account by the name the person gave it. Each artifact appears as its path, version and short SHA-256. The digest stays, below them.
+   - The words shown are still built from the approval's exact subject, so the person approves what is shown and nothing else (ADR-012).
+   - The native confirmation is `delego-win`'s, so this change is reviewed independently.
+2. **Numbers in the plan's native confirmation.**
+   - Today it writes "1 rework rounds" and "5000000 tokens".
+   - After: singular and plural, and grouped digits ("5,000,000 tokens").
+3. **A plan step's run in the Control room.**
+   - Today a run whose step failed its check by code is listed as Done (the Courier's run after the denied publication).
+   - After: the run's row says that its step's check failed, from the plan run's record.
+4. **A plan run past its deadline.**
+   - Today a plan run waiting for the person stays WAITING past its deadline, and the window says so nowhere.
+   - After: the plan's page and the Control room say that the deadline passed and when. No step starts after it, as today (ADR-034's limits).
+5. **Changing a plan from the window.**
+   - Today only `ctl plan update` can make a new version.
+   - After: Workflows gains "Change this plan". It opens the current version in the plan editor of T6.5 and saves a new draft version, checked when written, as `plan update` is. Running it still needs the native confirmation.
+6. **An Investigator called `inbox.read` with a document's name** (its first two attempts in W4 live).
+   - After: the tool's description (T5.18) and its refusal text say that it takes an inbox file's id from `inbox.list`, and name the tool that reads a document.
+   - An eval case of the skill that met it covers it.
+
+**Tests first:**
+- the fast frontend tests (Vitest) for 2, 3, 4 and 5;
+- the native confirmation's text for 1 and 2, in the shell's tests;
+- the window test (`ci/ui-suite.sh`) for 5;
+- a builtin-tool test for 6.
+
+Done when: the tests pass and the UI suite passes 20 consecutive runs.
+
+## T7.3 — Backups
+
+- **What a backup holds** (`architecture.md` §11.4):
+  - the database at one instant, copied inside one read transaction, either by SQLite's online backup or by `VACUUM INTO`, whichever `rusqlite` supports as documented with the features already enabled; if a new feature is needed, its row is updated first;
+  - the sources, artifacts and skill packages that copy refers to;
+  - a manifest with each file's SHA-256 and size, the schema version, Delego's version, when it was made, and the head of every event stream.
+- **What it never holds:** a key, a token or anything else in Credential Manager. Opaque provider state stays sealed, as it is in the database, and cannot be opened on another computer (T7.4).
+- **Made while work goes on.**
+  - Content files never change once written, so they are copied after the database.
+  - A backup holds a lock that stops retention (T7.9) and startup reconciliation from deleting a file it still has to copy.
+  - A backup that fails leaves no folder that looks complete: it is written under a temporary name and renamed when its manifest is written last.
+- **When.**
+  - Every day, when Core runs and the newest automatic backup is more than 24 hours old.
+  - Before an update (T7.8) and before a migration (T7.5).
+  - On the person's request.
+- **Kept.** Automatic backups go in `<data dir>\backups`, and the last 7 are kept. Those made before an update or a migration are kept apart, the last 3.
+- **"Back up to…"** writes one to a folder the person chooses, through a Windows folder dialog. If the dialog needs new code in `delego-win`, that code is reviewed independently. The window says that a backup outside the data folder holds the documents in clear.
+- **`ctl`:** `backup now [--to <folder>]`, `backup list`, `backup verify <folder>`.
+- **Settings → Engine** shows the backups: when, where, size, and whether each verifies.
+- **Tests first** (`apps/engine/tests/backup.rs`, the gate's part `q15_*`):
+  - a backup made with a run in its model call and an approval pending holds both, and its manifest verifies;
+  - a changed, missing or added file in a backup is reported by `backup verify`;
+  - a backup holds no secret: the test stores a known test credential and searches every byte of the backup for it;
+  - retention and reconciliation do not delete a file a running backup still copies;
+  - a backup cut off before its manifest leaves no complete-looking folder;
+  - only 7 automatic backups and 3 update or migration backups are kept.
+
+Done when: the tests pass, `architecture.md` §11.4 says what was built, and the recovery suite passes 20 consecutive runs with a backup made during it.
+
+## T7.4 — Restore
+
+- **Into an empty data folder only.** A restore refuses a folder that holds a database, so it never overwrites anything.
+  - It runs while no Core holds that folder: Core's pipe is taken before it opens the database (T3.1).
+  - It checks the manifest's hashes first and copies nothing from a backup that does not verify.
+- **Afterwards Core starts as after a crash:**
+  - startup reconciliation;
+  - the recovery of runs in flight; an operation whose effect is unknown is reconciled, never retried blindly;
+  - every stream's head checked against the manifest's.
+- **Where it is offered:**
+  - the window's first start, on an empty data folder ("Restore from a backup…");
+  - `delego-engine --role restore --data-dir <empty folder> --from <backup>`.
+- **Keys must be entered again** (Q15).
+  - Providers, accounts and tool servers show which key or token is missing. The window lists them in one place.
+  - An operation waits for its account, as today (ADR-033).
+  - A model call with no key fails its run today (`delego-models` gateway). Q15 needs the run to wait for its key instead, and that extends ADR-033 to model calls. **This is asked of Silviu first**, as an ADR amendment.
+- **Opaque state that cannot be opened** (Q15).
+  - DPAPI keys do not travel to another computer. A run whose sealed state cannot be opened continues in a new model segment (`model-gateway.md` §7), with its portable state only.
+  - An event records why, and the run's page says so. Nothing is replayed that could not be opened, and the run does not fail for it.
+- **Tests first** (`q15_*`):
+  - a restore into a folder that holds a database is refused;
+  - a backup with one changed byte is refused before anything is copied;
+  - after a restore, the pending approval is still pending for its exact digest, and the run in its model call recovers and finishes on the scripted model;
+  - with the testkit sealer refusing to open, the run continues in a new segment; the event is recorded, and no opaque state reaches the next request;
+  - every stream verifies, and its head matches the manifest's.
+
+Done when: the tests pass and `README.md` says how to restore.
+
+## T7.5 — Migrations behind a backup
+
+- **Before Core migrates**, when the database's schema is older than the build's, it makes a backup (T7.3) and records which backup that was. If the backup fails, Core does not migrate and does not start, and the window says why.
+- **A migration that fails** leaves the database as it was, as today (one transaction), and the backup stays.
+- **An older Delego** on a newer database is refused, as today (`NewerSchema`). The message now names the pre-migration backup to restore if the person wants to go back.
+- **Tests first** (`q16_*`):
+  - a database at migration 31 (M6's last), made by a test from the migration files, is backed up and then migrated;
+  - its runs and pending approvals are unchanged, and each approval still matches its digest;
+  - a migration made to fail leaves the database and the backup unchanged;
+  - a full disk, simulated by a failpoint at the backup, stops the start with the reason.
+
+Done when: the tests pass and the recovery suite passes 20 consecutive runs.
+
+## T7.6 — The installer and Delego's version
+
+- **The workspace version becomes 0.7.0.** Each later package raises it. The version is shown in Settings and in diagnostics (T7.11).
+- **The bundle target is NSIS only**, installed for the current user, needing no administrator (`bundle.windows.nsis.installMode` `"currentUser"`, as documented by Tauri v2). Today the target is `"all"`.
+- **The package holds both executables**, the desktop and `delego-engine.exe` beside it, as the shell expects. The way to bundle the second (sidecar or resource) is taken from Tauri's documentation and checked on the installed folder.
+- **WebView2.** Windows 11 ships the runtime, so the bootstrapper default stays (`downloadBootstrapper`). The installer adds nothing that downloads at install time unless the runtime is missing.
+- **The install folder is not the data folder.**
+  - Tauri's default folder for a per-user install is checked against `%LOCALAPPDATA%\Delego`, and moved if they would be the same.
+  - Uninstalling never deletes the data folder.
+- **Build-time downloads.** What the Tauri bundler downloads to make an NSIS installer is checked in its source. Each download and its hash is recorded in `docs/dependencies.md`, and it is pinned or verified.
+- **No test-support code in the package.** The architecture test that keeps it out of release builds (`tests/architecture`, `real_workspace.rs`) covers both executables. T7.10's verifier joins its list when it exists.
+- **Tests first:**
+  - a script builds the package and lists what it installs and where;
+  - a test installs it silently into a temporary user folder, starts it with a test data folder and finds Core healthy, uninstalls it, and finds the data folder untouched.
+
+Done when: the package installs, starts and uninstalls on this computer in a test location (with Silviu's yes, T7.0's rule), and `README.md` says how to build it.
+
+## T7.7 — Delego's signing key and signed packages
+
+- **The key.**
+  - A small tool generates an Ed25519 key with ring and stores it in Credential Manager (`delego/signing/release`). It prints nothing of the key; its public half goes into the source.
+  - An agent may run it, as it may run a recording with a stored key (`AGENTS.md`).
+- **Signing.** A script signs a package's manifest (product, version, the installer's SHA-256 and size) with the stored key. It never prints, logs or copies the key.
+- **Checking** (in Core, reviewed independently): a package is accepted only if:
+  - its signature verifies with the public key compiled into the running build;
+  - its manifest names Delego;
+  - its version is newer than the running one;
+  - the installer's bytes match the manifest's hash and size.
+- **Tests use a test key** that only test builds know. A test also checks that the release build holds only the release public key.
+- **Losing the key** is written down plainly in `README.md`:
+  - copies already installed then accept no new package; the next version must be installed by hand;
+  - the key is not in any backup (T7.3).
+  Rotating it is a later decision.
+- **The dependency.** ring's row in `docs/dependencies.md` gains this direct use, and `cargo deny check` passes.
+- **Tests first:** a good package accepted; refused, each with its reason:
+  - another key;
+  - one changed byte in the manifest or the installer;
+  - the same or an older version;
+  - a manifest for another product;
+  - a signature over a different manifest.
+
+Done when: the tests pass and the independent review's findings are fixed with tests.
+
+## T7.8 — Updates from a file (ADR-030)
+
+- **Settings → Updates → "Install an update from a file…"**, through the Windows open dialog.
+- **Core checks the package** (T7.7) after copying it into `<data dir>\updates`, so what is installed is the copy it checked.
+- **The native confirmation** names the running version and the new one, says the package is signed with Delego's key, and says that work in progress pauses and continues after.
+- **On yes:**
+  1. Core records the intent and makes a backup (T7.3).
+  2. Core and its worker stop, as a shutdown that recovery already handles.
+  3. The shell checks the copied installer's hash once more, starts it silently, and exits.
+  4. The new version starts by itself. How the installer starts it is taken from Tauri's and NSIS's documentation.
+  5. Core migrates behind its own backup (T7.5) and recovers.
+- **What must not be lost** (Q16):
+  - runs in flight resume;
+  - pending approvals stay pending for the same digest;
+  - an operation whose effect is unknown is reconciled, never retried.
+  If the new version changes a tool's contract so that an old digest no longer matches, the approval is not silently dropped. The window says that it needs a new approval and why.
+- **Same-user malware** that swaps the copy between the check and the start is outside the pilot's claims (`architecture.md` §3). The second hash check narrows that window.
+- **Tests first** (`q16_*`):
+  - the check's refusals reach the window with their reasons;
+  - with a test key, a development build's update path, up to the point where the installer would start, records the intent, makes the backup and stops cleanly;
+  - after a restart on a newer build fixture, runs and approvals are as they were.
+  The full install from N to N+1 is the clean-machine job (T7.14).
+
+Done when: the tests pass, the independent review is done, and package 0.7.0 is built and signed. It is kept as the gate's version N.
+
+## T7.9 — Retention
+
+- **Run payloads are deleted 90 days after the run ends** (Silviu, T7.0). This covers:
+  - model messages and tool results (`payloads`);
+  - sealed opaque state;
+  - a plan run's notes (M6, ADR-034).
+  Each deletion leaves a tombstone with the payload's hash, so `events verify` still passes.
+- **Kept:** the run, its events, its summary, the artifacts it produced, and memory the person kept.
+- **A memory item that rests on a deleted note** keeps its own statement. Its page says that its source was deleted (`architecture.md` §18: "triggers review of dependent memory").
+- **Documents and sources** are not run payloads. They stay until the person removes them.
+- **Logs** are deleted after 30 days.
+- **Backups** follow T7.3's rule. Settings says honestly that a deleted payload stays in a backup until that backup is replaced, and in any copy made elsewhere.
+- **Settings → Retention:** 30 days, 90 days, a year, or never. The change is a setting the person makes in the window. It widens nothing.
+- **Core sweeps once a day**, in short transactions: never one long one, and never one held across anything slow. It records each sweep (how many payloads, which rule). A sweep cut off by a crash continues the next time.
+- **A migration** adds the tombstones and the retention setting. This is the migration N+1 applies at the gate (T7.14).
+- **The ledger changes**, so they are reviewed independently.
+- **Tests first:**
+  - a run that ended 91 days ago (Core's test clock) loses its payloads and keeps its events, summary and artifacts, and its chain verifies;
+  - one that ended 89 days ago keeps everything;
+  - a run still going is never swept;
+  - a payload a running backup still copies is not deleted until the backup ends;
+  - "never" sweeps nothing;
+  - a crash mid-sweep (a failpoint) leaves only whole deletions, and the next sweep finishes the work.
+
+Done when: the tests pass, the review is done, and `architecture.md` §18 says what was built.
+
+## T7.10 — Run bundle export and its verifier (Q21, bundle)
+
+- **`run export <id> <folder>`**, and "Export proof…" on a run's page, through the Windows save or folder dialog. The bundle is a folder (`architecture.md` §15.1) holding:
+  - the run's events, and its plan run's if it was a step;
+  - the payloads still kept;
+  - the context manifests and receipts;
+  - the artifacts it produced, with their hashes;
+  - a manifest with the chain head, Delego's version and the time of export.
+- **A small verifier** checks a bundle with nothing else installed. It is a separate executable that uses only the canonical JSON and hashing code Delego already has, plus a written procedure (`docs/bundle.md`) that someone can follow with any SHA-256 tool and RFC 8785.
+- **It reports the first thing that does not verify:**
+  - an event changed, deleted, inserted or reordered;
+  - an artifact changed;
+  - a missing file;
+  - a manifest head that does not match.
+- **The chain head** in an older bundle also lets `events verify <run> --head <bundle>` see newer events cut off in the database, which the chain alone cannot see (`architecture.md` §15.1).
+- **What a bundle holds** is the run's own data, at its data class. The export says so before writing, and writes only where the person chose.
+- **Tests first** (`q21_bundle_*`): an untouched bundle verifies; each tampering above is reported at its first broken item; the verifier runs from another folder with no data folder; a bundle exported before a retention sweep still verifies after it.
+
+Done when: the tests pass and `quality-gates.md` names the bundle tests.
+
+## T7.11 — Diagnostics
+
+- **Settings → Engine** shows:
+  - Core and its worker: running, since when, their versions;
+  - the database: schema version, size, and "Check the database" (`PRAGMA integrity_check`, on request);
+  - the content store: files whose bytes are missing or changed, from reconciliation;
+  - backups and the last retention sweep;
+  - the logs folder and its size.
+- **"Save diagnostics…"** writes one file through the save dialog. It holds the facts above, plus error kinds and counts from the last 7 days.
+  - It never holds raw log lines, keys, tokens, document content, payloads or model text.
+- **`ctl diagnostics [--to <file>]`**.
+- **Tests first:**
+  - with a known test credential, a confidential document and a model answer in the data folder, the diagnostics file holds none of them;
+  - "Check the database" reports a database corrupted on purpose.
+
+Done when: the tests pass and the window test opens Settings → Engine.
+
+## T7.12 — Notifications and the tray icon
+
+- **A tray icon.** It shows how many things wait for the person, and offers Open and Quit. Closing the window can leave Delego in the tray (a setting).
+- **A Windows notification** when an approval, a question or a plan step starts waiting for the person. Clicking it opens the window at that item.
+- **The notification's words** are Delego's own sentence, plus names the person gave (an account's, an agent's, a plan's). It never carries text a model wrote. A notification is outside the WebView and its rendering rules, so model text could pass for Delego there.
+- **Settings → Notifications:** pop up, quietly (tray count only), off (`ux.md` §4.9).
+- **Start with Windows**, off unless the person turns it on, so routines fire after a restart.
+- **Built in the shell's Rust side.** The WebView gets no new permission.
+  - Tauri's tray support is a feature of the existing `tauri` crate.
+  - A notification uses the Windows API through `delego-win` (reviewed) or a plugin. Each is checked in its documentation and `docs/dependencies.md` first.
+- **Tests first:**
+  - the notification text builder: no model text in any case, model text in a step's note or a question included;
+  - the window test: an approval makes the tray count 1, and answering it makes it 0.
+
+Done when: the tests pass, the UI suite passes 20 consecutive runs, and `ux.md` §9's row says it is done.
+
+## T7.13 — The bounded relationship view (ADR-020)
+
+- **"Related" on the page of a run, an artifact or a document** shows its neighbourhood. The relations are `architecture.md` §17's:
+  - run used skill version;
+  - run called tool version via connection;
+  - run used provider and model;
+  - run retrieved document version; run included document version;
+  - artifact cites document version;
+  - artifact generated by run;
+  - routine triggered task;
+  - plan run had step.
+  "Retrieved", "included" and "cited" stay distinct.
+- **Bounded.**
+  - At most 2 steps away, and at most 50 items, with "more" when there are more.
+  - Filtered by data class and workspace, as every list is.
+- **A query over the relational records** (`relations.neighbourhood`), with no graph database. Its target is 200 ms for 2 steps on a database of 10,000 runs, measured in a test with generated data. If the target fails, it is reported before any other storage is considered (ADR-020).
+- **A list grouped by relation**, readable by keyboard and screen reader. No drawn graph in M7.
+- **Model-proposed relations** do not exist, so none is shown.
+- **Tests first:**
+  - each relation found from its records;
+  - an item above the person's view filtered out;
+  - the limit and "more";
+  - the timing target;
+  - the fast frontend test of the grouped list.
+
+Done when: the tests pass and `architecture.md` §17 says what was built.
+
+## T7.14 — The clean-machine workflow (Q15, Q16, Q21 bundle)
+
+- **`.github/workflows/clean-machine.yml`**, `workflow_dispatch` only, never on push.
+- **Version N** is package 0.7.0 (T7.8). **Version N+1** is the package built from the gate's commit, with T7.9's migration. Both are signed locally with Delego's key; CI never holds it. How N reaches the runner is chosen by the minutes it costs: kept as a draft release asset of the private repository, or rebuilt from its tag.
+- **Job 1** (a fresh runner):
+  1. install N;
+  2. make a run in its model call against a fake model server on 127.0.0.1 (a LOCAL provider), plus a pending approval;
+  3. back up and export a run bundle, both uploaded as workflow artifacts;
+  4. update to N+1 from its file;
+  5. check that the runs resume and the approval is still pending for its digest, and that the migration ran behind a backup.
+- **Job 2** (another fresh runner):
+  1. install N;
+  2. restore job 1's backup;
+  3. check Q15's results, including the new segment for opaque state the runner's DPAPI cannot open, and the keys listed for re-entry;
+  4. verify the bundle with the verifier alone, before installing anything.
+- **Open until this task:** how a release build makes a pending approval on a clean runner. Release builds hold no test-support code and complete approvals in the native confirmation. The way is chosen from what release builds allow: the native confirmation driven through UI Automation, as `ci/ui-suite.sh` does, or a data folder prepared by the development build of the same version. If neither works, Silviu is asked before anything else is changed.
+- **Its cost** is measured on its first run and recorded with the run's id.
+
+Done when: one run of the workflow passes on the gate's commit.
+
+## T7.15 — Gate tests, suites, walkthrough
+
+- **Gate tests by id.** `q15_*`, `q16_*` and `q21_bundle_*` are listed in `quality-gates.md`, so `ci/check-gate-tests.sh` protects them.
+- **The suites, 20 consecutive runs each:** recovery, network and UI.
+- **Authority unchanged.** The policy tests and Q4 to Q6 pass without a change. The milestone records each independent review.
+- **The walkthrough** (`docs/review/M7-daily-use.md`), in plain words:
+  - what was built and why;
+  - how to back up, restore, update, export and verify;
+  - what is kept and for how long;
+  - what the notifications say.
+- **The manual part of Q15 and Q16** on Silviu's computer, through computer use, in a test data folder and a test install location:
+  - install, back up, restore, update;
+  - a notification seen;
+  - a bundle verified.
+- **Then Silviu is asked** whether to install Delego for his daily use. That install would migrate his real data folder behind a backup.
+
+Done when: the gate passes.
+
+---
+
+## Not in M7
+
+- **Authenticode signing.** Before a public release (ADR-025, ADR-026).
+- **Looking for updates on the internet** (ADR-030). Once a public place to publish them exists.
+- **Compaction of long runs** (external audit F5). Its own ADR, when a workload meets it.
+- **Prices and cost** (external audit §4). Usage is recorded; prices are not.
+- **Answers streamed to the window** (external audit F9).
+- **ADR-022 (OAuth), ADR-025 (licence), ADR-028 (local MCP containment).** Open or proposed, unchanged.
+- **Encrypted backups.** Silviu chose plain backups (T7.0). Encryption can come back as an idea.
+- **A drawn relationship graph**, and model-proposed relations.
+- **`ideas.md` I-15** (organizational knowledge). Decided after M7's gate.
+
+## Exit gate
+
+- [ ] Q15, Q16 and Q21 (bundle) pass on a clean Windows machine: the clean-machine workflow's run (T7.14).
+- [ ] The manual part of Q15 and Q16 is done on Silviu's computer, in a test data folder (T7.15).
+- [ ] Every earlier gate still passes: Windows CI on the gate's commit.
+- [ ] The recovery, network and UI suites pass 20 consecutive runs each.
+- [ ] `q15_*`, `q16_*` and `q21_bundle_*` are protected by `ci/check-gate-tests.sh`.
+- [ ] Each change to `delego-ledger`, the dispatcher, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
+- [ ] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
+- [ ] Silviu confirms the walkthrough.
+
+Then M8 (expansion by evidence) is planned with what M7 taught us, and `ideas.md` I-15 is decided.

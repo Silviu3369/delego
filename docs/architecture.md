@@ -619,6 +619,11 @@ As built (T2.12, `delego_artifacts::store`): artifacts and sources share one con
 
 A backup is a consistent set: SQLite online backup of the database, plus the referenced sources, artifacts and skill packages, plus a manifest with hashes. Secrets are not included; a restore may require signing in again. Opaque provider state (`model-gateway.md` §7) is encrypted with a key bound to the user and machine (DPAPI). After a restore on another machine or account it cannot be decrypted, and the affected runs continue in a new model segment. A backup feature is not done until a restore on a clean machine passes Q15.
 
+Decided (Silviu, 7 Dec 2026, M7 T7.0):
+- **Automatic backups.** One every day and one before every update and migration, in the data folder. The last 7 daily backups are kept.
+- **"Back up to…".** It writes a backup to a folder the person chooses.
+- **Not encrypted**, like the database itself. The window says that a copy outside the data folder holds the documents in clear.
+
 ---
 
 ## 12. Skills
@@ -858,6 +863,8 @@ A projection over relational records; not a database, not memory, not the engine
 ## 18. Data lifecycle
 
 Every persistent class has a retention policy. Deletion removes searchable payload, keeps permitted tombstones and hashes for audit consistency, invalidates derived indexes and triggers review of dependent memory. Run payloads may expire before artifacts. Backup retention is separate and stated honestly.
+
+Decided (Silviu, 7 Dec 2026, M7 T7.0): a run's payloads are deleted 90 days after it ends. The person can choose 30 days, a year or never in Settings. Built in M7 T7.9.
 
 ---
 

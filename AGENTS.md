@@ -16,7 +16,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M7 — daily-use hardening (`docs/architecture.md` §21).** Its task list, `docs/milestones/M7-daily-use-hardening.md`, is written first, in full, using what M6 taught us; then its tasks are done in order. (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584; M5's on 1 Dec 2026, Windows CI run 46649720238; M6's on 7 Dec 2026, Windows CI run 47703582321; M5's and M6's each with Silviu's confirmation of its walkthrough.)
+**Current milestone: M7 — daily-use hardening (`docs/architecture.md` §21).** Its task list, `docs/milestones/M7-daily-use-hardening.md`, was written on 7 Dec 2026 with Silviu's decisions (T7.0); its tasks are done in order, from T7.1. (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584; M5's on 1 Dec 2026, Windows CI run 46649720238; M6's on 7 Dec 2026, Windows CI run 47703582321; M5's and M6's each with Silviu's confirmation of its walkthrough.)
 Update this line when a milestone gate passes.
 
 ## How to work

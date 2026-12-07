@@ -1244,4 +1244,4 @@ Done when: the gates pass on Windows CI and the walkthrough is written.
 - [x] The recovery, network and UI suites each pass 20 consecutive local runs: T6.11 (6 Dec 2026)
 - [x] Silviu tries a plan from the window, and `docs/review/M6-agent-teams.md` is written and he confirms he can follow it: the plan run by Claude in the release window through computer use at his request, with both native confirmations as he chose (6 Dec 2026; T6.11's status), and his confirmation of the walkthrough (7 Dec 2026)
 
-Then M7's task list (daily-use hardening) is written in full, using what M6 taught us.
+Then M7's task list (daily-use hardening) is written in full, using what M6 taught us: `docs/milestones/M7-daily-use-hardening.md`, written on 7 Dec 2026.
