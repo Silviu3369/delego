@@ -416,6 +416,7 @@ Choices made where the task left room, each written in §11.1:
 - `apps/engine/tests/link.rs`: `q16_the_shell_says_why_the_core_it_started_did_not_start`. The shell's error names the newer schema version, within 20 seconds.
 - `crates/delego-storage/tests/storage.rs`: `a_database_older_than_the_build_says_which_migrations_are_pending_and_changes_nothing`, `pending_migrations_refuse_a_newer_or_a_changed_database`, `a_snapshot_of_a_database_file_copies_it_as_it_is_without_migrating_it`.
 - Unit tests in `migration.rs`: the handover reads back as written, and an older Delego names the newest backup it can open.
+- **A race in the tests' setup, found by CI** (run 48109562117). The tests stop Core, then change its database. The stopped Core's worker ends with Core's job a moment later: here, about 50 ms in 5 starts out of 6. While it still held the database, the test's connection left the write-ahead log behind, and the test's own check ("nothing waits in the write-ahead log") failed on CI. The tests now wait until no process holds the database file (`released`) before changing it. Every check is unchanged.
 
 **Review.** No crate the security rules name as critical changed. The migration only calls `delego_ledger::record_workspace_event`, which already existed. So no independent review was required.
 

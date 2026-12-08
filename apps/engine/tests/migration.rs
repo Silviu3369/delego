@@ -136,6 +136,9 @@ fn as_m6_left_it(dir: &Path) {
         32,
         "this test undoes migration 32; extend it for the next one"
     );
+    // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
+    // holds the database, closing the connection below would leave the write-ahead log behind.
+    released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
         connection
@@ -152,6 +155,28 @@ fn as_m6_left_it(dir: &Path) {
         std::fs::metadata(dir.join("delego.db-wal")).map_or(true, |wal| wal.len() == 0),
         "nothing waits in the write-ahead log"
     );
+}
+
+/// Waits until no process holds `path` open: it opens only with no sharing at all. Panics after
+/// 30 s.
+fn released(path: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+        {
+            Ok(_) => return,
+            Err(error) => assert!(
+                Instant::now() < deadline,
+                "{} is still held: {error}",
+                path.display()
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A Core that does work, then is stopped: a document, a run waiting for its approval.
@@ -585,6 +610,7 @@ fn q16_an_older_delego_refused_a_newer_database_names_the_backup_made_before_the
         .to_string_lossy()
         .into_owned();
     // A newer build migrated it further: this build is now the older Delego.
+    released(&dir.join("delego.db"));
     Connection::open(dir.join("delego.db"))
         .expect("database")
         .execute(
