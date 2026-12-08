@@ -987,6 +987,23 @@ fn round_trip_of_every_message_kind() {
             bytes: 4096,
             backup: Some(backup_view()),
         }),
+        Message::ProviderResume(ProviderResume {
+            provider_id: "hosted".to_string(),
+        }),
+        Message::ProviderResumed(ProviderResumed {
+            provider_id: "hosted".to_string(),
+            requeued_runs: vec!["run".to_string()],
+        }),
+        Message::CredentialList(CredentialList {}),
+        Message::CredentialListing(CredentialListing {
+            credentials: vec![CredentialView {
+                kind: "PROVIDER".to_string(),
+                id: "hosted".to_string(),
+                name: "hosted".to_string(),
+                credential_ref: "delego/provider/hosted".to_string(),
+                status: "MISSING".to_string(),
+            }],
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);

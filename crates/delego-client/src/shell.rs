@@ -35,9 +35,10 @@ use delego_protocol::{
     ConnectionNameView, DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, Envelope,
     ErrorBody, EventsVerify, GrantScope, HealthGet, InboxAdd, Message, ModelEnable, ModelQualify,
     PassageGet, ProviderAdd, ProviderGet, ProviderList, ProviderModels, ProviderRemove,
-    ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents, RunGet, RunList,
-    RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit, ToolDecision, ToolList,
-    ToolServerList, ToolServerView, WatchlistGet, WatchlistSet, change_subject,
+    ProviderResume, ProviderSetEnabled, ProviderTest, RunAnswer, RunCancel, RunCheck, RunEvents,
+    RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief, TaskSubmit,
+    ToolDecision, ToolList, ToolServerList, ToolServerView, WatchlistGet, WatchlistSet,
+    change_subject,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -132,6 +133,13 @@ pub const COMMANDS: &[&str] = &[
     "backup_now",
     "backup_choose",
     "backup_verify",
+    // M7 T7.4: the window's first start on a data folder with no workspace: a new one, or a
+    // backup restored into the empty folder (chosen in the shell's dialog); and which keys and
+    // tokens are missing on this computer.
+    "workspace_get",
+    "workspace_new",
+    "restore_choose",
+    "credential_list",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -689,6 +697,22 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             parse::<BackupArgs>(args)?;
             return Err(dialog_command());
         }
+        // M7 T7.4: answered by the shell itself, never sent to Core as they come.
+        "workspace_get" | "workspace_new" => {
+            parse::<WorkspaceArgs>(args)?;
+            return Err(Rejection::new(
+                "shell_command",
+                "this command is answered by the shell; it is not sent as it comes",
+            ));
+        }
+        "restore_choose" => {
+            parse::<WorkspaceArgs>(args)?;
+            return Err(dialog_command());
+        }
+        "credential_list" => (
+            Message::CredentialList(parse::<delego_protocol::CredentialList>(args)?),
+            "credential.listing",
+        ),
         "backup_verify" => {
             let verify: delego_protocol::BackupVerify = parse(args)?;
             if verify.folder.is_some() {
@@ -2543,6 +2567,8 @@ pub enum Pick {
     TableCsv,
     /// A folder for a backup, outside Delego's data folder (M7 T7.3).
     BackupFolder,
+    /// A backup's folder to restore into the empty data folder (M7 T7.4).
+    RestoreFolder,
 }
 
 /// Shows the native dialog for a `Pick` and answers, once the person has closed it, with the
@@ -2684,6 +2710,78 @@ pub async fn backup_to(
         .await
         .map_err(link_rejection)?;
     answer(&prepared, &envelope)
+}
+
+/// The WebView's arguments of `workspace_get`, `workspace_new` and `restore_choose`: none.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceArgs {}
+
+/// Whether this data folder has no workspace yet (M7 T7.4): the window then offers to start a
+/// new one or to restore a backup, and no Core runs until the person chose.
+pub fn workspace_state(link: &CoreLink, args: Value) -> Result<Value, Rejection> {
+    parse::<WorkspaceArgs>(args)?;
+    Ok(json!({"kind": "workspace.state", "body": {"new": link.is_held()}}))
+}
+
+/// Starts a new workspace (M7 T7.4): the link is released and Core started, which makes it.
+pub async fn start_workspace(link: &CoreLink, args: Value) -> Result<Value, Rejection> {
+    parse::<WorkspaceArgs>(args)?;
+    link.release();
+    let envelope = link
+        .request(Message::HealthGet(HealthGet {}))
+        .await
+        .map_err(link_rejection)?;
+    if let Message::Error(error) = envelope.message {
+        return Err(core_rejection(&error));
+    }
+    Ok(json!({"kind": "workspace.state", "body": {"new": false}}))
+}
+
+/// Restores a backup into the empty data folder (M7 T7.4): the person chooses its folder in the
+/// shell's dialog; the engine checks it whole before it copies anything and refuses a folder
+/// that holds a database. Only then is the link released and Core started, as after a crash.
+/// The WebView names no path; the answer carries only what the restore reports.
+pub async fn restore_from(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    parse::<WorkspaceArgs>(args)?;
+    if !link.is_held() {
+        return Err(Rejection::new(
+            "not_empty",
+            "Delego already has a workspace in this data folder; a backup is restored only into              an empty one",
+        ));
+    }
+    let choice = choose(Pick::RestoreFolder)?.await.unwrap_or(None);
+    let from = choice.ok_or_else(|| {
+        Rejection::new("not_chosen", "no backup was chosen; nothing was restored")
+    })?;
+    let restored = link
+        .restore(&from)
+        .await
+        .map_err(|reason| Rejection::new("not_restored", format!("not restored: {reason}")))?;
+    link.release();
+    let envelope = link
+        .request(Message::HealthGet(HealthGet {}))
+        .await
+        .map_err(link_rejection)?;
+    if let Message::Error(error) = envelope.message {
+        return Err(core_rejection(&error));
+    }
+    let field = |name: &str| restored.get(name).cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "kind": "workspace.restored",
+        "body": {
+            "backup_id": field("backup_id"),
+            "kind": field("kind"),
+            "made_at_ms": field("made_at_ms"),
+            "files": field("files"),
+            "bytes": field("bytes"),
+            "streams": field("streams"),
+        }
+    }))
 }
 
 /// The WebView's arguments of `table_save_csv`: only the table's artifact.
@@ -2989,9 +3087,34 @@ pub async fn enter_key(
         credential_ref: credential_ref.clone(),
     };
     prompt_and_store(asked, prompt, store).await?;
+    // M7 T7.4 (Silviu, 8 Dec 2026): the runs waiting for this provider's key go on, as an
+    // account's do (ADR-033). The message names the provider only, never the key.
+    let not_told = |why: String| {
+        Rejection::new(
+            "not_resumed",
+            format!(
+                "the key was stored, but Delego could not tell the runs waiting for the                  provider: {why}; enter the key again to retry"
+            ),
+        )
+    };
+    let resumed = link
+        .request(Message::ProviderResume(ProviderResume {
+            provider_id: provider.provider_id.clone(),
+        }))
+        .await
+        .map_err(|error| not_told(error.to_string()))?;
+    let requeued = match resumed.message {
+        Message::ProviderResumed(resumed) => resumed.requeued_runs.len(),
+        Message::Error(error) => return Err(not_told(error.message)),
+        other => return Err(not_told(format!("Core answered `{}`", other.kind()))),
+    };
     Ok(json!({
         "kind": "key.stored",
-        "body": {"provider_id": provider.provider_id, "credential_ref": credential_ref}
+        "body": {
+            "provider_id": provider.provider_id,
+            "credential_ref": credential_ref,
+            "resumed_runs": requeued
+        }
     }))
 }
 

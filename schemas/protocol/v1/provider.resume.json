@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.resume` (M7 T7.4): the person stored the provider's key again, so the runs\nwaiting for it (`PROVIDER_UNAVAILABLE`, the provider refused its key or it was not stored) go\non. The key itself never crosses the pipe. A disabled provider's runs stay waiting.",
+  "properties": {
+    "provider_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider_id"
+  ],
+  "title": "ProviderResume",
+  "type": "object"
+}

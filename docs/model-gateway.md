@@ -218,6 +218,12 @@ Opaque state is stored encrypted at rest with the run, is never shown as an audi
 
 Switching provider or model creates a new segment. Portable state is: task, acceptance criteria, verified facts, selected evidence, tool receipts and a run summary. Opaque state does not cross segments. Switching never widens authority.
 
+After a restore (M7 T7.4, gate Q15): opaque state is sealed with DPAPI for the user on one computer, so after a restore on another computer it does not open.
+- **What happens.** A run whose sealed state does not open goes on in a new segment, on the same provider and model, with its portable state only: the conversation, the tool calls and results and their sources, never the opaque state of the calls before. The run does not fail and replays nothing it cannot read.
+- **When it applies.** Only to state sealed before the restore: operations created at or before `sealed_before_ms` of the workspace's latest `workspace.restored` event. State that does not open and was sealed after the restore is changed state, and the run stops as before (`a_changed_sealed_state_stops_the_run_instead_of_losing_it`).
+- **What it records.** `model.segment_started` on the run's stream: `from_model_step` (the segment's first model call), the reason, and the sealer's error. The run's page says so in words. From then on the run rebuilds without opening the state of the calls before that step.
+- **Tests.** `q15_provider_state_sealed_before_a_restore_that_does_not_open_starts_a_new_segment` and the two that stop (`crates/delego-runtime/tests/engine.rs`), with `delego_testkit::MovableSealer` standing in for two computers. `q15_a_run_whose_provider_state_does_not_open_after_a_restore_continues_in_a_new_segment` (`apps/engine/tests/restore.rs`) does the same through real processes: a development worker seals with a different DPAPI purpose when `dev-sealer` is in the data folder.
+
 ---
 
 ## 8. Streaming
@@ -248,7 +254,7 @@ Qualification across sessions (7 Nov 2026): a full qualification a provider stop
 
 Listing (6 Nov 2026): `ctl provider models <id>` makes one `GET` per page through the same egress rules and credential as a model call (`HttpGateway::list_models`; each adapter has `models_request` and `decode_models`; the Messages list is paged, at most 10 pages), checks every id (text, at most 256 characters, no control characters) and enables nothing: `model enable` still takes the id the user chooses. An error status maps like a model call's (a refused key is `Auth`). Not every endpoint lists: DeepSeek's Anthropic-compatible endpoint answers 404 (sources.md), and the user gives the model id from the provider's documentation.
 
-As built: retryable errors wait `RETRY_DELAY` and are retried up to the run's `model_attempts`; an `Auth` error (since 6 Nov 2026) is never retried and never fails the run: the attempt closes, the run waits with `PROVIDER_UNAVAILABLE` and says the provider refused the credential; once the key is replaced, `ctl provider enable <provider>` queues it again and the same model call is made once more (test: `a_refused_credential_makes_the_run_wait_never_retry_and_never_fail`).
+As built: retryable errors wait `RETRY_DELAY` and are retried up to the run's `model_attempts`; an `Auth` error (since 6 Nov 2026) is never retried and never fails the run: the attempt closes, the run waits with `PROVIDER_UNAVAILABLE` and says the provider refused the credential; once the key is replaced, `ctl provider enable <provider>` queues it again and the same model call is made once more (test: `a_refused_credential_makes_the_run_wait_never_retry_and_never_fail`). A key missing on this computer, as after a restore on another one, is the same `Auth` wait: the gateway reads the key right before each request. Since M7 T7.4 (Silviu, 8 Dec 2026), entering the key in the window queues again the runs pinned to that provider (`provider.resume`, if the provider is enabled), as an account's token does (ADR-033). From the command line: `save-key.ps1`, then `ctl provider resume <id>`. `ctl key list` and Settings → Keys and tokens show which keys are missing (test: `q15_a_run_waits_for_its_providers_key_and_goes_on_once_it_is_entered`).
 
 ---
 

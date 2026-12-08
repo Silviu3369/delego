@@ -653,7 +653,33 @@ As built (M7 T7.3, `apps/engine/src/backup.rs`, migration 0032):
   - `apps/engine/tests/backup.rs` (`q15_*`): a run in its model call and a pending approval in the copy with the same digest, and the manifest's heads; a changed, missing or added file; no secret; reconciliation waits for a backup held in its copy (failpoint `backup.copying=wait`); cut off before the manifest (failpoint `backup.before_manifest`); daily backups with the test clock and only 7 kept.
   - `apps/engine/src/backup.rs`: the 3 made before a change, kept apart.
   - The recovery suite: `q15_core_killed_during_a_backup_leaves_no_complete_backup_and_the_work_recovers`.
-- **Not yet built.** Restore (T7.4) reads this manifest.
+
+Restore, as built (M7 T7.4, `apps/engine/src/restore.rs`):
+- **Only into an empty data folder.** A folder that holds a database (`delego.db`, or SQLite's `-wal`, `-shm` or `-journal` beside it) is refused. A restore never replaces work and never merges two histories.
+- **Only while no Core holds the folder.** The restore takes the folder's pipe first, as Core does (T3.1). A Core started meanwhile stops at once (exit 4), and a restore is refused while Core runs.
+- **Checked whole before anything is copied.** `backup::verify` reads every file the manifest lists (size and SHA-256, no file added, no path outside the folder). A backup that does not verify is refused, and nothing is copied from it. A schema version newer than this build knows is refused too.
+- **Copied, then checked again.**
+  - Each content file is copied under `<name>.restoring`, checked against its hash, then renamed. A file already in the folder must have the same bytes.
+  - The database is copied to `delego.db.restoring` and checked: its SHA-256, its schema version, the head of every event stream against the manifest's, and every stream's chain (`delego_ledger::verify_chain`). Only then is it renamed to `delego.db`.
+  - A restore cut off before that rename leaves no database, so the folder is still empty. A Core started on it removes what the restore left, and a new restore starts over.
+- **Handed to Core.**
+  - `restored.json`, written before the rename, tells the next Core that this folder was restored. Core then records `workspace.restored` once, in the workspace's stream. It holds the backup's id and the time up to which provider state was sealed on the computer the backup came from (the last operation the restored database records).
+  - Core marks the backups the restored database lists from the old folder as outside this one, so rotation never removes them. Then it removes the handover. A failure stops Core's start, and the handover stays for the next one.
+- **Core starts as after a crash.** The startup reconciliation and recovery run as always. A run that was in its model call makes it again. A pending approval is still pending for its exact digest. An operation whose outcome was unknown is reconciled.
+- **Opaque provider state that cannot be opened.** It was sealed with DPAPI on the other computer (`model-gateway.md` §7).
+  - A run whose state sealed before the restore does not open goes on in a new model segment, with its portable state only. It records `model.segment_started` (the first model call of the segment, why, and the sealer's error), and the run's page says so. The run does not fail.
+  - State that does not open and was sealed after the restore still stops the run, as a changed blob always did.
+- **Keys and tokens are entered again.**
+  - `credential.list` (`ctl key list`; Settings → Keys and tokens) names every provider's key and every account's token, each as stored, missing or unreadable on this computer, never with its value. The Control room's Needs you says when one is missing.
+  - A run whose provider's key is missing waits with `PROVIDER_UNAVAILABLE`. Entering the key in the window (or `save-key.ps1`, then `ctl provider resume <id>`) queues it again (Silviu, 8 Dec 2026), as an account's token does (ADR-033).
+- **Where it is offered.**
+  - The window's first start on a data folder with no database: the shell's link is held, so no Core starts until the person chooses "Start a new workspace" or "Restore from a backup…". The backup's folder is chosen in the Windows dialog (`Pick::RestoreFolder`). The shell runs `delego-engine --role restore`, and starts Core only after the restore succeeded.
+  - From the command line: `delego-engine --role restore --data-dir <empty folder> --from <backup folder>`, which prints one JSON line and exits 0, or says why on stderr and exits 1.
+- **Tests.**
+  - `apps/engine/tests/restore.rs` (`q15_*`): a folder that holds a database is refused; a backup with one changed byte is refused before anything is copied; after a restore the pending approval is still pending for its exact digest and the run in its model call finishes; every stream verifies and its head matches the manifest's; a run whose provider state does not open continues in a new segment, with no opaque state in its next request; Core does not start while a restore copies (failpoint `restore.copying=wait`).
+  - `crates/delego-runtime/tests/engine.rs`: the new segment, and the run that stops when the restore does not explain it.
+  - `apps/engine/tests/providers.rs`: a run waits for its provider's key and goes on once it is entered; a missing account token is listed.
+  - `apps/engine/tests/link.rs` and Q8 (`q08_a_backup_is_restored_only_into_an_empty_folder_through_the_shells_own_dialog`): the shell's held link.
 
 ---
 

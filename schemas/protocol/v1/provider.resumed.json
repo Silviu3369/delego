@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `provider.resumed`: the runs queued again, each to make the same model call once more.",
+  "properties": {
+    "provider_id": {
+      "type": "string"
+    },
+    "requeued_runs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "provider_id",
+    "requeued_runs"
+  ],
+  "title": "ProviderResumed",
+  "type": "object"
+}

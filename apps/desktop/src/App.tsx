@@ -3,9 +3,10 @@ import { AgentPage, AgentsPlace } from "./Agents";
 import { Permissions } from "./Approvals";
 import { BackupsCard } from "./Backups";
 import { AssignWork } from "./Assign";
-import { call, type ApprovalView, type HealthStatus } from "./core";
+import { call, type ApprovalView, type HealthStatus, type WorkspaceRestored, type WorkspaceState } from "./core";
 import { ConnectionsPlace } from "./Connections";
 import { Home } from "./Home";
+import { KeysCard } from "./Keys";
 import { LibraryPlace } from "./Library";
 import { LaterPlace } from "./Later";
 import { RunView } from "./RunView";
@@ -13,6 +14,7 @@ import { Palette, Rail, placeLabel, type Place } from "./Shell";
 import { PageHead, Planned } from "./ui";
 import { WorkBoard } from "./Work";
 import { WorkflowsPlace } from "./Workflows";
+import { Welcome, restoredWords } from "./Welcome";
 import { describe } from "./words";
 import "./App.css";
 
@@ -20,9 +22,12 @@ import "./App.css";
 // is not running, so the first answer can take a few seconds. Then the places of ux.md §3
 // (T3.6a, T3.6b): the rail with the watchlist, the Control room, Work, Assign work, a task's
 // page with its conversation, the agents, Permissions, and the places later tasks build.
-// Nothing is kept between openings: every place reads Core.
+// Nothing is kept between openings: every place reads Core. M7 T7.4: on a data folder with no
+// workspace the window starts on Welcome, with no engine running, until the person starts a new
+// workspace or restores a backup.
 type Engine =
   | { state: "checking" }
+  | { state: "welcome" }
   | { state: "connected"; version: string }
   | { state: "unreachable"; reason: string };
 
@@ -60,6 +65,7 @@ function SettingsPlace({ version }: { version: string }) {
         <h3 className="block-title">Appearance</h3>
         <p>Light or dark, following Windows.</p>
       </section>
+      <KeysCard />
       <section className="card">
         <h3 className="block-title">Engine</h3>
         <p>{`Delego engine ${version}. Closing this window does not stop any work; the engine keeps running.`}</p>
@@ -92,14 +98,26 @@ function App() {
   const connected = engine.state === "connected";
   const waiting = useWaiting(connected);
 
+  const [restored, setRestored] = useState<WorkspaceRestored | null>(null);
   const check = useCallback(() => {
     setEngine({ state: "checking" });
-    call<HealthStatus>("health")
-      .then((answer) => setEngine({ state: "connected", version: answer.body.version }))
+    call<WorkspaceState>("workspace_get")
+      .then((answer) => {
+        if (answer.body.new) {
+          setEngine({ state: "welcome" });
+          return;
+        }
+        return call<HealthStatus>("health").then((health) => setEngine({ state: "connected", version: health.body.version }));
+      })
       .catch((error: unknown) => setEngine({ state: "unreachable", reason: describe(error) }));
   }, []);
 
   useEffect(check, [check]);
+
+  const started = (restoredNow: WorkspaceRestored | null) => {
+    setRestored(restoredNow);
+    check();
+  };
 
   /** A place from the rail starts a new trail; one opened from a page goes on top of it. */
   const go = useCallback((next: Place) => setTrail([next]), []);
@@ -129,7 +147,9 @@ function App() {
   const engineLine =
     engine.state === "checking"
       ? "Connecting to the engine…"
-      : engine.state === "connected"
+      : engine.state === "welcome"
+        ? "No workspace yet: the engine is not started"
+        : engine.state === "connected"
         ? `Engine connected, version ${engine.version}`
         : `Engine not connected: ${engine.reason}`;
 
@@ -138,6 +158,20 @@ function App() {
       <Rail place={place} go={go} engineLine={engineLine} waiting={waiting} onSearch={() => setSearching(true)} />
       <main className="main">
         {engine.state === "checking" && <p className="muted page">Connecting to the engine…</p>}
+        {engine.state === "welcome" && <Welcome onStarted={started} />}
+        {connected && restored && (
+          <section className="page restored-note" aria-label="Restored from a backup">
+            <p role="status">{restoredWords(restored)}</p>
+            <div className="row">
+              <button type="button" className="btn" onClick={() => open({ name: "settings" })}>
+                Open Keys and tokens
+              </button>
+              <button type="button" className="btn btn-quiet" onClick={() => setRestored(null)}>
+                Dismiss
+              </button>
+            </div>
+          </section>
+        )}
         {engine.state === "unreachable" && (
           <section className="page" aria-label="Engine not connected">
             <p role="alert">{`Engine not connected: ${engine.reason}`}</p>
@@ -157,6 +191,7 @@ function App() {
                 onOpenPermissions={() => open({ name: "permissions" })}
                 onOpenToolServers={() => open({ name: "connections", tab: "servers" })}
                 onOpenWorkflows={() => open({ name: "workflows" })}
+                onOpenSettings={() => open({ name: "settings" })}
               />
             )}
             {place.name === "work" && <WorkBoard onOpenRun={openRun} onAssign={() => assign()} />}

@@ -12,7 +12,8 @@ use delego_models::egress::{EgressLimits, EgressRules, HttpClient, SystemLookup}
 use delego_models::fake_provider::{FakeProvider, FakeReply, retarget_tool_call};
 use delego_models::gateway::{Auth, CredentialRef, Endpoint, HttpGateway};
 use delego_models::{
-    EgressRecord, FinishReason, Message, ModelError, ModelGateway, ModelRequest, StreamEvent, Usage,
+    EgressRecord, FinishReason, Message, ModelError, ModelGateway, ModelRequest, StateSealer,
+    StreamEvent, Usage,
 };
 use delego_policy::ApprovalDecision;
 use delego_runtime::{
@@ -23,7 +24,7 @@ use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
 use delego_testkit::{
     EffectLog, FakeRead, FakeSlow, FakeWriteIdempotent, FakeWriteNonIdempotent, Fault,
-    MemoryCredentials, Reply, ScriptedModel, TestSealer, scripts,
+    MemoryCredentials, MovableSealer, Reply, ScriptedModel, TestSealer, scripts,
 };
 use delego_tools::{
     BoxFuture, DispatchToken, Dispatcher, Limits, Registry, Tool, ToolDescriptor, ToolFailure,
@@ -482,6 +483,17 @@ fn world<G: ModelGateway>(
     adjust: impl FnOnce(&mut RunConfig, &mut Option<Timestamp>),
     gateway: impl FnOnce(Arc<Database>, RunId) -> G,
 ) -> World<G> {
+    world_sealed(name, acceptance, adjust, gateway, Arc::new(TestSealer))
+}
+
+/// A [`world`] whose engine seals provider state with `sealer` (M7 T7.4).
+fn world_sealed<G: ModelGateway>(
+    name: &str,
+    acceptance: Acceptance,
+    adjust: impl FnOnce(&mut RunConfig, &mut Option<Timestamp>),
+    gateway: impl FnOnce(Arc<Database>, RunId) -> G,
+    sealer: Arc<dyn StateSealer>,
+) -> World<G> {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "engine-{name}-{}-{}",
@@ -544,7 +556,7 @@ fn world<G: ModelGateway>(
         database.clone(),
         dispatcher,
         gateway(database.clone(), run),
-        Arc::new(TestSealer),
+        sealer,
         clock.clone(),
         "worker-a",
         30_000,
@@ -1173,10 +1185,12 @@ async fn a_refused_credential_makes_the_run_wait_never_retry_and_never_fail() {
             panic!("round {round}: waits for the provider");
         };
         assert_eq!(detail["error_class"], "auth");
+        // M7 T7.4 (Silviu, 8 Dec 2026): the key entered again goes on with the run.
         assert!(
-            detail["reason"]
-                .as_str()
-                .is_some_and(|r| r.contains("provider enable"))
+            detail["reason"].as_str().is_some_and(|r| {
+                r.contains("enter the key again") && r.contains("provider resume")
+            }),
+            "{detail}"
         );
         // Nothing runs again by itself: the run is not runnable until it is queued.
         assert_eq!(
@@ -1553,6 +1567,145 @@ async fn a_changed_sealed_state_stops_the_run_instead_of_losing_it() {
         0,
         "nothing was dispatched on a broken conversation"
     );
+}
+
+// --- Provider state that does not open after a restore (M7 T7.4, gate Q15). ---
+
+/// A run whose first model call's provider state was sealed on computer 0, waiting for its
+/// approval; its next calls read, then finish.
+async fn on_a_movable_computer(name: &str) -> (World<ScriptedModel>, Arc<MovableSealer>, Value) {
+    let sealer = Arc::new(MovableSealer::default());
+    let w = world_sealed(
+        name,
+        receipts(&["fake.write_idempotent"]),
+        |_, _| {},
+        |_, _| {
+            ScriptedModel::new([
+                ok(with_opaque(scripts::tool_call(
+                    "c1",
+                    "fake.write_idempotent",
+                    WRITE,
+                ))),
+                ok(with_opaque(scripts::tool_call(
+                    "c2",
+                    "fake.read",
+                    r#"{"path":"a"}"#,
+                ))),
+                ok(scripts::text("done")),
+            ])
+        },
+        sealer.clone(),
+    );
+    let Drive::Waiting { detail, .. } = w.drive().await else {
+        panic!("approval");
+    };
+    (w, sealer, detail)
+}
+
+/// What Core records when it starts on a restored data folder: operations created up to
+/// `before_ms` were made on the computer the backup came from.
+fn record_restore(w: &World<ScriptedModel>, before_ms: i64) {
+    let workspace: WorkspaceId = w
+        .raw()
+        .query_row("SELECT id FROM workspaces", [], |r| r.get::<_, String>(0))
+        .expect("workspace")
+        .parse()
+        .expect("id");
+    ledger::record_workspace_event(
+        &w.database,
+        workspace,
+        "workspace.restored",
+        &json!({"backup_id": "b1", "sealed_before_ms": before_ms}),
+        event(),
+        w.clock.now(),
+    )
+    .expect("restored");
+}
+
+/// The provider state each assistant turn of `request` carries, by turn.
+fn carried(request: &ModelRequest) -> Vec<usize> {
+    request
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::Assistant { opaque, .. } => Some(opaque.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn segment_events(w: &World<ScriptedModel>) -> Vec<Value> {
+    let raw = w.raw();
+    let mut statement = raw
+        .prepare(
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'model.segment_started' ORDER BY e.gseq",
+        )
+        .expect("query");
+    statement
+        .query_map([], |r| r.get::<_, String>(0))
+        .expect("rows")
+        .map(|text| serde_json::from_str(&text.expect("text")).expect("json"))
+        .collect()
+}
+
+#[tokio::test]
+async fn q15_provider_state_sealed_before_a_restore_that_does_not_open_starts_a_new_segment() {
+    let (w, sealer, detail) = on_a_movable_computer("segment").await;
+    // The data folder is restored on another computer.
+    record_restore(&w, w.clock.now().unix_millis());
+    w.clock.0.fetch_add(1_000, Ordering::SeqCst);
+    sealer.move_to(1);
+    w.approve(&detail, ApprovalDecision::Approved);
+    assert_eq!(w.drive().await, Drive::Succeeded);
+
+    let requests = w.engine.gateway().requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        carried(&requests[1]),
+        [0],
+        "nothing of the first call's state"
+    );
+    assert_eq!(
+        carried(&requests[2]),
+        [0, 1],
+        "the new segment's own state is sent back"
+    );
+    let segments = segment_events(&w);
+    assert_eq!(segments.len(), 1, "{segments:?}");
+    assert_eq!(segments[0]["from_model_step"], 2);
+    assert_eq!(segments[0]["error"], "sealed on another computer");
+    assert!(
+        segments[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("cannot be opened on this computer")),
+        "{}",
+        segments[0]
+    );
+    assert_eq!(w.effects("fake.write_idempotent"), 1);
+}
+
+#[tokio::test]
+async fn provider_state_that_does_not_open_without_a_restore_stops_the_run() {
+    let (w, sealer, detail) = on_a_movable_computer("segment-none").await;
+    sealer.move_to(1);
+    w.approve(&detail, ApprovalDecision::Approved);
+    let error = w.engine.drive(w.run).await.expect_err("does not continue");
+    assert!(error.to_string().contains("does not open"), "{error}");
+    assert_eq!(w.log.total(), 0, "nothing was dispatched");
+    assert!(segment_events(&w).is_empty());
+}
+
+#[tokio::test]
+async fn provider_state_sealed_after_a_restore_that_does_not_open_stops_the_run() {
+    let (w, sealer, detail) = on_a_movable_computer("segment-after").await;
+    // A restore recorded before the first call was made says nothing about its state.
+    record_restore(&w, w.clock.now().unix_millis() - 60_000);
+    sealer.move_to(1);
+    w.approve(&detail, ApprovalDecision::Approved);
+    let error = w.engine.drive(w.run).await.expect_err("does not continue");
+    assert!(error.to_string().contains("does not open"), "{error}");
+    assert!(segment_events(&w).is_empty());
 }
 
 /// Every fixture of these scenarios: `fixtures/providers/<family>/<provider>/<scenario>`, with

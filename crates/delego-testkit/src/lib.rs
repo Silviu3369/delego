@@ -19,7 +19,7 @@ pub use delego_tools::dev_fakes::{
     after_effect, before_effect,
 };
 pub use model::{Reply, ScriptedModel};
-pub use sealer::TestSealer;
+pub use sealer::{MovableSealer, TestSealer};
 
 /// The value of `DELEGO_FAILPOINTS` for `(failpoint, action)` pairs, where the action is
 /// `abort`, `error` or `drop`.

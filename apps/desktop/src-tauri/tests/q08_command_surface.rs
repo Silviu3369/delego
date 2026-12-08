@@ -27,9 +27,9 @@ use delego_protocol::{
     DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope, HealthStatus,
     InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected,
     Message, PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView, PlanView,
-    ProviderAdded, ProviderView, RoutineEnabled, RoutineShown, RoutineView, ServerToolView,
-    SkillImported, SkillView, ToolDecision, ToolEnabled, ToolListing, ToolReviewed,
-    ToolServerAdded, ToolServerListing, ToolServerView, ToolView, change_subject,
+    ProviderAdded, ProviderResume, ProviderResumed, ProviderView, RoutineEnabled, RoutineShown,
+    RoutineView, ServerToolView, SkillImported, SkillView, ToolDecision, ToolEnabled, ToolListing,
+    ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView, ToolView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -56,7 +56,8 @@ enum Answer {
     /// `skill.imported` for `skill.import`; `not_found` for anything else (T3.7).
     Added,
     /// `provider.state` for `provider.get` of `keyed` (its key named `delego/provider/keyed`) and
-    /// of `keyless` (no key); `not_found` for anything else (T3.8).
+    /// of `keyless` (no key); `provider.resumed` with one run for `provider.resume` (M7 T7.4);
+    /// `not_found` for anything else (T3.8).
     Providers,
     /// `account.state` for `account.get` of `c-good` (its token named `delego/account/w2-test`),
     /// and of two records whose token name is not the account's own: `c-outside` (another
@@ -389,6 +390,13 @@ impl FakeCore {
                                             locality: None,
                                             enabled: true,
                                             models: Vec::new(),
+                                        })
+                                    }
+                                    // One run waited for the provider's key (M7 T7.4).
+                                    Message::ProviderResume(resume) => {
+                                        Message::ProviderResumed(ProviderResumed {
+                                            provider_id: resume.provider_id.clone(),
+                                            requeued_runs: vec!["r-waiting".to_string()],
                                         })
                                     }
                                     _ => Message::Error(ErrorBody {
@@ -795,6 +803,17 @@ fn app_with_keys(
         core.dir.clone(),
         std::env::current_exe().expect("exe"),
     ));
+    app_on(link, show, choose, prompt, store)
+}
+
+/// The app on `link`, which may be held (M7 T7.4).
+fn app_on(
+    link: Arc<CoreLink>,
+    show: ShowConfirmation,
+    choose: ChoosePath,
+    prompt: PromptKey,
+    store: StoreKey,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
     let app = delego_desktop::build(mock_builder(), link.clone(), show, choose, prompt, store)
         .expect("the app builds");
     let main = WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -930,6 +949,13 @@ fn valid(command: &str) -> (Value, &'static str) {
         "backup_now" => (json!({}), "backup.make"),
         "backup_choose" => (json!({}), "backup.make"),
         "backup_verify" => (json!({"backup_id": run}), "backup.verify"),
+        // M7 T7.4: which keys and tokens are missing. The first start's three commands are the
+        // shell's own (SHELL_ANSWERED): starting a new workspace asks Core for its health,
+        // restoring asks the shell's dialog first; neither sends what the WebView gave.
+        "credential_list" => (json!({}), "credential.list"),
+        "workspace_get" => (json!({}), "none"),
+        "workspace_new" => (json!({}), "health.get"),
+        "restore_choose" => (json!({}), "none"),
         // M5 T5.6: the shell first reads the table from Core.
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
         "grant_list" => (json!({}), "grant.list"),
@@ -1027,6 +1053,11 @@ fn valid(command: &str) -> (Value, &'static str) {
         other => panic!("no valid arguments written for `{other}`: add them here"),
     }
 }
+
+/// The commands the shell answers itself (M7 T7.4): no Core runs yet when the window starts on a
+/// data folder with no workspace. `q08_a_backup_is_restored_only_into_an_empty_folder_through_the_shells_own_dialog`
+/// tests them; the tests of what reaches Core leave them out.
+const SHELL_ANSWERED: [&str; 3] = ["workspace_get", "workspace_new", "restore_choose"];
 
 /// The same value of another JSON type.
 fn wrong_type(value: &Value) -> Value {
@@ -1239,7 +1270,10 @@ fn q08_every_command_rejects_hostile_input_before_it_reaches_core() {
 fn q08_a_well_formed_call_reaches_core_as_exactly_one_message_of_its_kind() {
     let core = FakeCore::start("forwarded");
     let (_app, main, _link) = app(&core);
-    for command in delego_desktop::COMMANDS {
+    for command in delego_desktop::COMMANDS
+        .iter()
+        .filter(|command| !SHELL_ANSWERED.contains(command))
+    {
         let (args, kind) = valid(command);
         let before = core.received().len();
         let answer = invoke(&main, command, json!({ "args": args }), LOCAL);
@@ -1269,7 +1303,7 @@ fn q08_only_an_answer_of_the_expected_kind_reaches_the_webview() {
     );
     for command in delego_desktop::COMMANDS
         .iter()
-        .filter(|command| **command != "health")
+        .filter(|command| **command != "health" && !SHELL_ANSWERED.contains(command))
     {
         let (args, _) = valid(command);
         let answer = invoke(&main, command, json!({ "args": args }), LOCAL);
@@ -1985,9 +2019,10 @@ fn q08_a_key_goes_from_the_windows_prompt_to_the_credential_store_only() {
         LOCAL,
     )
     .expect("stored");
+    // M7 T7.4: the runs waiting for the provider's key go on (Silviu, 8 Dec 2026).
     assert_eq!(
         answer,
-        json!({"kind": "key.stored", "body": {"provider_id": "keyed", "credential_ref": "delego/provider/keyed"}})
+        json!({"kind": "key.stored", "body": {"provider_id": "keyed", "credential_ref": "delego/provider/keyed", "resumed_runs": 1}})
     );
     assert_eq!(
         *stored.lock().expect("log"),
@@ -2002,8 +2037,13 @@ fn q08_a_key_goes_from_the_windows_prompt_to_the_credential_store_only() {
             credential_ref: "delego/provider/keyed".to_string()
         }
     );
-    // Nothing that crossed Core's pipe holds the key: only the provider's record was asked for.
-    assert_eq!(kinds(&core), ["provider.get"]);
+    // Nothing that crossed Core's pipe holds the key: only the provider's record was asked for,
+    // then its waiting runs resumed, by the provider's id.
+    assert_eq!(kinds(&core), ["provider.get", "provider.resume"]);
+    match &core.received()[1].message {
+        Message::ProviderResume(ProviderResume { provider_id }) => assert_eq!(provider_id, "keyed"),
+        other => panic!("{other:?}"),
+    }
     for envelope in core.received() {
         let sent = serde_json::to_string(&envelope.message.body().expect("body")).expect("json");
         assert!(!sent.contains(KEY), "the key crossed the pipe: {sent}");
@@ -2182,4 +2222,114 @@ fn q08_an_accounts_token_goes_from_the_windows_prompt_to_the_credential_store_on
         }
         assert!(wrong.lock().expect("log").is_empty(), "nothing stored");
     }
+}
+
+/// M7 T7.4: the window's first start on a data folder with no workspace. The link is held: no
+/// Core is started or reached, whatever the WebView asks, until the person starts a new
+/// workspace or restores a backup. The backup's folder comes only from the shell's own dialog;
+/// a restore is refused once a workspace is there. That the engine checks the backup whole and
+/// refuses a folder that holds a database is shown in `apps/engine/tests/restore.rs`.
+#[test]
+fn q08_a_backup_is_restored_only_into_an_empty_folder_through_the_shells_own_dialog() {
+    let core = FakeCore::start("first-start");
+    core.answer_with(Answer::Health);
+    let shown: Arc<Mutex<Vec<Pick>>> = Arc::new(Mutex::new(Vec::new()));
+    let backup = core.dir.join("backups-elsewhere").join("delego-backup-x");
+
+    // A folder with a workspace: the window starts as always; nothing is restored into it.
+    let (_app, main, link) = app_with(
+        &core,
+        never_shown(),
+        choosing(backup.clone(), shown.clone()),
+    );
+    let state = invoke(&main, "workspace_get", json!({"args": {}}), LOCAL).expect("state");
+    assert_eq!(
+        state,
+        json!({"kind": "workspace.state", "body": {"new": false}})
+    );
+    let refused =
+        invoke(&main, "restore_choose", json!({"args": {}}), LOCAL).expect_err("not empty");
+    assert_eq!(refused["code"], "not_empty", "{refused}");
+    assert!(shown.lock().expect("log").is_empty(), "no dialog");
+    assert!(core.received().is_empty(), "nothing reached Core");
+    assert!(!link.is_held());
+
+    // A folder with no workspace: the link is held. Nothing reaches Core, and nothing starts one.
+    let missing_engine = core.dir.join("no-engine-here").join("delego-engine.exe");
+    let held = Arc::new(CoreLink::held(core.dir.clone(), missing_engine));
+    let (_app2, first, held) = app_on(
+        held,
+        never_shown(),
+        choosing(backup.clone(), shown.clone()),
+        never_prompted(),
+        never_stored(),
+    );
+    let state = invoke(&first, "workspace_get", json!({"args": {}}), LOCAL).expect("state");
+    assert_eq!(
+        state,
+        json!({"kind": "workspace.state", "body": {"new": true}})
+    );
+    for command in ["health", "run_list", "credential_list", "backup_list"] {
+        let (args, _) = valid(command);
+        let refused = invoke(&first, command, json!({"args": args}), LOCAL).expect_err("held");
+        assert_eq!(refused["code"], "core_unavailable", "{command}: {refused}");
+    }
+    assert!(core.received().is_empty(), "nothing reached Core");
+    assert_eq!(
+        tauri::async_runtime::block_on(held.started_core()),
+        None,
+        "no Core was started"
+    );
+
+    // The WebView names no backup: a path from it is refused before any dialog opens.
+    for args in [
+        json!({"from": "C:\\Users\\me\\Backups\\delego-backup-x"}),
+        json!({"folder": "C:\\x"}),
+    ] {
+        let refused =
+            invoke(&first, "restore_choose", json!({"args": args}), LOCAL).expect_err("bad");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+    assert!(
+        shown.lock().expect("log").is_empty(),
+        "no dialog for bad arguments"
+    );
+
+    // The folder the dialog chose goes to the engine's restore, never to Core; here the engine
+    // cannot be started, so nothing is restored and the link stays held.
+    let refused =
+        invoke(&first, "restore_choose", json!({"args": {}}), LOCAL).expect_err("no engine");
+    assert_eq!(refused["code"], "not_restored", "{refused}");
+    assert_eq!(*shown.lock().expect("log"), vec![Pick::RestoreFolder]);
+    assert!(held.is_held(), "still held");
+    assert!(core.received().is_empty(), "nothing reached Core");
+
+    // The person closed the dialog without choosing: nothing is restored.
+    let none: ChoosePath = Arc::new(|_, _| None);
+    let unchosen = Arc::new(CoreLink::held(
+        core.dir.clone(),
+        std::env::current_exe().expect("exe"),
+    ));
+    let (_app3, closed, unchosen) = app_on(
+        unchosen,
+        never_shown(),
+        none,
+        never_prompted(),
+        never_stored(),
+    );
+    let refused = invoke(&closed, "restore_choose", json!({"args": {}}), LOCAL).expect_err("none");
+    assert_eq!(refused["code"], "not_chosen", "{refused}");
+    assert!(unchosen.is_held());
+
+    // Starting a new workspace releases the link: Core is reached (here the fake one).
+    let started = invoke(&closed, "workspace_new", json!({"args": {}}), LOCAL).expect("new");
+    assert_eq!(
+        started,
+        json!({"kind": "workspace.state", "body": {"new": false}})
+    );
+    assert!(!unchosen.is_held());
+    assert_eq!(kinds(&core), ["health.get"]);
+    let refused =
+        invoke(&closed, "restore_choose", json!({"args": {}}), LOCAL).expect_err("not empty");
+    assert_eq!(refused["code"], "not_empty", "{refused}");
 }

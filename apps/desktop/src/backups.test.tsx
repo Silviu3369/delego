@@ -35,7 +35,8 @@ describe("a backup's words", () => {
     expect(backupKindText("DAILY")).toBe("Daily");
     expect(backupKindText("BEFORE_MIGRATION")).toBe("Before a migration");
     expect(backupWhere(backup())).toBe("In Delego's data folder");
-    expect(backupWhere(backup({ in_data_folder: false }))).toBe("In a folder you chose");
+    // M7 T7.4: a folder the person chose, or the old data folder of a restored backup.
+    expect(backupWhere(backup({ in_data_folder: false }))).toBe("Outside Delego's data folder");
     expect(backupCheck(backup()).tone).toBe("ok");
     expect(backupCheck(backup()).words).toMatch(/^Verifies \(checked /);
     const changed = backupCheck(backup({ problems: ["changed: delego.db"] }));
@@ -62,7 +63,7 @@ describe("Settings → Engine: backups", () => {
     });
     render(<BackupsCard />);
     await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(3));
-    expect(screen.getByText(/In a folder you chose/)).toBeTruthy();
+    expect(screen.getByText(/Outside Delego's data folder/)).toBeTruthy();
     expect(screen.getByText(/Does not verify .*added: extra\.txt/)).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toMatch(/The last daily backup failed at .*: the disk is full\./);
     expect(document.body.textContent).toContain(CLEAR_TEXT_NOTE);

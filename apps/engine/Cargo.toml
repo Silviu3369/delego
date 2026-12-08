@@ -158,6 +158,10 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "backup"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
+[[test]]
+name = "restore"
+required-features = ["dev-approvals", "dev-fakes", "failpoints"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

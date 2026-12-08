@@ -72,8 +72,9 @@ rustup toolchain install                       # the toolchain pinned in rust-to
 cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
 cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit|brief <file>, run list, run show|watch|cancel|check <id>, run answer <id> <step> <text>, approval list, grant list|revoke <id> (M5 T5.17), events verify <run>, artifact list|show <id>, passage show <source> <n>, watchlist show|set [<kind>:<id>...]
+cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <backup folder>   # M7 T7.4: only into a folder with no database and no Core; checks every file first
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
-#   provider list | show <id> | models <id> | test <id> <model> | enable <id> | disable <id> | remove <id> (M5 T5.20: for good, its key deleted); model enable <provider> <model> [--context-window N] (M5 T5.5);
+#   provider list | show <id> | models <id> | test <id> <model> | enable <id> | disable <id> | remove <id> (M5 T5.20: for good, its key deleted) | resume <id> (M7 T7.4: after save-key.ps1, the runs waiting for its key go on); model enable <provider> <model> [--context-window N] (M5 T5.5);
 #   model qualify <provider> <model> [--runs N] [--pause-ms MS]   (T2.9: live, 90 calls without --runs; a full one stopped by a quota continues with the next call)
 # documents and skills (T2.16): document add <file> [--class PUBLIC|INTERNAL|CONFIDENTIAL] | list; inbox add <file> (T3.9); skill import <folder> | list | enable <digest>; tool list (T3.7) | disable <id>; tool enable <id> needs --features dev-approvals (M5 T5.13); skill write <file> | trial <file> (M5 T5.13, Agent Studio)
 # data policy: data-policy show | set <CLASS> [LOCAL] [LAN] [REMOTE]   (none: nowhere; SECRET never)
@@ -91,6 +92,7 @@ cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   
 #    "inbox": "NEW" in the file: each firing names the inbox files new since it last looked, no task when none is, M5 T5.10)
 # backups (M7 T7.3): backup now [--to <folder outside the data folder>] | list | verify <folder>
 #   (a development Core reads the backups' time from <data-dir>\dev-backup-clock)
+# keys (M7 T7.4): key list (every provider's key and account's token by name: STORED, MISSING or UNREADABLE on this computer)
 # memory (M5 T5.7): memory list | reject <id> | from-note <plan-run> <n> (M6 T6.8: a step's observation, proposed); memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
 #   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
@@ -122,6 +124,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test catalogue 
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test studio   # a skill written from a template: enabled only after its trial passed; an agent uses it (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test recovery q14_   # gate Q14 with Core's test clock (M5 T5.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test backup   # backups (M7 T7.3, gate Q15's part): in flight, verify, no secret, the content lock, cut off, 7 kept
+cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test restore   # restore (M7 T7.4, gate Q15's part): an empty folder only, a changed byte refused, a pending approval and a run in flight recover, a new model segment
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)

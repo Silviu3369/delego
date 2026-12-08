@@ -24,13 +24,13 @@ use crate::message::{
     ToolServerRemoved, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
 };
 use crate::message::{
-    BackupList, BackupListing, BackupMade, BackupMake, BackupVerified, BackupVerify, PlanAdd,
-    PlanAdded, PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet,
-    PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate,
-    PlanUpdated, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable,
-    RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate,
-    RoutineUpdated, SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable,
-    ToolEnabled,
+    BackupList, BackupListing, BackupMade, BackupMake, BackupVerified, BackupVerify,
+    CredentialList, CredentialListing, PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing,
+    PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown, PlanShown, PlanStart,
+    PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, ProviderResume, ProviderResumed,
+    RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled,
+    RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated,
+    SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -377,6 +377,14 @@ enum Kind {
     BackupVerify,
     #[serde(rename = "backup.verified")]
     BackupVerified,
+    #[serde(rename = "provider.resume")]
+    ProviderResume,
+    #[serde(rename = "provider.resumed")]
+    ProviderResumed,
+    #[serde(rename = "credential.list")]
+    CredentialList,
+    #[serde(rename = "credential.listing")]
+    CredentialListing,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -579,5 +587,12 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("backup.listing.json", value(schema_for!(BackupListing))),
         ("backup.verify.json", value(schema_for!(BackupVerify))),
         ("backup.verified.json", value(schema_for!(BackupVerified))),
+        ("provider.resume.json", value(schema_for!(ProviderResume))),
+        ("provider.resumed.json", value(schema_for!(ProviderResumed))),
+        ("credential.list.json", value(schema_for!(CredentialList))),
+        (
+            "credential.listing.json",
+            value(schema_for!(CredentialListing)),
+        ),
     ]
 }

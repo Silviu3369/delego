@@ -29,10 +29,11 @@ use delego_models::qualification::{
     Capability, Plan, Progress, QualificationError, qualify, qualify_from, satisfies,
 };
 use delego_protocol::{
-    ApprovalPending, ApprovalView, Envelope, ErrorBody, ErrorCode, EventView, EventsVerified,
-    HealthStatus, Message, ModelEnable, ModelEnabled, ModelQualified, ModelQualify, ModelView,
-    ProviderAdd, ProviderAdded, ProviderGet, ProviderListing, ProviderModelList, ProviderModels,
-    ProviderRemove, ProviderRemoved, ProviderSetEnabled, ProviderTest, ProviderTested,
+    ApprovalPending, ApprovalView, CredentialListing, CredentialView, Envelope, ErrorBody,
+    ErrorCode, EventView, EventsVerified, HealthStatus, Message, ModelEnable, ModelEnabled,
+    ModelQualified, ModelQualify, ModelView, ProviderAdd, ProviderAdded, ProviderGet,
+    ProviderListing, ProviderModelList, ProviderModels, ProviderRemove, ProviderRemoved,
+    ProviderResume, ProviderResumed, ProviderSetEnabled, ProviderTest, ProviderTested,
     ProviderUpdated, ProviderView, QualificationPause, RunAnswer, RunAnswered, RunCancelRequested,
     RunChecked, RunEvents, RunListing, RunState, RunSummary, TaskSubmitted, WatchedItem,
     WatchlistSet, WatchlistState, WorkerWake, decode_payload,
@@ -202,9 +203,14 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     };
     // Where the user adds external files for `inbox.read`.
     std::fs::create_dir_all(paths.inbox()).map_err(|e| other("inbox", &e))?;
+    // M7 T7.4: whether the database was there before this start; a restore leaves one.
+    let existed = paths.database().exists();
     let database =
         Arc::new(Database::open(&paths.database(), &clock).map_err(|e| other("database", &e))?);
     let workspace = default_workspace(&database, &clock).map_err(|e| other("workspace", &e))?;
+    // A restored folder is handed over once, before anything else reads or writes it.
+    crate::restore::hand_over(&paths.data, existed, &database, workspace, clock.now())
+        .map_err(|e| other("restore", &e))?;
     // Before the worker starts and anything writes: unfinished writes are removed, and bytes
     // that no longer match their rows are reported (architecture.md §11.3).
     let store = delego_artifacts::store::ContentStore::new(&paths.data);
@@ -635,6 +641,7 @@ impl CoreState {
                 | Message::ProviderAdd(_)
                 | Message::ProviderSetEnabled(_)
                 | Message::ProviderRemove(_)
+                | Message::ProviderResume(_)
                 | Message::ModelEnable(_)
                 | Message::DocumentAdd(_)
                 | Message::InboxAdd(_)
@@ -718,6 +725,8 @@ impl CoreState {
             Message::ProviderGet(get) => self.get_provider(get),
             Message::ProviderSetEnabled(set) => self.set_provider_enabled(set),
             Message::ProviderRemove(remove) => self.remove_provider(remove),
+            Message::ProviderResume(resume) => self.resume_provider(resume),
+            Message::CredentialList(_) => self.list_credentials(),
             Message::ModelEnable(enable) => self.enable_model(enable),
             Message::DocumentAdd(add) => crate::library::add_document(
                 &self.database,
@@ -1743,6 +1752,102 @@ impl CoreState {
             enabled: set.enabled,
             requeued_runs,
         }))
+    }
+
+    /// The provider's key was entered (again) on this computer (M7 T7.4; Silviu, 8 Dec 2026):
+    /// the runs pinned to it that wait for an unavailable provider are queued again. Each makes
+    /// its model call once more and waits again if the key is still missing or refused. A
+    /// disabled provider's runs stay waiting: enabling it queues them.
+    fn resume_provider(&self, resume: &ProviderResume) -> Result<Message, Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let provider = ledger::provider(&reader, &resume.provider_id)
+            .map_err(ledger_refusal)?
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    format!("no provider `{}`", resume.provider_id),
+                )
+            })?;
+        let mut pinned = Vec::new();
+        if provider.enabled {
+            for text in ledger::runs_waiting(&reader, WaitingReason::ProviderUnavailable)
+                .map_err(ledger_refusal)?
+            {
+                let id = run_id(&text)?;
+                let record = ledger::run(&reader, id).map_err(ledger_refusal)?;
+                if record.is_some_and(|run| {
+                    run.pinned_config["model"]["provider"] == provider.id.as_str()
+                }) {
+                    pinned.push((id, text));
+                }
+            }
+        }
+        drop(reader);
+        let mut requeued_runs = Vec::new();
+        for (id, text) in pinned {
+            ledger::requeue(&self.database, id, event(), self.now()).map_err(ledger_refusal)?;
+            requeued_runs.push(text);
+        }
+        if !requeued_runs.is_empty() {
+            self.wake.notify_one();
+        }
+        Ok(Message::ProviderResumed(ProviderResumed {
+            provider_id: provider.id,
+            requeued_runs,
+        }))
+    }
+
+    /// Which keys and tokens Delego needs, and whether each is stored on this computer (M7 T7.4):
+    /// every provider with a key, then every account, each by name. After a restore on another
+    /// computer none is (keys are never in a backup). Only names: a value read to check it is
+    /// dropped at once.
+    fn list_credentials(&self) -> Result<Message, Refusal> {
+        let reader = self.database.reader().map_err(internal)?;
+        let mut providers = ledger::providers(&reader).map_err(ledger_refusal)?;
+        providers.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut accounts: Vec<_> = ledger::accounts(&reader)
+            .map_err(ledger_refusal)?
+            .into_iter()
+            .filter(|account| account.removed_at.is_none())
+            .collect();
+        accounts.sort_by(|a, b| a.name.cmp(&b.name));
+        drop(reader);
+        let mut credentials = Vec::new();
+        for provider in providers {
+            if let Some(reference) = provider.credential_ref {
+                credentials.push(CredentialView {
+                    kind: "PROVIDER".to_string(),
+                    status: self.credential_status(&reference),
+                    name: provider.id.clone(),
+                    id: provider.id,
+                    credential_ref: reference,
+                });
+            }
+        }
+        for account in accounts {
+            credentials.push(CredentialView {
+                kind: "ACCOUNT".to_string(),
+                status: self.credential_status(&account.credential_ref),
+                id: account.id,
+                name: account.name,
+                credential_ref: account.credential_ref,
+            });
+        }
+        Ok(Message::CredentialListing(CredentialListing {
+            credentials,
+        }))
+    }
+
+    /// `STORED`, `MISSING` or `UNREADABLE`, from one read of Credential Manager (the window asks
+    /// every few seconds, so without the retries a run's resolve makes); the value is dropped at
+    /// once, never kept or sent.
+    fn credential_status(&self, reference: &str) -> String {
+        match delego_win::credentials::read_credential(reference) {
+            Ok(Some(_)) => "STORED",
+            Ok(None) => "MISSING",
+            Err(_) => "UNREADABLE",
+        }
+        .to_string()
     }
 
     fn enable_model(&self, enable: &ModelEnable) -> Result<Message, Refusal> {

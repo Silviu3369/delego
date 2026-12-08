@@ -1,7 +1,8 @@
 import { CircleCheck, CircleQuestionMark, FileText, KeyRound, ListChecks, Wrench } from "lucide-react";
 import { AGENTS, agentName, cap, useYourAgents, type AgentPreset } from "./presets";
 import { AgentTile } from "./Agents";
-import type { ApprovalView, ArtifactSummary, PlanRunView, PlanSummaryView, PlanView, RunSummary, ToolServerView } from "./core";
+import type { ApprovalView, ArtifactSummary, CredentialListing, PlanRunView, PlanSummaryView, PlanView, RunSummary, ToolServerView } from "./core";
+import { MissingKeysCard, missingKeys } from "./Keys";
 import { type StepOfRun, failedStepLine, planCardName, planNeedsText, planStepOfRun, plansNeedingYou } from "./Plans";
 import { changedTools } from "./ToolServers";
 import { ApprovalRow } from "./Approvals";
@@ -18,7 +19,8 @@ import { TERMINAL, eventWithKind, localTime, stateWords, statusText, waitingText
 // with what each did last, what finished recently, the latest outputs and the engine. All read
 // from Core, nothing kept between openings. M7 T7.2 (found in W4 live): a plan run that waits
 // for the person, or is past its deadline, is in Needs you; a task whose plan step failed says
-// so on its row, even when its run ended normally.
+// so on its row, even when its run ended normally. M7 T7.4: a key or token not stored on this
+// computer (after a restore on another one, none is) is in Needs you.
 
 /** A task's state on its row (M7 T7.2): a run that ended normally whose plan step failed is not
  * shown as Done. */
@@ -94,6 +96,7 @@ export function Home({
   onOpenPermissions,
   onOpenToolServers,
   onOpenWorkflows,
+  onOpenSettings,
 }: {
   version: string;
   onOpenRun: (runId: string) => void;
@@ -102,7 +105,10 @@ export function Home({
   onOpenPermissions: () => void;
   onOpenToolServers: () => void;
   onOpenWorkflows: () => void;
+  onOpenSettings: () => void;
 }) {
+  const keys = usePolled<CredentialListing>("credential_list");
+  const missing = missingKeys(keys.value?.credentials ?? []);
   const runs = usePolled<{ runs: RunSummary[] }>("run_list");
   const yours = useYourAgents();
   const approvals = usePolled<{ approvals: ApprovalView[] }>("approval_list");
@@ -127,7 +133,7 @@ export function Home({
   const accounts = all.filter((r) => r.waiting_reason === "CONNECTION_REQUIRED");
   const live = all.filter((r) => !TERMINAL.includes(r.status));
   const finished = all.filter((r) => TERMINAL.includes(r.status));
-  const needs = pending.length + unknown.length + questions.length + accounts.length + changed.length + waitingPlans.length;
+  const needs = pending.length + unknown.length + questions.length + accounts.length + changed.length + waitingPlans.length + (missing.length > 0 ? 1 : 0);
 
   return (
     <section className="page" aria-labelledby="control-title">
@@ -199,6 +205,7 @@ export function Home({
               <p>{`"${run.goal}" waits for an account: enter a new token for it in Connections, Accounts. Nothing was sent.`}</p>
             </DelegoCard>
           ))}
+          {missing.length > 0 && <MissingKeysCard missing={missing} onOpenSettings={onOpenSettings} />}
           {waitingPlans.map((run) => (
             <PlanWaits key={run.plan_run_id} run={run} now={now} onOpenWorkflows={onOpenWorkflows} />
           ))}

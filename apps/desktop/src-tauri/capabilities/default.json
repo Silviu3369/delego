@@ -79,6 +79,10 @@
     "allow-backup-now",
     "allow-backup-choose",
     "allow-backup-verify",
+    "allow-workspace-get",
+    "allow-workspace-new",
+    "allow-restore-choose",
+    "allow-credential-list",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

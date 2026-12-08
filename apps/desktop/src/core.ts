@@ -83,7 +83,13 @@ export type Command =
   | "backup_list"
   | "backup_now"
   | "backup_choose"
-  | "backup_verify";
+  | "backup_verify"
+  // M7 T7.4: the first start on a data folder with no workspace (a new one, or a backup
+  // restored into it, chosen in the shell's dialog), and which keys and tokens are missing.
+  | "workspace_get"
+  | "workspace_new"
+  | "restore_choose"
+  | "credential_list";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -124,6 +130,30 @@ export type BackupView = {
 };
 
 export type BackupListing = { backups: BackupView[]; last_failure?: { at_ms: number; reason: string } };
+
+/** Whether this data folder has no workspace yet (M7 T7.4): no engine runs until the person chose. */
+export type WorkspaceState = { new: boolean };
+
+/** What a restore reports (M7 T7.4); never a path. */
+export type WorkspaceRestored = {
+  backup_id: string;
+  kind: string;
+  made_at_ms: number;
+  files: number;
+  bytes: number;
+  streams: number;
+};
+
+/** A key or token Delego needs, by name (M7 T7.4); never its value. */
+export type CredentialView = {
+  kind: "PROVIDER" | "ACCOUNT";
+  id: string;
+  name: string;
+  credential_ref: string;
+  status: "STORED" | "MISSING" | "UNREADABLE";
+};
+
+export type CredentialListing = { credentials: CredentialView[] };
 
 export type BackupVerified = { ok: boolean; problems: string[]; files: number; bytes: number; backup?: BackupView };
 

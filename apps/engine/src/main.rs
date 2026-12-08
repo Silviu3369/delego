@@ -1,5 +1,6 @@
 //! `delego-engine`: the Delego engine binary (ADR-002). One binary, three roles, always run as
-//! separate processes: `core`, `worker` and `ctl`.
+//! separate processes: `core`, `worker` and `ctl`; and `restore` (M7 T7.4), run once into an
+//! empty data folder while no Core holds it.
 
 mod accounts;
 mod agents;
@@ -20,6 +21,7 @@ mod planning;
 mod plans;
 mod providers;
 mod reports;
+mod restore;
 mod routines;
 mod schedule;
 mod sealer;
@@ -50,6 +52,10 @@ struct Args {
     #[arg(long)]
     log_dir: Option<PathBuf>,
 
+    /// The backup folder to restore (`--role restore` only).
+    #[arg(long)]
+    from: Option<PathBuf>,
+
     /// The `ctl` command.
     #[command(subcommand)]
     command: Option<ctl::CtlCommand>,
@@ -63,6 +69,8 @@ enum Role {
     Worker,
     /// Command-line client to Core, for development, tests and diagnostics.
     Ctl,
+    /// Restores a backup (`--from`) into an empty data folder, then exits (M7 T7.4).
+    Restore,
 }
 
 impl Role {
@@ -71,6 +79,7 @@ impl Role {
             Role::Core => "core",
             Role::Worker => "worker",
             Role::Ctl => "ctl",
+            Role::Restore => "restore",
         }
     }
 }
@@ -97,6 +106,10 @@ async fn main() -> ExitCode {
     let version = env!("CARGO_PKG_VERSION");
     tracing::info!(role = args.role.name(), version, "starting");
 
+    if args.from.is_some() && args.role != Role::Restore {
+        eprintln!("delego-engine: --from is for --role restore only");
+        return ExitCode::from(2);
+    }
     let code = match (args.role, args.command) {
         (Role::Ctl, Some(command)) => match ctl::run(paths, command).await {
             Ok(code) => ExitCode::from(code),
@@ -135,6 +148,24 @@ async fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        (Role::Restore, None) => {
+            let Some(from) = args.from else {
+                eprintln!("delego-engine restore: --from <backup folder> is required");
+                return ExitCode::from(2);
+            };
+            match restore::run(&paths, &from).await {
+                Ok(restored) => {
+                    tracing::info!(backup = %restored.backup_id, "restored");
+                    println!("{}", restored.to_json());
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "not restored");
+                    eprintln!("delego-engine restore: {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         (Role::Worker, None) => match worker::run(paths).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

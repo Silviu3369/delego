@@ -1,7 +1,7 @@
 import { Activity, ArrowLeft, KeyRound, ListChecks, PackageCheck, Pin } from "lucide-react";
 import { useEffect, useState } from "react";
 import { agentById, agentName } from "./presets";
-import { call, type AccountView, type ArtifactContent, type DocumentView, type PassageText, type Pinned, type PlanView } from "./core";
+import { call, type AccountView, type ArtifactContent, type DocumentView, type EventView, type PassageText, type Pinned, type PlanView } from "./core";
 import { proposalSavedWords } from "./Plans";
 import { ApprovalRow } from "./Approvals";
 import { useBriefFlow, useModels } from "./Assign";
@@ -419,6 +419,56 @@ function NotPublishedView({ step }: { step: Step }) {
 /** A run waiting for its account (ADR-033, M5 T5.1): which account, why, and what to do. The
  * account's name comes from the token the run pinned (`delego/account/<name>`), the reason from
  * the connector's words that Core recorded. */
+/** M7 T7.4: the model call where a run went on in a new segment after a restore, and why, from
+ * its `model.segment_started` event; null when it never did. */
+export function newSegmentOf(events: EventView[]): { fromModelStep: number; error: string | null } | null {
+  const found = [...events].reverse().find((event) => event.kind === "model.segment_started");
+  if (!found) {
+    return null;
+  }
+  const body = (typeof found.payload === "object" && found.payload !== null ? found.payload : {}) as { from_model_step?: number; error?: string };
+  return { fromModelStep: body.from_model_step ?? 1, error: body.error ?? null };
+}
+
+/** What the run's page says about a new segment (M7 T7.4). */
+export function newSegmentWords(segment: { fromModelStep: number; error: string | null }): string {
+  return `This run was restored from a backup made on another computer. The model provider's own state of its model calls before call ${segment.fromModelStep} (hidden reasoning a provider asks to get back) cannot be opened on this computer, so the run went on from there with what any model can read: the conversation, the tool results and their sources. Nothing failed.`;
+}
+
+/** A run that waits for its model provider's key (M7 T7.4): entering it lets the run go on. */
+function ProviderKeyWaitView({ detail, onEntered }: { detail: unknown; onEntered: () => void }) {
+  const wait = (detail ?? {}) as { detail?: { provider?: string | null; error_class?: string | null; reason?: string | null } };
+  const provider = wait.detail?.provider ?? null;
+  const [outcome, setOutcome] = useState<string | null>(null);
+  if (wait.detail?.error_class !== "auth" || !provider) {
+    return null;
+  }
+  const enter = () => {
+    setOutcome(null);
+    call<{ credential_ref: string; resumed_runs?: number }>("key_enter", { provider_id: provider })
+      .then((answer) => setOutcome(`Key stored in Windows Credential Manager as ${answer.body.credential_ref}. Delego never shows it. The run goes on.`))
+      .catch((error: unknown) => setOutcome(`Not stored: ${describe(error)}`))
+      .finally(onEntered);
+  };
+  return (
+    <DelegoCard label="Waiting for a key" icon={KeyRound} tone="auth"
+      actions={
+        <button type="button" className="btn" onClick={enter}>
+          Enter the key…
+        </button>
+      }
+    >
+      <p>{`It waits for the key of the model provider ${provider}: it is not stored on this computer, or the provider refused it.`}</p>
+      <p className="small">Once you enter it in the Windows prompt, the run makes its model call again. Nothing else was sent.</p>
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
+    </DelegoCard>
+  );
+}
+
 function AccountWaitView({ detail, pinned }: { detail: unknown; pinned: Pinned | null | undefined }) {
   const wait = (detail ?? {}) as { detail?: { account?: string | null; reason?: string | null } };
   const accountId = wait.detail?.account ?? null;
@@ -601,6 +651,7 @@ export function RunView({
   const budgets = pinned?.budgets ?? {};
   const finished = state ? TERMINAL.includes(state.status) : false;
   const plain = state ? stateWords(state.status, state.waiting_reason) : null;
+  const segment = newSegmentOf(run.events);
 
   const cancel = () => {
     call("run_cancel", { run_id: runId })
@@ -646,6 +697,12 @@ export function RunView({
       </header>
       {state && waitingText(state.waiting_reason) && <p className="muted">{waitingText(state.waiting_reason)}</p>}
       {state?.status === "WAITING" && state.waiting_reason === "CONNECTION_REQUIRED" && <AccountWaitView detail={state.detail} pinned={pinned} />}
+      {state?.status === "WAITING" && state.waiting_reason === "PROVIDER_UNAVAILABLE" && <ProviderKeyWaitView detail={state.detail} onEntered={run.refresh} />}
+      {segment && (
+        <p className="small" role="note">
+          {newSegmentWords(segment)}
+        </p>
+      )}
 
       <div className="task-cols">
         <div className="task-main">

@@ -410,3 +410,112 @@ fn the_shell_watch_resumes_after_core_stops_and_loses_or_repeats_no_event() {
         "the link started Core again: {health}"
     );
 }
+
+/// M7 T7.4: the window's first start on a data folder with no workspace. The shell's link is
+/// held: a restore chosen there copies the backup into the empty folder with the engine's
+/// restore role, and only then starts Core, which serves the restored workspace. Into a folder
+/// that holds a workspace nothing is restored, and a backup that does not verify leaves the
+/// folder empty, with no Core started.
+#[test]
+fn q15_the_shells_link_restores_a_backup_into_an_empty_folder_then_starts_core() {
+    let from = fresh_dir("engine-link", "restore-from");
+    let core = Core::start(&from);
+    let input = from.join("input");
+    std::fs::create_dir_all(&input).expect("input");
+    std::fs::write(
+        input.join("notes.md"),
+        "# Q3
+
+Revenue grew 12%.
+",
+    )
+    .expect("document");
+    let (code, _, stderr) = ctl(
+        &from,
+        &[
+            "document",
+            "add",
+            input.join("notes.md").to_str().expect("path"),
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, lines, stderr) = ctl(&from, &["backup", "now"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let folder = lines[0]["body"]["backup"]["folder"]
+        .as_str()
+        .expect("folder")
+        .to_string();
+    drop(core);
+
+    // A changed backup: refused before anything is copied; the link stays held.
+    let changed = from.join("changed-copy");
+    let copied = std::process::Command::new("robocopy")
+        .args([
+            folder.as_str(),
+            changed.to_str().expect("path"),
+            "/E",
+            "/NFL",
+            "/NDL",
+            "/NJH",
+            "/NJS",
+        ])
+        .status()
+        .expect("robocopy");
+    assert!(
+        copied.code().is_some_and(|code| code < 8),
+        "copied: {copied:?}"
+    );
+    let mut bytes = std::fs::read(changed.join("delego.db")).expect("db");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    std::fs::write(changed.join("delego.db"), bytes).expect("changed");
+
+    let into = fresh_dir("engine-link", "restore-into");
+    let mut started = Started(Vec::new());
+    let mut probe = Probe::start(&into);
+    let refused = probe.line(&format!("restore {}", changed.display()));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["rejection"]["code"], "not_restored", "{refused}");
+    assert!(
+        refused["rejection"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("does not verify")),
+        "{refused}"
+    );
+    assert_eq!(refused["held"], true, "{refused}");
+    assert!(
+        refused["started_pid"].is_null(),
+        "no Core started: {refused}"
+    );
+    assert!(!into.join("delego.db").exists());
+
+    // The backup as made: restored, then Core started on it.
+    let restored = probe.line(&format!("restore {folder}"));
+    assert_eq!(restored["ok"], true, "{restored}");
+    assert_eq!(
+        restored["answer"]["kind"], "workspace.restored",
+        "{restored}"
+    );
+    assert_eq!(
+        restored["answer"]["body"]["backup_id"], lines[0]["body"]["backup"]["backup_id"],
+        "{restored}"
+    );
+    assert!(
+        !restored.to_string().contains(&folder),
+        "the answer names no path: {restored}"
+    );
+    started
+        .0
+        .push(started_pid(&restored).expect("the link started Core"));
+    let (code, lines, stderr) = ctl(&into, &["document", "list"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        lines[0]["body"]["documents"][0]["name"], "notes.md",
+        "{lines:?}"
+    );
+
+    // A folder with a workspace: nothing is restored into it.
+    let again = probe.line(&format!("restore {folder}"));
+    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(again["rejection"]["code"], "not_empty", "{again}");
+}

@@ -231,8 +231,13 @@ function ProviderCard({ provider, onChanged, onRemoved }: { provider: ProviderVi
   const [keyOutcome, setKeyOutcome] = useState<string | null>(null);
   const enterKey = () => {
     setKeyOutcome(null);
-    call<{ credential_ref: string }>("key_enter", { provider_id: provider.provider_id })
-      .then((answer) => setKeyOutcome(`Key stored in Windows Credential Manager as ${answer.body.credential_ref}. Delego never shows it.`))
+    call<{ credential_ref: string; resumed_runs?: number }>("key_enter", { provider_id: provider.provider_id })
+      .then((answer) => {
+        // M7 T7.4: tasks that waited for this provider's key go on.
+        const resumed = answer.body.resumed_runs ?? 0;
+        const going = resumed === 0 ? "" : ` ${resumed === 1 ? "1 task" : `${resumed} tasks`} waiting for it ${resumed === 1 ? "goes" : "go"} on.`;
+        setKeyOutcome(`Key stored in Windows Credential Manager as ${answer.body.credential_ref}. Delego never shows it.${going}`);
+      })
       .catch((error: unknown) => setKeyOutcome(`Not stored: ${describe(error)}`));
   };
   const enable = (model: string) => {

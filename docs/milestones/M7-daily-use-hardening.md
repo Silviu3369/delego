@@ -323,6 +323,7 @@ Choices made where the task left room, each written in §11.4:
   - Providers, accounts and tool servers show which key or token is missing. The window lists them in one place.
   - An operation waits for its account, as today (ADR-033).
   - A model call with no key fails its run today (`delego-models` gateway). Q15 needs the run to wait for its key instead, and that extends ADR-033 to model calls. **This is asked of Silviu first**, as an ADR amendment.
+  - **Corrected at T7.4 (8 Dec 2026).** The line above was wrong. Since 6 Nov 2026 a model call with no key, or a refused one, does not fail its run: the run waits with `PROVIDER_UNAVAILABLE`, and the same call is made again once the key is back (`model-gateway.md` §9). What was missing was the restart: after the key was entered in the window, the run waited until `ctl provider enable`. Silviu chose (8 Dec 2026): entering a provider's key starts its waiting runs again, as an account's token does, and the run's page says which key to enter. ADR-033 stays as it is; no operation and no ledger change is involved.
 - **Opaque state that cannot be opened** (Q15).
   - DPAPI keys do not travel to another computer. A run whose sealed state cannot be opened continues in a new model segment (`model-gateway.md` §7), with its portable state only.
   - An event records why, and the run's page says so. Nothing is replayed that could not be opened, and the run does not fail for it.
@@ -334,6 +335,41 @@ Choices made where the task left room, each written in §11.4:
   - every stream verifies, and its head matches the manifest's.
 
 Done when: the tests pass and `README.md` says how to restore.
+
+**Status (8 Dec 2026).** Done, as `architecture.md` §11.4 ("Restore, as built (M7 T7.4…)") describes. In short:
+- **The restore role** (`apps/engine/src/restore.rs`). It takes the folder's pipe first and refuses a folder that holds a database. It verifies the whole backup before it copies anything. It copies the content files, then the database under a temporary name, and checks the database again: its hash, its schema version, each stream's chain and its head against the manifest's. Only then does it rename it to `delego.db`.
+- **The handover.** `restored.json` tells the next Core that the folder was restored. Core records `workspace.restored` once, marks the restored backups as outside this folder (so rotation never removes them), and removes the handover.
+- **A new model segment.** The runtime opens a run's sealed provider state when it rebuilds a conversation. State that does not open and was sealed before the latest restore starts a new segment from that call, with portable state only, and records `model.segment_started`. State sealed after the restore still stops the run.
+- **Keys.** `credential.list` names every key and token and whether it is stored here. `provider.resume` queues again the runs waiting for one enabled provider. The shell sends it once a key is stored, as it sends `account.resume` for a token.
+- **The window.** On a data folder with no workspace, the shell holds its link and starts no Core. Welcome offers "Start a new workspace" and "Restore from a backup…", whose folder comes from the Windows dialog (`Pick::RestoreFolder`). Settings → Keys and tokens and Needs you show what is missing. The run's page says when a run went on in a new segment.
+- **`ctl`.** `key list` and `provider resume <id>`. `delego-engine --role restore --data-dir <empty folder> --from <backup folder>`.
+
+Choices made where the task left room, each written in §11.4:
+- The restored database is checked again after it is copied, not only the backup before: a copy that went wrong is never put in place.
+- A restore cut off before its rename leaves no database. A Core started on that folder removes what was left, and a new restore starts over.
+- Which runs start a new segment is decided from Core's record, not guessed from the sealer's error alone: only state sealed at or before the last operation the restored database records (`sealed_before_ms`). A blob that changed later is still a fault and stops the run.
+- A development worker seals with a different DPAPI purpose when the data folder holds `dev-sealer`, so a test plays a second computer with real DPAPI (dev-fakes only).
+- `credential.list` reads each credential once, with no retry, because the window asks often and Core's thread must not wait.
+- A schema version newer than this build knows is refused. An older one is restored and migrated by Core as on any start (T7.5 adds the backup before a migration).
+
+**Tests.**
+- `apps/engine/tests/restore.rs` (gate Q15's part, 6):
+  - `q15_a_restore_into_a_folder_that_holds_a_database_is_refused`;
+  - `q15_a_backup_with_one_changed_byte_is_refused_before_anything_is_copied`;
+  - `q15_after_a_restore_the_pending_approval_and_the_run_in_its_model_call_go_on`;
+  - `q15_after_a_restore_every_stream_verifies_and_its_head_is_the_manifests`;
+  - `q15_a_run_whose_provider_state_does_not_open_after_a_restore_continues_in_a_new_segment`: with the worker sealing as another computer, the run finishes, `model.segment_started` is recorded, and no opaque state reaches the next request;
+  - `q15_core_does_not_start_on_a_folder_a_restore_still_copies` (failpoint `restore.copying=wait`).
+- `apps/engine/tests/providers.rs`: `q15_a_run_waits_for_its_providers_key_and_goes_on_once_it_is_entered`, `q15_an_account_without_its_token_is_listed_as_missing`.
+- `apps/engine/tests/link.rs`: `q15_the_shells_link_restores_a_backup_into_an_empty_folder_then_starts_core`, which also shows that a backup with a changed byte is refused through the shell.
+- `crates/delego-runtime/tests/engine.rs`: `q15_provider_state_sealed_before_a_restore_that_does_not_open_starts_a_new_segment`, `provider_state_sealed_after_a_restore_that_does_not_open_stops_the_run`, with the testkit's `MovableSealer` as two computers. `a_changed_sealed_state_stops_the_run_instead_of_losing_it` is unchanged.
+- Q8: `q08_a_backup_is_restored_only_into_an_empty_folder_through_the_shells_own_dialog`. `q08_a_key_goes_from_the_windows_prompt_to_the_credential_store_only` now also checks `provider.resume`.
+- Vitest: `restore.test.tsx`.
+- Changed wording, not weakened: a runtime test that read the authorization header now checks it as the gateway sends it (`Bearer …`).
+
+**Review.** No crate the security rules name as critical (`delego-policy`, the dispatcher, `delego-ledger`, `delego-win`) changed: the restore only calls `delego_ledger::verify_chain` and the existing credential read. So no independent review was required.
+
+**Not covered here.** Q15's manual part, a restore on a clean Windows computer, is done at the gate's walkthrough. The window's Welcome is covered by Q8, `link.rs` and Vitest, not by a test that drives the real window.
 
 ## T7.5 — Migrations behind a backup
 

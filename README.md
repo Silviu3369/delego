@@ -90,7 +90,7 @@ DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas
 
 ### Run the engine
 
-One binary, three roles (ADR-002): Core (long-lived; it starts and supervises its worker), the worker, and `ctl`, a command-line client to Core. Start Core:
+One binary, three roles (ADR-002): Core (long-lived; it starts and supervises its worker), the worker, and `ctl`, a command-line client to Core. A fourth, `restore`, only fills an empty data folder from a backup (below). Start Core:
 
 ```bash
 cargo run -p delego-engine -- --role core --data-dir target/delego-data
@@ -129,6 +129,27 @@ Type check and audit the frontend:
 ```bash
 npm run typecheck && npm audit --audit-level=moderate
 ```
+
+### Back up and restore
+
+Core backs up its data folder every day and keeps the last 7 in `<data dir>\backups` (M7 T7.3). Settings → Engine → Backups makes one now ("Back up now"), or in a folder you choose ("Back up to…"; one there holds the documents in clear), and checks one again ("Verify"). From the command line: `ctl backup now [--to <folder>]`, `ctl backup list`, `ctl backup verify <folder>`. A backup never holds a key or a token: those stay in Windows Credential Manager on the computer where they were entered.
+
+To restore (M7 T7.4), start from an empty data folder; a restore never overwrites a workspace.
+
+- **In the window.** Start the desktop app on an empty data folder, for example on a new computer, or with `--data-dir <empty folder>`. The window opens on Welcome and starts no engine. Choose "Restore from a backup…" and pick the backup's folder (named `delego-backup-…`) in the Windows dialog.
+- **From the command line**, with no Core running on that folder:
+
+  ```bash
+  cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <backup folder>
+  ```
+
+  It prints one JSON line naming the backup restored, or says why it refused and exits 1. Then start Core on that folder as usual.
+
+Either way, every file of the backup is checked against its manifest before anything is copied, and a backup that does not verify is refused. Core then starts as after a crash: work in flight is recovered, an approval still waits for its exact action, and every history is checked against the backup's. Then enter the keys and tokens again:
+- in the window, Settings → Keys and tokens lists what is missing, and "Enter the key…" resumes the tasks that waited for it;
+- without the window, store the key with `save-key.ps1 -Target delego/provider/<name>`, then run `ctl provider resume <id>` (`ctl key list` shows what is missing).
+
+A task whose model provider kept state that only the old computer can open goes on in a new model segment, and its page says so.
 
 ### Record provider fixtures (manual)
 

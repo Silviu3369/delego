@@ -2,6 +2,7 @@
 //! does not open.
 
 use delego_models::StateSealer;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const TAG: &[u8; 4] = b"TSv1";
 
@@ -32,6 +33,36 @@ impl StateSealer for TestSealer {
     }
 }
 
+/// A [`TestSealer`] on one of several computers (M7 T7.4): a blob opens only on the computer
+/// that sealed it, as one sealed with DPAPI does, so a test can move the data to another one.
+#[derive(Debug, Default)]
+pub struct MovableSealer {
+    computer: AtomicU8,
+}
+
+impl MovableSealer {
+    /// From now on, seals and opens as computer `computer`.
+    pub fn move_to(&self, computer: u8) {
+        self.computer.store(computer, Ordering::SeqCst);
+    }
+}
+
+impl StateSealer for MovableSealer {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+        let mut sealed = TestSealer.seal(plain)?;
+        sealed.push(self.computer.load(Ordering::SeqCst));
+        Ok(sealed)
+    }
+
+    fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, String> {
+        let (computer, rest) = sealed.split_last().ok_or("empty blob")?;
+        if *computer != self.computer.load(Ordering::SeqCst) {
+            return Err("sealed on another computer".to_string());
+        }
+        TestSealer.open(rest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,5 +79,16 @@ mod tests {
         changed[0] ^= 1;
         assert!(TestSealer.open(&changed).is_err());
         assert!(TestSealer.open(&[]).is_err());
+    }
+
+    #[test]
+    fn a_movable_sealer_opens_only_what_its_own_computer_sealed() {
+        let sealer = MovableSealer::default();
+        let sealed = sealer.seal(b"signature").expect("seal");
+        assert_eq!(sealer.open(&sealed).expect("open"), b"signature");
+        sealer.move_to(2);
+        assert!(sealer.open(&sealed).is_err());
+        let here = sealer.seal(b"signature").expect("seal");
+        assert_eq!(sealer.open(&here).expect("open"), b"signature");
     }
 }

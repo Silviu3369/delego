@@ -973,3 +973,151 @@ fn a_models_context_window_is_configured_shown_and_pinned() {
     wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
     assert_eq!(pinned_config(&dir, &run)["model"]["context_window"], 64000);
 }
+
+/// One entry of `key list` (M7 T7.4): the provider or account it is, by kind and id.
+fn key_status(dir: &Path, kind: &str, id: &str) -> Value {
+    let (code, lines, stderr) = ctl(dir, &["key", "list"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "credential.listing", "{lines:?}");
+    let credentials = lines[0]["body"]["credentials"]
+        .as_array()
+        .expect("credentials")
+        .clone();
+    credentials
+        .into_iter()
+        .find(|entry| entry["kind"] == kind && entry["id"] == id)
+        .unwrap_or_else(|| panic!("no {kind} {id} in the listing"))
+}
+
+/// M7 T7.4 (gate Q15): after a restore no key is stored on this computer. `key list` shows
+/// which key or token is missing, a run whose provider has no key waits for it, and entering
+/// the key goes on with the run (Silviu, 8 Dec 2026). A disabled provider's runs stay waiting.
+#[test]
+fn q15_a_run_waits_for_its_providers_key_and_goes_on_once_it_is_entered() {
+    let dir = fresh_dir("engine-providers", "key-resume");
+    let provider = fake_provider(replies(&[
+        tool_call("fake.read", json!({"path": "q3.txt"})),
+        Script::Text("Done: read.".to_string()),
+    ]));
+    let _core = Core::start(&dir);
+    let credential = format!("delego/provider/t74-{}", std::process::id());
+    let base_url = provider.base_url("/v1");
+    for args in [
+        vec![
+            "provider",
+            "add",
+            "keyed",
+            "--protocol",
+            family(),
+            "--base-url",
+            &base_url,
+            "--auth",
+            "bearer",
+            "--credential",
+            &credential,
+            "--locality",
+            "LOCAL",
+        ],
+        vec!["model", "enable", "keyed", FAKE_MODEL],
+    ] {
+        let (code, lines, stderr) = ctl(&dir, &args);
+        assert_eq!(code, Some(0), "{args:?}: {stderr} {lines:?}");
+    }
+    let listed = key_status(&dir, "PROVIDER", "keyed");
+    assert_eq!(listed["status"], "MISSING", "{listed}");
+    assert_eq!(listed["credential_ref"], credential.as_str());
+    // Only the name of the key is listed, never a value.
+    assert_eq!(listed.as_object().map(|o| o.len()), Some(5), "{listed}");
+
+    let run = submit(
+        &dir,
+        &task(
+            "keyed",
+            &["fake.read"],
+            json!({"required_receipts": ["fake.read"]}),
+        ),
+    );
+    let waiting = wait_for_run(&dir, &run, |body| {
+        body["waiting_reason"] == "PROVIDER_UNAVAILABLE"
+    });
+    assert_eq!(waiting["status"], "WAITING");
+    assert_eq!(
+        waiting["detail"]["detail"]["provider"], "keyed",
+        "{waiting}"
+    );
+    assert_eq!(waiting["detail"]["detail"]["error_class"], "auth");
+    assert!(
+        provider.received().is_empty(),
+        "no call went out without its key"
+    );
+
+    // Resuming before the key is entered: the run is queued again, finds no key and waits again.
+    let (code, lines, stderr) = ctl(&dir, &["provider", "resume", "keyed"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["kind"], "provider.resumed");
+    assert_eq!(lines[0]["body"]["requeued_runs"], json!([run.clone()]));
+    wait_for_run(&dir, &run, |body| {
+        body["waiting_reason"] == "PROVIDER_UNAVAILABLE"
+    });
+
+    // A disabled provider's runs are not queued again by its key.
+    let (code, _, stderr) = ctl(&dir, &["provider", "disable", "keyed"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let _key = common::TestToken::store(&credential, "fake-key-for-a-test");
+    assert_eq!(key_status(&dir, "PROVIDER", "keyed")["status"], "STORED");
+    let (code, lines, stderr) = ctl(&dir, &["provider", "resume", "keyed"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(lines[0]["body"]["requeued_runs"], json!([]));
+
+    // Enabled again, with its key: the run goes on.
+    let (code, lines, stderr) = ctl(&dir, &["provider", "enable", "keyed"]);
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let done = wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(done["detail"]["checks"], "passed");
+    let received = provider.received();
+    assert_eq!(received.len(), 2);
+    assert_eq!(
+        received[0].header("authorization"),
+        Some("Bearer fake-key-for-a-test")
+    );
+
+    // An unknown provider is refused.
+    let (code, lines, _) = ctl(&dir, &["provider", "resume", "nobody"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(lines[0]["body"]["code"], "not_found");
+}
+
+/// M7 T7.4: an account whose token is not stored on this computer is listed as missing.
+#[test]
+fn q15_an_account_without_its_token_is_listed_as_missing() {
+    let dir = fresh_dir("engine-providers", "key-account");
+    let _core = Core::start(&dir);
+    let (code, lines, stderr) = ctl(&dir, &["account", "list"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let connector = lines[0]["body"]["connectors"][0]["connector"]
+        .as_str()
+        .expect("a connector")
+        .to_string();
+    let name = format!("t74-account-{}", std::process::id());
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "account",
+            "add",
+            &name,
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    let id = lines[0]["body"]["account"]["account_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let listed = key_status(&dir, "ACCOUNT", &id);
+    assert_eq!(listed["status"], "MISSING", "{listed}");
+    assert_eq!(listed["name"], name.as_str());
+    assert_eq!(listed["credential_ref"], format!("delego/account/{name}"));
+}

@@ -334,7 +334,9 @@ fn content_path(kind: Kind, sha256: &str) -> String {
 }
 
 /// The head of every event stream: its last sequence number and hash.
-fn stream_heads(connection: &Connection) -> Result<Vec<Value>, delego_storage::rusqlite::Error> {
+pub(crate) fn stream_heads(
+    connection: &Connection,
+) -> Result<Vec<Value>, delego_storage::rusqlite::Error> {
     // SQLite gives the bare column `hash` from the row that has the MAX (sqlite.org/lang_select.html,
     // "Bare columns in an aggregate query").
     let mut statement = connection.prepare(
@@ -367,7 +369,7 @@ fn hash_and_sync(file: &Path, path: &str) -> Result<Entry, String> {
 }
 
 /// Copies `source` to the new file `target`, hashing what it copies, and syncs it.
-fn copy_hashed(source: &Path, target: &Path, path: &str) -> Result<Entry, String> {
+pub(crate) fn copy_hashed(source: &Path, target: &Path, path: &str) -> Result<Entry, String> {
     let fail = |error: std::io::Error| format!("{path}: {error}");
     let mut from = std::fs::File::open(source).map_err(fail)?;
     if let Some(folder) = target.parent() {
@@ -412,7 +414,7 @@ fn hash_reader(reader: &mut impl Read) -> std::io::Result<(String, u64)> {
     }
 }
 
-fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
+pub(crate) fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
     hash_reader(&mut std::fs::File::open(path)?)
 }
 
@@ -659,6 +661,44 @@ fn rotate(database: &Database, root: &Path, now_ms: i64) -> Result<(), String> {
             .map_err(text)?;
     }
     Ok(())
+}
+
+/// After a restore (M7 T7.4): the backups the restored database lists as in the data folder, but
+/// whose folder is not directly in this data folder's `backups`, are marked as outside it. They
+/// were the old folder's: rotation never removes them, and the window does not call them Delego's
+/// own.
+pub fn moved_here(database: &Database, data: &Path) -> Result<(), String> {
+    let root = std::path::absolute(data.join(FOLDER)).map_err(text)?;
+    let elsewhere: Vec<String> = {
+        let reader = database.reader().map_err(text)?;
+        let mut statement = reader
+            .prepare("SELECT id, folder FROM backups WHERE in_data_folder = 1")
+            .map_err(text)?;
+        let rows: Vec<(String, String)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(text)?
+            .collect::<Result<_, _>>()
+            .map_err(text)?;
+        rows.into_iter()
+            .filter(|(_, folder)| Path::new(folder).parent() != Some(root.as_path()))
+            .map(|(id, _)| id)
+            .collect()
+    };
+    if elsewhere.is_empty() {
+        return Ok(());
+    }
+    database
+        .writer()
+        .write(move |tx| {
+            for id in &elsewhere {
+                tx.execute(
+                    "UPDATE backups SET in_data_folder = 0 WHERE id = ?1",
+                    params![id],
+                )?;
+            }
+            Ok(())
+        })
+        .map_err(text)
 }
 
 /// Whether the daily backup is due at `now_ms`: the newest automatic backup, or, before the first,

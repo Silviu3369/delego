@@ -17,7 +17,7 @@
 //! - Model responses and tool output are untrusted: the run is tainted once it reads either.
 
 use crate::config::{Acceptance, RunConfig, data_class, side_effect_class};
-use crate::conversation::{response_from_json, response_to_json, tokens_used};
+use crate::conversation::{ProviderState, read_receipt, response_to_json, tokens_used};
 use delego_context::{
     Budgets, ContextError, Decision as ContextDecision, Item, Slot, content_version,
 };
@@ -27,7 +27,7 @@ use delego_domain::{
 };
 use delego_ledger::{
     self as ledger, AttemptResult, Fence, Lease, LedgerError, NewOperation, NewRun, OperationKind,
-    OperationRecord, RunRecord,
+    OperationRecord, RunRecord, StreamId,
 };
 use delego_models::{
     Message, ModelError, ModelGateway, ModelRequest, StateSealer, ToolCall, ToolSpec, assemble,
@@ -298,6 +298,59 @@ struct State {
     tools_by_step: BTreeMap<String, String>,
     operations: Vec<OperationRecord>,
     tokens: u64,
+    /// A model segment to start before the next model call (M7 T7.4): set when provider state
+    /// sealed before a restore does not open on this computer. The messages already hold no
+    /// provider state of the model calls before it.
+    new_segment: Option<NewSegment>,
+}
+
+/// A new model segment (model-gateway.md §7): its first model call, and why the provider state
+/// of the earlier ones is left behind.
+struct NewSegment {
+    from_model_step: usize,
+    error: String,
+}
+
+/// What `model.segment_started` says, in Delego's words (M7 T7.4).
+const NEW_SEGMENT_REASON: &str = "the provider state of the model calls made before the restore \
+     cannot be opened on this computer: the run goes on with its portable state only";
+
+/// The first model call of the run's current segment: the latest `model.segment_started`, or the
+/// first call. A segment event whose payload is gone starts nothing: every state is then tried.
+fn segment_start(
+    connection: &delego_storage::rusqlite::Connection,
+    run: RunId,
+) -> Result<usize, EngineError> {
+    let started =
+        ledger::last_stream_event(connection, &StreamId::Run(run), &["model.segment_started"])?;
+    Ok(started
+        .and_then(|(_, _, payload)| payload?["from_model_step"].as_u64())
+        .and_then(|step| usize::try_from(step).ok())
+        .unwrap_or(1))
+}
+
+/// When the data folder was last restored, if it was (M7 T7.4): model operations created up to
+/// this time were made on the computer the backup came from, so their sealed provider state may
+/// not open here. The restore's own record of its database's latest operation, or else the time
+/// the restore was recorded.
+fn restored_before(
+    connection: &delego_storage::rusqlite::Connection,
+    record: &RunRecord,
+) -> Result<Option<i64>, EngineError> {
+    let workspace: WorkspaceId = record
+        .workspace_id
+        .parse()
+        .map_err(|_| corrupt("workspace id"))?;
+    let restored = ledger::last_stream_event(
+        connection,
+        &StreamId::Workspace(workspace),
+        &["workspace.restored"],
+    )?;
+    Ok(restored.map(|(_, at, payload)| {
+        payload
+            .and_then(|payload| payload["sealed_before_ms"].as_i64())
+            .unwrap_or(at.unix_millis())
+    }))
 }
 
 impl State {
@@ -622,6 +675,22 @@ impl<G: ModelGateway> Engine<G> {
             }
             let config = Self::config(&record)?;
             let state = self.rebuild(&record, &rejected)?;
+            if let Some(segment) = &state.new_segment {
+                // M7 T7.4 (gate Q15): recorded before the next model call, so every later
+                // rebuild leaves the earlier state behind without trying to open it.
+                ledger::record_run_event(
+                    &self.database,
+                    fence,
+                    "model.segment_started",
+                    json!({
+                        "from_model_step": segment.from_model_step,
+                        "reason": NEW_SEGMENT_REASON,
+                        "error": segment.error,
+                    }),
+                    event(),
+                    self.now(),
+                )?;
+            }
             match &state.next {
                 Next::Fail(reason) => return self.fail(fence, &state, reason, json!({})),
                 Next::Complete => return self.complete(fence, &record, &state),
@@ -741,6 +810,11 @@ impl<G: ModelGateway> Engine<G> {
         messages.extend(issue_messages(&record.pinned_config));
         let mut tools_by_step = BTreeMap::new();
         let mut tokens = 0;
+        // M7 T7.4 (model-gateway.md §7): the state of an earlier segment is left sealed; state
+        // that does not open is left behind only if it was sealed before a restore.
+        let segment_from = segment_start(&reader, run)?;
+        let restored = restored_before(&reader, record)?;
+        let mut unopened: Option<String> = None;
         let mut n = 1;
         let next = loop {
             let Some(model) = by_step.get(model_step_key(n).as_str()) else {
@@ -754,8 +828,26 @@ impl<G: ModelGateway> Engine<G> {
             let id: OperationId = model.id.parse().map_err(|_| corrupt("operation id"))?;
             let receipt =
                 ledger::receipt_of(&reader, id)?.ok_or_else(|| corrupt("model receipt"))?;
-            let response = response_from_json(&receipt, self.sealer.as_ref())
+            let state = if n < segment_from {
+                ProviderState::Leave
+            } else {
+                ProviderState::Open(self.sealer.as_ref())
+            };
+            let read = read_receipt(&receipt, state)
                 .map_err(|error| EngineError::Corrupt(format!("model receipt: {error}")))?;
+            if let Some(error) = read.unopened {
+                // Sealed on the computer a restored backup came from: left behind in a new
+                // segment. Otherwise the stored state changed, and the run stops rather than go
+                // on without it (M2 T2.1).
+                if restored.is_some_and(|before| model.created_at <= before) {
+                    unopened.get_or_insert(error);
+                } else {
+                    return Err(EngineError::Corrupt(format!(
+                        "model receipt: provider state does not open: {error}"
+                    )));
+                }
+            }
+            let response = read.response;
             tokens += tokens_used(&response);
             messages.push(Message::Assistant {
                 text: response.text.clone(),
@@ -818,12 +910,29 @@ impl<G: ModelGateway> Engine<G> {
             }
             n += 1;
         };
+        let new_segment = unopened.map(|error| {
+            // No provider state of any earlier model call crosses into the new segment.
+            for message in &mut messages {
+                if let Message::Assistant { opaque, .. } = message {
+                    opaque.clear();
+                }
+            }
+            let made = messages
+                .iter()
+                .filter(|message| matches!(message, Message::Assistant { .. }))
+                .count();
+            NewSegment {
+                from_model_step: made + 1,
+                error,
+            }
+        });
         Ok(State {
             messages,
             next,
             tools_by_step,
             operations,
             tokens,
+            new_segment,
         })
     }
 
@@ -1297,18 +1406,31 @@ impl<G: ModelGateway> Engine<G> {
                 // A refused credential is the user's to fix (model-gateway.md §9): never
                 // retried and never a failure. The run waits with PROVIDER_UNAVAILABLE; the
                 // next attempt of the same call happens only when the run is queued again,
-                // which enabling the provider does.
+                // which enabling the provider or entering its key (`provider.resume`) does.
                 if matches!(error, ModelError::Auth) {
                     end(AttemptResult::Retry {
                         error_class: class.clone(),
                         next: AttemptId::new(&mut SystemIds),
                     })?;
+                    // M7 T7.4 (Silviu, 8 Dec 2026): entering the key again goes on with the run;
+                    // after a restore on another computer no key is stored yet (gate Q15).
+                    let provider = config.model.as_ref().map(|pin| pin.provider.clone());
+                    let named = provider
+                        .as_deref()
+                        .map_or("the provider".to_string(), |id| {
+                            format!("the provider `{id}`")
+                        });
                     return Ok(ModelStep::Wait(
                         WaitingReason::ProviderUnavailable,
                         json!({
                             "operation": operation.to_string(),
                             "error_class": class,
-                            "reason": "the provider refused the credential: replace the key, then run `ctl provider enable` for this provider",
+                            "provider": provider,
+                            "reason": format!(
+                                "{named} refused its key, or its key is not stored on this \
+                                 computer: enter the key again and the run goes on (from the \
+                                 command line: save-key.ps1, then `ctl provider resume`)"
+                            ),
                         }),
                     ));
                 }

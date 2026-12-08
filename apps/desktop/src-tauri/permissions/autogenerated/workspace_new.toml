@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-new"
+description = "Enables the workspace_new command without any pre-configured scope."
+commands.allow = ["workspace_new"]
+
+[[permission]]
+identifier = "deny-workspace-new"
+description = "Denies the workspace_new command without any pre-configured scope."
+commands.deny = ["workspace_new"]

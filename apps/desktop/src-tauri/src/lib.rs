@@ -136,6 +136,10 @@ pub fn native_chooser() -> ChoosePath {
             Pick::BackupFolder => delego_win::files::Choice::Folder {
                 title: "Delego: choose a folder for the backup",
             },
+            // M7 T7.4: the backup to restore; the engine checks it whole before copying.
+            Pick::RestoreFolder => delego_win::files::Choice::Folder {
+                title: "Delego: choose the backup to restore (a delego-backup-… folder)",
+            },
             // M5 T5.6: where to save a table's CSV copy; the shell writes it.
             Pick::TableCsv => {
                 let save = delego_win::files::Save {
@@ -688,6 +692,37 @@ async fn backup_choose<R: Runtime>(
     shell::backup_to(link.inner(), args, &ask).await
 }
 
+/// Whether this data folder has no workspace yet (M7 T7.4).
+#[tauri::command]
+async fn workspace_get(link: Link<'_>, args: Value) -> Answer {
+    shell::workspace_state(link.inner(), args)
+}
+
+/// Starts a new workspace in the empty data folder (M7 T7.4).
+#[tauri::command]
+async fn workspace_new(link: Link<'_>, args: Value) -> Answer {
+    shell::start_workspace(link.inner(), args).await
+}
+
+/// Restores a backup the person chooses in the native dialog into the empty data folder (M7
+/// T7.4).
+#[tauri::command]
+async fn restore_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::restore_from(link.inner(), args, &ask).await
+}
+
+/// Which keys and tokens Delego needs and whether each is stored here (M7 T7.4).
+#[tauri::command]
+async fn credential_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "credential_list", args).await
+}
+
 #[tauri::command]
 async fn backup_list(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "backup_list", args).await
@@ -913,6 +948,10 @@ pub fn build<R: Runtime>(
             backup_now,
             backup_choose,
             backup_verify,
+            workspace_get,
+            workspace_new,
+            restore_choose,
+            credential_list,
             plan_stop,
             plan_retry,
             plan_propose,
@@ -939,7 +978,14 @@ pub fn run() {
     let engine = std::env::current_exe()
         .expect("the shell's own path")
         .with_file_name("delego-engine.exe");
-    let link = Arc::new(CoreLink::new(data, engine));
+    // M7 T7.4: on a data folder with no workspace no Core starts until the person chose to
+    // start a new one or to restore a backup into it.
+    let fresh = !delego_client::holds_workspace(&data);
+    let link = Arc::new(if fresh {
+        CoreLink::held(data, engine)
+    } else {
+        CoreLink::new(data, engine)
+    });
     let app = build(
         Builder::default(),
         link.clone(),
@@ -951,10 +997,12 @@ pub fn run() {
     .expect("the Tauri application failed to start");
     // Reaching Core starts it when it is not running; the screens (T3.6) show the outcome,
     // until then a development build prints it.
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = link.request(Message::HealthGet(HealthGet {})).await {
-            eprintln!("delego-desktop: {error}");
-        }
-    });
+    if !fresh {
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = link.request(Message::HealthGet(HealthGet {})).await {
+                eprintln!("delego-desktop: {error}");
+            }
+        });
+    }
     app.run(|_, _| {});
 }

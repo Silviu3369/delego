@@ -9,8 +9,17 @@
 //! "arguments": {…}}, …]}`, optionally with `"text"` too. Arguments may also be given as raw text.
 //! A turn may also say `"delay_ms": n`: the model answers it only after `n` milliseconds, as a slow
 //! model would (M5 T5.19: a run in a long model call beside others, at most ten minutes).
+//!
+//! Provider state (M7 T7.4): `"opaque": [ … ]` answers the turn with these opaque provider state
+//! envelopes, as a provider's reasoning signatures come; `"expects_opaque": [ … ]` answers the
+//! turn only if the request carries exactly that provider state, every earlier assistant turn's
+//! in order, and fails it as an invalid request otherwise, as a provider that checks its own
+//! signatures would. So a run shows by finishing that its provider state was, or was not, sent
+//! back.
 
-use crate::message::{FinishReason, Message, ModelError, ModelGateway, ModelRequest, StreamEvent};
+use crate::message::{
+    FinishReason, Message, ModelError, ModelGateway, ModelRequest, ProviderEnvelope, StreamEvent,
+};
 use serde_json::Value;
 use std::future::Future;
 use std::time::Duration;
@@ -25,6 +34,10 @@ struct Turn {
     calls: Vec<(String, String)>,
     /// How long the model takes to answer this turn.
     delay: Duration,
+    /// The provider state this turn answers with.
+    opaque: Vec<Value>,
+    /// The provider state the request must carry, if the turn checks it.
+    expects_opaque: Option<Vec<Value>>,
 }
 
 /// A model that answers turn `n` with the `n`-th entry of its script.
@@ -43,10 +56,10 @@ impl TurnScript {
             let fields = entry
                 .as_object()
                 .ok_or_else(|| format!("turn {index} must be an object"))?;
-            if let Some(unknown) = fields
-                .keys()
-                .find(|k| !["text", "tool_calls", "delay_ms"].contains(&k.as_str()))
-            {
+            if let Some(unknown) = fields.keys().find(|k| {
+                !["text", "tool_calls", "delay_ms", "opaque", "expects_opaque"]
+                    .contains(&k.as_str())
+            }) {
                 return Err(format!("turn {index}: unknown field `{unknown}`"));
             }
             let delay = match fields.get("delay_ms") {
@@ -85,7 +98,22 @@ impl TurnScript {
             if text.is_empty() && calls.is_empty() {
                 return Err(format!("turn {index} has neither text nor tool calls"));
             }
-            turns.push(Turn { text, calls, delay });
+            let list = |name: &str| -> Result<Option<Vec<Value>>, String> {
+                match fields.get(name) {
+                    None => Ok(None),
+                    Some(Value::Array(items)) => Ok(Some(items.clone())),
+                    Some(_) => Err(format!("turn {index}: `{name}` must be a list")),
+                }
+            };
+            let opaque = list("opaque")?.unwrap_or_default();
+            let expects_opaque = list("expects_opaque")?;
+            turns.push(Turn {
+                text,
+                calls,
+                delay,
+                opaque,
+                expects_opaque,
+            });
         }
         Ok(TurnScript { turns })
     }
@@ -104,6 +132,23 @@ impl TurnScript {
         let turn = self.turns.get(turn_number).ok_or_else(|| {
             ModelError::Unsupported(format!("the script has no turn {}", turn_number + 1))
         })?;
+        if let Some(expected) = &turn.expects_opaque {
+            let carried: Vec<Value> = request
+                .messages
+                .iter()
+                .flat_map(|message| match message {
+                    Message::Assistant { opaque, .. } => opaque.clone(),
+                    _ => Vec::new(),
+                })
+                .map(|envelope| envelope.0)
+                .collect();
+            if &carried != expected {
+                return Err(ModelError::InvalidRequest(format!(
+                    "turn {}: the request carries the provider state {carried:?}, not {expected:?}",
+                    turn_number + 1
+                )));
+            }
+        }
         let mut events = Vec::new();
         if !turn.text.is_empty() {
             events.push(StreamEvent::TextDelta(turn.text.clone()));
@@ -119,6 +164,9 @@ impl TurnScript {
                 json_fragment: arguments.clone(),
             });
             events.push(StreamEvent::ToolCallEnd { call_id });
+        }
+        for envelope in &turn.opaque {
+            events.push(StreamEvent::OpaqueState(ProviderEnvelope(envelope.clone())));
         }
         let finish = if turn.calls.is_empty() {
             FinishReason::Stop
@@ -209,9 +257,58 @@ mod tests {
             json!([{"text": "x", "delay_ms": 1.5}]),
             json!([{"text": "x", "delay_ms": "1"}]),
             json!([{"text": "x", "delay_ms": 600_001}]),
+            json!([{"text": "x", "opaque": {"signature": "s"}}]),
+            json!([{"text": "x", "expects_opaque": "none"}]),
         ] {
             assert!(TurnScript::from_json(&script).is_err(), "{script}");
         }
+    }
+
+    /// M7 T7.4: a turn answers with provider state, and a later turn checks what came back.
+    #[tokio::test]
+    async fn a_turn_answers_with_provider_state_and_checks_what_the_request_carries() {
+        let script = TurnScript::from_json(&json!([
+            {"text": "First.", "opaque": [{"signature": "sig-1"}]},
+            {"text": "Second.", "expects_opaque": [{"signature": "sig-1"}]},
+            {"text": "Third.", "expects_opaque": []}
+        ]))
+        .expect("script");
+        let first = assemble(&script.call(request(0)).await.expect("turn 1")).expect("complete");
+        assert_eq!(
+            first.opaque,
+            vec![ProviderEnvelope(json!({"signature": "sig-1"}))]
+        );
+
+        let mut carrying = request(1);
+        carrying.messages[1] = Message::Assistant {
+            text: "First.".to_string(),
+            tool_calls: Vec::new(),
+            opaque: first.opaque.clone(),
+        };
+        let second = assemble(&script.call(carrying.clone()).await.expect("turn 2"));
+        assert_eq!(second.map(|reply| reply.text), Ok("Second.".to_string()));
+        assert!(
+            matches!(
+                script.call(request(1)).await,
+                Err(ModelError::InvalidRequest(_))
+            ),
+            "turn 2 without the state is refused"
+        );
+
+        carrying.messages.push(Message::Assistant {
+            text: "Second.".to_string(),
+            tool_calls: Vec::new(),
+            opaque: Vec::new(),
+        });
+        assert!(
+            matches!(
+                script.call(carrying).await,
+                Err(ModelError::InvalidRequest(_))
+            ),
+            "turn 3 with state is refused"
+        );
+        let third = assemble(&script.call(request(2)).await.expect("turn 3")).expect("complete");
+        assert_eq!(third.text, "Third.");
     }
 
     #[tokio::test]

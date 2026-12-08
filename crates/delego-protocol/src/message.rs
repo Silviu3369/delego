@@ -272,11 +272,15 @@ pub enum Message {
     BackupListing(BackupListing),
     BackupVerify(BackupVerify),
     BackupVerified(BackupVerified),
+    ProviderResume(ProviderResume),
+    ProviderResumed(ProviderResumed),
+    CredentialList(CredentialList),
+    CredentialListing(CredentialListing),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 157] = [
+    pub const KINDS: [&'static str; 161] = [
         "error",
         "health.get",
         "health.status",
@@ -434,6 +438,10 @@ impl Message {
         "backup.listing",
         "backup.verify",
         "backup.verified",
+        "provider.resume",
+        "provider.resumed",
+        "credential.list",
+        "credential.listing",
     ];
 
     /// The `kind` field for this message.
@@ -596,6 +604,10 @@ impl Message {
             Message::BackupListing(_) => "backup.listing",
             Message::BackupVerify(_) => "backup.verify",
             Message::BackupVerified(_) => "backup.verified",
+            Message::ProviderResume(_) => "provider.resume",
+            Message::ProviderResumed(_) => "provider.resumed",
+            Message::CredentialList(_) => "credential.list",
+            Message::CredentialListing(_) => "credential.listing",
         }
     }
 
@@ -759,6 +771,10 @@ impl Message {
             Message::BackupListing(body) => serde_json::to_value(body),
             Message::BackupVerify(body) => serde_json::to_value(body),
             Message::BackupVerified(body) => serde_json::to_value(body),
+            Message::ProviderResume(body) => serde_json::to_value(body),
+            Message::ProviderResumed(body) => serde_json::to_value(body),
+            Message::CredentialList(body) => serde_json::to_value(body),
+            Message::CredentialListing(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -954,6 +970,12 @@ impl Message {
             "backup.listing" => parse("backup.listing", body).map(Message::BackupListing),
             "backup.verify" => parse("backup.verify", body).map(Message::BackupVerify),
             "backup.verified" => parse("backup.verified", body).map(Message::BackupVerified),
+            "provider.resume" => parse("provider.resume", body).map(Message::ProviderResume),
+            "provider.resumed" => parse("provider.resumed", body).map(Message::ProviderResumed),
+            "credential.list" => parse("credential.list", body).map(Message::CredentialList),
+            "credential.listing" => {
+                parse("credential.listing", body).map(Message::CredentialListing)
+            }
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -2361,6 +2383,52 @@ pub struct BackupVerified {
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupView>,
+}
+
+/// Body of `provider.resume` (M7 T7.4): the person stored the provider's key again, so the runs
+/// waiting for it (`PROVIDER_UNAVAILABLE`, the provider refused its key or it was not stored) go
+/// on. The key itself never crosses the pipe. A disabled provider's runs stay waiting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderResume {
+    pub provider_id: String,
+}
+
+/// Body of `provider.resumed`: the runs queued again, each to make the same model call once more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderResumed {
+    pub provider_id: String,
+    pub requeued_runs: Vec<String>,
+}
+
+/// Body of `credential.list` (M7 T7.4): which keys and tokens Delego needs, and whether each is
+/// stored on this computer (after a restore on another one, none is: Q15).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialList {}
+
+/// One key or token Delego needs: never its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialView {
+    /// `PROVIDER` (a model provider's key) or `ACCOUNT` (an account's token).
+    pub kind: String,
+    /// The provider's or the account's id.
+    pub id: String,
+    /// The name the person gave it.
+    pub name: String,
+    /// The name it is stored under in Credential Manager.
+    pub credential_ref: String,
+    /// `STORED`, `MISSING`, or `UNREADABLE` (Credential Manager could not be read).
+    pub status: String,
+}
+
+/// Body of `credential.listing`: providers first, then accounts, each by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialListing {
+    pub credentials: Vec<CredentialView>,
 }
 
 /// Body of `tool.disable`: the person disables a tool in the catalogue (M5 T5.13). It narrows, so

@@ -5,6 +5,10 @@
 //! independent process that outlives the shell (it leaves the launcher's job when the job
 //! allows it, decided at T1.9), and waits for it with backoff. A server that is not the expected
 //! Core is refused at once, nothing is sent to it, and no Core is started.
+//!
+//! A link made [`CoreLink::held`] starts no Core and sends nothing until it is released: the
+//! window's first start on a data folder with no workspace (M7 T7.4), where the person starts a
+//! new one or restores a backup into the empty folder ([`CoreLink::restore`]).
 
 use crate::wire::{read_envelope, request, write_envelope};
 use crate::{ConnectError, connect};
@@ -13,6 +17,7 @@ use delego_win::Detachment;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::windows::named_pipe::NamedPipeClient;
 use tokio::sync::Mutex;
@@ -55,7 +60,21 @@ pub struct CoreLink {
     data_dir: PathBuf,
     engine: PathBuf,
     started: Mutex<Option<StartedCore>>,
+    /// While set, no Core is started or reached (M7 T7.4).
+    held: AtomicBool,
 }
+
+/// The database file of a data folder: without it the folder has no workspace yet.
+const DATABASE: &str = "delego.db";
+
+/// Whether the data folder `data_dir` holds a workspace (its database), as Core leaves it.
+pub fn holds_workspace(data_dir: &Path) -> bool {
+    data_dir.join(DATABASE).exists()
+}
+
+/// `CREATE_NO_WINDOW` (learn.microsoft.com, "Process Creation Flags"): the restore, a console
+/// program, runs without a console window of its own.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl CoreLink {
     /// `engine` is both the executable the server must be and the one started when no Core
@@ -65,7 +84,76 @@ impl CoreLink {
             data_dir,
             engine,
             started: Mutex::new(None),
+            held: AtomicBool::new(false),
         }
+    }
+
+    /// A link that starts no Core and sends nothing until [`CoreLink::release`] (M7 T7.4).
+    pub fn held(data_dir: PathBuf, engine: PathBuf) -> CoreLink {
+        let link = CoreLink::new(data_dir, engine);
+        link.held.store(true, Ordering::SeqCst);
+        link
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    /// From now on requests reach Core, starting it when none runs.
+    pub fn release(&self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+
+    /// Restores the backup in `from` into this link's data folder, with the engine's `restore`
+    /// role (M7 T7.4), only while the link is held, so this link starts no Core meanwhile; the
+    /// engine itself takes the folder's pipe and refuses a folder that holds a database. Answers
+    /// with the line the engine printed, or why it refused. The link stays held: the caller
+    /// releases it.
+    pub async fn restore(&self, from: &Path) -> Result<serde_json::Value, String> {
+        if !self.is_held() {
+            return Err(
+                "Delego already has a workspace in this data folder; a backup is restored only                  into an empty one"
+                    .to_string(),
+            );
+        }
+        let mut command = Command::new(&self.engine);
+        command
+            .arg("--role")
+            .arg("restore")
+            .arg("--data-dir")
+            .arg(&self.data_dir)
+            .arg("--from")
+            .arg(from)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let engine = self.engine.display().to_string();
+        let output = tokio::task::spawn_blocking(move || command.output())
+            .await
+            .map_err(|error| format!("the restore did not finish: {error}"))?
+            .map_err(|error| format!("the restore cannot be started from {engine}: {error}"))?;
+        let last_line = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(str::to_string)
+        };
+        if !output.status.success() {
+            return Err(last_line(&output.stderr)
+                .map(|line| {
+                    line.trim_start_matches("delego-engine restore: ")
+                        .to_string()
+                })
+                .unwrap_or_else(|| format!("the restore stopped ({})", output.status)));
+        }
+        let line = last_line(&output.stdout).ok_or("the restore said nothing")?;
+        serde_json::from_str(&line).map_err(|error| format!("the restore's answer: {error}"))
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -84,6 +172,12 @@ impl CoreLink {
     /// A checked connection to Core. Starts Core when none holds the pipe, at most once per
     /// call, and retries with backoff until Core answers or `WAIT_FOR_CORE` has passed.
     pub async fn connect(&self) -> Result<NamedPipeClient, LinkError> {
+        if self.is_held() {
+            return Err(LinkError::Unavailable(
+                "this data folder has no workspace yet: start a new one or restore a backup"
+                    .to_string(),
+            ));
+        }
         let deadline = Instant::now() + WAIT_FOR_CORE;
         let mut pause = FIRST_PAUSE;
         let mut started_now = false;

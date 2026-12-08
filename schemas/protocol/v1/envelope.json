@@ -159,7 +159,11 @@
         "backup.list",
         "backup.listing",
         "backup.verify",
-        "backup.verified"
+        "backup.verified",
+        "provider.resume",
+        "provider.resumed",
+        "credential.list",
+        "credential.listing"
       ],
       "type": "string"
     }

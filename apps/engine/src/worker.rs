@@ -514,7 +514,7 @@ async fn drive(
         database.clone(),
         dispatcher,
         WorkerModel::for_run(&config, database, workspace),
-        Arc::new(crate::sealer::DpapiSealer),
+        Arc::new(crate::sealer::DpapiSealer::for_data(paths)),
         clock.clone(),
         worker,
         LEASE_MS,

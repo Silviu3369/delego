@@ -25,7 +25,7 @@ export function waitingText(reason: string | null): string | null {
     case "MISSING_CAPABILITY":
       return "The model it was given lacks a capability the run needs; qualify or choose another model.";
     case "PROVIDER_UNAVAILABLE":
-      return "The model provider is unavailable or refused the key; it continues when the provider works again.";
+      return "The model provider is unavailable, or its key is missing or refused: it goes on once the provider works again or its key is entered again (Settings, Keys and tokens).";
     case "CONNECTION_REQUIRED":
       return "It waits for an account: enter a new token for it in Connections, Accounts. Nothing was sent; Delego then asks you again before it acts.";
     default:
@@ -95,6 +95,7 @@ const EVENT_WORDS: Record<string, string> = {
   "model.egress_allowed": "Context allowed to go to the model",
   "model.egress_refused": "Context refused to the model by the data policy",
   "context.manifest": "Context built for a model call",
+  "model.segment_started": "Went on without the provider's own state of earlier model calls",
   "operation.proposed": "Step proposed",
   "operation.dispatching": "Step started",
   "operation.succeeded": "Step succeeded",

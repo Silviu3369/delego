@@ -66,12 +66,22 @@ pub enum CtlCommand {
     Passage(PassageCommand),
     #[command(subcommand)]
     Backup(BackupCommand),
+    /// The keys and tokens Delego needs, and whether each is stored on this computer (M7 T7.4).
+    #[command(subcommand)]
+    Key(KeyCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
     /// (`delego_client::shell`). The link's tests drive it (T3.1, T3.2).
     #[cfg(feature = "dev-fakes")]
     LinkProbe,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KeyCommand {
+    /// Every provider's key and account's token by name, each `STORED`, `MISSING` or
+    /// `UNREADABLE`; never a value. A key is stored with `save-key.ps1`, never on a command line.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -220,6 +230,10 @@ pub enum ProviderCommand {
     },
     /// Gone for use and for good, its key deleted; its record and id are kept (M5 T5.20).
     Remove {
+        id: String,
+    },
+    /// After its key was stored (`save-key.ps1`): the runs waiting for it go on (M7 T7.4).
+    Resume {
         id: String,
     },
 }
@@ -660,6 +674,36 @@ async fn link_probe(paths: &Paths) -> Result<u8, String> {
             println!("{line}");
             continue;
         }
+        // `restore <folder>` (M7 T7.4): the window's first start on this data folder. Its link
+        // is held when the folder has no workspace, as the shell's is; the folder stands in for
+        // the one chosen in the shell's dialog. Then the outcome, and the Core the link started.
+        if let Some(folder) = line.strip_prefix("restore ") {
+            let own_exe = std::env::current_exe().map_err(|e| format!("executable: {e}"))?;
+            let first = if delego_client::holds_workspace(&paths.data) {
+                delego_client::CoreLink::new(paths.data.clone(), own_exe)
+            } else {
+                delego_client::CoreLink::held(paths.data.clone(), own_exe)
+            };
+            let chosen = std::path::PathBuf::from(folder);
+            let choose = |_: delego_client::shell::Pick| {
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                let _ = sender.send(Some(chosen.clone()));
+                Ok(receiver)
+            };
+            let answer =
+                delego_client::shell::restore_from(&first, serde_json::json!({}), &choose).await;
+            let started_pid = first.started_core().await.map(|(pid, _)| pid);
+            let line = match answer {
+                Ok(answer) => {
+                    serde_json::json!({"ok": true, "answer": answer, "started_pid": started_pid})
+                }
+                Err(rejection) => serde_json::json!({
+                    "ok": false, "rejection": rejection, "started_pid": started_pid, "held": first.is_held()
+                }),
+            };
+            println!("{line}");
+            continue;
+        }
         // `call <command> <arguments as JSON>`: through the shell's command surface.
         if let Some(rest) = line.strip_prefix("call ") {
             let (command, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
@@ -675,7 +719,7 @@ async fn link_probe(paths: &Paths) -> Result<u8, String> {
         if line.trim() != "health" {
             println!(
                 "{}",
-                serde_json::json!({"ok": false, "error": "only `health` and `call` are known"})
+                serde_json::json!({"ok": false, "error": "only `health`, `call`, `watch` and `restore` are known"})
             );
             continue;
         }
@@ -1058,6 +1102,14 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::ProviderRemove(ProviderRemove {
                 provider_id: id.clone(),
             })
+        }
+        CtlCommand::Provider(ProviderCommand::Resume { id }) => {
+            Message::ProviderResume(delego_protocol::ProviderResume {
+                provider_id: id.clone(),
+            })
+        }
+        CtlCommand::Key(KeyCommand::List) => {
+            Message::CredentialList(delego_protocol::CredentialList {})
         }
         CtlCommand::Model(ModelCommand::Enable {
             provider,

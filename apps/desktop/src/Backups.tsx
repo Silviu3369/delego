@@ -23,9 +23,10 @@ export function backupKindText(kind: string): string {
   return KIND_WORDS[kind] ?? kind;
 }
 
-/** Where a backup is, in words. */
+/** Where a backup is, in words. M7 T7.4: after a restore, the backups made in the old data folder
+ * are outside this one too. */
 export function backupWhere(backup: BackupView): string {
-  return backup.in_data_folder ? "In Delego's data folder" : "In a folder you chose";
+  return backup.in_data_folder ? "In Delego's data folder" : "Outside Delego's data folder";
 }
 
 /** Whether a backup verified when it was last checked, in words and a tone. */

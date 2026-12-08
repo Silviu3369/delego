@@ -86,11 +86,40 @@ pub(crate) fn response_to_json(
 }
 
 /// Reads a receipt back; a receipt of another format, or sealed state that does not open, is an
-/// error, never a response with something missing.
+/// error, never a response with something missing. The engine reads with [`read_receipt`],
+/// which says which (M7 T7.4).
+#[cfg(test)]
 pub(crate) fn response_from_json(
     value: &Value,
     sealer: &dyn StateSealer,
 ) -> Result<AssembledResponse, String> {
+    let read = read_receipt(value, ProviderState::Open(sealer))?;
+    match read.unopened {
+        Some(error) => Err(format!("provider state does not open: {error}")),
+        None => Ok(read.response),
+    }
+}
+
+/// What a receipt's sealed provider state is read as (M7 T7.4, model-gateway.md §7).
+pub(crate) enum ProviderState<'a> {
+    /// Opened with this sealer, to be sent back to the provider.
+    Open(&'a dyn StateSealer),
+    /// Left sealed and out of the response: the state of an earlier model segment, which never
+    /// crosses into a later one.
+    Leave,
+}
+
+/// A receipt read back, and why its sealed provider state did not open, when it did not. Then the
+/// response holds no provider state at all; whether the run may go on without it is the
+/// caller's decision.
+pub(crate) struct ReadReceipt {
+    pub response: AssembledResponse,
+    pub unopened: Option<String>,
+}
+
+/// Reads a receipt back. A receipt of another format, or one that is not well formed, is an
+/// error; sealed state that does not open is reported in [`ReadReceipt::unopened`].
+pub(crate) fn read_receipt(value: &Value, state: ProviderState) -> Result<ReadReceipt, String> {
     let malformed = || "malformed model receipt".to_string();
     if value["v"].as_u64() != Some(RECEIPT_VERSION) {
         return Err(format!(
@@ -112,28 +141,41 @@ pub(crate) fn response_from_json(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(malformed)?;
-    let opaque = match &value["opaque_sealed"] {
-        Value::Null => Vec::new(),
-        Value::String(hex) => {
+    let mut unopened = None;
+    let opaque = match (&value["opaque_sealed"], state) {
+        (Value::Null, _) => Vec::new(),
+        (Value::String(hex), state) => {
             let sealed = from_hex(hex).ok_or_else(malformed)?;
-            let plain = sealer
-                .open(&sealed)
-                .map_err(|error| format!("provider state does not open: {error}"))?;
-            let items: Vec<Value> = serde_json::from_slice(&plain).map_err(|_| malformed())?;
-            items.into_iter().map(ProviderEnvelope).collect()
+            match state {
+                ProviderState::Leave => Vec::new(),
+                ProviderState::Open(sealer) => match sealer.open(&sealed) {
+                    Ok(plain) => {
+                        let items: Vec<Value> =
+                            serde_json::from_slice(&plain).map_err(|_| malformed())?;
+                        items.into_iter().map(ProviderEnvelope).collect()
+                    }
+                    Err(error) => {
+                        unopened = Some(error);
+                        Vec::new()
+                    }
+                },
+            }
         }
         _ => return Err(malformed()),
     };
     let usage = usage_of(&value["usage"]);
-    Ok(AssembledResponse {
-        text: text(&value["text"]).ok_or_else(malformed)?,
-        tool_calls,
-        opaque,
-        usage,
-        finish: value["finish"]
-            .as_str()
-            .and_then(parse_finish)
-            .ok_or_else(malformed)?,
+    Ok(ReadReceipt {
+        response: AssembledResponse {
+            text: text(&value["text"]).ok_or_else(malformed)?,
+            tool_calls,
+            opaque,
+            usage,
+            finish: value["finish"]
+                .as_str()
+                .and_then(parse_finish)
+                .ok_or_else(malformed)?,
+        },
+        unopened,
     })
 }
 
@@ -261,6 +303,40 @@ mod tests {
                 .contains("format")
         );
         assert!(response_from_json(&json!({"v": 1, "text": "x"}), &Reverse).is_err());
+    }
+
+    /// M7 T7.4: sealed state that does not open is reported, and the response read without it;
+    /// state left to an earlier segment is never opened.
+    #[test]
+    fn state_that_does_not_open_is_reported_and_left_state_is_never_opened() {
+        struct Refuses;
+        impl StateSealer for Refuses {
+            fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+                Ok(plain.to_vec())
+            }
+            fn open(&self, _sealed: &[u8]) -> Result<Vec<u8>, String> {
+                Err("sealed on another computer".to_string())
+            }
+        }
+        let receipt = response_to_json(&response(), &Reverse).expect("seal");
+        let mut without = response();
+        without.opaque.clear();
+
+        let read = read_receipt(&receipt, ProviderState::Open(&Refuses)).expect("read");
+        assert_eq!(read.unopened.as_deref(), Some("sealed on another computer"));
+        assert_eq!(read.response, without);
+
+        let left = read_receipt(&receipt, ProviderState::Leave).expect("read");
+        assert_eq!(left.unopened, None, "never opened");
+        assert_eq!(left.response, without);
+
+        let opened = read_receipt(&receipt, ProviderState::Open(&Reverse)).expect("read");
+        assert_eq!((opened.unopened, opened.response), (None, response()));
+
+        // A receipt that is not well formed is still an error, whatever is done with its state.
+        let mut broken = receipt.clone();
+        broken["opaque_sealed"] = json!("not hex");
+        assert!(read_receipt(&broken, ProviderState::Leave).is_err());
     }
 
     /// Silviu, 6 Dec 2026 (found in W4 live): a plan counts the tokens an ended run used, as the

@@ -24,4 +24,4 @@ pub use server::check_server;
 #[cfg(windows)]
 pub use connect::{ConnectError, connect, pipe_name_file, read_pipe_name};
 #[cfg(windows)]
-pub use link::{CoreLink, LinkError};
+pub use link::{CoreLink, LinkError, holds_workspace};

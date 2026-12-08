@@ -85,4 +85,9 @@ pub const COMMANDS: &[&str] = &[
     "backup_now",
     "backup_choose",
     "backup_verify",
+    // M7 T7.4: the first start on a data folder with no workspace, and the missing keys.
+    "workspace_get",
+    "workspace_new",
+    "restore_choose",
+    "credential_list",
 ];

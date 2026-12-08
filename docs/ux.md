@@ -200,6 +200,16 @@ Activity: every decision as recorded, filterable. Settings: appearance (like Win
 
 As built (M7 T7.3): Settings → Engine has a Backups part. It says that Delego backs up every day and keeps the last 7, and that keys and tokens are never in a backup. "Back up now" makes one in the data folder. "Back up to…" asks for a folder in the Windows folder dialog, and the window says, beside it, that a backup outside the data folder holds the documents and outputs in clear and is never removed by Delego. A table lists each backup: when it was made and why, where (the data folder or a folder the person chose, with the backup folder's own name), its size and file count, and whether it verified when last checked, with what differed if it did not. "Verify" checks one again. A daily backup that failed is said in an alert, with its reason, until one succeeds.
 
+As built (M7 T7.4):
+- **First start.** On a data folder with no workspace, the window starts on Welcome and no engine runs yet. It offers two things:
+  - "Start a new workspace".
+  - "Restore from a backup…": asks for a backup's folder in the Windows folder dialog. The note beside it says that every file is checked before anything is copied, that the backup goes only into this empty folder, that the work goes on as after a restart, and that keys and tokens are entered again afterwards.
+
+  Once a backup is restored, the window says when it was made, its files, its size and the histories checked. A refusal is said in words; closing the dialog restores nothing.
+- **Settings → Keys and tokens.** Every provider's key and every account's token, by name, in one place. For each: its credential's name, and whether it is stored on this computer (stored, missing, unreadable). "Enter the key…" or "Enter the token…" opens the shell's Windows prompt, and the result says how many waiting tasks went on. Entering a provider's key resumes its runs, as an account's token does (Silviu, 8 Dec 2026).
+- **Needs you.** While any key or token is missing, Home shows "Keys and tokens missing", with a way to Settings. A task waiting for a missing or refused key says so on its page.
+- **Run page.** A run that went on in a new segment after a restore says so in words: the provider's own state of the calls before it cannot be opened on this computer, the run went on with what any model can read, and nothing failed. The event list describes `model.segment_started` the same way.
+
 ### 4.10 Native confirmation
 
 Drawn by the shell from Core's record, outside the WebView (ADR-012): the exact action, destination, account, payload with its hash, why Delego asks, the fingerprint and its expiry. Buttons: the action ("Send to …") and "Not now" (default). The action's button stays disabled until the person ticks "I have checked this action and its destination", and for a second after; unticking disables it again (`ideas.md` I-9, M4 T4.1), so keys typed by chance, Tab then Enter included, cannot approve. Saying no is possible from the app; saying yes never is. An approval that also makes a standing permission (M5 T5.17) says so in the confirmation: the permission in words, its days on the action's button ("Write to …, allow 30 days") and in the box to tick.
