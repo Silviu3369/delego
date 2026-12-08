@@ -81,6 +81,15 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
         Allowed::Only(&["delego-protocol", "delego-win"]),
     ),
     ("delego-observability", Allowed::Only(&["delego-domain"])),
+    // Update packages (M7 T7.7, ADR-030): the check that decides what code is installed, on its
+    // own, so its review covers all of it.
+    ("delego-package", Allowed::Only(&[])),
+    // The developer's package signer (M7 T7.7): the release key in Credential Manager. Never part
+    // of Delego.
+    (
+        "delego-signer",
+        Allowed::Only(&["delego-package", "delego-win"]),
+    ),
     (
         "delego-skills",
         Allowed::Only(&["delego-domain", "delego-storage"]),
@@ -177,6 +186,7 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
             "delego-mcp",
             "delego-tools",
             "delego-runtime",
+            "delego-package",
         ]),
     ),
     (
@@ -287,8 +297,15 @@ pub const DNS_FUNCTIONS: &[&str] = &[
 ];
 
 /// Cargo features that exist only for tests and must never be on in a release build. `test` is
-/// Tauri's mock runtime and IPC test helpers, used by the desktop's Q8 tests (T3.2).
-pub const TEST_ONLY_FEATURES: &[&str] = &["failpoints", "dev-approvals", "dev-fakes", "test"];
+/// Tauri's mock runtime and IPC test helpers, used by the desktop's Q8 tests (T3.2). `test-key`
+/// is `delego-package`'s test signing key, whose seed is in the source (M7 T7.7).
+pub const TEST_ONLY_FEATURES: &[&str] = &[
+    "failpoints",
+    "dev-approvals",
+    "dev-fakes",
+    "test",
+    "test-key",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Reading `cargo metadata`.
@@ -1144,6 +1161,19 @@ disallowed-methods = [
         ]);
         let v = check_release_tree("delego-engine", &tree);
         assert_eq!(v.len(), 4, "{v:?}");
+    }
+
+    #[test]
+    fn q07_rule_release_detects_the_package_test_key() {
+        let tree = strings(&[
+            "delego-engine v0.7.0|",
+            "delego-package v0.7.0 (C:\\delego\\crates\\delego-package)|test-key",
+        ]);
+        let v = check_release_tree("delego-engine", &tree);
+        assert_eq!(
+            v,
+            vec!["delego-engine: release build enables test-only feature `test-key` of delego-package".to_string()]
+        );
     }
 
     #[test]

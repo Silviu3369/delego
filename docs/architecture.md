@@ -229,6 +229,12 @@ Measured at T0.8 (Tauri 2.12.5, 1 Nov 2026): a process started by the shell with
 
   On Silviu's computer it runs only with his yes.
 
+**Signed update packages (M7 T7.7, ADR-030).** An update package is one file, `Delego_<version>.delego-package`: the bytes `DELEGOPK`, the manifest's length, the manifest (JSON: format, product, version, the installer's size and SHA-256), a 64-byte Ed25519 signature over a fixed context line and the manifest's exact bytes, then the installer. `crates/delego-package` makes and checks it. It depends on no other Delego crate, so its independent review covers all of it.
+- **The check.** It reads the file once, from start to end. It believes nothing in the manifest before the signature verifies with the key the build trusts. Then it requires the product `Delego`, a version newer than the running one (MAJOR.MINOR.PATCH, compared by number), and an installer of exactly the manifest's size and SHA-256 with nothing after it. Each refusal has a code and a sentence for the person: `not_a_package`, `bad_signature`, `malformed`, `other_product`, `not_newer`, `installer_changed`, `unreadable`.
+- **Which key.** A release build trusts only the release key, whose public half is compiled in (`RELEASE_PUBLIC_KEY_HEX`). A development build (`dev-fakes`) trusts the test key instead, whose seed is in the source (feature `test-key`, test-only). `ci/package.sh` checks that the release engine holds the release key and that neither release executable holds anything of the test key.
+- **The key and the signer.** `tools/package-signer` (`delego-signer`, never part of Delego) generated the release key once and keeps its seed in Windows Credential Manager as `delego/signing/release`, on this computer only; `key generate` looks for a stored key and stores a new one under one lock, so it never replaces one. It signs only an installer named for the source's version, only one that `ci/package.sh` recorded after all its checks passed (`<installer>.checked`, its SHA-256), and only with the key the source trusts. It reads the installer once, makes the package beside its place, checks it as an installed Delego would, and puts it in place only then. `bash ci/sign-package.sh` runs it and has the release engine check the result. Losing the key means installed copies accept no new package (`README.md`).
+- **Where it runs.** `ctl package check <file>` runs the check without Core. Core's update from a file (T7.8) runs it on its own copy. `Accepted` can be made only by the check, and describes the bytes as they were read: whoever uses the file afterwards hashes what it reads again.
+
 ### 5.2 Core (`delego-engine --role core`)
 
 Long-lived. Core takes its pipe before it opens the database or the content store (T3.1): a second Core on the same data directory, which the shell may start while another is starting, stops there with exit code 4 ("already running") when the holder is the genuine Core, or 3 when it is not (a possible squatter, security.md §6); it never runs the start-up reconcile that would remove the first Core's writes in progress. Owns the registry (workspaces, agents, skills, tools, providers, models, connections, routines), grants, approvals, the scheduler, configuration, event fan-out to UI clients, health, backup and migration coordination, and supervision of the worker. Core runs the worker inside a Windows job object with kill-on-close, so a worker never outlives Core; fencing (§8.6) remains the guard against a worker that is still finishing a request when a new one starts. Runs without a Windows Service; "start at sign-in" is an explicit user setting, needed only for routines.
@@ -312,6 +318,7 @@ delego/
 │   ├── delego-secrets/        # credential-reference interface
 │   ├── delego-win/            # the ONLY crate allowed `unsafe`: pipe ACLs, process identity, DPAPI
 │   ├── delego-observability/  # tracing setup, redaction
+│   ├── delego-package/        # update packages: the signed manifest and its check (M7 T7.7)
 │   └── delego-testkit/        # scripted model double, fake tools, failpoints
 ├── schemas/                   # generated JSON Schemas (do not hand-edit; protocol: schemas/protocol/v1/)
 ├── fuzz/                      # cargo-fuzz targets, standalone, NOT a workspace member (needs nightly)
@@ -319,7 +326,8 @@ delego/
 ├── skills/                    # first-party skill packages
 ├── fixtures/                  # recorded provider streams, documents
 ├── tools/
-│   └── fixture-recorder/      # standalone, NOT a workspace member, never built in CI (T0.10)
+│   ├── fixture-recorder/      # standalone, NOT a workspace member, never built in CI (T0.10)
+│   └── package-signer/        # delego-signer: the release key and package signing (M7 T7.7); never installed
 ├── tests/                     # architecture, recovery, security, conformance
 ├── config/                    # example configuration
 └── docs/
@@ -340,6 +348,8 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-win` | domain | the only crate with `unsafe` |
 | `delego-client` | protocol, win | the pipe client of `ctl`, the worker and the desktop shell: the server check, the frames (Core uses them too), the shell's link to Core (T3.1) |
 | `delego-observability` | domain | tracing and redaction; no remote export |
+| `delego-package` | — | update packages (M7 T7.7): the signed manifest and the check of a package; reviewed independently like the security-critical crates |
+| `delego-signer` (`tools/package-signer`) | package, win | the developer's signer: the release key in Credential Manager; never part of Delego |
 | `delego-skills` | domain, storage | import, validation, digests |
 | `delego-memory` | domain, storage | |
 | `delego-retrieval` | domain, storage | |
@@ -995,6 +1005,7 @@ Failpoints are compiled only in test builds (a `failpoints` cargo feature that r
 | Tracing | tracing + tracing-subscriber | Decided |
 | Supply chain | Cargo.lock committed, cargo-deny, cargo-audit, npm lockfile | Decided |
 | Installer | NSIS through Tauri's bundler, per user, Tauri's template with one change (§5.1) | Decided (M7 T7.6) |
+| Update packages | One file, a manifest signed with Ed25519 (ring), checked against the key compiled in (§5.1) | Decided (ADR-030, M7 T7.7) |
 
 Every dependency is listed in `docs/dependencies.md` with purpose, licence, security relevance and update policy before it is added.
 

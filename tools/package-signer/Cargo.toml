@@ -1,0 +1,22 @@
+[package]
+name = "delego-signer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Delego's release key and package signer (M7 T7.7, ADR-030). The developer runs it; it is never
+# part of Delego and never in the installer.
+[[bin]]
+name = "delego-signer"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+delego-package = { path = "../../crates/delego-package" }
+delego-win = { path = "../../crates/delego-win" }
+ring.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

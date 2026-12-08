@@ -21,11 +21,14 @@ members = [
     "crates/delego-secrets",
     "crates/delego-win",
     "crates/delego-observability",
+    "crates/delego-package",
     "crates/delego-testkit",
     "tests/architecture",
+    "tools/package-signer",
 ]
 # Standalone crates, never part of the product build: the fixture recorder (M0 T0.10) and the
-# cargo-fuzz targets (M0 T0.6, need nightly).
+# cargo-fuzz targets (M0 T0.6, need nightly). The package signer (M7 T7.7) is a member, built
+# and tested with the workspace, and never part of the installer either.
 exclude = ["tools/fixture-recorder", "fuzz"]
 
 [workspace.package]
@@ -42,6 +45,9 @@ clap = { version = "4.6.7", features = ["derive"] }
 # moved to 1.0 at M7's milestone update (T7.1, docs/dependencies.md).
 jiff = { version = "=1.0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 proptest = "1.12.0"
+# Update packages (M7 T7.7): Ed25519 signatures. Already in the graph as rustls's crypto provider;
+# an exact pin, so a change of the code that checks packages is a deliberate one.
+ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 schemars = { version = "1.2.3", features = ["uuid1"] }
 serde = { version = "1.0.229", features = ["derive"] }

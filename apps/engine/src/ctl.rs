@@ -69,6 +69,9 @@ pub enum CtlCommand {
     /// The keys and tokens Delego needs, and whether each is stored on this computer (M7 T7.4).
     #[command(subcommand)]
     Key(KeyCommand),
+    /// Update packages (M7 T7.7, ADR-030), checked here without Core.
+    #[command(subcommand)]
+    Package(PackageCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
@@ -82,6 +85,13 @@ pub enum KeyCommand {
     /// Every provider's key and account's token by name, each `STORED`, `MISSING` or
     /// `UNREADABLE`; never a value. A key is stored with `save-key.ps1`, never on a command line.
     List,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PackageCommand {
+    /// Checks an update package against the key this build trusts and the version it runs, as
+    /// Core's update does (T7.8), and prints the result; exit code 1 when it is refused.
+    Check { file: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -792,6 +802,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Approval(ApprovalCommand::List) => Message::ApprovalList(ApprovalList {}),
         #[cfg(feature = "dev-fakes")]
         CtlCommand::LinkProbe => return link_probe(&paths).await,
+        CtlCommand::Package(PackageCommand::Check { file }) => {
+            let (answer, code) = crate::package::check(file);
+            println!("{answer}");
+            return Ok(code);
+        }
         #[cfg(feature = "dev-approvals")]
         CtlCommand::Approval(ApprovalCommand::Decide {
             id,

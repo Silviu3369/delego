@@ -7,8 +7,12 @@
 #      the two files Tauri would download are downloaded here instead, each checked against the
 #      SHA-256 recorded in docs/dependencies.md before it is used. Tauri checks its own SHA-1s too.
 #   3. `tauri build` with tauri.package.conf.json: the desktop (release) and the NSIS installer.
-#   4. Checks: neither executable holds test-support code; the installer's script installs exactly
-#      the desktop and the engine, into %LOCALAPPDATA%\Programs\Delego by default.
+#   4. Checks: neither executable holds test-support code or the package test key, the engine
+#      holds the release key (M7 T7.7); the installer's script installs exactly the desktop and
+#      the engine, into %LOCALAPPDATA%\Programs\Delego by default.
+#   5. Only when every check passed: the installer's SHA-256 in <installer>.checked, the record
+#      without which delego-signer signs nothing (M7 T7.7, independent review finding 1). The
+#      record of an earlier build is removed before anything is built.
 # Usage: bash ci/package.sh   (needs the network only the first time, for NSIS)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,6 +32,13 @@ utils_path="$tools/NSIS/Plugins/x86-unicode/additional/nsis_tauri_utils.dll"
 # Strings only test-support code puts in an executable: failpoints, the fake tools and models,
 # the development clock and sealer, the testkit (checked on a development build, M7 T7.6).
 test_markers=(DELEGO_FAILPOINTS dev-effects.log fake.write_idempotent dev-clock dev-sealer delego-testkit delego_testkit)
+
+# The update package keys (M7 T7.7), read from crates/delego-package/src/lib.rs: a release build
+# holds the release public key and nothing of the test key (its seeds and its public half).
+package_source="crates/delego-package/src/lib.rs"
+release_key="$(sed -n '/^pub const RELEASE_PUBLIC_KEY_HEX: &str =$/{n;s/^ *"\([0-9a-f]\{64\}\)";$/\1/p}' "$package_source")"
+test_key="$(sed -n '/^    pub const PUBLIC_KEY_HEX: &str =$/{n;s/^ *"\([0-9a-f]\{64\}\)";$/\1/p}' "$package_source")"
+test_seeds="$(sed -n 's/^    pub const [A-Z_]*SEED: &\[u8; 32\] = b"\(.*\)";$/\1/p' "$package_source")"
 
 fail() {
   echo "package: $*" >&2
@@ -49,6 +60,8 @@ fetch() {
     fail "$url has SHA-256 $actual, not $expected"
   fi
 }
+
+rm -f target/release/bundle/nsis/*.checked
 
 echo "== the engine (release, no test-support feature)"
 cargo build --release --locked -p delego-engine
@@ -81,6 +94,16 @@ script="target/release/nsis/x64/installer.nsi"
 [ -f "$script" ] || fail "no installer script at $script"
 
 echo "== checks"
+[ "${#release_key}" = "64" ] && [ "${#test_key}" = "64" ] || fail "the package keys could not be read from $package_source"
+[ "$(printf '%s\n' "$test_seeds" | grep -c '')" = "2" ] || fail "the test key's two seeds could not be read from $package_source"
+while IFS= read -r seed; do
+  test_markers+=("$seed")
+done <<< "$test_seeds"
+test_markers+=("$test_key")
+if ! grep -q -a -F "$release_key" target/release/delego-engine.exe; then
+  rm -f "$installer"
+  fail "the engine does not hold the release key $release_key; the installer was removed"
+fi
 for exe in target/release/delego-desktop.exe target/release/delego-engine.exe; do
   for marker in "${test_markers[@]}"; do
     if grep -q -a -F "$marker" "$exe"; then
@@ -106,6 +129,8 @@ grep -q -F 'StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"' "$script" \
 grep -q -E '^!include ".*installer.hooks\.nsh"' "$script" || fail "Delego's hooks are not in the installer"
 
 echo "== the package"
+# Every check passed: the record that lets delego-signer sign this installer (ci/sign-package.sh).
+sha256_of "$installer" > "$installer.checked"
 bytes="$(wc -c < "$installer" | tr -d ' ')"
 echo "installer: $installer"
 echo "  $bytes bytes, SHA-256 $(sha256_of "$installer")"

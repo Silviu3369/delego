@@ -147,6 +147,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ci\package-install-test.ps1
 
 Installing for real: run the installer and keep its folder. Uninstalling (Settings → Apps → Installed apps → Delego) removes the programs and leaves the data folder, `%LOCALAPPDATA%\Delego`, as it is.
 
+### Sign the update package
+
+An update package is one file, `Delego_<version>.delego-package`: the installer and a manifest naming the product, the version and the installer's size and SHA-256, signed with Delego's own Ed25519 key (ADR-030, M7 T7.7). A Delego accepts a package only if its signature verifies with the public key compiled into it, it names Delego, it is newer than the running version, and the installer is byte for byte the one the manifest names. After `bash ci/package.sh`:
+
+```bash
+bash ci/sign-package.sh
+```
+
+It signs `target/release/bundle/nsis/Delego_<version>.delego-package` with the key stored in Windows Credential Manager as `delego/signing/release`, then has the release engine check it (it is refused only as not newer than itself). It signs only an installer that `ci/package.sh` passed: that script records the installer's SHA-256 beside it (`<installer>.checked`) once every check passed, and the signer refuses any other bytes. A signature cannot be withdrawn, so nothing else is ever signed. `ctl package check <file>` checks any package against the running build. Development builds trust a test key whose seed is in the source, never the release key.
+
+**Delego's signing key.** `cargo run -p delego-signer --release -- key generate` made it once, on Silviu's computer (8 Dec 2026). Its public half is `RELEASE_PUBLIC_KEY_HEX` in `crates/delego-package/src/lib.rs`; its private half was never shown, printed or written to a file, and `key generate` never replaces it. `key show` prints the public half of the stored key.
+
+**Losing the key.** If the stored key is lost (Windows reinstalled, the credential deleted, another computer):
+- copies of Delego already installed accept no new package, since no other key can sign one they trust;
+- the next version must then be installed by hand, by running its installer, and carries the new key's public half;
+- the key is not in any backup: Delego's backups (T7.3) never hold a key, and Credential Manager keeps it on this computer only.
+
+Rotating the key, with a package signed by the old key that names the new one, is a later decision.
+
 Type check and audit the frontend:
 
 ```bash

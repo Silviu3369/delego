@@ -16,6 +16,8 @@ delego-mcp = { path = "../../crates/delego-mcp" }
 delego-memory = { path = "../../crates/delego-memory" }
 delego-models = { path = "../../crates/delego-models" }
 delego-observability = { path = "../../crates/delego-observability" }
+# Update packages (M7 T7.7, ADR-030): the check of a package against the key this build trusts.
+delego-package = { path = "../../crates/delego-package" }
 delego-policy = { path = "../../crates/delego-policy" }
 delego-protocol = { path = "../../crates/delego-protocol" }
 delego-runtime = { path = "../../crates/delego-runtime" }
@@ -40,9 +42,15 @@ serde_json.workspace = true
 [features]
 # Development and test builds only; release builds never enable them (gate Q7 architecture
 # test). `dev-approvals`: `ctl approval decide` and Core accepting it (ADR-012). `dev-fakes`:
-# the worker can run fake tools and a scripted model (decided by Silviu on 1 Nov 2026).
+# the worker can run fake tools and a scripted model (decided by Silviu on 1 Nov 2026), and the
+# engine trusts the package test key instead of the release key (M7 T7.7).
 dev-approvals = []
-dev-fakes = ["delego-tools/dev-fakes", "delego-models/dev-fakes", "delego-mcp/dev-fakes"]
+dev-fakes = [
+    "delego-tools/dev-fakes",
+    "delego-models/dev-fakes",
+    "delego-mcp/dev-fakes",
+    "delego-package/test-key",
+]
 failpoints = [
     "delego-observability/failpoints",
     "delego-tools/failpoints",

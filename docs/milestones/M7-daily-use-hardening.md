@@ -498,6 +498,45 @@ Choices made where the task left room:
 
 Done when: the tests pass and the independent review's findings are fixed with tests.
 
+**Status (8 Dec 2026).** Done, as `architecture.md` §5.1 ("Signed update packages") describes. In short:
+- **One file.** ADR-030 has the person choose a file, so a package is one: `DELEGOPK`, the manifest's length, the manifest (JSON: format, product, version, the installer's size and SHA-256; unknown or repeated fields refused), a 64-byte Ed25519 signature over a fixed context line and the manifest's exact bytes, then the installer. `crates/delego-package` makes and checks it and depends on no other Delego crate, so the review covers all of it.
+- **The check.** Read once, from start to end. Nothing in the manifest is believed before the signature verifies. Then the product, a version newer than the running one (MAJOR.MINOR.PATCH, by number), and an installer of exactly the manifest's size and SHA-256 with nothing after it. Each refusal has a code and a sentence: `not_a_package`, `bad_signature`, `malformed`, `other_product`, `not_newer`, `installer_changed`, `unreadable`. `ctl package check <file>` runs it without Core and prints the key the build trusts.
+- **The keys.** A release build trusts only `RELEASE_PUBLIC_KEY_HEX`. The engine trusts the test key only with `dev-fakes`; its seed is in the source behind the test-only feature `test-key`. `ci/package.sh` refuses a release engine without the release key, and a release executable holding the test key's public half or either test seed. The seed was seen in a development engine and not in the release one.
+- **The release key.** `delego-signer key generate` made it on this computer on 8 Dec 2026: 32 bytes from ring's system random source, stored as `delego/signing/release`. Its public half is `d3b3216406c1a5bebf427450356fa20f32022acc4b7133e4a81c3f965322015e`. Nothing of the private half was printed.
+- **Signed.** `bash ci/sign-package.sh` signed `Delego_0.7.0.delego-package`. The release engine verified its signature and refused it only as not newer than itself (`not_newer`); a development engine refused it as `bad_signature`. T7.8 builds and signs 0.7.0 again with the update path; that one is the gate's version N.
+- **Docs.** `README.md` ("Sign the update package": the key, and what losing it means), `security.md` (§12 and three threat rows), `dependencies.md` (ring's direct use; `cargo deny check` passes), `AGENTS.md` (commands; `delego-package` among the code reviewed independently), `docs/review/security-review.md`.
+
+**Tests.**
+- `crates/delego-package` (in `cargo test --workspace`), written first and seen failing:
+  - a good package is accepted;
+  - refused with `bad_signature`: another key, either way round; every byte of the manifest changed one at a time; a changed signature byte or manifest length; a real signature over another manifest, or made without the context line;
+  - `installer_changed`: a changed installer byte at its start, middle and end; an installer one byte short or long;
+  - `not_newer`: the same version and three older ones;
+  - `other_product`: four products that are not exactly `Delego`;
+  - `malformed`, for a signed manifest this build cannot read;
+  - `not_a_package`, for files that are not packages.
+- `apps/engine/tests/package.rs`: every build prints the key it trusts (the release key, or the test key with `dev-fakes`); with the test key, a newer package is accepted and each refusal reaches `ctl` with its reason.
+- `tools/package-signer`: a key stored, read back and never replaced; two keys differ; a missing key signs nothing; signing only with the key the source trusts, only the installer named for the version, and only the one `ci/package.sh` checked.
+- `q07_rule_release_detects_the_package_test_key`.
+
+**Review.** An independent reviewer, an agent started without this work's context, reviewed the working tree against 03aea9d following `docs/review/security-review.md`. It found no way to have a forged, cut, extended, reordered or re-signed package accepted, nor for a release build to trust the test key. Its findings, each verified and fixed:
+1. **Important.** `ci/sign-package.sh` signed whatever installer was in place, also one that failed a check of `ci/package.sh` that does not remove it. A signature cannot be withdrawn. Now `ci/package.sh` writes `<installer>.checked`, with the installer's SHA-256, only after every check passed, and removes an earlier one before building. The signer signs only bytes with that SHA-256, and `ci/sign-package.sh` deletes a package the release engine refuses. Test: `only_an_installer_that_ci_package_sh_checked_is_signed`, which failed before the fix.
+2. **Minor.** The signer read the installer twice (to hash it, then to copy it), and left a package its own check refused. Now the installer is read once, the package is made beside its place, and it is moved there only after it checks; otherwise it is removed. Tests: `a_package_is_built_from_one_read_of_its_installer`, and the cases of finding 1, which leave no file. A change between two reads cannot be made to happen in a test; with one read it cannot happen.
+3. **Minor.** Two tests passed for the wrong reason: a manifest length over the limit was refused because the file ended, not because of the limit, and an empty installer was not tested. The over-limit case now has room for such a manifest and its signature. A signed manifest naming 0 bytes is refused as `malformed`. Both failed with the limit or the zero check removed.
+4. **Minor.** Two `key generate` at once could both find no key and both store one; Credential Manager replaces silently. Now the look and the store happen under one lock file. Test: `two_generations_at_once_store_one_key` (four at once). It stored two keys before the fix and passed ten runs in a row after it.
+5. **Minor.** `Accepted` had public fields, so any code could make one without a check. Its fields are now private, behind getters. A `compile_fail` doctest makes one by hand, and compiled before the fix.
+
+The reviewer also said that the signer's copies of the key are overwritten only as far as this program holds them: Windows' read path and ring's key pair keep theirs until the process ends. `security.md` now says so; any program of the same user can read the credential anyway.
+
+**For T7.8, from the review.** `Accepted` describes the bytes as they were read, not the file afterwards: Rust opens files on Windows with sharing that lets others write. So T7.8:
+- takes the installer from `installer_offset()` for `installer_bytes()`, hashing it as it copies it out, and compares it with `installer_sha256()` and the size;
+- hashes the copied `.exe` once more in the shell right before starting it, ideally through a handle that blocks writes until the process starts;
+- shows `version()` from the signed manifest, never from the file name;
+- puts the version, size and SHA-256 in the approval's digest;
+- passes the engine's own version as the running one, never a value from input.
+
+Every package signed stays installable on every older build; a package is therefore signed only from a checked installer (finding 1).
+
 ## T7.8 — Updates from a file (ADR-030)
 
 - **Settings → Updates → "Install an update from a file…"**, through the Windows open dialog.

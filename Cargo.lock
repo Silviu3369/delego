@@ -783,6 +783,7 @@ dependencies = [
  "delego-memory",
  "delego-models",
  "delego-observability",
+ "delego-package",
  "delego-policy",
  "delego-protocol",
  "delego-retrieval",
@@ -860,6 +861,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "delego-package"
+version = "0.7.0"
+dependencies = [
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "delego-policy"
 version = "0.7.0"
 dependencies = [
@@ -908,6 +919,17 @@ name = "delego-secrets"
 version = "0.7.0"
 dependencies = [
  "delego-win",
+]
+
+[[package]]
+name = "delego-signer"
+version = "0.7.0"
+dependencies = [
+ "clap",
+ "delego-package",
+ "delego-win",
+ "ring",
+ "serde_json",
 ]
 
 [[package]]

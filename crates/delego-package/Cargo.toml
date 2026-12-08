@@ -1,0 +1,23 @@
+[package]
+name = "delego-package"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Delego's update packages (ADR-030, M7 T7.7): the signed manifest and the check Core runs
+# before anything is installed. Reviewed independently like the security-critical crates.
+[dependencies]
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[features]
+# The test key: a seed written in this crate's source, so every test build can sign packages.
+# Test-only (tests/architecture TEST_ONLY_FEATURES): a release build never contains it, and
+# ci/package.sh checks that the release binaries hold neither its seed nor its public key.
+test-key = []
+
+[lints]
+workspace = true
