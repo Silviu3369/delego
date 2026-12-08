@@ -10,6 +10,8 @@
 #     item's start, and while items are in their model calls)
 #     since M7 T7.3 a backup made during it (q15_*): Core aborted before the backup's manifest
 #     with a run in its model call and an approval pending
+#     since M7 T7.5 a migration behind a backup (q16_*): Core aborted after the backup it makes
+#     before migrating, before it migrates
 #   - Q3: crates/delego-tools/tests/dispatcher.rs; Q10, Q11: crates/delego-runtime/tests/engine.rs
 # Usage: bash ci/recovery-suite.sh [runs]
 set -euo pipefail

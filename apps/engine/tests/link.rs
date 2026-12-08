@@ -519,3 +519,32 @@ Revenue grew 12%.
     assert_eq!(again["ok"], false, "{again}");
     assert_eq!(again["rejection"]["code"], "not_empty", "{again}");
 }
+
+/// M7 T7.5: when the Core the shell started cannot start, the window says why at once: the
+/// reason Core gave, not only that it stopped, and without waiting the link's whole patience.
+/// Here the database is newer than this build, which Core refuses.
+#[test]
+fn q16_the_shell_says_why_the_core_it_started_did_not_start() {
+    let dir = fresh_dir("engine-link", "why-not");
+    drop(Core::start(&dir));
+    delego_storage::rusqlite::Connection::open(dir.join("delego.db"))
+        .expect("database")
+        .execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (9999, '9999_future.sql', 1)",
+            [],
+        )
+        .expect("a newer migration");
+    let _started = Started(Vec::new());
+    let mut probe = Probe::start(&dir);
+    let asked = Instant::now();
+    let answer = probe.health();
+    assert_eq!(answer["ok"], false, "{answer}");
+    let error = answer["error"].as_str().expect("error");
+    assert!(error.contains("newer"), "Core's own reason: {error}");
+    assert!(error.contains("9999"), "{error}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(20),
+        "said as soon as Core stopped, not after the link's 30 s: {:?}",
+        asked.elapsed()
+    );
+}

@@ -15,7 +15,7 @@ pub mod paths;
 mod writer;
 
 pub use connection::BUSY_TIMEOUT;
-pub use migrations::{MIGRATIONS, Migration, schema_version};
+pub use migrations::{MIGRATIONS, Migration, Pending, pending_migrations, schema_version};
 pub use rusqlite;
 pub use writer::Writer;
 
@@ -129,28 +129,43 @@ impl Database {
     /// meanwhile. `target` must not exist; it is never replaced. The copy is then set to a
     /// rollback journal, so reading it later ([`open_snapshot`]) leaves nothing beside it.
     pub fn snapshot_into(&self, target: &Path) -> Result<(), StorageError> {
-        if target.exists() {
-            return Err(StorageError::Sqlite(rusqlite::Error::InvalidPath(
-                target.to_path_buf(),
-            )));
-        }
-        let name = target
-            .to_str()
-            .ok_or_else(|| StorageError::Sqlite(rusqlite::Error::InvalidPath(target.into())))?;
-        let source = connection::open(&self.path, connection::Access::Copy)?;
-        source.execute("VACUUM INTO ?1", [name])?;
-        drop(source);
-        let copy = rusqlite::Connection::open_with_flags(
-            target,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let mode: String =
-            copy.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))?;
-        if !mode.eq_ignore_ascii_case("delete") {
-            return Err(StorageError::Sqlite(rusqlite::Error::InvalidQuery));
-        }
-        Ok(())
+        snapshot(&self.path, target)
     }
+}
+
+/// [`Database::snapshot_into`] for a database file no [`Database`] has opened (M7 T7.5): the
+/// backup before a migration copies the database as the older build left it, so it is not opened
+/// through [`Database::open`], which would migrate it first. `VACUUM INTO` only reads the source.
+pub fn snapshot(source: &Path, target: &Path) -> Result<(), StorageError> {
+    if target.exists() {
+        return Err(StorageError::Sqlite(rusqlite::Error::InvalidPath(
+            target.to_path_buf(),
+        )));
+    }
+    let name = target
+        .to_str()
+        .ok_or_else(|| StorageError::Sqlite(rusqlite::Error::InvalidPath(target.into())))?;
+    // Its own connection, with no transaction open and no journal mode set: a WAL database's
+    // mode is persistent, so this connection uses WAL beside the writer, and a database still in
+    // rollback-journal mode is left in it. Not `query_only`, which refuses `VACUUM INTO` though
+    // it changes nothing in the database.
+    let source = rusqlite::Connection::open_with_flags(
+        source,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    source.busy_timeout(BUSY_TIMEOUT)?;
+    source.execute("VACUUM INTO ?1", [name])?;
+    drop(source);
+    let copy = rusqlite::Connection::open_with_flags(
+        target,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mode: String =
+        copy.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("delete") {
+        return Err(StorageError::Sqlite(rusqlite::Error::InvalidQuery));
+    }
+    Ok(())
 }
 
 /// Opens a copy made by [`Database::snapshot_into`] to read it: read only and `query_only`, with

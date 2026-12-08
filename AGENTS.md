@@ -101,7 +101,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints   # e2e through ctl and the recovery gates (development build; also clippy with these features)
-bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate; since M5 T5.19 with two runs in flight; since M5 T5.9 gate Q14)
+bash ci/recovery-suite.sh 20                     # the recovery suite 20 times in a row (M1 gate; since M5 T5.19 with two runs in flight; since M5 T5.9 gate Q14; since M7 T7.5 a migration behind a backup, Q16)
 bash ci/actions-usage.sh                         # this month's Actions usage of all private repos vs the free $12 (exit 2 at 98%)
 git config core.hooksPath ci/hooks               # once per clone: the pre-push budget check for pushes to main
 bash ci/network-suite.sh 20                      # socket tests (fake servers, TLS, engine over HTTP, contract suite) 20 times in a row
@@ -124,6 +124,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test catalogue 
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test studio   # a skill written from a template: enabled only after its trial passed; an agent uses it (M5 T5.13)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test recovery q14_   # gate Q14 with Core's test clock (M5 T5.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test backup   # backups (M7 T7.3, gate Q15's part): in flight, verify, no secret, the content lock, cut off, 7 kept
+cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test migration   # migrations behind a backup (M7 T7.5, gate Q16's part): as M6 left it, a failed migration, a full disk, an older Delego
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test restore   # restore (M7 T7.4, gate Q15's part): an empty folder only, a changed byte refused, a pending approval and a run in flight recover, a new model segment
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)

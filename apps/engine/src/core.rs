@@ -205,12 +205,25 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     std::fs::create_dir_all(paths.inbox()).map_err(|e| other("inbox", &e))?;
     // M7 T7.4: whether the database was there before this start; a restore leaves one.
     let existed = paths.database().exists();
-    let database =
-        Arc::new(Database::open(&paths.database(), &clock).map_err(|e| other("database", &e))?);
+    // M7 T7.5: a database an older build left is backed up before it is migrated; if the backup
+    // fails, nothing is migrated and Core does not start.
+    let migrating = crate::migration::prepare(
+        &paths.data,
+        &paths.database(),
+        crate::clock::backup_now(&paths.data),
+    )
+    .map_err(|e| other("migration", &e))?;
+    let database = Arc::new(
+        crate::migration::open(&paths.database(), &clock, migrating.as_ref())
+            .map_err(|e| other("database", &e))?,
+    );
     let workspace = default_workspace(&database, &clock).map_err(|e| other("workspace", &e))?;
     // A restored folder is handed over once, before anything else reads or writes it.
     crate::restore::hand_over(&paths.data, existed, &database, workspace, clock.now())
         .map_err(|e| other("restore", &e))?;
+    // The backup made before this start's migration, or an earlier start's, is recorded once.
+    crate::migration::record(&paths.data, &database, workspace, clock.now())
+        .map_err(|e| other("migration", &e))?;
     // Before the worker starts and anything writes: unfinished writes are removed, and bytes
     // that no longer match their rows are reported (architecture.md §11.3).
     let store = delego_artifacts::store::ContentStore::new(&paths.data);

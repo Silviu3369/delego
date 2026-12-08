@@ -162,6 +162,12 @@ required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 name = "restore"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
+# Migrations behind a backup through Core (M7 T7.5, gate Q16's part): a database as M6 left it, the
+# scripted model, and a failpoint that fails the backup as a full disk would.
+[[test]]
+name = "migration"
+required-features = ["dev-approvals", "dev-fakes", "failpoints"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

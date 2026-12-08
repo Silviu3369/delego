@@ -151,6 +151,8 @@ Either way, every file of the backup is checked against its manifest before anyt
 
 A task whose model provider kept state that only the old computer can open goes on in a new model segment, and its page says so.
 
+**After an update** (M7 T7.5). When a newer Delego starts on a database an older one left, Core backs it up before migrating it, in `<data dir>\backups` (`ctl backup list` shows it as `BEFORE_MIGRATION`). If that backup cannot be made, for example on a full disk, Core does not start and the window says why. An older Delego refuses a database a newer one migrated, and its message names the backup to restore, as above, to go back.
+
 ### Record provider fixtures (manual)
 
 `tools/fixture-recorder/record.mjs` records real exchanges with a model endpoint into `fixtures/providers/<protocol>/<provider>/<scenario>/` (M0 T0.10). It needs only Node. The key is never written to any file, and the recorder stops if a response would put it into a fixture. Retryable errors (429, 5xx) are retried with a pause and kept as fixtures of their own.

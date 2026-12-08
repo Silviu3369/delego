@@ -16,6 +16,7 @@ mod grants;
 mod lanes;
 mod library;
 mod memory;
+mod migration;
 mod paths;
 mod planning;
 mod plans;

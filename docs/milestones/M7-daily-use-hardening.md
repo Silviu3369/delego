@@ -390,6 +390,37 @@ Choices made where the task left room, each written in §11.4:
 
 Done when: the tests pass and the recovery suite passes 20 consecutive runs.
 
+**Status (8 Dec 2026).** Done, as `architecture.md` §11.1 ("Migrations, as built (M7 T7.5…)") describes. In short:
+- **Before opening** (`apps/engine/src/migration.rs`). Core asks `delego_storage::pending_migrations` whether the database is older than the build. That check changes nothing and refuses a newer database or a changed history. When the database is older, Core backs it up as it is, with the kind `BEFORE_MIGRATION`. The copy uses `delego_storage::snapshot`, `VACUUM INTO` from the file, because `Database::open` would migrate it first. If the backup fails, Core stops with the reason and migrates nothing.
+- **The handover.** `migration.json` names the complete backup. Once migrated, Core records the backup's row and `workspace.migrated` (the backup's id and both versions), each once. Then it rotates the backups made before a change and removes the handover.
+- **A failed migration.** The transaction is rolled back, as before. Core does not start, and its reason names the backup, which is kept.
+- **An older Delego.** `NewerSchema` is refused as before. The reason now names the newest `BEFORE_MIGRATION` backup this build can open, to restore into an empty folder.
+- **The window says why.** The shell writes the standard error of the Core it starts to `<data folder>\logs\core-start.txt`. When that Core exits before it answers (any code except 4, "already running"), the link returns at once with Core's last line. The window shows it under "Engine not connected", with "Try again".
+- **Backups and the shell.** `backup.rs` now writes a backup from a database file (`write`, `insert`, `rotate` and `data_backups`, shared with `migration.rs`). `delego-storage` gained `pending_migrations` and `snapshot`; its `Access::Copy` mode went, since `snapshot` replaces it.
+
+Choices made where the task left room, each written in §11.1:
+- **A backup is reused, not remade.** A start cut off after the backup, or whose migration failed, leaves the handover. The next start reuses that backup if it still verifies and the database is unchanged (the same version and the same head of every stream). Starting again after a failure therefore never fills the disk.
+- **A backup that no longer matches** the database is left in its folder, complete but not listed, and a new one is made. A backup is never deleted when it might be the only copy of something.
+- **The backup is recorded after the migration**, not before. A database older than migration 32 has no `backups` table to record it in. A crash in between is covered by the handover.
+- **The test database at migration 31** is made by undoing migration 32 on a database with real work: dropping `backups` and its history row. Its schema is then compared with one built from the migration files up to 31. That way the work in it (runs, an approval) is real, and the schema is exactly M6's.
+- **The window learns why at once** through Core's standard error, which the shell already starts. No new message type was needed.
+
+**Tests.**
+- `apps/engine/tests/migration.rs` (gate Q16's part, 5):
+  - `q16_a_database_at_m6s_last_migration_is_backed_up_then_migrated`;
+  - `q16_runs_and_pending_approvals_are_unchanged_and_each_approval_still_matches_its_digest`;
+  - `q16_a_migration_made_to_fail_leaves_the_database_and_its_backup_unchanged`: a conflicting table makes migration 32 fail, the database stays the same byte for byte, and a second start reuses the same backup;
+  - `q16_a_full_disk_at_the_backup_stops_the_start_with_the_reason` (failpoint `backup.copying`);
+  - `q16_an_older_delego_refused_a_newer_database_names_the_backup_made_before_the_migration`.
+- The recovery suite: `q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup_next_time` (failpoint `migration.backed_up`).
+- `apps/engine/tests/link.rs`: `q16_the_shell_says_why_the_core_it_started_did_not_start`. The shell's error names the newer schema version, within 20 seconds.
+- `crates/delego-storage/tests/storage.rs`: `a_database_older_than_the_build_says_which_migrations_are_pending_and_changes_nothing`, `pending_migrations_refuse_a_newer_or_a_changed_database`, `a_snapshot_of_a_database_file_copies_it_as_it_is_without_migrating_it`.
+- Unit tests in `migration.rs`: the handover reads back as written, and an older Delego names the newest backup it can open.
+
+**Review.** No crate the security rules name as critical changed. The migration only calls `delego_ledger::record_workspace_event`, which already existed. So no independent review was required.
+
+**Not covered here.** Q16's manual part (installing version N, then updating to N+1) needs the installer (T7.6) and updates (T7.8), and is done at the gate's walkthrough.
+
 ## T7.6 — The installer and Delego's version
 
 - **The workspace version becomes 0.7.0.** Each later package raises it. The version is shown in Settings and in diagnostics (T7.11).

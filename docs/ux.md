@@ -208,6 +208,7 @@ As built (M7 T7.4):
   Once a backup is restored, the window says when it was made, its files, its size and the histories checked. A refusal is said in words; closing the dialog restores nothing.
 - **Settings → Keys and tokens.** Every provider's key and every account's token, by name, in one place. For each: its credential's name, and whether it is stored on this computer (stored, missing, unreadable). "Enter the key…" or "Enter the token…" opens the shell's Windows prompt, and the result says how many waiting tasks went on. Entering a provider's key resumes its runs, as an account's token does (Silviu, 8 Dec 2026).
 - **Needs you.** While any key or token is missing, Home shows "Keys and tokens missing", with a way to Settings. A task waiting for a missing or refused key says so on its page.
+- **Engine not connected** (M7 T7.5). When the engine the window starts stops before it answers, the window says why at once: the reason the engine gave (a backup before a migration that failed, for example because the disk is full; a migration that failed, with the backup it kept; a database a newer Delego migrated, with the backup to restore to go back), with "Try again".
 - **Run page.** A run that went on in a new segment after a restore says so in words: the provider's own state of the calls before it cannot be opened on this computer, the run went on with what any model can read, and nothing failed. The event list describes `model.segment_started` the same way.
 
 ### 4.10 Native confirmation

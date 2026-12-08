@@ -82,8 +82,7 @@ pub enum BackupKind {
     /// Before an update (T7.8).
     #[cfg_attr(not(test), allow(dead_code))]
     BeforeUpdate,
-    /// Before a migration (T7.5).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Before a migration (T7.5, `crate::migration`).
     BeforeMigration,
 }
 
@@ -174,7 +173,7 @@ fn name_of(kind: BackupKind, id: &str, made_at_ms: i64) -> String {
 /// and kept as those are).
 fn parent_of(data: &Path, to: Option<&Path>) -> Result<(PathBuf, bool), String> {
     let Some(chosen) = to else {
-        let root = std::path::absolute(data.join(FOLDER)).map_err(text)?;
+        let root = data_backups(data)?;
         std::fs::create_dir_all(&root).map_err(text)?;
         return Ok((root, true));
     };
@@ -219,6 +218,31 @@ pub fn make(
     to: Option<&Path>,
     made_at_ms: i64,
 ) -> Result<Record, String> {
+    let (record, manifest_sha256) = write(database.path(), data, kind, to, made_at_ms)?;
+    insert(database, &record, &manifest_sha256)?;
+    if record.in_data_folder
+        && let Err(error) = rotate(database, &data_backups(data)?, made_at_ms)
+    {
+        tracing::warn!(%error, "old backups not removed");
+    }
+    Ok(record)
+}
+
+/// `<data folder>\backups`, as a full path.
+pub(crate) fn data_backups(data: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(data.join(FOLDER)).map_err(text)
+}
+
+/// Writes a backup of the database file at `source` and checks it, but records nothing: its
+/// record and its manifest's SHA-256. Before a migration (M7 T7.5) the database is not opened
+/// yet, and may not have the `backups` table; `crate::migration` records it once it is migrated.
+pub(crate) fn write(
+    source: &Path,
+    data: &Path,
+    kind: BackupKind,
+    to: Option<&Path>,
+    made_at_ms: i64,
+) -> Result<(Record, String), String> {
     let (parent, in_data_folder) = parent_of(data, to)?;
     if in_data_folder {
         remove_partials(&parent);
@@ -231,7 +255,7 @@ pub fn make(
         return Err(format!("`{}` already exists", folder.display()));
     }
     std::fs::create_dir(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
-    let manifest_sha256 = match write_into(database, data, &partial, kind, &id, made_at_ms) {
+    let manifest_sha256 = match write_into(source, data, &partial, kind, &id, made_at_ms) {
         Ok(sha256) => sha256,
         Err(error) => {
             let _ = std::fs::remove_dir_all(&partial);
@@ -252,17 +276,13 @@ pub fn make(
         checked_at_ms: Some(made_at_ms),
         problems: Some(checked.problems),
     };
-    insert(database, &record, &manifest_sha256)?;
-    if in_data_folder && let Err(error) = rotate(database, &parent, made_at_ms) {
-        tracing::warn!(%error, "old backups not removed");
-    }
-    Ok(record)
+    Ok((record, manifest_sha256))
 }
 
-/// Writes a backup into `partial`: the database, the content its copy refers to, the manifest
-/// last. Returns the manifest's SHA-256.
+/// Writes a backup into `partial`: the database file at `source`, the content its copy refers
+/// to, the manifest last. Returns the manifest's SHA-256.
 fn write_into(
-    database: &Database,
+    source: &Path,
     data: &Path,
     partial: &Path,
     kind: BackupKind,
@@ -272,7 +292,7 @@ fn write_into(
     // Held until every content file is copied: nothing that deletes content runs meanwhile.
     let _hold = ContentStore::new(data).hold_for_copy().map_err(text)?;
     let copy = partial.join(DATABASE);
-    database.snapshot_into(&copy).map_err(text)?;
+    delego_storage::snapshot(source, &copy).map_err(text)?;
     let (schema_version, streams, wanted) = {
         let connection = delego_storage::open_snapshot(&copy).map_err(text)?;
         let version = delego_storage::schema_version(&connection).map_err(text)?;
@@ -574,7 +594,11 @@ pub fn verify(folder: &Path, expected: Option<&str>) -> Checked {
     }
 }
 
-fn insert(database: &Database, record: &Record, manifest_sha256: &str) -> Result<(), String> {
+pub(crate) fn insert(
+    database: &Database,
+    record: &Record,
+    manifest_sha256: &str,
+) -> Result<(), String> {
     let problems = serde_json::to_string(&record.problems).map_err(text)?;
     let (record, manifest_sha256) = (record.clone(), manifest_sha256.to_string());
     database
@@ -605,7 +629,7 @@ fn insert(database: &Database, record: &Record, manifest_sha256: &str) -> Result
 /// Removes the backups in the data folder beyond the newest 7 automatic or requested ones and the
 /// newest 3 made before a change. Only a folder of Delego's own naming, directly in `root`
 /// (`<data folder>\backups`), is removed; its row stays, marked removed.
-fn rotate(database: &Database, root: &Path, now_ms: i64) -> Result<(), String> {
+pub(crate) fn rotate(database: &Database, root: &Path, now_ms: i64) -> Result<(), String> {
     let rows: Vec<(String, String, String)> = {
         let reader = database.reader().map_err(text)?;
         let mut statement = reader

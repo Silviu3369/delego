@@ -9,6 +9,11 @@
 //! A link made [`CoreLink::held`] starts no Core and sends nothing until it is released: the
 //! window's first start on a data folder with no workspace (M7 T7.4), where the person starts a
 //! new one or restores a backup into the empty folder ([`CoreLink::restore`]).
+//!
+//! When the Core a link started stops before it answers, the link says why at once (M7 T7.5):
+//! Core's standard error goes to `<data folder>\logs\core-start.txt`, and its last line, the
+//! reason Core gives for not starting (a backup or a migration that failed, a database from a
+//! newer Delego), is the window's.
 
 use crate::wire::{read_envelope, request, write_envelope};
 use crate::{ConnectError, connect};
@@ -27,6 +32,13 @@ const WAIT_FOR_CORE: Duration = Duration::from_secs(30);
 /// The first pause between attempts; it doubles up to `LONGEST_PAUSE`.
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
+/// Where the Core a link starts writes its standard error, in `<data folder>\logs`.
+pub const CORE_START_LOG: &str = "core-start.txt";
+/// At most this much of its end is read for Core's reason.
+const START_LOG_TAIL: u64 = 16 * 1024;
+/// Core's exit code when another Core already holds the pipe (`delego-engine`'s `main`): that
+/// Core answers soon, so the link waits for it.
+const ALREADY_RUNNING: i32 = 4;
 
 /// Why a request got no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +205,11 @@ impl CoreLink {
                 }
                 Err(ConnectError::Failed(reason)) => reason,
             };
+            // The Core started for this request stopped by itself: it will not answer, and it
+            // said why.
+            if started_now && self.started_core_gave_up().await {
+                return Err(LinkError::Unavailable(self.explain(reason).await));
+            }
             if Instant::now() >= deadline {
                 return Err(LinkError::Unavailable(self.explain(reason).await));
             }
@@ -237,7 +254,7 @@ impl CoreLink {
             .arg(&self.data_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(self.start_log().map_or_else(|_| Stdio::null(), Stdio::from));
         let (child, detachment) = delego_win::spawn_detached(&mut command).map_err(|error| {
             LinkError::Unavailable(format!(
                 "Core cannot be started from {}: {error}",
@@ -248,18 +265,56 @@ impl CoreLink {
         Ok(true)
     }
 
+    /// A new, empty file for the standard error of the Core about to start.
+    fn start_log(&self) -> std::io::Result<std::fs::File> {
+        let logs = self.data_dir.join("logs");
+        std::fs::create_dir_all(&logs)?;
+        std::fs::File::create(logs.join(CORE_START_LOG))
+    }
+
+    /// The last line the Core this link started wrote to its standard error, if any.
+    fn what_core_said(&self) -> Option<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(self.data_dir.join("logs").join(CORE_START_LOG)).ok()?;
+        let length = file.metadata().ok()?.len();
+        file.seek(SeekFrom::Start(length.saturating_sub(START_LOG_TAIL)))
+            .ok()?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail).ok()?;
+        let tail = String::from_utf8_lossy(&tail);
+        let line = tail.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+        Some(line.chars().take(2000).collect())
+    }
+
+    /// Whether the Core this link started has stopped, other than because another Core holds
+    /// the pipe.
+    async fn started_core_gave_up(&self) -> bool {
+        let mut started = self.started.lock().await;
+        let Some(core) = started.as_mut() else {
+            return false;
+        };
+        matches!(core.child.try_wait(), Ok(Some(status)) if status.code() != Some(ALREADY_RUNNING))
+    }
+
     /// Why Core is not reachable: the last connection error, and how the Core this link
-    /// started ended, if it did.
+    /// started ended, if it did, with the reason it gave.
     async fn explain(&self, reason: String) -> String {
         let mut started = self.started.lock().await;
         let Some(core) = started.as_mut() else {
             return reason;
         };
+        let logs = self.data_dir.join("logs");
         match core.child.try_wait() {
-            Ok(Some(status)) => format!(
-                "{reason}; the Core started for it stopped ({status}); its log is in {}",
-                self.data_dir.join("logs").display()
-            ),
+            Ok(Some(status)) => match self.what_core_said() {
+                Some(said) => format!(
+                    "the engine stopped as it started ({status}): {said}. Its log is in {}",
+                    logs.display()
+                ),
+                None => format!(
+                    "{reason}; the Core started for it stopped ({status}); its log is in {}",
+                    logs.display()
+                ),
+            },
             _ => reason,
         }
     }

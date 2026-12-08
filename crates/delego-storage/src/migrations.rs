@@ -219,24 +219,26 @@ pub(crate) fn migrate(connection: &mut Connection, now: Timestamp) -> Result<(),
     Ok(())
 }
 
-fn migrate_in_transaction(connection: &mut Connection, now: Timestamp) -> Result<(), StorageError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute_batch(CREATE_HISTORY)?;
+/// The highest version this build knows.
+fn known() -> u32 {
+    MIGRATIONS.last().map_or(0, |m| m.version)
+}
 
-    let known = MIGRATIONS.last().map_or(0, |m| m.version);
-    let current: u32 = transaction.query_row(
-        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-        [],
-        |row| row.get(0),
-    )?;
+/// The database's recorded version, once its history is checked: refused if it is newer than
+/// this build knows, or if it names another file for a version this build knows. Reads only.
+fn checked_version(connection: &Connection) -> Result<u32, StorageError> {
+    let current = schema_version(connection)?;
+    if current == 0 {
+        return Ok(0);
+    }
+    let known = known();
     if current > known {
         return Err(StorageError::NewerSchema {
             database: current,
             known,
         });
     }
-
-    let mut recorded = transaction.prepare("SELECT version, name FROM schema_migrations")?;
+    let mut recorded = connection.prepare("SELECT version, name FROM schema_migrations")?;
     let history: Vec<(u32, String)> = recorded
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
@@ -251,6 +253,49 @@ fn migrate_in_transaction(connection: &mut Connection, now: Timestamp) -> Result
             });
         }
     }
+    Ok(current)
+}
+
+/// The migrations opening a database would apply (M7 T7.5): from the version it records to the
+/// last this build knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub from: u32,
+    pub to: u32,
+}
+
+/// Whether opening the database at `path` would migrate it, found without changing anything:
+/// Core backs an older database up before it migrates it (M7 T7.5). `None` when there is no
+/// database, an empty one, or one already at this build's version. Refuses what
+/// [`crate::Database::open`] refuses, a newer database and a changed history, before anything
+/// is written.
+///
+/// The file is opened read-write at the file level, with no journal mode set and `query_only`
+/// on: a read-only open of a WAL database may need to create its shared-memory file anyway
+/// (sqlite.org/wal.html, "Read-Only Databases"), and setting WAL, as Delego's own connections
+/// do, would change a database still in rollback-journal mode, as a restored one is.
+pub fn pending_migrations(path: &std::path::Path) -> Result<Option<Pending>, StorageError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let connection = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(crate::BUSY_TIMEOUT)?;
+    connection.pragma_update(None, "query_only", true)?;
+    let from = checked_version(&connection)?;
+    let to = known();
+    if from == 0 || from == to {
+        return Ok(None);
+    }
+    Ok(Some(Pending { from, to }))
+}
+
+fn migrate_in_transaction(connection: &mut Connection, now: Timestamp) -> Result<(), StorageError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch(CREATE_HISTORY)?;
+    let current = checked_version(&transaction)?;
 
     for migration in MIGRATIONS.iter().filter(|m| m.version > current) {
         transaction.execute_batch(migration.sql)?;

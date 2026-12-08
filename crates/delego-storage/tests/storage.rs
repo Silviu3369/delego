@@ -5,7 +5,10 @@ use delego_domain::{
     Clock, IdSource, OperationStatus, Phase, RunStatus, SystemIds, Timestamp, WaitingReason,
 };
 use delego_storage::rusqlite::{Connection, params};
-use delego_storage::{Database, MIGRATIONS, StorageError, data_version, schema_version};
+use delego_storage::{
+    Database, MIGRATIONS, Pending, StorageError, data_version, pending_migrations, schema_version,
+    snapshot,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -718,4 +721,126 @@ fn a_snapshot_is_the_database_at_one_instant_and_reading_it_leaves_nothing_besid
     assert_eq!(beside, ["delego.db"]);
     // A copy never replaces a file.
     assert!(database.snapshot_into(&copy).is_err());
+}
+
+/// A database built from the migration files up to `version`, as the build that knew no more
+/// left it (WAL, as every Delego database).
+fn database_at(path: &Path, version: u32) {
+    let connection = Connection::open(path).expect("raw");
+    let mode: String = connection
+        .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+        .expect("wal");
+    assert_eq!(mode, "wal");
+    connection
+        .execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT;",
+        )
+        .expect("history");
+    for migration in MIGRATIONS.iter().filter(|m| m.version <= version) {
+        connection
+            .execute_batch(migration.sql)
+            .expect(migration.name);
+        connection
+            .execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, 1)",
+                params![migration.version, migration.name],
+            )
+            .expect("record");
+    }
+}
+
+fn known() -> u32 {
+    MIGRATIONS.last().expect("one").version
+}
+
+/// M7 T7.5: before Core migrates, it learns whether it will, without changing anything, so it
+/// backs the database up first. A missing or empty database has nothing to back up.
+#[test]
+fn a_database_older_than_the_build_says_which_migrations_are_pending_and_changes_nothing() {
+    let path = fresh_path("pending");
+    assert!(matches!(pending_migrations(&path), Ok(None)));
+    assert!(!path.exists(), "nothing created");
+
+    database_at(&path, 31);
+    let pending = pending_migrations(&path).expect("read").expect("pending");
+    assert_eq!(
+        pending,
+        Pending {
+            from: 31,
+            to: known()
+        }
+    );
+    let still = schema_version(&Connection::open(&path).expect("raw")).expect("version");
+    assert_eq!(still, 31, "nothing migrated");
+
+    drop(Database::open(&path, &NOW).expect("open"));
+    assert!(matches!(pending_migrations(&path), Ok(None)));
+
+    let empty = fresh_path("pending-empty");
+    std::fs::write(&empty, b"").expect("empty file");
+    assert!(matches!(pending_migrations(&empty), Ok(None)));
+}
+
+/// What `Database::open` refuses, the check refuses first: a newer database, a changed history.
+#[test]
+fn pending_migrations_refuse_a_newer_or_a_changed_database() {
+    let newer = fresh_path("pending-newer");
+    drop(Database::open(&newer, &NOW).expect("open"));
+    Connection::open(&newer)
+        .expect("raw")
+        .execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (99, '0099_future.sql', 1)",
+            [],
+        )
+        .expect("insert");
+    match pending_migrations(&newer) {
+        Err(StorageError::NewerSchema {
+            database: 99,
+            known: at,
+        }) => assert_eq!(at, known()),
+        other => panic!("expected NewerSchema, got {other:?}"),
+    }
+
+    let changed = fresh_path("pending-changed");
+    database_at(&changed, 31);
+    Connection::open(&changed)
+        .expect("raw")
+        .execute(
+            "UPDATE schema_migrations SET name = 'other.sql' WHERE version = 3",
+            [],
+        )
+        .expect("update");
+    assert!(matches!(
+        pending_migrations(&changed),
+        Err(StorageError::MigrationMismatch { version: 3, .. })
+    ));
+}
+
+/// M7 T7.5: the backup before a migration copies the database as the older build left it.
+#[test]
+fn a_snapshot_of_a_database_file_copies_it_as_it_is_without_migrating_it() {
+    let path = fresh_path("snapshot-file");
+    database_at(&path, 31);
+    Connection::open(&path)
+        .expect("raw")
+        .execute(
+            "INSERT INTO workspaces (id, name, created_at) VALUES ('w', 'Default', 1)",
+            [],
+        )
+        .expect("a row");
+    let copy = path.parent().expect("dir").join("copy.db");
+    snapshot(&path, &copy).expect("snapshot");
+
+    let read = delego_storage::open_snapshot(&copy).expect("open the copy");
+    assert_eq!(schema_version(&read).expect("version"), 31);
+    let names: i64 = read
+        .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(names, 1);
+    let still = schema_version(&Connection::open(&path).expect("raw")).expect("version");
+    assert_eq!(still, 31, "the database itself is not migrated");
+    assert!(
+        snapshot(&path, &copy).is_err(),
+        "a copy never replaces a file"
+    );
 }

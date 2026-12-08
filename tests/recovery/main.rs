@@ -12,7 +12,9 @@
 //! Since M5 T5.9 also gate Q14 (routines) and since M6 T6.1 gate Q23 (plans): Core aborted as it
 //! records a routine's firing or a plan step's start, or killed while a step's run is in its
 //! model call. Since M7 T7.3 a backup made during the suite (q15_*): Core aborted before the
-//! backup's manifest, with a run in its model call and an approval pending.
+//! backup's manifest, with a run in its model call and an approval pending. Since M7 T7.5 a
+//! migration behind a backup (q16_*): Core aborted after the backup it makes before migrating,
+//! before it migrates.
 //!
 //! Loop it: `bash ci/recovery-suite.sh 20`.
 #![cfg(windows)]
@@ -1740,4 +1742,117 @@ fn q15_core_killed_during_a_backup_leaves_no_complete_backup_and_the_work_recove
         .collect();
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].starts_with("delego-backup-"), "{left:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// M7 T7.5: a migration behind a backup (gate Q16's part). Core aborts after the backup it makes
+// before migrating a database M6 left, before it migrates; the next start migrates behind that
+// same backup, records it once, and the work goes on.
+// ---------------------------------------------------------------------------------------------
+
+/// The before-migration backups in `<dir>\backups`, by name (any other entry fails the test).
+fn q16_backups(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("backups"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    for name in &names {
+        assert!(
+            name.starts_with("delego-backup-") && name.contains("-before-migration-"),
+            "{names:?}"
+        );
+    }
+    names
+}
+
+#[test]
+fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup_next_time() {
+    let dir = fresh_dir("recovery-q16", "migration");
+    let core = Core::start(&dir);
+    let waiting = submit(
+        &dir,
+        &task(
+            IDEMPOTENT,
+            json!([write(IDEMPOTENT, "ops@example.test"), done()]),
+            None,
+        ),
+    );
+    wait_for_run(&dir, &waiting, |body| body["waiting_reason"] == "APPROVAL");
+    let before = pending_approvals(&dir);
+    assert_eq!(before.len(), 1);
+    drop(core);
+    // The database as M6's last build left it: migration 32 only added the `backups` table
+    // (apps/engine/tests/migration.rs checks this against the migration files).
+    let known = delego_storage::MIGRATIONS.last().expect("one").version;
+    assert_eq!(
+        known, 32,
+        "this test undoes migration 32; extend it for the next one"
+    );
+    Connection::open(dir.join("delego.db"))
+        .expect("database")
+        .execute_batch("DROP TABLE backups; DELETE FROM schema_migrations WHERE version = 32;")
+        .expect("migration 32 undone");
+
+    let points = dir.join("failpoints");
+    std::fs::create_dir_all(&points).expect("failpoints");
+    let status = common::engine()
+        .env("DELEGO_FAILPOINTS", "migration.backed_up=abort-once")
+        .env("DELEGO_FAILPOINTS_STATE", &points)
+        .args(["--role", "core"])
+        .args(common::dir_args(&dir))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("core runs");
+    assert!(!status.success(), "Core aborted after its backup: {status}");
+    let made = q16_backups(&dir);
+    assert_eq!(made.len(), 1, "{made:?}");
+    let version = |dir: &Path| delego_storage::schema_version(&database(dir)).expect("version");
+    assert_eq!(version(&dir), 31, "not migrated");
+    assert!(
+        dir.join("migration.json").exists(),
+        "the backup is handed to the next start"
+    );
+
+    let _core = Core::start(&dir);
+    assert_eq!(version(&dir), known, "migrated");
+    assert_eq!(
+        q16_backups(&dir),
+        made,
+        "behind that same backup, no second one"
+    );
+    assert!(!dir.join("migration.json").exists());
+    let (code, lines, stderr) = ctl(&dir, &["backup", "list"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let listed = lines[0]["body"]["backups"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["kind"], "BEFORE_MIGRATION");
+    let recorded: i64 = database(&dir)
+        .query_row(
+            "SELECT count(*) FROM events WHERE kind = 'workspace.migrated'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(recorded, 1, "recorded once");
+
+    assert_eq!(
+        pending_approvals(&dir),
+        before,
+        "the same approval, still pending"
+    );
+    let approval = before[0]["approval_id"].as_str().expect("id").to_string();
+    let (code, answer) = decide(&dir, &approval, "approve");
+    assert_eq!(code, Some(0), "{answer}");
+    wait_for_run(&dir, &waiting, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(effects(&dir).len(), 1);
 }
