@@ -130,6 +130,9 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolserver
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)
 cargo test -p delego-tools --test mcp           # MCP tools through the dispatcher: class from the review, the public-read grant, a changed tool, a cut-off call (M5 T5.11)
 cargo test -p delego-engine --test skill_evals   # the first-party skills' evals as real runs against a scripted model (evidence-report T2.15, extract-table M5 T5.4, plan-proposal M6 T6.7, merge-reports M6 T6.9 as a plan step given its inputs)
+bash ci/package.sh                               # M7 T7.6: the NSIS installer (target/release/bundle/nsis/Delego_<version>_x64-setup.exe) and what it installs where; NSIS downloaded once into target/.tauri, SHA-256 checked
+powershell -NoProfile -ExecutionPolicy Bypass -File ci\package-install-test.ps1   # installs it into target\package-test, starts it on a test data folder, uninstalls; on Silviu's computer only with his yes
+cargo test -p delego-architecture-tests --test package   # the package's configuration: one version, NSIS for the current user, Tauri's template with one change (M7 T7.6)
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh
@@ -151,7 +154,7 @@ npm ci
 npm run typecheck
 npm test                             # M6 T6.10: the fast tests of the rendering rules (vitest, jsdom; no window)
 npm audit --audit-level=moderate
-npm run tauri build -- --no-bundle   # release exe: target/release/delego-desktop.exe; no installer
+npm run tauri build -- --no-bundle   # release exe: target/release/delego-desktop.exe; no installer (ci/package.sh makes it)
 npm run tauri dev                    # development window with hot reload
 ```
 

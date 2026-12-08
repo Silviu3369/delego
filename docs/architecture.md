@@ -214,6 +214,21 @@ The shell's link to Core (`delego_client::CoreLink`, T3.1): each request opens i
 
 Measured at T0.8 (Tauri 2.12.5, 1 Nov 2026): a process started by the shell with `std::process::Command` survives closing the window; Tauri and WebView2 do not terminate it. Limit of that test: the shell itself ran inside a job object inherited from its launcher, and children inherit it. If Delego.exe is ever started inside a job with `KILL_ON_JOB_CLOSE` (some launchers and terminals do this), Core would die when that job closes. **Decided by Silviu on 1 Nov 2026 (T1.9):** the shell starts Core with `CREATE_BREAKAWAY_FROM_JOB` when the launcher's job allows breakaway. When it does not, Core starts inside the job and the window shows a lasting notice that runs stop when the program that started Delego closes. No out-of-job launcher (Explorer shell or WMI): more `unsafe` code, and process creation through WMI is what security products flag. Both cases are tested.
 
+**Installed (M7 T7.6).** Delego is installed from one NSIS installer that Tauri's bundler makes, for the current user, with no administrator (`bundle.windows.nsis.installMode` `"currentUser"`). Its version is the workspace's (0.7.0 from T7.6), the same in the desktop, the engine (`health.status`, shown in Settings) and the window's npm package.
+- **What it installs.** `delego-desktop.exe` and, beside it, `delego-engine.exe`, where the shell starts Core, plus its uninstaller. The engine is a Tauri external binary added only when the package is built (`tauri.package.conf.json`), because `tauri-build` copies external binaries on every build of the desktop and fails without them. Both are release builds with no test-support feature, and the package script refuses an executable that holds a string only test-support code has.
+- **Where.** `%LOCALAPPDATA%\Programs\Delego` by default, Windows' folder for programs installed per user. Tauri's own default for a per-user install is `%LOCALAPPDATA%\<product name>`, which is Delego's data folder. So Delego's installer script is Tauri's template with that one line changed (`apps/desktop/src-tauri/installer/installer.nsi`). A test checks that the rest is Tauri's file byte for byte, and that it comes from the CLI the workspace locks (`tests/architecture/tests/package.rs`).
+- **Never into a data folder.** Delego's own hooks (`installer/hooks.nsh`) refuse an install folder that is `%LOCALAPPDATA%\Delego` or that holds a `delego.db`. Uninstalling removes only the files it installed and the folder once it is empty. The uninstaller's "delete the app data" removes `%LOCALAPPDATA%\local.delego.desktop`, the WebView's own folder, never the data folder.
+- **The engine is closed first.** Installing over an installed Delego, or uninstalling it, closes the engine beside the desktop as Tauri's template closes the desktop. Core is built to survive being stopped.
+- **WebView2.** Windows 11 ships the runtime. The installer downloads Microsoft's bootstrapper only when the runtime is missing (`downloadBootstrapper`) and adds nothing else that downloads.
+- **Build-time downloads.** NSIS 3.13 and Tauri's NSIS plugin, both of them pinned and recorded with their SHA-256 in `docs/dependencies.md`. `ci/package.sh` downloads them into `target/.tauri` (`bundle.useLocalToolsDir`) and checks them before the bundler uses them, and the bundler checks its own SHA-1s. The installer is compressed with zlib. The bundler's default, LZMA, would put NSIS's LZMA module into it, and that module is under the Common Public License, outside the allow-list.
+- **Tests.** `ci/package.sh` builds the package and lists what it installs and where. `ci/package-install-test.ps1` checks the package end to end:
+  - an install into a data folder is refused;
+  - it installs silently into a test folder;
+  - the installed engine and desktop start Core on a test data folder;
+  - it uninstalls, and the data folder is unchanged.
+
+  On Silviu's computer it runs only with his yes.
+
 ### 5.2 Core (`delego-engine --role core`)
 
 Long-lived. Core takes its pipe before it opens the database or the content store (T3.1): a second Core on the same data directory, which the shell may start while another is starting, stops there with exit code 4 ("already running") when the holder is the genuine Core, or 3 when it is not (a possible squatter, security.md §6); it never runs the start-up reconcile that would remove the first Core's writes in progress. Owns the registry (workspaces, agents, skills, tools, providers, models, connections, routines), grants, approvals, the scheduler, configuration, event fan-out to UI clients, health, backup and migration coordination, and supervision of the worker. Core runs the worker inside a Windows job object with kill-on-close, so a worker never outlives Core; fencing (§8.6) remains the guard against a worker that is still finishing a request when a new one starts. Runs without a Windows Service; "start at sign-in" is an explicit user setting, needed only for routines.
@@ -979,6 +994,7 @@ Failpoints are compiled only in test builds (a `failpoints` cargo feature that r
 | IDs | UUIDv7 | Decided |
 | Tracing | tracing + tracing-subscriber | Decided |
 | Supply chain | Cargo.lock committed, cargo-deny, cargo-audit, npm lockfile | Decided |
+| Installer | NSIS through Tauri's bundler, per user, Tauri's template with one change (§5.1) | Decided (M7 T7.6) |
 
 Every dependency is listed in `docs/dependencies.md` with purpose, licence, security relevance and update policy before it is added.
 

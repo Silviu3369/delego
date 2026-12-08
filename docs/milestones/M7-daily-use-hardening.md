@@ -439,6 +439,39 @@ Choices made where the task left room, each written in §11.1:
 
 Done when: the package installs, starts and uninstalls on this computer in a test location (with Silviu's yes, T7.0's rule), and `README.md` says how to build it.
 
+**Status (8 Dec 2026).** Done, as `architecture.md` §5.1 ("Installed (M7 T7.6)") describes. In short:
+- **Version 0.7.0.** The version is the workspace's. `tauri.conf.json` names none, so the desktop takes its crate's. The window's `package.json` and its lock say the same, and the engine's `health.status` (shown in Settings) reports it.
+- **NSIS only, for the current user.** `targets` is `["nsis"]` and `installMode` is `"currentUser"`; no administrator is needed. WebView2 uses `downloadBootstrapper`, which downloads nothing when the runtime is there.
+- **Both executables.** `delego-engine.exe` is a Tauri external binary (`externalBin`), installed beside `delego-desktop.exe` with its target suffix removed, as Tauri's bundler source shows (`generate_binaries_data`). It is added only by `tauri.package.conf.json`, which `ci/package.sh` passes with `--config`. Tauri's build script (`tauri-build`) copies external binaries on every build of the desktop and fails when one is missing, so a plain `cargo build` must not see it.
+- **The install folder.** Tauri's per-user default is `$LOCALAPPDATA\${PRODUCTNAME}`, which is Delego's data folder, read in its template (`installer.nsi`, line 547 at the CLI's tag). Tauri has no setting for it, so Delego's installer script is Tauri's template with that line changed to `%LOCALAPPDATA%\Programs\Delego`. Delego's hooks (`installer/hooks.nsh`) refuse a data folder as install folder and close the engine before its file is replaced or removed. Uninstalling removes only what it installed. Its "delete the app data" removes `%LOCALAPPDATA%\local.delego.desktop`, the WebView's folder.
+- **Build-time downloads,** read in the bundler's source at the CLI's tag (`nsis/mod.rs`): NSIS 3.13 and `nsis_tauri_utils.dll` 0.5.3, each checked by SHA-1. `ci/package.sh` downloads them itself into `target/.tauri` (`useLocalToolsDir`) and checks the SHA-256 GitHub publishes for them, recorded in `docs/dependencies.md`. The bundler found them there and downloaded nothing more.
+- **No test-support code.** The release-tree test already covered both executables. `ci/package.sh` also refuses an executable holding a string that only test-support code puts there, such as the failpoints' variable or the fake tools' names. Those strings were checked on a development build, where they are present, and on the release build, where they are not.
+
+Choices made where the task left room:
+- **A template, not a hook, for the folder.** A hook runs after the folder page, so the page would show the data folder and then install elsewhere. The one-line template is checked by a test (below), so a new Tauri CLI cannot slip in unnoticed.
+- **zlib compression.** NSIS's LZMA module, Tauri's default compression, is under the Common Public License 1.0, which is outside the allow-list. zlib keeps every part of the installer under zlib/libpng, Apache-2.0 or MIT. The installer is 13 MB instead of 8 MB.
+- **The engine is closed by the installer** before its file is replaced (update) or removed (uninstall), as Tauri does for the desktop. Otherwise a running Core keeps its old file, or leaves it behind.
+
+**Tests.**
+- `tests/architecture/tests/package.rs` (in `cargo test --workspace`):
+  - `one_version_everywhere`;
+  - `the_bundle_is_an_nsis_installer_for_the_current_user`: NSIS, per user, zlib, the template and hooks, WebView2's mode, an identifier that is not the data folder, and the engine only in the package configuration;
+  - `the_installer_template_is_tauris_with_one_change`: with Tauri's line back, the body's SHA-256 is that of Tauri's file at the locked CLI. A changed byte was shown to fail it;
+  - `the_installer_never_installs_into_a_data_folder`.
+- `ci/package.sh`: builds the package and lists what it installs and where. It checks the rendered installer script: exactly two files copied, the desktop as the main executable, the engine as `delego-engine.exe`, per user, `downloadBootstrapper`, zlib, the folder and the hooks.
+- `ci/package-install-test.ps1`, run on this computer on 8 Dec 2026 with Silviu's yes. It passed:
+  - an install into a folder holding `delego.db` was refused (exit code 2) and copied nothing;
+  - a silent install (`/S /NS`) into `target\package-test\install` put exactly `delego-desktop.exe`, `delego-engine.exe` and `uninstall.exe` there, registered as Delego 0.7.0;
+  - the installed engine started Core on a test data folder, healthy at 0.7.0;
+  - the installed desktop started Core from beside itself;
+  - the silent uninstall removed the folder and its registration, and the data folder's files and hashes were unchanged.
+
+  Afterwards no registry key, shortcut or process was left. The test refuses to run where Delego is already installed for the user, and removes the key the installer leaves (the folder chosen) when it was not there before.
+
+**Review.** No crate the security rules name as critical changed, so no independent review was required. The package check (T7.7, T7.8) is reviewed there.
+
+**Not covered here.** An install from the installer's own pages, with a person choosing the folder, is done at the gate's walkthrough (T7.15). So is the clean machine (T7.14). An install over an older version is T7.8's.
+
 ## T7.7 — Delego's signing key and signed packages
 
 - **The key.**

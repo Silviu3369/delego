@@ -17,6 +17,8 @@ dist-ssr/
 # Tauri (apps/desktop, created at T0.8)
 /apps/desktop/src-tauri/target/
 /apps/desktop/src-tauri/gen/schemas/
+# The engine copied beside the desktop for the installer (ci/package.sh, M7 T7.6)
+/apps/desktop/src-tauri/binaries/
 
 # Local secrets and environment files: never committed
 .env

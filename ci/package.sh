@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Builds Delego's installer (M7 T7.6) and lists what it installs and where.
+#   1. The engine: a release build with no test-support feature, copied where Tauri looks for an
+#      external binary (apps/desktop/src-tauri/binaries/delego-engine-<target>.exe). The package
+#      installs it as delego-engine.exe beside the desktop, where the shell starts it.
+#   2. NSIS for Tauri's bundler, in target/.tauri (bundle.useLocalToolsDir): when it is not there,
+#      the two files Tauri would download are downloaded here instead, each checked against the
+#      SHA-256 recorded in docs/dependencies.md before it is used. Tauri checks its own SHA-1s too.
+#   3. `tauri build` with tauri.package.conf.json: the desktop (release) and the NSIS installer.
+#   4. Checks: neither executable holds test-support code; the installer's script installs exactly
+#      the desktop and the engine, into %LOCALAPPDATA%\Programs\Delego by default.
+# Usage: bash ci/package.sh   (needs the network only the first time, for NSIS)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+target_triple="x86_64-pc-windows-msvc"
+tools="target/.tauri"
+
+# The NSIS that Tauri's bundler (@tauri-apps/cli 2.12.6) uses, and the SHA-256 of each download
+# (docs/dependencies.md, "Build tools of the installer"). A new CLI may want other files: then
+# its bundler downloads them itself, and this script stops below, since the files differ.
+nsis_url="https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip"
+nsis_sha256="ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8"
+utils_url="https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll"
+utils_sha256="5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709"
+utils_path="$tools/NSIS/Plugins/x86-unicode/additional/nsis_tauri_utils.dll"
+
+# Strings only test-support code puts in an executable: failpoints, the fake tools and models,
+# the development clock and sealer, the testkit (checked on a development build, M7 T7.6).
+test_markers=(DELEGO_FAILPOINTS dev-effects.log fake.write_idempotent dev-clock dev-sealer delego-testkit delego_testkit)
+
+fail() {
+  echo "package: $*" >&2
+  exit 1
+}
+
+sha256_of() {
+  sha256sum "$1" | cut -d' ' -f1
+}
+
+# Downloads $1 to $2 and checks its SHA-256 against $3; removes the file when it differs.
+fetch() {
+  local url="$1" out="$2" expected="$3"
+  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$out" "$url"
+  local actual
+  actual="$(sha256_of "$out")"
+  if [ "$actual" != "$expected" ]; then
+    rm -f "$out"
+    fail "$url has SHA-256 $actual, not $expected"
+  fi
+}
+
+echo "== the engine (release, no test-support feature)"
+cargo build --release --locked -p delego-engine
+mkdir -p apps/desktop/src-tauri/binaries
+cp target/release/delego-engine.exe "apps/desktop/src-tauri/binaries/delego-engine-$target_triple.exe"
+
+echo "== NSIS for the bundler ($tools)"
+if [ -f "$tools/NSIS/makensis.exe" ] && [ -f "$utils_path" ]; then
+  echo "already there; Tauri checks its SHA-1s"
+else
+  rm -rf "$tools/NSIS" "$tools/nsis-3.13" "$tools/downloads"
+  mkdir -p "$tools/downloads"
+  fetch "$nsis_url" "$tools/downloads/nsis-3.13.zip" "$nsis_sha256"
+  unzip -q "$tools/downloads/nsis-3.13.zip" -d "$tools"
+  mv "$tools/nsis-3.13" "$tools/NSIS"
+  mkdir -p "$(dirname "$utils_path")"
+  fetch "$utils_url" "$utils_path" "$utils_sha256"
+  rm -rf "$tools/downloads"
+fi
+[ "$(sha256_of "$utils_path")" = "$utils_sha256" ] || fail "$utils_path is not the file recorded"
+
+echo "== the desktop and its installer"
+package_conf="$(cygpath -w "$PWD/apps/desktop/src-tauri/tauri.package.conf.json")"
+npm --prefix apps/desktop run tauri build -- --config "$package_conf"
+
+version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+installer="target/release/bundle/nsis/Delego_${version}_x64-setup.exe"
+script="target/release/nsis/x64/installer.nsi"
+[ -f "$installer" ] || fail "no installer at $installer"
+[ -f "$script" ] || fail "no installer script at $script"
+
+echo "== checks"
+for exe in target/release/delego-desktop.exe target/release/delego-engine.exe; do
+  for marker in "${test_markers[@]}"; do
+    if grep -q -a -F "$marker" "$exe"; then
+      rm -f "$installer"
+      fail "$exe holds test-support code ($marker); the installer was removed"
+    fi
+  done
+done
+# What the installer's script copies: exactly the desktop and the engine (and it writes its
+# uninstaller). The WebView2 installers the template can embed go to $TEMP, and only in modes
+# Delego does not use.
+files="$(grep -E '^\s*File ' "$script" | grep -v -F '/oname=$TEMP' | sed -E 's/^\s+//')"
+copied="$(printf '%s\n' "$files" | grep -c '' || true)"
+[ "$copied" = "2" ] || fail "the installer copies $copied files, not 2: $files"
+printf '%s\n' "$files" | grep -q -F 'File "${MAINBINARYSRCPATH}"' || fail "the desktop is not installed"
+grep -q -E '^!define MAINBINARYSRCPATH ".*delego-desktop\.exe"' "$script" || fail "the main executable is not the desktop"
+printf '%s\n' "$files" | grep -q -F '"/oname=delego-engine.exe"' || fail "the engine is not installed as delego-engine.exe"
+grep -q -F '!define INSTALLMODE "currentUser"' "$script" || fail "the installer is not for the current user"
+grep -q -F '!define INSTALLWEBVIEW2MODE "downloadBootstrapper"' "$script" || fail "the installer embeds a WebView2 installer"
+grep -q -F 'SetCompressor /SOLID "zlib"' "$script" || fail "the installer is not compressed with zlib (NSIS's LZMA module is under the CPL)"
+grep -q -F 'StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"' "$script" \
+  || fail "the default install folder is not %LOCALAPPDATA%\\Programs\\Delego"
+grep -q -E '^!include ".*installer.hooks\.nsh"' "$script" || fail "Delego's hooks are not in the installer"
+
+echo "== the package"
+bytes="$(wc -c < "$installer" | tr -d ' ')"
+echo "installer: $installer"
+echo "  $bytes bytes, SHA-256 $(sha256_of "$installer")"
+echo "installs, for the current user and with no administrator:"
+echo "  into %LOCALAPPDATA%\\Programs\\Delego (the person may choose another folder; never a data folder)"
+echo "    delego-desktop.exe  SHA-256 $(sha256_of target/release/delego-desktop.exe)"
+echo "    delego-engine.exe   SHA-256 $(sha256_of target/release/delego-engine.exe)"
+echo "    uninstall.exe       written by the installer"
+echo "  registry: HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Delego (Apps > Installed apps)"
+echo "            HKCU\\Software\\delego\\Delego (the folder chosen, for the next install)"
+echo "  shortcuts: Start menu and desktop (none with /NS)"
+echo "  data: none; Delego's data folder stays %LOCALAPPDATA%\\Delego, which uninstalling never touches"
+echo "package: done"

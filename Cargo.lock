@@ -712,14 +712,15 @@ dependencies = [
 
 [[package]]
 name = "delego-architecture-tests"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
 name = "delego-artifacts"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-storage",
@@ -729,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "delego-client"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-protocol",
  "delego-win",
@@ -741,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "delego-context"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "sha2 0.11.1",
@@ -749,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "delego-desktop"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-client",
  "delego-protocol",
@@ -762,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "delego-domain"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
  "serde_json",
@@ -771,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "delego-engine"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "delego-artifacts",
@@ -802,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "delego-ledger"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-policy",
@@ -815,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "delego-mcp"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-models",
@@ -831,14 +832,14 @@ dependencies = [
 
 [[package]]
 name = "delego-memory"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
 ]
 
 [[package]]
 name = "delego-models"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-secrets",
@@ -852,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "delego-observability"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -860,14 +861,14 @@ dependencies = [
 
 [[package]]
 name = "delego-policy"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
 ]
 
 [[package]]
 name = "delego-protocol"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
  "schemars 1.2.3",
@@ -878,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "delego-retrieval"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-storage",
@@ -886,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "delego-runtime"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-context",
  "delego-domain",
@@ -904,14 +905,14 @@ dependencies = [
 
 [[package]]
 name = "delego-secrets"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-win",
 ]
 
 [[package]]
 name = "delego-skills"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-storage",
@@ -921,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "delego-storage"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "rusqlite",
@@ -929,7 +930,7 @@ dependencies = [
 
 [[package]]
 name = "delego-testkit"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-mcp",
@@ -943,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "delego-tools"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-artifacts",
  "delego-domain",
@@ -965,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "delego-win"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "tokio",
  "windows",

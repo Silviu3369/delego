@@ -84,7 +84,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "delego-domain"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "serde_json",
  "uuid",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "delego-models"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-domain",
  "delego-secrets",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "delego-protocol"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "schemars",
  "serde",
@@ -124,14 +124,14 @@ dependencies = [
 
 [[package]]
 name = "delego-secrets"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "delego-win",
 ]
 
 [[package]]
 name = "delego-win"
-version = "0.0.0"
+version = "0.7.0"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",

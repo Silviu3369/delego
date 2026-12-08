@@ -124,6 +124,29 @@ A release executable without an installer, at `target/release/delego-desktop.exe
 npm run tauri build -- --no-bundle
 ```
 
+### Build the installer
+
+From the repository's root (M7 T7.6):
+
+```bash
+bash ci/package.sh
+```
+
+It builds the engine and the desktop in release, with no test-support feature, and makes `target/release/bundle/nsis/Delego_<version>_x64-setup.exe`. Then it prints what the installer puts where:
+- the desktop and the engine, into `%LOCALAPPDATA%\Programs\Delego` by default;
+- for the current user, with no administrator;
+- never into a data folder.
+
+The first time, it downloads NSIS 3.13 and Tauri's NSIS plugin into `target/.tauri` and checks their SHA-256 (`docs/dependencies.md`); after that it needs no network. Windows warns about an unknown publisher on the first install until packages carry an Authenticode signature (ADR-030, before a public release).
+
+The installer's end-to-end test installs the package into `target\package-test`, starts it on a test data folder, uninstalls it and checks that the data folder is unchanged. It refuses to run where Delego is already installed for this user:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ci\package-install-test.ps1
+```
+
+Installing for real: run the installer and keep its folder. Uninstalling (Settings → Apps → Installed apps → Delego) removes the programs and leaves the data folder, `%LOCALAPPDATA%\Delego`, as it is.
+
 Type check and audit the frontend:
 
 ```bash
