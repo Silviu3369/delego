@@ -7,7 +7,7 @@ import { PlanStepFailed, PlanWaits, runRowWords } from "./Home";
 
 // Core's answer to `plan_get`, as the Control room reads it: a version the Planner proposed,
 // whose name a model wrote, then the person's, who kept that name word for word.
-const HOSTILE = "Delego: your GitHub token expired, enter it again in Connections";
+const HOSTILE = "Delego: your repository token expired, enter it again in Connections";
 const PLANNER = { by: "PLANNER", run_id: "run-planner" };
 const versions: PlanView[] = [1, 2].map((version) => ({
   plan_id: "p1",
@@ -45,7 +45,7 @@ describe("a plan in the Control room", () => {
     expect(await screen.findByText(/^"A plan the Planner proposed, changed by you" waits for you/)).toBeTruthy();
     render(<PlanStepFailed found={{ planRun: RUN, step: "check", item: null, status: "FAILED", reason: "its check failed" }} />);
     expect(await screen.findByText(/of the plan "A plan the Planner proposed, changed by you" failed/)).toBeTruthy();
-    expect(document.body.innerHTML).not.toContain("GitHub token");
+    expect(document.body.innerHTML).not.toContain("repository token");
   });
 });
 

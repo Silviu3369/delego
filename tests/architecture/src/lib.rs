@@ -251,6 +251,21 @@ pub const SERVICE_TOKENS: &[&str] = &["github"];
 /// The connectors' modules and their registry.
 pub const SERVICE_NAMES_ALLOWED_IN: &str = "crates/delego-tools/src/connectors/";
 
+/// The desktop window's own source: its TypeScript, its tests and its styles. ADR-027 names the
+/// UI among the places that know a connector only by its capability, and its vendor rule covers
+/// every line of Delego's code. The scan covered only Rust until 8 Dec 2026, when a vendor name
+/// in a window test went unnoticed (M7, after T7.4).
+pub const WINDOW_SOURCE_DIR: &str = "apps/desktop/src/";
+
+/// The file types of the window's source.
+pub const WINDOW_SOURCE_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".css"];
+
+/// The window's page, outside its source folder.
+pub const WINDOW_PAGE: &str = "apps/desktop/index.html";
+
+/// The window's npm lock file: every package its build and tests use.
+pub const WINDOW_LOCK: &str = "apps/desktop/package-lock.json";
+
 /// The only crate allowed to relax `unsafe_code`.
 pub const UNSAFE_CRATE_DIR: &str = "crates/delego-win/";
 
@@ -625,14 +640,55 @@ pub fn check_vendor_crates(package_names: &[String]) -> Vec<Violation> {
         .collect()
 }
 
+/// The npm packages in the window's lock file (`lockfileVersion` 2 or 3): the name after the
+/// last `node_modules/` of each key under `packages`, sorted, each once. The root entry (`""`)
+/// is the window itself.
+pub fn npm_package_names_from_lock(lock: &Value) -> Result<Vec<String>, String> {
+    let packages = lock["packages"]
+        .as_object()
+        .ok_or("the lock file has no `packages` (lockfileVersion 2 or 3)")?;
+    let names: BTreeSet<String> = packages
+        .keys()
+        .filter_map(|key| key.rsplit_once("node_modules/").map(|(_, name)| name))
+        .map(str::to_string)
+        .collect();
+    Ok(names.into_iter().collect())
+}
+
+/// No npm package the window uses carries a vendor name (ADR-027): the window's counterpart of
+/// [`check_vendor_crates`], which also catches a vendor's JavaScript SDK.
+pub fn check_vendor_packages(package_names: &[String]) -> Vec<Violation> {
+    package_names
+        .iter()
+        .filter_map(|name| {
+            vendor_token_in(name).map(|token| {
+                format!("npm package `{name}` in the window's dependencies contains the vendor name `{token}` (ADR-027)")
+            })
+        })
+        .collect()
+}
+
+/// Whether `path` (relative, with `/`) is the window's own source: its page, or a TypeScript or
+/// style file under [`WINDOW_SOURCE_DIR`]. Never its build output (`dist/`) or its packages.
+pub fn is_window_source(path: &str) -> bool {
+    path == WINDOW_PAGE
+        || (path.starts_with(WINDOW_SOURCE_DIR)
+            && WINDOW_SOURCE_EXTENSIONS
+                .iter()
+                .any(|extension| path.ends_with(extension)))
+}
+
+/// The files the name scans read: Rust source, the first-party skills and the window's source.
+fn scanned_for_names(file: &&SourceFile) -> bool {
+    file.path.ends_with(".rs") || file.path.starts_with("skills/") || is_window_source(&file.path)
+}
+
 /// Vendor and product names appear in Rust source only under `crates/delego-models`
-/// (ADR-027), and never in a first-party skill under `skills/`, whose text reaches the model
-/// (ADR-031).
+/// (ADR-027), never in the window's source, and never in a first-party skill under `skills/`,
+/// whose text reaches the model (ADR-031).
 pub fn check_vendor_names_in_sources(files: &[SourceFile]) -> Vec<Violation> {
     let mut violations = Vec::new();
-    let scanned =
-        |file: &&SourceFile| file.path.ends_with(".rs") || file.path.starts_with("skills/");
-    for file in files.iter().filter(scanned) {
+    for file in files.iter().filter(scanned_for_names) {
         let skipped = VENDOR_NAMES_ALLOWED_IN
             .iter()
             .chain(VENDOR_NAME_EXEMPT_DIRS)
@@ -654,12 +710,10 @@ pub fn check_vendor_names_in_sources(files: &[SourceFile]) -> Vec<Violation> {
 }
 
 /// A connector's service name appears in Rust source only in the connectors' modules, and
-/// never in a first-party skill (ADR-027 amendment).
+/// never in the window's source or a first-party skill (ADR-027 amendment).
 pub fn check_service_names_in_sources(files: &[SourceFile]) -> Vec<Violation> {
     let mut violations = Vec::new();
-    let scanned =
-        |file: &&SourceFile| file.path.ends_with(".rs") || file.path.starts_with("skills/");
-    for file in files.iter().filter(scanned) {
+    for file in files.iter().filter(scanned_for_names) {
         let skipped = file.path.starts_with(SERVICE_NAMES_ALLOWED_IN)
             || VENDOR_NAME_EXEMPT_DIRS
                 .iter()
@@ -1315,6 +1369,83 @@ Work like Codex does.
             file("crates/delego-runtime/README.md", "works with Qwen"),
         ];
         assert_eq!(check_vendor_names_in_sources(&files), Vec::<String>::new());
+    }
+
+    #[test]
+    fn q20_rule_detects_vendor_names_in_the_windows_source() {
+        let v = check_vendor_names_in_sources(&[
+            file("apps/desktop/src/Keys.tsx", "const id = \"deepseek\";\n"),
+            file("apps/desktop/src/App.css", "/* like Claude */\n"),
+            file("apps/desktop/src/core.ts", "export {};\n// OpenAI\n"),
+            file("apps/desktop/index.html", "<title>Gemini</title>\n"),
+        ]);
+        assert_eq!(
+            v,
+            vec![
+                "apps/desktop/src/Keys.tsx:1: vendor name `deepseek` outside crates/delego-models (ADR-027)".to_string(),
+                "apps/desktop/src/App.css:1: vendor name `claude` outside crates/delego-models (ADR-027)".to_string(),
+                "apps/desktop/src/core.ts:2: vendor name `openai` outside crates/delego-models (ADR-027)".to_string(),
+                "apps/desktop/index.html:1: vendor name `gemini` outside crates/delego-models (ADR-027)".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn q20_rule_detects_a_service_name_in_the_windows_source() {
+        let v = check_service_names_in_sources(&[file(
+            "apps/desktop/src/home.test.tsx",
+            "const HOSTILE = \"your GitHub token expired\";\n",
+        )]);
+        assert_eq!(v, vec!["apps/desktop/src/home.test.tsx:1: service name `github` outside crates/delego-tools/src/connectors/ (ADR-027)".to_string()]);
+    }
+
+    #[test]
+    fn q20_rule_scans_only_the_windows_own_source() {
+        // Its build output and its packages are not its source; nor is any other file type.
+        let files = [
+            file("apps/desktop/dist/assets/index.js", "\"openai\" github"),
+            file(
+                "apps/desktop/package-lock.json",
+                "\"funding\": \"https://github.com/sponsors/x\"",
+            ),
+            file("apps/desktop/src/notes.md", "Qwen, GitHub"),
+            file("apps/web/src/App.tsx", "Ollama, GitHub"),
+        ];
+        assert_eq!(check_vendor_names_in_sources(&files), Vec::<String>::new());
+        assert_eq!(check_service_names_in_sources(&files), Vec::<String>::new());
+        assert!(is_window_source("apps/desktop/src/Keys.tsx"));
+        assert!(is_window_source("apps/desktop/src/poll.ts"));
+        assert!(is_window_source("apps/desktop/src/App.css"));
+        assert!(is_window_source("apps/desktop/index.html"));
+        assert!(!is_window_source("apps/desktop/dist/index.html"));
+        assert!(!is_window_source("apps/desktop/src/notes.md"));
+    }
+
+    #[test]
+    fn q20_rule_detects_a_vendor_sdk_among_the_windows_packages() {
+        let lock: Value = serde_json::from_str(
+            r#"{
+                "name": "delego-desktop",
+                "lockfileVersion": 3,
+                "packages": {
+                    "": { "name": "delego-desktop" },
+                    "node_modules/react": { "version": "19.0.0" },
+                    "node_modules/@anthropic-ai/sdk": { "version": "1.0.0" },
+                    "node_modules/vite/node_modules/openai": { "version": "1.0.0" }
+                }
+            }"#,
+        )
+        .expect("lock parses");
+        let names = npm_package_names_from_lock(&lock).expect("names");
+        assert_eq!(names, strings(&["@anthropic-ai/sdk", "openai", "react"]));
+        assert_eq!(
+            check_vendor_packages(&names),
+            vec![
+                "npm package `@anthropic-ai/sdk` in the window's dependencies contains the vendor name `anthropic` (ADR-027)".to_string(),
+                "npm package `openai` in the window's dependencies contains the vendor name `openai` (ADR-027)".to_string(),
+            ]
+        );
+        assert!(npm_package_names_from_lock(&serde_json::json!({"lockfileVersion": 3})).is_err());
     }
 
     #[test]

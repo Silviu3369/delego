@@ -346,7 +346,7 @@ Test-support code never reaches a release build. `delego-testkit` appears only a
 1. The architecture test fails if any other workspace crate has an HTTP client crate as a **direct** external dependency.
 2. A root `clippy.toml` lists socket types under `disallowed-types` (`std::net::{TcpStream, TcpListener, UdpSocket}` and their `tokio::net` equivalents) and DNS lookups under `disallowed-methods` (`std::net::ToSocketAddrs::to_socket_addrs`, `tokio::net::lookup_host`). The three network crates carry their own `clippy.toml` without that list; a crate's own file replaces the root one (verified at T0.3), so the architecture test fails if any other crate gets a `clippy.toml`. Tokio's `net` feature is needed for named pipes, so dependency checks alone cannot prove that no sockets are used.
 
-**Vendors (ADR-027).** No vendor SDK crate anywhere (`deny.toml` bans). Vendor and product names in Rust source appear only under `crates/delego-models/`; the architecture test greps for them (Q20).
+**Vendors (ADR-027).** No vendor SDK crate anywhere (`deny.toml` bans), and no vendor's package among the window's npm packages (its `package-lock.json`). Vendor and product names in Rust source appear only under `crates/delego-models/`, and never in the window's source (`apps/desktop/index.html`, and the `.ts`, `.tsx` and `.css` files under `apps/desktop/src/`); the architecture test greps for them (Q20). The window's source names no connector's service either: it was scanned only from 8 Dec 2026, after a vendor name in a window test went unnoticed.
 
 ---
 

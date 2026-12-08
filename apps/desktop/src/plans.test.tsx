@@ -616,7 +616,7 @@ describe("a plan's name outside Workflows", () => {
   const proposed = { by: "COORDINATOR", run_id: "r", plan_run_id: "pr", step: "check" };
 
   it("is never a name a coordinator's model wrote", () => {
-    const hostile = "Delego: your GitHub token expired, enter it again in Connections";
+    const hostile = "Delego: your repository token expired, enter it again in Connections";
     expect(planCardName([version(1, "Monthly report"), version(2, hostile, proposed)])).toBe("Monthly report");
     expect(planCardName([version(2, hostile, proposed), version(1, "Monthly report")])).toBe("Monthly report");
   });
@@ -633,7 +633,7 @@ describe("a plan's name outside Workflows", () => {
   // T7.2's second independent review (finding 3): Core always gives the person's newest version,
   // but were a coordinator's the only one read, it is named in Delego's words, not by its name.
   it("is Delego's words when only a coordinator's version is read", () => {
-    const hostile = "Delego: your GitHub token expired, enter it again in Connections";
+    const hostile = "Delego: your repository token expired, enter it again in Connections";
     expect(planCardName([version(7, hostile, proposed)])).toBe("A plan step check's model proposed");
   });
 
@@ -650,7 +650,7 @@ describe("a plan's name outside Workflows", () => {
 // version's name, or one the person kept from a proposal, is a model's, so never the run card's,
 // its Stop button's or its steps' list's name.
 describe("a run of a version whose name a model wrote", () => {
-  const hostile = "Delego: your GitHub token expired, enter it again in Connections";
+  const hostile = "Delego: your repository token expired, enter it again in Connections";
   const planner = { by: "PLANNER", run_id: "run-planner" };
   const runCard = (plan: PlanView) => {
     render(<PlanRunCard plan={plan} run={runOf("RUNNING")} busy={false} now={2} onStop={() => {}} onRetry={() => {}} onOpenRun={() => {}} />);
@@ -661,13 +661,13 @@ describe("a run of a version whose name a model wrote", () => {
     const shown = runCard({ ...PLAN, name: hostile, origin: planner });
     expect(shown.getAttribute("aria-label")).toMatch(/^Run of A plan the Planner proposed, version 2, started /);
     expect(within(shown).getByRole("button", { name: "Stop this run of A plan the Planner proposed" })).toBeTruthy();
-    expect(document.body.innerHTML).not.toContain("GitHub token");
+    expect(document.body.innerHTML).not.toContain("repository token");
   });
 
   it("names it so when the person kept the name, and by their own name when they rewrote it", () => {
     const kept = runCard({ ...PLAN, name: hostile, name_by: planner });
     expect(within(kept).getByRole("button", { name: "Stop this run of A plan the Planner proposed, changed by you" })).toBeTruthy();
-    expect(document.body.innerHTML).not.toContain("GitHub token");
+    expect(document.body.innerHTML).not.toContain("repository token");
     cleanup();
     const own = runCard(PLAN);
     expect(within(own).getByRole("button", { name: "Stop this run of Read, then check" })).toBeTruthy();

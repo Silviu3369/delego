@@ -369,6 +369,12 @@ Choices made where the task left room, each written in §11.4:
 
 **Review.** No crate the security rules name as critical (`delego-policy`, the dispatcher, `delego-ledger`, `delego-win`) changed: the restore only calls `delego_ledger::verify_chain` and the existing credential read. So no independent review was required.
 
+**After T7.4: Q20 covers the window (Silviu, 8 Dec 2026).** A vendor name in a T7.4 test was caught in Rust but not in the window's TypeScript, because Q20's scans read only Rust and skills. Silviu chose to extend them before T7.5 (`tests/architecture`).
+- The vendor-name and service-name scans now also read the window's source: `apps/desktop/index.html`, and the `.ts`, `.tsx` and `.css` files under `apps/desktop/src/` (`is_window_source`). Its build output and its packages are not read.
+- A new check reads the window's `package-lock.json`: no npm package there carries a vendor name (`check_vendor_packages`), the window's counterpart of the crate check.
+- The scan found the service name in seven hostile texts of two window tests (`home.test.tsx`, `plans.test.tsx`). They now say "repository token"; what each test checks is unchanged.
+- Tests: `q20_rule_detects_vendor_names_in_the_windows_source`, `q20_rule_detects_a_service_name_in_the_windows_source`, `q20_rule_scans_only_the_windows_own_source`, `q20_rule_detects_a_vendor_sdk_among_the_windows_packages`; on the real workspace, `q20_workspace_no_vendor_packages_in_the_window`, and the two name scans with the window's files.
+
 **Not covered here.** Q15's manual part, a restore on a clean Windows computer, is done at the gate's walkthrough. The window's Welcome is covered by Q8, `link.rs` and Vitest, not by a test that drives the real window.
 
 ## T7.5 — Migrations behind a backup

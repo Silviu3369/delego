@@ -117,6 +117,26 @@ fn skill_files() -> Vec<arch::SourceFile> {
     files
 }
 
+/// The desktop window's own source: its page, TypeScript, tests and styles (`is_window_source`).
+fn window_files() -> Vec<arch::SourceFile> {
+    let files: Vec<arch::SourceFile> = files_where(&|name| {
+        name.ends_with(".html")
+            || arch::WINDOW_SOURCE_EXTENSIONS
+                .iter()
+                .any(|extension| name.ends_with(extension))
+    })
+    .iter()
+    .filter(|path| arch::is_window_source(&relative(path)))
+    .map(|path| read(path))
+    .collect();
+    assert!(
+        files.iter().any(|file| file.path == arch::WINDOW_PAGE)
+            && files.iter().any(|file| file.path.ends_with(".tsx")),
+        "the window's page and source are found"
+    );
+    files
+}
+
 fn assert_clean(rule: &str, violations: Vec<arch::Violation>) {
     assert!(
         violations.is_empty(),
@@ -250,10 +270,25 @@ fn q20_workspace_no_vendor_crates_in_graph() {
     assert_clean("vendor crates", arch::check_vendor_crates(&names));
 }
 
+/// The window's npm packages, as its lock file pins them: no vendor's SDK (ADR-027).
+#[test]
+fn q20_workspace_no_vendor_packages_in_the_window() {
+    let text = std::fs::read_to_string(workspace_root().join(arch::WINDOW_LOCK))
+        .expect("the window's lock file is readable");
+    let lock: Value = serde_json::from_str(&text).expect("the lock file is JSON");
+    let names = arch::npm_package_names_from_lock(&lock).expect("the lock file lists packages");
+    assert!(
+        names.iter().any(|name| name == "react"),
+        "the window's packages are found"
+    );
+    assert_clean("vendor packages", arch::check_vendor_packages(&names));
+}
+
 #[test]
 fn q20_workspace_vendor_names_only_in_delego_models() {
     let mut files = rust_files();
     files.extend(skill_files());
+    files.extend(window_files());
     assert_clean("vendor names", arch::check_vendor_names_in_sources(&files));
 }
 
@@ -261,6 +296,7 @@ fn q20_workspace_vendor_names_only_in_delego_models() {
 fn q20_workspace_service_names_only_in_their_connector() {
     let mut files = rust_files();
     files.extend(skill_files());
+    files.extend(window_files());
     assert_clean(
         "service names",
         arch::check_service_names_in_sources(&files),
