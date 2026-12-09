@@ -43,7 +43,7 @@ use delego_secrets::{CredentialStore, WindowsCredentials};
 use delego_storage::Database;
 use delego_storage::rusqlite::{OptionalExtension, params};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -138,6 +138,16 @@ fn internal(error: impl std::fmt::Display) -> Refusal {
     (ErrorCode::Internal, error.to_string())
 }
 
+/// How long Core waits, once it answered `update.ready`, for the shell to close the connection.
+const UPDATE_CLOSE_WAIT: Duration = Duration::from_secs(30);
+
+fn stopping_for_an_update() -> Refusal {
+    (
+        ErrorCode::Conflict,
+        "Delego is stopping to install an update".to_string(),
+    )
+}
+
 fn invalid(reason: impl Into<String>) -> Refusal {
     (ErrorCode::InvalidBody, reason.into())
 }
@@ -172,6 +182,21 @@ struct CoreState {
     deferred: std::sync::Mutex<crate::routines::Deferred>,
     /// Backups (M7 T7.3): one at a time, the daily one in the background.
     backups: Arc<crate::backup::Backups>,
+    /// The version this build runs (M7 T7.8; a development build may play a newer one,
+    /// `crate::update::running_version`).
+    running: delego_package::Version,
+    /// The update package Core checked last and has not installed (M7 T7.8).
+    checked_update: std::sync::Mutex<Option<crate::update::Checked>>,
+    /// Held by a package's check and by an install up to Core's answer: one at a time, never
+    /// waited for (independent review of T7.8). So a check cannot remove or replace the
+    /// installer an install is about to start, and none begins once Core stops for an update.
+    update_lock: tokio::sync::Mutex<()>,
+    /// Set once an update is being installed: no second one, no scheduled work, no new check.
+    stopping: std::sync::atomic::AtomicBool,
+    /// Stops the worker before Core stops for an update (M7 T7.8).
+    worker: Arc<WorkerControl>,
+    /// Ends the accept loop: Core stops (M7 T7.8).
+    stop: Arc<Notify>,
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -218,12 +243,21 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
             .map_err(|e| other("database", &e))?,
     );
     let workspace = default_workspace(&database, &clock).map_err(|e| other("workspace", &e))?;
+    let running = crate::update::running_version(&paths.data).map_err(|e| other("version", &e))?;
     // A restored folder is handed over once, before anything else reads or writes it.
     crate::restore::hand_over(&paths.data, existed, &database, workspace, clock.now())
         .map_err(|e| other("restore", &e))?;
     // The backup made before this start's migration, or an earlier start's, is recorded once.
     crate::migration::record(&paths.data, &database, workspace, clock.now())
         .map_err(|e| other("migration", &e))?;
+    // M7 T7.8: an update this data folder's Core stopped for is recorded as ended, once, by the
+    // version this start runs; the copies it made are removed. Should that fail, Core still
+    // starts, and the next start tries again.
+    if let Err(error) =
+        crate::update::settle(&paths.data, &database, workspace, &running, clock.now())
+    {
+        tracing::error!(%error, "the last update's end was not recorded");
+    }
     // Before the worker starts and anything writes: unfinished writes are removed, and bytes
     // that no longer match their rows are reported (architecture.md §11.3).
     let store = delego_artifacts::store::ContentStore::new(&paths.data);
@@ -265,15 +299,32 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         builtin_tools,
         deferred: std::sync::Mutex::new(crate::routines::Deferred::default()),
         backups,
+        running,
+        checked_update: std::sync::Mutex::new(None),
+        update_lock: tokio::sync::Mutex::new(()),
+        stopping: std::sync::atomic::AtomicBool::new(false),
+        worker: Arc::new(WorkerControl::new()),
+        stop: Arc::new(Notify::new()),
     });
     let supervised = paths.clone();
-    std::thread::spawn(move || supervise_worker(&supervised));
+    let control = state.worker.clone();
+    std::thread::spawn(move || {
+        supervise_worker(&supervised, &control);
+        control.mark_stopped();
+    });
     tokio::spawn(schedule(state.clone()));
 
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut server = first;
     loop {
-        server.connect().await.map_err(|e| other("accept", &e))?;
+        tokio::select! {
+            accepted = server.connect() => accepted.map_err(|e| other("accept", &e))?,
+            () = state.stop.notified() => {
+                // M7 T7.8: the worker has stopped and the shell has the update's answer.
+                tracing::info!("stopping to install an update");
+                return Ok(());
+            }
+        }
         let connected = server;
         server = delego_win::create_pipe_server(&name, false).map_err(|e| other("pipe", &e))?;
         match connections.clone().try_acquire_owned() {
@@ -302,9 +353,121 @@ fn default_workspace(database: &Database, clock: &SystemClock) -> Result<Workspa
     Ok(id)
 }
 
-/// Starts the worker in a kill-on-close job, and again when it stops, waiting 1 s, 2 s, … up to
-/// 30 s between starts (back to 1 s after a minute of running).
-fn supervise_worker(paths: &Paths) {
+/// How often the worker's supervisor looks whether the worker stopped or should stop.
+const WORKER_LOOK: Duration = Duration::from_millis(50);
+/// How long an update waits for the worker to stop.
+const WORKER_STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// Stops the worker for an update (M7 T7.8). Once asked, the supervisor stops the worker (a
+/// stop recovery already handles: a run in flight is taken up again after the next start, an
+/// effect cut off is reconciled, never made again), waits for it, and starts none again until
+/// [`WorkerControl::resume`]: an update that does not go on (its backup failed) lets the worker
+/// run again, and recovery takes up what it was doing (independent review of T7.8).
+struct WorkerControl {
+    asked: std::sync::atomic::AtomicBool,
+    stopped: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+impl WorkerControl {
+    fn new() -> WorkerControl {
+        WorkerControl {
+            asked: std::sync::atomic::AtomicBool::new(false),
+            stopped: std::sync::Mutex::new(false),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Said by the supervisor once it runs no worker and will start none.
+    fn mark_stopped(&self) {
+        if let Ok(mut stopped) = self.stopped.lock() {
+            *stopped = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Said by the supervisor once it stopped the worker because it was asked to: it waits until
+    /// [`WorkerControl::resume`], then answers `true` and starts the worker again; `false` when
+    /// the control can no longer be read, and it starts none.
+    fn stopped_until_resumed(&self) -> bool {
+        let Ok(mut stopped) = self.stopped.lock() else {
+            return false;
+        };
+        *stopped = true;
+        self.changed.notify_all();
+        while self.asked() {
+            stopped = match self.changed.wait(stopped) {
+                Ok(stopped) => stopped,
+                Err(_) => return false,
+            };
+        }
+        *stopped = false;
+        true
+    }
+
+    /// Lets the supervisor start the worker again, after an update that did not go on. Done
+    /// under the lock the supervisor waits under, so its wait cannot miss it.
+    fn resume(&self) {
+        if let Ok(_stopped) = self.stopped.lock() {
+            self.asked.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Asks the supervisor to stop the worker and waits at most `within` until it has: whether
+    /// it has.
+    fn stop_and_wait(&self, within: Duration) -> bool {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        let Ok(stopped) = self.stopped.lock() else {
+            return false;
+        };
+        self.changed
+            .wait_timeout_while(stopped, within, |stopped| !*stopped)
+            .map(|(stopped, _)| *stopped)
+            .unwrap_or(false)
+    }
+
+    /// Sleeps `delay`, or less once the supervisor is asked to stop.
+    fn pause(&self, delay: Duration) {
+        let until = Instant::now() + delay;
+        while !self.asked() && Instant::now() < until {
+            std::thread::sleep(WORKER_LOOK.min(until - Instant::now()));
+        }
+    }
+}
+
+/// Waits until the worker stops by itself, or stops it once `control` is asked to (M7 T7.8).
+fn wait_or_stop(child: &mut std::process::Child, control: &WorkerControl) {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                tracing::warn!(?status, "worker stopped");
+                return;
+            }
+            Ok(None) if control.asked() => {
+                let _ = child.kill();
+                let status = child.wait();
+                tracing::info!(?status, "worker stopped for an update");
+                return;
+            }
+            Ok(None) => std::thread::sleep(WORKER_LOOK),
+            Err(error) => {
+                tracing::warn!(%error, "the worker's state cannot be read; stopping it");
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+/// Starts the worker in a kill-on-close job, and again when it stops ([`run_workers`]); once
+/// `control` is asked to stop it, starts none until it is resumed (M7 T7.8).
+fn supervise_worker(paths: &Paths, control: &WorkerControl) {
     let job = match delego_win::KillOnCloseJob::new(false) {
         Ok(job) => job,
         Err(error) => {
@@ -316,10 +479,27 @@ fn supervise_worker(paths: &Paths) {
         tracing::error!("cannot find this executable; no worker");
         return;
     };
-    let mut delay = Duration::from_secs(1);
     loop {
+        run_workers(&job, &exe, paths, control);
+        if !control.stopped_until_resumed() {
+            return;
+        }
+        tracing::info!("the update did not go on; the worker starts again");
+    }
+}
+
+/// Runs the worker, and again when it stops, waiting 1 s, 2 s, … up to 30 s between starts
+/// (back to 1 s after a minute of running); until `control` is asked to stop it.
+fn run_workers(
+    job: &delego_win::KillOnCloseJob,
+    exe: &Path,
+    paths: &Paths,
+    control: &WorkerControl,
+) {
+    let mut delay = Duration::from_secs(1);
+    while !control.asked() {
         let started = Instant::now();
-        let spawned = Command::new(&exe)
+        let spawned = Command::new(exe)
             .arg("--role")
             .arg("worker")
             .arg("--data-dir")
@@ -334,8 +514,7 @@ fn supervise_worker(paths: &Paths) {
             Ok(mut child) => match job.assign(&child) {
                 Ok(()) => {
                     tracing::info!(pid = child.id(), "worker started");
-                    let status = child.wait();
-                    tracing::warn!(?status, "worker stopped");
+                    wait_or_stop(&mut child, control);
                 }
                 Err(error) => {
                     tracing::error!(%error, "cannot put the worker in its job; stopping it");
@@ -348,7 +527,7 @@ fn supervise_worker(paths: &Paths) {
         if started.elapsed() > Duration::from_secs(60) {
             delay = Duration::from_secs(1);
         }
-        std::thread::sleep(delay);
+        control.pause(delay);
         delay = (delay * 2).min(Duration::from_secs(30));
     }
 }
@@ -359,6 +538,10 @@ fn supervise_worker(paths: &Paths) {
 async fn schedule(state: Arc<CoreState>) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
+        // M7 T7.8: Core is stopping for an update; what is due is done after the next start.
+        if state.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            continue;
+        }
         match state.due_runs() {
             Ok(due) => {
                 for run in due {
@@ -582,6 +765,31 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 let answer = state.backup_request(&envelope).await;
                 write_envelope(&mut pipe, &answer).await
             }
+            // M7 T7.8: copying and checking a package takes its time.
+            Message::UpdateCheck(check) => {
+                let answer = reply(&envelope, state.check_update(check).await);
+                write_envelope(&mut pipe, &answer).await
+            }
+            // M7 T7.8: once Core answers that it is ready, it stops after the shell has read the
+            // answer and closed this connection.
+            Message::UpdateInstall(install) => {
+                let message = state.install_update(install, client).await;
+                let ready = matches!(message, Message::UpdateReady(_));
+                let served = write_envelope(&mut pipe, &reply(&envelope, message)).await;
+                if ready {
+                    let closed =
+                        async { while let Ok(Some(_)) = read_envelope(&mut pipe).await {} };
+                    if tokio::time::timeout(UPDATE_CLOSE_WAIT, closed)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("the shell kept the update's connection open; stopping");
+                    }
+                    state.stop.notify_one();
+                    return;
+                }
+                served
+            }
             _ => {
                 let answer = state.handle(&envelope, client);
                 write_envelope(&mut pipe, &answer).await
@@ -725,6 +933,20 @@ impl CoreState {
             Message::RunCancel(cancel) => self.cancel(&cancel.run_id),
             Message::RunAnswer(answer) => self.answer(answer),
             Message::ApprovalList(_) => self.pending(),
+            Message::UpdateGet(_) => {
+                let checked = self
+                    .checked_update
+                    .lock()
+                    .map_err(|_| internal("the checked update"))?
+                    .clone();
+                crate::update::state(
+                    &self.database,
+                    self.workspace,
+                    &self.running,
+                    checked.as_ref(),
+                )
+                .map(Message::UpdateState)
+            }
             Message::ApprovalDecide(decide) => self.decide(decide, client),
             Message::GrantList(_) => crate::grants::list(&self.database, self.workspace),
             Message::GrantRevoke(revoke) => {
@@ -1097,6 +1319,177 @@ impl CoreState {
             self.remember(request, &answer);
         }
         answer
+    }
+
+    /// `update.check` (M7 T7.8): the package copied into the updates folder and checked there, on
+    /// a blocking thread; Core goes on serving meanwhile.
+    async fn check_update(&self, check: &delego_protocol::UpdateCheck) -> Message {
+        let result = self.checked_package(check).await;
+        result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }))
+    }
+
+    async fn checked_package(
+        &self,
+        check: &delego_protocol::UpdateCheck,
+    ) -> Result<Message, Refusal> {
+        // One at a time, never waited for (independent review of T7.8): an install holds this
+        // until Core answers, and sets `stopping` before.
+        let Ok(_one) = self.update_lock.try_lock() else {
+            return Err((
+                ErrorCode::Conflict,
+                "Delego is already checking or installing an update package: wait for it, then \
+                 choose the file again"
+                    .to_string(),
+            ));
+        };
+        if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(stopping_for_an_update());
+        }
+        let from = PathBuf::from(&check.path);
+        if !from.is_absolute() {
+            return Err(invalid("path: the package's full path"));
+        }
+        let (data, running) = (self.data.clone(), self.running);
+        let checked = tokio::task::spawn_blocking(move || {
+            crate::update::check(&data, &from, &crate::package::trusted_key(), &running)
+        })
+        .await
+        .unwrap_or_else(|error| Err(internal(error)))?;
+        let view = checked.view();
+        *self
+            .checked_update
+            .lock()
+            .map_err(|_| internal("the checked update"))? = Some(checked);
+        tracing::info!(version = %view.version, "update package checked");
+        Ok(Message::UpdateChecked(view))
+    }
+
+    /// `update.install` (M7 T7.8): installs exactly the package Core checked last, as the native
+    /// confirmation showed it (`crate::update::may_install`). Core records the intent
+    /// (`crate::update::begin`), stops its worker, makes a backup and records that it is ready
+    /// (`crate::update::back_up`), and answers `update.ready`; it then stops once the shell has
+    /// closed the connection. A worker that does not stop, or a backup that fails, ends the
+    /// update there: the worker runs again, and Core goes on.
+    async fn install_update(
+        &self,
+        install: &delego_protocol::UpdateInstall,
+        client: Client,
+    ) -> Message {
+        let result = self.installed(install, client).await;
+        result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }))
+    }
+
+    async fn installed(
+        &self,
+        install: &delego_protocol::UpdateInstall,
+        client: Client,
+    ) -> Result<Message, Refusal> {
+        use std::sync::atomic::Ordering;
+        // A check and an install never overlap (independent review of T7.8): this is held until
+        // Core answers, so no check removes or replaces the installer meanwhile, and none
+        // begins after, as `stopping` is then set.
+        let Ok(_one) = self.update_lock.try_lock() else {
+            return Err((
+                ErrorCode::Conflict,
+                "Delego is checking another update package; nothing was installed. Choose the \
+                 file again once it is done"
+                    .to_string(),
+            ));
+        };
+        let checked = self
+            .checked_update
+            .lock()
+            .map_err(|_| internal("the checked update"))?
+            .clone()
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NotFound,
+                    "no update package is checked: choose the file again".to_string(),
+                )
+            })?;
+        let same = install.update_id == checked.update_id
+            && install.version == checked.version.to_string()
+            && install.installer_bytes == checked.installer_bytes
+            && install.installer_sha256 == checked.installer_sha256;
+        if !same {
+            return Err((
+                ErrorCode::Conflict,
+                "this is not the update package Delego checked last: choose the file again"
+                    .to_string(),
+            ));
+        }
+        crate::update::may_install(
+            client,
+            install.confirmed.as_ref(),
+            &checked.subject(),
+            cfg!(feature = "dev-approvals"),
+        )?;
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            return Err(stopping_for_an_update());
+        }
+        // Installed once: the checked package is taken.
+        if let Ok(mut held) = self.checked_update.lock() {
+            *held = None;
+        }
+        let begun = {
+            let (database, data, begun) =
+                (self.database.clone(), self.data.clone(), checked.clone());
+            let (workspace, now) = (self.workspace, self.now());
+            tokio::task::spawn_blocking(move || {
+                crate::update::begin(&database, workspace, &data, &begun, now)
+            })
+            .await
+            .unwrap_or_else(|error| Err(internal(error)))
+        };
+        if let Err(refusal) = begun {
+            self.stopping.store(false, Ordering::SeqCst);
+            return Err(refusal);
+        }
+        // The worker stops before the backup (independent review of T7.8): the backup then
+        // holds every effect recorded, and none is made after it; when the shell starts the
+        // installer, nothing of Delego runs but the shell, which exits.
+        let worker = self.worker.clone();
+        let stopped = tokio::task::spawn_blocking(move || worker.stop_and_wait(WORKER_STOP_WAIT))
+            .await
+            .unwrap_or(false);
+        let backed_up = {
+            let (database, data, backups) = (
+                self.database.clone(),
+                self.data.clone(),
+                self.backups.clone(),
+            );
+            let (workspace, now, ready) = (self.workspace, self.now(), checked.clone());
+            tokio::task::spawn_blocking(move || {
+                if stopped {
+                    crate::update::back_up(&database, workspace, &data, &backups, &ready, now)
+                } else {
+                    let reason = "Delego's worker did not stop in time";
+                    Err(crate::update::not_started(
+                        &database, workspace, &data, &ready, reason, now,
+                    ))
+                }
+            })
+            .await
+            .unwrap_or_else(|error| Err(internal(error)))
+        };
+        let backup_id = match backed_up {
+            Ok(backup_id) => backup_id,
+            Err(refusal) => {
+                self.worker.resume();
+                self.stopping.store(false, Ordering::SeqCst);
+                return Err(refusal);
+            }
+        };
+        tracing::info!(from = %checked.running, to = %checked.version, "ready to install an update");
+        Ok(Message::UpdateReady(delego_protocol::UpdateReady {
+            update_id: checked.update_id.clone(),
+            version: checked.version.to_string(),
+            from_version: checked.running.to_string(),
+            installer: checked.installer.clone(),
+            installer_bytes: checked.installer_bytes,
+            installer_sha256: checked.installer_sha256.clone(),
+            backup_id,
+        }))
     }
 
     /// The tools a request that only narrows authority, or only shows, sees (the catalogue,
@@ -2329,6 +2722,9 @@ impl CoreState {
         // can still deny or approve each action; no permission for any question is offered
         // then, as it needs the tool as it is now (and deciding with one is refused).
         let tools = self.tools_or_builtins();
+        // M7 T7.8: whether each action's tool is still the tool it was asked for. Said only when
+        // every tool, the tool servers' too, could be read.
+        let tools_now = self.tools_now().ok();
         let mut approvals = Vec::new();
         for pending in ledger::pending_approvals(&reader, self.now()).map_err(ledger_refusal)? {
             let data_class = self.run_data_class(&reader, &pending.run_id)?;
@@ -2340,6 +2736,10 @@ impl CoreState {
                     .and_then(|tool| tools.get(tool)),
             );
             let connection_name = connection_name(&reader, &pending.subject);
+            let needs_new_approval = tools_now.as_ref().and_then(|tools| {
+                let tool = pending.subject["tool"].as_str()?;
+                crate::grants::needs_new_approval(&pending.subject, tools.get(tool))
+            });
             approvals.push(ApprovalView {
                 approval_id: pending.approval_id,
                 digest: pending.digest,
@@ -2350,9 +2750,34 @@ impl CoreState {
                 subject: pending.subject,
                 any_question,
                 connection_name,
+                needs_new_approval,
             });
         }
         Ok(Message::ApprovalPending(ApprovalPending { approvals }))
+    }
+
+    /// Refuses to approve `approval_id` when its tool is no longer the tool it was asked for
+    /// (M7 T7.8, `crate::grants::needs_new_approval`). When the tool servers' tools cannot be
+    /// read, nothing is refused here: the dispatcher still refuses a changed tool.
+    fn refuse_a_changed_tool(&self, approval_id: &str) -> Result<(), Refusal> {
+        let Ok(tools) = self.tools_now() else {
+            return Ok(());
+        };
+        let reader = self.database.reader().map_err(internal)?;
+        let pending = ledger::pending_approvals(&reader, self.now()).map_err(ledger_refusal)?;
+        let Some(pending) = pending
+            .into_iter()
+            .find(|pending| pending.approval_id == approval_id)
+        else {
+            return Ok(());
+        };
+        let Some(tool) = pending.subject["tool"].as_str() else {
+            return Ok(());
+        };
+        match crate::grants::needs_new_approval(&pending.subject, tools.get(tool)) {
+            Some(why) => Err((ErrorCode::Conflict, why)),
+            None => Ok(()),
+        }
     }
 
     /// The data class a run was pinned with.
@@ -2458,6 +2883,14 @@ impl CoreState {
                 )?)
             }
         };
+        // M7 T7.8: an action whose tool changed since it was asked for (an update, say) is not
+        // approved: the dispatcher would refuse it as changed, so the approval would be used for
+        // nothing. The approval stays pending, for its digest, until it is denied; the window
+        // says why (`approval.pending`'s `needs_new_approval`). Checked before the native
+        // confirmation is asked for, so none is shown for it.
+        if answer == Answer::Approve {
+            self.refuse_a_changed_tool(&decide.approval_id)?;
+        }
         may_decide(
             client,
             answer,

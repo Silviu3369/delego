@@ -14,7 +14,9 @@
 //! model call. Since M7 T7.3 a backup made during the suite (q15_*): Core aborted before the
 //! backup's manifest, with a run in its model call and an approval pending. Since M7 T7.5 a
 //! migration behind a backup (q16_*): Core aborted after the backup it makes before migrating,
-//! before it migrates.
+//! before it migrates. Since M7 T7.8 an update to a newer build (q16_*): Core stopped for an
+//! update with a run waiting for its approval and a run whose effect was cut off, then started
+//! as the newer version.
 //!
 //! Loop it: `bash ci/recovery-suite.sh 20`.
 #![cfg(windows)]
@@ -1855,4 +1857,159 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     assert_eq!(code, Some(0), "{answer}");
     wait_for_run(&dir, &waiting, |body| body["status"] == "SUCCEEDED");
     assert_eq!(effects(&dir).len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Q16 (M7 T7.8): an update from a file, with work in flight, to a newer build. Core stops for
+// it while the worker holds a write right after its effect and another run is in its model
+// call; the newer build reconciles the cut-off write once, never again, finishes the run in its
+// call, and the run that waited for its approval still waits for the same digest.
+// ---------------------------------------------------------------------------------------------
+
+/// The version this build runs, and the next patch version, which the newer build plays.
+fn q16_versions() -> (String, String) {
+    let running = env!("CARGO_PKG_VERSION").to_string();
+    let (major_minor, patch) = running.rsplit_once('.').expect("MAJOR.MINOR.PATCH");
+    let newer = format!("{major_minor}.{}", patch.parse::<u64>().expect("patch") + 1);
+    (running, newer)
+}
+
+/// The package of Delego `version` signed with the test key; its installer is a stand-in.
+fn q16_package(dir: &Path, version: &str) -> std::path::PathBuf {
+    let input = dir.join("input");
+    std::fs::create_dir_all(&input).expect("input");
+    let out = input.join(format!("Delego_{version}.delego-package"));
+    let installer = format!("MZ a stand-in for the installer of Delego {version}\n").repeat(512);
+    delego_package::build_package_from(
+        &out,
+        &delego_package::Version::parse(version).expect("version"),
+        installer.as_bytes(),
+        &delego_package::test_key::key_pair(),
+    )
+    .expect("the package is built");
+    out
+}
+
+#[test]
+fn q16_an_update_to_a_newer_build_loses_no_run_or_approval_and_reconciles_a_cut_off_effect() {
+    let dir = fresh_dir("recovery-q16", "update");
+    let (running, newer) = q16_versions();
+    let points = dir.join("failpoints");
+    std::fs::create_dir_all(&points).expect("failpoints");
+    let held = format!("{QUERYABLE}.after_effect");
+    std::fs::write(points.join(format!("{held}.wait")), b"").expect("held");
+    let spec = format!("{held}=wait");
+    let points_text = points.to_string_lossy().into_owned();
+    let mut core = Core::start_with_env(
+        &dir,
+        &[
+            ("DELEGO_FAILPOINTS", &spec),
+            ("DELEGO_FAILPOINTS_STATE", &points_text),
+        ],
+    );
+
+    // A run waiting for its approval.
+    let waiting = submit(
+        &dir,
+        &task(
+            IDEMPOTENT,
+            json!([write(IDEMPOTENT, "ops@example.test"), done()]),
+            None,
+        ),
+    );
+    wait_for_run(&dir, &waiting, |body| body["waiting_reason"] == "APPROVAL");
+    let before = pending_approvals(&dir);
+    assert_eq!(before.len(), 1);
+    // A run in its model call.
+    let thinking = submit(&dir, &beside());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !in_model_call(&dir, &thinking) {
+        assert!(Instant::now() < deadline, "the run never began its call");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A run whose write made its effect and is held there, before its answer is recorded.
+    let cut = submit(
+        &dir,
+        &task(
+            QUERYABLE,
+            json!([write(QUERYABLE, "audit@example.test"), done()]),
+            None,
+        ),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !points.join(format!("{held}.reached")).exists() {
+        for approval in pending_approvals(&dir) {
+            if approval["run_id"] == cut.as_str() {
+                decide(
+                    &dir,
+                    approval["approval_id"].as_str().expect("id"),
+                    "approve",
+                );
+            }
+        }
+        assert!(Instant::now() < deadline, "the write never made its effect");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(effects(&dir).len(), 1, "the write's effect, once");
+
+    // The update, through the shell: Core records it, backs up, stops its worker and stops.
+    let outcome = common::shell_update(&dir, &q16_package(&dir, &newer), true);
+    assert_eq!(outcome["ok"], true, "{outcome}");
+    assert_eq!(
+        core.wait_exit(Duration::from_secs(30)),
+        Some(0),
+        "Core stops by itself"
+    );
+    drop(core);
+    common::released_within(&dir.join("delego.db"), Duration::from_secs(5));
+    std::fs::remove_file(points.join(format!("{held}.wait"))).expect("let go");
+
+    // The newer build starts (the installer's part is T7.14's clean-machine job).
+    std::fs::write(dir.join("dev-version"), &newer).expect("the newer build");
+    let _core = Core::start(&dir);
+    let (code, lines, stderr) = ctl(&dir, &["update", "show"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let state = &lines[0]["body"];
+    assert_eq!(state["running_version"], newer.as_str(), "{state}");
+    assert_eq!(state["last"]["outcome"], "INSTALLED", "{state}");
+    assert_eq!(state["last"]["from_version"], running.as_str(), "{state}");
+    assert_eq!(state["last"]["to_version"], newer.as_str(), "{state}");
+
+    // The cut-off write is reconciled, not made again; the run in its call finishes.
+    let end = approve_until_finished(&dir, &cut);
+    assert_eq!(end["status"], "SUCCEEDED", "{end}");
+    let thought = wait_for_run(&dir, &thinking, |body| body["status"] == "SUCCEEDED");
+    assert_eq!(thought["status"], "SUCCEEDED");
+    assert!(
+        claims(&dir, &thinking) >= 2,
+        "it was in flight when Core stopped"
+    );
+    // The approval still waits, for the same digest, and works once.
+    assert_eq!(
+        pending_approvals(&dir),
+        before,
+        "the same approval, still pending"
+    );
+    let approval = before[0]["approval_id"].as_str().expect("id").to_string();
+    let (code, answer) = decide(&dir, &approval, "approve");
+    assert_eq!(code, Some(0), "{answer}");
+    wait_for_run(&dir, &waiting, |body| body["status"] == "SUCCEEDED");
+
+    let all = effects(&dir);
+    assert_eq!(
+        all.iter().filter(|(tool, _)| tool == QUERYABLE).count(),
+        1,
+        "the cut-off write happened once: {all:?}"
+    );
+    assert_eq!(
+        all.iter().filter(|(tool, _)| tool == IDEMPOTENT).count(),
+        1,
+        "{all:?}"
+    );
+    assert_eq!(unfinished_operations(&dir), 0);
+    for run in [&waiting, &thinking, &cut] {
+        let (code, lines, _) = ctl(&dir, &["events", "verify", run]);
+        assert_eq!(code, Some(0));
+        assert_eq!(lines[0]["body"]["broken"], Value::Null, "{run}");
+    }
 }

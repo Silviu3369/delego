@@ -276,11 +276,18 @@ pub enum Message {
     ProviderResumed(ProviderResumed),
     CredentialList(CredentialList),
     CredentialListing(CredentialListing),
+    // M7 T7.8 (ADR-030): updates from a file.
+    UpdateCheck(UpdateCheck),
+    UpdateChecked(UpdateChecked),
+    UpdateInstall(UpdateInstall),
+    UpdateReady(UpdateReady),
+    UpdateGet(UpdateGet),
+    UpdateState(UpdateState),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 161] = [
+    pub const KINDS: [&'static str; 167] = [
         "error",
         "health.get",
         "health.status",
@@ -442,6 +449,12 @@ impl Message {
         "provider.resumed",
         "credential.list",
         "credential.listing",
+        "update.check",
+        "update.checked",
+        "update.install",
+        "update.ready",
+        "update.get",
+        "update.state",
     ];
 
     /// The `kind` field for this message.
@@ -608,6 +621,12 @@ impl Message {
             Message::ProviderResumed(_) => "provider.resumed",
             Message::CredentialList(_) => "credential.list",
             Message::CredentialListing(_) => "credential.listing",
+            Message::UpdateCheck(_) => "update.check",
+            Message::UpdateChecked(_) => "update.checked",
+            Message::UpdateInstall(_) => "update.install",
+            Message::UpdateReady(_) => "update.ready",
+            Message::UpdateGet(_) => "update.get",
+            Message::UpdateState(_) => "update.state",
         }
     }
 
@@ -775,6 +794,12 @@ impl Message {
             Message::ProviderResumed(body) => serde_json::to_value(body),
             Message::CredentialList(body) => serde_json::to_value(body),
             Message::CredentialListing(body) => serde_json::to_value(body),
+            Message::UpdateCheck(body) => serde_json::to_value(body),
+            Message::UpdateChecked(body) => serde_json::to_value(body),
+            Message::UpdateInstall(body) => serde_json::to_value(body),
+            Message::UpdateReady(body) => serde_json::to_value(body),
+            Message::UpdateGet(body) => serde_json::to_value(body),
+            Message::UpdateState(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -976,6 +1001,12 @@ impl Message {
             "credential.listing" => {
                 parse("credential.listing", body).map(Message::CredentialListing)
             }
+            "update.check" => parse("update.check", body).map(Message::UpdateCheck),
+            "update.checked" => parse("update.checked", body).map(Message::UpdateChecked),
+            "update.install" => parse("update.install", body).map(Message::UpdateInstall),
+            "update.ready" => parse("update.ready", body).map(Message::UpdateReady),
+            "update.get" => parse("update.get", body).map(Message::UpdateGet),
+            "update.state" => parse("update.state", body).map(Message::UpdateState),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1247,6 +1278,11 @@ pub struct ApprovalView {
     /// the confirmation then show the id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_name: Option<ConnectionNameView>,
+    /// Why approving this would not run the action, so it needs a new approval (M7 T7.8): the
+    /// tool it was asked for changed since (another version, class or egress; after an update,
+    /// say). Core refuses to approve it; denying it closes it. `None` when it can be approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_new_approval: Option<String>,
 }
 
 /// An account or a tool server by the name the person gave it (M7 T7.2).
@@ -2431,6 +2467,104 @@ pub struct CredentialListing {
     pub credentials: Vec<CredentialView>,
 }
 
+/// Body of `update.check` (M7 T7.8, ADR-030): Core copies the file at `path` (a full path, from
+/// the shell's Windows open dialog; the WebView never names one) into `<data folder>\updates`,
+/// checks the copy (`delego_package::check_package`) against the key this build trusts and the
+/// version it runs, and takes the installer out of it. Only the copy is ever used.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCheck {
+    pub path: String,
+}
+
+/// Body of `update.checked`: the package was accepted. Everything here is from its signed
+/// manifest or from the running build, never from the file's name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateChecked {
+    /// Names this check: `update.install` installs only what it accepted.
+    pub update_id: String,
+    /// The version the package holds.
+    pub version: String,
+    /// The version Core runs.
+    pub running_version: String,
+    pub installer_bytes: u64,
+    /// SHA-256 of the installer, lowercase hex.
+    pub installer_sha256: String,
+    /// The key the package's signature verified with: `RELEASE` (Delego's) or `TEST` (a
+    /// development build's test key).
+    pub signed_with: String,
+}
+
+/// Body of `update.install`: installs what `update.check` accepted, exactly: the same id,
+/// version, size and SHA-256, which the native confirmation showed. Core then records the
+/// intent, makes a backup, stops its worker, answers `update.ready` and stops.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateInstall {
+    pub update_id: String,
+    pub version: String,
+    pub installer_bytes: u64,
+    pub installer_sha256: String,
+    /// What the shell's native confirmation showed (`change_subject`); from the desktop the
+    /// install completes only with it (ADR-012).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `update.ready`: Core is stopping. The installer is `installer` in
+/// `<data folder>\updates`, a file name only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateReady {
+    pub update_id: String,
+    pub version: String,
+    pub from_version: String,
+    pub installer: String,
+    pub installer_bytes: u64,
+    pub installer_sha256: String,
+    /// The backup made before the update.
+    pub backup_id: String,
+}
+
+/// Body of `update.get`: no fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateGet {}
+
+/// How the last update ended, as the start after it found it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateOutcome {
+    pub update_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    /// `INSTALLED`, `NOT_INSTALLED` (Core stopped for it, and the same version started again),
+    /// `NOT_STARTED` (it ended before Core stopped: its backup failed, or Core stopped first) or
+    /// `RESTORED` (the workspace was restored from a backup made during it, which cannot say how
+    /// it ended).
+    pub outcome: String,
+    pub at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Body of `update.state`: the version Core runs, the key it trusts, the package it checked and
+/// not yet installed, and how the last update ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateState {
+    pub running_version: String,
+    /// `RELEASE` or `TEST`, as in `update.checked`.
+    pub trusted_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<UpdateChecked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<UpdateOutcome>,
+}
+
 /// Body of `tool.disable`: the person disables a tool in the catalogue (M5 T5.13). It narrows, so
 /// any client may send it: no call of the tool runs from then on, in any task.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3557,6 +3691,15 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "change": "routine.enable",
             "routine_id": enable.routine_id,
             "version": enable.version,
+        })),
+        // M7 T7.8 (ADR-030): what is installed, exactly: the version, size and SHA-256 of the
+        // installer the check accepted.
+        Message::UpdateInstall(install) => Some(serde_json::json!({
+            "change": "update.install",
+            "update_id": install.update_id,
+            "version": install.version,
+            "installer_bytes": install.installer_bytes,
+            "installer_sha256": install.installer_sha256,
         })),
         // M6 T6.1 (ADR-034): a plan's steps run once the person approves a run of it. A version
         // never changes, so its id and version name exactly the definition shown.

@@ -12,6 +12,8 @@
 #     with a run in its model call and an approval pending
 #     since M7 T7.5 a migration behind a backup (q16_*): Core aborted after the backup it makes
 #     before migrating, before it migrates
+#     since M7 T7.8 an update to a newer build (q16_*): Core stopped for an update with an
+#     approval pending and an effect cut off, then started as the newer version
 #   - Q3: crates/delego-tools/tests/dispatcher.rs; Q10, Q11: crates/delego-runtime/tests/engine.rs
 # Usage: bash ci/recovery-suite.sh [runs]
 set -euo pipefail

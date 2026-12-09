@@ -11,6 +11,7 @@ delego-protocol = { path = "../delego-protocol" }
 delego-win = { path = "../delego-win" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 uuid.workspace = true
 

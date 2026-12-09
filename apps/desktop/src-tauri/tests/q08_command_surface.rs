@@ -18,9 +18,9 @@
 
 use delego_client::CoreLink;
 use delego_client::shell::ConfirmationText;
-use delego_client::shell::{EnteredKey, KeyFor, KeyPrompt, Pick};
+use delego_client::shell::{EnteredKey, Installer, KeyFor, KeyPrompt, Pick};
 use delego_client::wire::{read_envelope, reply, write_envelope};
-use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StoreKey};
+use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StartUpdate, StoreKey};
 use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, AgentLimits, AgentTool, AgentView,
     ApprovalDecided, ApprovalPending, ApprovalView, ArtifactContent, BackupMade, BackupView,
@@ -67,6 +67,9 @@ enum Answer {
     /// `artifact.content` with a one-row table for `artifact.get` (M5 T5.6); `not_found` for
     /// anything else.
     Table,
+    /// `update.checked` ([`checked_update`]) for `update.check`; `refused` for `update.install`,
+    /// so no update gets as far as Core stopping (M7 T7.8); `not_found` for anything else.
+    Updates,
     /// [`pending_search`] for `approval.list`, `approval.decided` with a grant for
     /// `approval.decide` (M5 T5.12); `not_found` for anything else.
     Searches,
@@ -305,6 +308,7 @@ fn pending_approval() -> ApprovalView {
         }),
         any_question: false,
         connection_name: None,
+        needs_new_approval: None,
     }
 }
 
@@ -532,6 +536,19 @@ impl FakeCore {
                                         message: "the fake Core knows nothing".to_string(),
                                     }),
                                 },
+                                Answer::Updates => match &envelope.message {
+                                    Message::UpdateCheck(_) => {
+                                        Message::UpdateChecked(checked_update())
+                                    }
+                                    Message::UpdateInstall(_) => Message::Error(ErrorBody {
+                                        code: ErrorCode::Refused,
+                                        message: "the fake Core installs nothing".to_string(),
+                                    }),
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
                                 Answer::Changes => {
                                     let confirmation = || {
                                         Message::Error(ErrorBody {
@@ -744,6 +761,24 @@ impl FakeCore {
     }
 }
 
+/// The package the fake Core checked (M7 T7.8).
+fn checked_update() -> delego_protocol::UpdateChecked {
+    delego_protocol::UpdateChecked {
+        update_id: "u1".to_string(),
+        version: "0.7.1".to_string(),
+        running_version: "0.7.0".to_string(),
+        installer_bytes: 4096,
+        installer_sha256: "ab".repeat(32),
+        signed_with: "RELEASE".to_string(),
+    }
+}
+
+/// An installer start that must not happen: no test here gets an update as far as Core stopping
+/// for it (the engine's `update` tests do, through the shell's own code in `ctl link-probe`).
+fn never_started() -> StartUpdate {
+    Arc::new(|installer: &Installer| panic!("an installer was started: {installer:?}"))
+}
+
 /// A confirmation that must not be shown: the tests that do not decide approvals use it.
 fn never_shown() -> ShowConfirmation {
     Arc::new(|text: &ConfirmationText, _| panic!("a confirmation was shown: {text:?}"))
@@ -814,8 +849,16 @@ fn app_on(
     prompt: PromptKey,
     store: StoreKey,
 ) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
-    let app = delego_desktop::build(mock_builder(), link.clone(), show, choose, prompt, store)
-        .expect("the app builds");
+    let app = delego_desktop::build(
+        mock_builder(),
+        link.clone(),
+        show,
+        choose,
+        prompt,
+        store,
+        never_started(),
+    )
+    .expect("the app builds");
     let main = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("main window");
@@ -956,6 +999,9 @@ fn valid(command: &str) -> (Value, &'static str) {
         "workspace_get" => (json!({}), "none"),
         "workspace_new" => (json!({}), "health.get"),
         "restore_choose" => (json!({}), "none"),
+        // M7 T7.8: the package comes from the shell's dialog; Core checks it first.
+        "update_get" => (json!({}), "update.get"),
+        "update_choose" => (json!({}), "update.check"),
         // M5 T5.6: the shell first reads the table from Core.
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
         "grant_list" => (json!({}), "grant.list"),
@@ -2332,4 +2378,98 @@ fn q08_a_backup_is_restored_only_into_an_empty_folder_through_the_shells_own_dia
     let refused =
         invoke(&closed, "restore_choose", json!({"args": {}}), LOCAL).expect_err("not empty");
     assert_eq!(refused["code"], "not_empty", "{refused}");
+}
+
+/// M7 T7.8 (ADR-030): an update from a file. The WebView names no file and completes nothing:
+/// the package is the one chosen in the shell's dialog, Core's check of it is what the native
+/// confirmation shows, and only after the person confirmed is `update.install` sent, with
+/// exactly what the confirmation showed. Cancelled, nothing more reaches Core; refused by Core,
+/// nothing is started and the link goes on.
+#[test]
+fn q08_an_update_is_installed_only_from_the_shells_dialog_after_its_native_confirmation() {
+    let core = FakeCore::start("update");
+    core.answer_with(Answer::Updates);
+    let package = core
+        .dir
+        .join("private-folder")
+        .join("Delego_0.7.1.delego-package");
+    let picks = Arc::new(Mutex::new(Vec::new()));
+
+    // The WebView cannot name the file.
+    let (_app, main, _link) = app_with(
+        &core,
+        never_shown(),
+        choosing(package.clone(), picks.clone()),
+    );
+    let refused = invoke(
+        &main,
+        "update_choose",
+        json!({"args": {"path": "C:\\Downloads\\other.delego-package"}}),
+        LOCAL,
+    )
+    .expect_err("no path from the WebView");
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert!(core.received().is_empty(), "nothing reached Core");
+    assert!(picks.lock().expect("log").is_empty(), "no dialog was shown");
+
+    // Cancelled in the native confirmation: Core only checked the file the dialog chose.
+    let shown: Arc<Mutex<Vec<ConfirmationText>>> = Arc::new(Mutex::new(Vec::new()));
+    let confirms = Arc::new(AtomicBool::new(false));
+    let (log, answer) = (shown.clone(), confirms.clone());
+    let show: ShowConfirmation = Arc::new(move |text: &ConfirmationText, _owner| {
+        log.lock().expect("log").push(text.clone());
+        answer.load(Ordering::SeqCst)
+    });
+    let (_app, main, link) = app_with(&core, show, choosing(package.clone(), picks.clone()));
+    let refused = invoke(&main, "update_choose", json!({"args": {}}), LOCAL).expect_err("no");
+    assert_eq!(refused["code"], "not_confirmed", "{refused}");
+    assert_eq!(picks.lock().expect("log").as_slice(), [Pick::UpdatePackage]);
+    assert_eq!(kinds(&core), ["update.check"]);
+    match &core.received()[0].message {
+        Message::UpdateCheck(check) => {
+            assert_eq!(check.path, package.to_str().expect("path"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let text = shown.lock().expect("log")[0].clone();
+    assert!(text.instruction.contains("0.7.1"), "{text:?}");
+    for words in [
+        "Delego 0.7.0 is running",
+        "signed with Delego's key",
+        &"ab".repeat(32),
+        "A backup is made first",
+    ] {
+        assert!(
+            text.content.contains(words),
+            "{words:?} not in {}",
+            text.content
+        );
+    }
+
+    // Confirmed: `update.install` carries exactly what was shown. The fake Core refuses it, so
+    // nothing is started and the link reaches Core again.
+    confirms.store(true, Ordering::SeqCst);
+    let refused = invoke(&main, "update_choose", json!({"args": {}}), LOCAL).expect_err("fake");
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert_eq!(
+        kinds(&core),
+        ["update.check", "update.check", "update.install"]
+    );
+    match &core.received()[2].message {
+        Message::UpdateInstall(install) => {
+            let checked = checked_update();
+            assert_eq!(install.update_id, checked.update_id);
+            assert_eq!(install.version, checked.version);
+            assert_eq!(install.installer_bytes, checked.installer_bytes);
+            assert_eq!(install.installer_sha256, checked.installer_sha256);
+            let mut asked = install.clone();
+            asked.confirmed = None;
+            assert_eq!(
+                install.confirmed,
+                change_subject(&Message::UpdateInstall(asked))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!link.is_updating(), "the link goes on after a refusal");
 }

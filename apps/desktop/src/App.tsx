@@ -14,6 +14,7 @@ import { Palette, Rail, placeLabel, type Place } from "./Shell";
 import { PageHead, Planned } from "./ui";
 import { WorkBoard } from "./Work";
 import { WorkflowsPlace } from "./Workflows";
+import { UpdatesCard } from "./Updates";
 import { Welcome, restoredWords } from "./Welcome";
 import { describe } from "./words";
 import "./App.css";
@@ -70,6 +71,7 @@ function SettingsPlace({ version }: { version: string }) {
         <h3 className="block-title">Engine</h3>
         <p>{`Delego engine ${version}. Closing this window does not stop any work; the engine keeps running.`}</p>
         <BackupsCard />
+        <UpdatesCard />
       </section>
       <section className="card">
         <h3 className="block-title">Watchlist</h3>

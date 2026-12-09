@@ -94,6 +94,8 @@ cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <b
 #   (a development Core reads the backups' time from <data-dir>\dev-backup-clock)
 # keys (M7 T7.4): key list (every provider's key and account's token by name: STORED, MISSING or UNREADABLE on this computer)
 # update packages (M7 T7.7): package check <file> (no Core needed; exit 1 and the reason when refused)
+# updates (M7 T7.8): update show (the version Core runs, the key it trusts, the package it checked, how the last update ended);
+#   an update is installed only from the desktop (Settings -> Engine -> Updates), through the Windows open dialog and the native confirmation
 # memory (M5 T5.7): memory list | reject <id> | from-note <plan-run> <n> (M6 T6.8: a step's observation, proposed); memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
 #   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
@@ -137,6 +139,7 @@ cargo test -p delego-architecture-tests --test package   # the package's configu
 bash ci/sign-package.sh                          # M7 T7.7: signs target/release/bundle/nsis/Delego_<version>.delego-package with the key in Credential Manager (delego/signing/release), then the release engine checks it; after ci/package.sh
 cargo test -p delego-package                     # the update package check (M7 T7.7): a good package accepted; another key, a changed byte, not newer, another product, a signature over another manifest refused
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test package   # ctl package check with the test key (M7 T7.7)
+cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test update   # updates from a file (M7 T7.8, gate Q16's part): refusals reach the window, the path up to the installer's start, a restart on a newer build
 # The release key (M7 T7.7): cargo run -p delego-signer --release -- key show prints its public half; key generate made it once and never replaces it
 cargo deny check
 cargo audit

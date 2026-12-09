@@ -562,6 +562,89 @@ Every package signed stays installable on every older build; a package is theref
 
 Done when: the tests pass, the independent review is done, and package 0.7.0 is built and signed. It is kept as the gate's version N.
 
+**Status (9 Dec 2026).** Done, as `architecture.md` §5.1 ("Updates from a file") describes. In short:
+- **The window.** Settings → Engine → Updates shows the version that runs and how the last update ended, with its reason, and has "Install an update from a file…". The shell's open dialog chooses the file (`update_choose` takes no arguments). A refusal is shown as Core gives it.
+- **Core's check, on its own copy** in `<data dir>\updates`. It is T7.7's check, with the key the build trusts and Core's own version. Then `delego_package::extract_installer` takes the installer out at `installer_offset()`, exactly `installer_bytes()`, hashing it as it copies, into a new file `Delego_<version>_setup.exe`; a size or SHA-256 that differs from the signed manifest leaves no file. The copy is removed. Core keeps, in memory, the one package it checked last.
+- **The confirmation** names both versions, the key ("Delego's key", or "Delego's test key (a development build)"), the installer's size and SHA-256, and what happens. `update.install` names that check's id, version, size and SHA-256 (`change_subject`). Core refuses any other, and refuses it from `ctl` in a release build.
+- **On yes, Core:**
+  1. hashes the installer again;
+  2. records `workspace.update_started`;
+  3. stops its worker (`WorkerControl`: asked, killed, waited for, up to 30 s), so the backup holds every effect recorded and none is made after it;
+  4. makes a `BEFORE_UPDATE` backup and records `workspace.update_ready`;
+  5. answers `update.ready`;
+  6. stops once the shell has closed the connection.
+
+  If the worker does not stop in time or the backup fails, Core records `workspace.update_ended` (`NOT_STARTED`), starts its worker again, and goes on.
+- **One at a time.** A package's check and an install hold one lock, never waited for: a second check, or an install while a check runs, is refused with its reason. So no check removes or replaces the installer an install is about to start, and none begins once Core stops for an update.
+- **The shell.**
+  - It opens Core's process while connected (`delego_win::ProcessWaiter`) and waits up to 60 s for it to end. Meanwhile its link starts no Core and reaches none: the flag is set under the lock that starts Core, and a request already in its retries looks at it again before each try.
+  - It opens the installer with `FILE_SHARE_READ` only and checks its size and SHA-256 against Core's record.
+  - Holding that handle, it starts `"<data dir>\updates\Delego_<version>_setup.exe" /S /R /ARGS --data-dir "<data dir>"` outside its job (`delego_win::spawn_outside_job`), then exits. Backslashes at the folder's end are doubled, so the closing quote stays one (`D:\` gives `"D:\\"`).
+  - Inside a job it cannot leave, where closing the job would stop the install half way, it starts nothing, and the window says so: open Delego from the Start menu and install the update again.
+- **The installer's arguments**, from the documentation:
+  - `/S` runs an NSIS installer silently (NSIS Users Manual §3.2).
+  - Tauri's template reads `/R` and `/ARGS` in `.onInstSuccess` with FileFunc's `GetOptions` (NSIS Appendix E.1.12). Only in silent or passive mode, and only after an install that succeeded, it starts the app with `/ARGS`'s value. An install that fails starts nothing.
+  - In silent mode, the template's `CheckIfAppIsRunning` closes a running Delego through the Restart Manager.
+- **The next start** records once how the update ended (`INSTALLED`, `NOT_INSTALLED` or `NOT_STARTED`) and empties the updates folder. A workspace restored from a backup made during the update (`BEFORE_UPDATE`, or the new version's `BEFORE_MIGRATION`) holds the update's start and not its end, and cannot know how it ended: it records `RESTORED` and says so.
+- **A tool changed by the new version.** `grants::needs_new_approval` compares the approval's subject with the tool as this build has it, and names what changed: version, class, egress, or "no longer in Delego". `approval.pending` carries that reason, and Core refuses to approve with it (`conflict`). The card shows it and offers only Deny.
+- **For the tests**, two development knobs (`dev-fakes` only):
+  - `dev-version` in the data folder makes a development build play a newer version;
+  - `DELEGO_DEV_FAKE_TOOL_VERSION` changes the fake tools' version.
+- **Corrected while writing the docs.** The confirmation first said that the old version starts again if the installer does not finish. Tauri's template starts Delego only after an install that succeeded. So the confirmation now says Delego does not start again by itself; once opened, it says how the update ended.
+
+**Tests.**
+- `apps/engine/tests/update.rs`, written first and seen failing. They run through `ctl link-probe`, which runs the shell's own `install_update` and records the installer it would have started:
+  - `q16_the_checks_refusals_reach_the_window_with_their_reasons`;
+  - `q16_an_update_records_its_intent_makes_a_backup_and_stops_core_and_its_worker`;
+  - `q16_an_update_the_installer_did_not_finish_is_said_at_the_next_start`;
+  - `q16_a_backup_that_fails_installs_nothing_and_core_goes_on`, which since the review also approves the waiting run afterwards and sees it finish, so the worker runs again;
+  - `q16_an_approval_whose_tool_changed_in_the_new_version_says_it_needs_a_new_approval`;
+  - from the review: `q16_the_worker_stops_before_the_backup_made_before_an_update`, `q16_an_update_is_not_installed_while_another_package_is_checked` and `q16_a_workspace_restored_from_the_backup_made_during_an_update_says_so`.
+- In the recovery suite, `q16_an_update_to_a_newer_build_loses_no_run_or_approval_and_reconciles_a_cut_off_effect`. When Core stops for the update, one run waits for its approval, one is in its model call, and one has made its effect but not recorded its answer. After a restart as the newer build:
+  - the effect cut off is reconciled, not made again;
+  - the run that was in its call finishes;
+  - the approval still waits for the same digest, and works once;
+  - every run finishes, and no operation is left unfinished.
+- `crates/delego-package`:
+  - `the_installer_is_taken_out_exactly_as_the_signed_manifest_names_it`;
+  - `an_installer_changed_after_the_check_is_not_taken_out`;
+  - `an_installer_cut_short_after_the_check_is_not_taken_out`;
+  - `an_installer_is_never_taken_out_over_an_existing_file`.
+- `crates/delego-win`:
+  - `a_running_process_is_waited_for_until_it_ends`;
+  - `a_process_that_does_not_exist_cannot_be_opened`;
+  - from the review: `an_installer_is_never_started_inside_a_launcher_job_that_forbids_breakaway` and `an_installer_leaves_a_launcher_job_that_allows_breakaway_and_survives_it`.
+- The shell (`crates/delego-client`):
+  - `q08_an_update_is_chosen_only_in_the_shells_dialog`;
+  - `the_installer_runs_silently_and_starts_delego_again_on_the_same_data_folder`, with a folder that ends in `\` and a drive root since the review;
+  - `link::tests::no_core_is_started_once_an_update_is_asked_for`, from the review;
+  - `an_installer_name_from_core_is_a_plain_file_name`;
+  - `the_installer_is_held_against_writers_and_checked_before_it_starts`;
+  - `the_update_confirmation_says_both_versions_the_key_and_what_happens_to_the_work`.
+- Core (`apps/engine/src/update.rs`):
+  - `q08_an_update_installs_only_with_the_native_confirmation_of_that_very_update`;
+  - `the_subject_is_the_protocols_change_subject`.
+- `apps/engine/src/grants.rs`: what changed, named for a new version, class or egress, and for a tool that is gone.
+- The desktop's `q08_an_update_is_installed_only_from_the_shells_dialog_after_its_native_confirmation`, and the protocol's round trip of the new messages.
+- The window's fast tests:
+  - `src/updates.test.tsx`: the last update's words, every refusal's, and the card;
+  - `src/approvals.test.tsx`: an approval whose tool changed shows Core's reason and can only be denied.
+
+**Review.** An independent reviewer, an agent started without this work's context, reviewed the working tree against 1b19fee following `docs/review/security-review.md`. It found no way to start anything but the confirmed installer, to lose a run or an approval, or to retry an operation whose effect is unknown; no critical or important finding. Its nine minor findings, each verified:
+1. **The installer's command line broke for a data folder ending in `\`** (`D:\`, or `--data-dir D:\DelegoData\`): by Microsoft's argument rules `\"` is a quote, so the new version would have started on `D:\DelegoData"`. Fixed: `installer_arguments` doubles the final backslashes. Both cases added to `the_installer_runs_silently_and_starts_delego_again_on_the_same_data_folder`, which failed before the fix.
+2. **After a restore, `settle` recorded a wrong outcome.** The `BEFORE_UPDATE` backup holds the update's start and not its end: restored and started on N+1, the workspace recorded `NOT_STARTED`; N+1's `BEFORE_MIGRATION` backup restored on N would have recorded `NOT_INSTALLED`. Fixed: an update with a `workspace.restored` after its start is recorded as `RESTORED`, with a reason that says how the update ended is not known; the window shows it. Test: `q16_a_workspace_restored_from_the_backup_made_during_an_update_says_so`, which recorded `NOT_STARTED` before the fix.
+3. **A check already running when an install began went on**: it could remove or replace the confirmed installer and set the checked package again after Core decided to stop. It failed closed at the shell's hash check, but §5.1's "checks no other package" was not true. Fixed: one lock, never waited for, held by a check and by an install up to Core's answer. Test: `q16_an_update_is_not_installed_while_another_package_is_checked`, with a failpoint (`update.checking`) that holds a check and a probe mode (`confirm-when-released`) that confirms only when told. Before the fix, the install was not refused while the check was held.
+4. **The link could still start a Core during an update**: `updating` was looked at only when `connect` began. Fixed: it is set under the lock that starts Core, looked at again under that lock, and before every retry. Test: `link::tests::no_core_is_started_once_an_update_is_asked_for`, which before the fix went on to start the engine.
+5. **The `BEFORE_UPDATE` backup was made while the worker ran**, so an effect made between the backup and the worker's stop was not in it, and restoring that backup could make it again. Fixed: the worker stops before the backup; when the update does not go on (the worker did not stop, or the backup failed), the supervisor starts it again (`WorkerControl::resume`). Tests: `q16_the_worker_stops_before_the_backup_made_before_an_update` (a failpoint holds the backup; one worker still ran before the fix, none after), and `q16_a_backup_that_fails_installs_nothing_and_core_goes_on`, extended to approve the waiting run after the failed update and see it finish.
+6. **The installer could stay in the shell's job**: `spawn_detached` starts a program inside the job when the job forbids leaving it, and closing that job would kill the installer half way. Fixed: `delego_win::spawn_outside_job` starts it outside the job or not at all, and the window says why. Tests: `an_installer_is_never_started_inside_a_launcher_job_that_forbids_breakaway`, which with `spawn_detached` in its place fails (`outside=started`), and `an_installer_leaves_a_launcher_job_that_allows_breakaway_and_survives_it`.
+7. **A test relied on a wrong comment**: `a_process_that_does_not_exist_cannot_be_opened` opened id 7, and Windows ignores a process id's two low bits. Verified with PowerShell: `$PID+1` and `$PID+3` open the shell itself, and 7 opens System (access denied for a normal user; an administrator might open it, as on CI). Fixed: the test opens id 0, which Windows refuses as an invalid parameter.
+8. **`ci/package.sh` did not look for the two new development knobs.** Both were compile-gated, but nothing would catch a lost `cfg`. Fixed: `dev-version` and `DELEGO_DEV_FAKE_TOOL_VERSION` are in its `test_markers`; the debug engine holds both, the release one neither.
+9. **Clarity.** M6's `plan.start` comment in `change_subject` sat above the new update arm: moved back. `copy_in` returned a `String` never used: now `()`. `update::may_install` repeats `approvals::may_change`: kept, because `may_change`'s messages and codes name data changes, and an update's refusal must say `confirmation_required` for an update.
+
+**Not covered here.**
+- The install itself, from version N to N+1 with the real installer, is the clean-machine job (T7.14). If the CI runner starts programs in a job that forbids leaving it, the shell refuses to start the installer there (finding 6), and T7.14 must start Delego another way.
+- There is no window test of the dialog: the path from the dialog to the confirmation is the Q8 tests' and the shell's.
+
 ## T7.9 — Retention
 
 - **Run payloads are deleted 90 days after the run ends** (Silviu, T7.0). This covers:

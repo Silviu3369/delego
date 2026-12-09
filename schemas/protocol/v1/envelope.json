@@ -163,7 +163,13 @@
         "provider.resume",
         "provider.resumed",
         "credential.list",
-        "credential.listing"
+        "credential.listing",
+        "update.check",
+        "update.checked",
+        "update.install",
+        "update.ready",
+        "update.get",
+        "update.state"
       ],
       "type": "string"
     }

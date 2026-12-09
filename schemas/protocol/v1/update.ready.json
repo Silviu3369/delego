@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `update.ready`: Core is stopping. The installer is `installer` in\n`<data folder>\\updates`, a file name only.",
+  "properties": {
+    "backup_id": {
+      "description": "The backup made before the update.",
+      "type": "string"
+    },
+    "from_version": {
+      "type": "string"
+    },
+    "installer": {
+      "type": "string"
+    },
+    "installer_bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "installer_sha256": {
+      "type": "string"
+    },
+    "update_id": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "update_id",
+    "version",
+    "from_version",
+    "installer",
+    "installer_bytes",
+    "installer_sha256",
+    "backup_id"
+  ],
+  "title": "UpdateReady",
+  "type": "object"
+}

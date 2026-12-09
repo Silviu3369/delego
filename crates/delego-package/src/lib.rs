@@ -17,7 +17,7 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
@@ -382,6 +382,57 @@ fn read_some(file: &mut File, buffer: &mut [u8]) -> Result<usize, Refusal> {
             Err(error) => return Err(Refusal::Unreadable(error.to_string())),
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Taking the installer out of a checked package (M7 T7.8).
+// ---------------------------------------------------------------------------------------------
+
+/// Copies the installer of the package at `package`, which [`check_package`] accepted as
+/// `accepted`, to `out`, a new file.
+///
+/// Invariants (the T7.7 review, for T7.8): `Accepted` describes the bytes the check read, not
+/// the file afterwards, so the bytes are read again here: exactly `installer_bytes()` of them
+/// from `installer_offset()`, hashed as they are copied, and kept only if their SHA-256 is
+/// `installer_sha256()`, what the signed manifest names. A copy that differs or could not be
+/// finished is removed; an existing `out` is never written over.
+pub fn extract_installer(package: &Path, accepted: &Accepted, out: &Path) -> Result<(), String> {
+    let mut source = File::open(package).map_err(|error| format!("the package: {error}"))?;
+    source
+        .seek(io::SeekFrom::Start(accepted.installer_offset))
+        .map_err(|error| format!("the package: {error}"))?;
+    let mut copy = File::create_new(out).map_err(|error| format!("the installer: {error}"))?;
+    let copied = copy_installer(&mut source, &mut copy, accepted);
+    drop(copy);
+    if copied.is_err() {
+        let _ = std::fs::remove_file(out);
+    }
+    copied
+}
+
+/// Copies `accepted.installer_bytes` bytes from `source` to `copy`, then checks their SHA-256.
+fn copy_installer(source: &mut File, copy: &mut File, accepted: &Accepted) -> Result<(), String> {
+    let changed = || "the installer in the package changed after the check".to_string();
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut remaining = accepted.installer_bytes;
+    while remaining > 0 {
+        let want = usize::try_from(remaining).map_or(buffer.len(), |left| left.min(buffer.len()));
+        let read = read_some(source, &mut buffer[..want]).map_err(|refusal| refusal.to_string())?;
+        if read == 0 {
+            return Err(changed());
+        }
+        hasher.update(&buffer[..read]);
+        copy.write_all(&buffer[..read])
+            .map_err(|error| format!("the installer: {error}"))?;
+        remaining -= read as u64;
+    }
+    let sha256: [u8; 32] = hasher.finalize().into();
+    if sha256 != accepted.installer_sha256 {
+        return Err(changed());
+    }
+    copy.sync_all()
+        .map_err(|error| format!("the installer: {error}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1020,5 +1071,59 @@ mod tests {
         std::fs::write(&package, b"keep").expect("write");
         assert!(test_key::build(&package, &newer(), &installer).is_err());
         assert_eq!(std::fs::read(&package).expect("read"), b"keep");
+    }
+
+    // M7 T7.8: the installer taken out of the checked copy.
+
+    #[test]
+    fn the_installer_is_taken_out_exactly_as_the_signed_manifest_names_it() {
+        let (dir, installer) = fresh("extract");
+        let package = dir.join("p.delego-package");
+        test_key::build(&package, &newer(), &installer).expect("package");
+        let accepted = check(&package).expect("accepted");
+        let out = dir.join("setup.exe");
+        extract_installer(&package, &accepted, &out).expect("taken out");
+        assert_eq!(read(&out), read(&installer));
+    }
+
+    #[test]
+    fn an_installer_changed_after_the_check_is_not_taken_out() {
+        let (dir, installer) = fresh("extract-changed");
+        let package = dir.join("p.delego-package");
+        test_key::build(&package, &newer(), &installer).expect("package");
+        let accepted = check(&package).expect("accepted");
+        // A byte of the installer changes between the check and the copy.
+        flip(&package, 1000, true);
+        let out = dir.join("setup.exe");
+        let refused = extract_installer(&package, &accepted, &out).expect_err("refused");
+        assert!(refused.contains("changed after the check"), "{refused}");
+        assert!(!out.exists(), "nothing is left behind");
+    }
+
+    #[test]
+    fn an_installer_cut_short_after_the_check_is_not_taken_out() {
+        let (dir, installer) = fresh("extract-short");
+        let package = dir.join("p.delego-package");
+        test_key::build(&package, &newer(), &installer).expect("package");
+        let accepted = check(&package).expect("accepted");
+        let mut bytes = read(&package);
+        bytes.truncate(bytes.len() - 10);
+        std::fs::write(&package, bytes).expect("write");
+        let out = dir.join("setup.exe");
+        let refused = extract_installer(&package, &accepted, &out).expect_err("refused");
+        assert!(refused.contains("changed after the check"), "{refused}");
+        assert!(!out.exists(), "nothing is left behind");
+    }
+
+    #[test]
+    fn an_installer_is_never_taken_out_over_an_existing_file() {
+        let (dir, installer) = fresh("extract-no-overwrite");
+        let package = dir.join("p.delego-package");
+        test_key::build(&package, &newer(), &installer).expect("package");
+        let accepted = check(&package).expect("accepted");
+        let out = dir.join("setup.exe");
+        std::fs::write(&out, b"keep").expect("write");
+        assert!(extract_installer(&package, &accepted, &out).is_err());
+        assert_eq!(read(&out), b"keep");
     }
 }

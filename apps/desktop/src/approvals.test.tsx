@@ -51,3 +51,24 @@ describe("an approval's account", () => {
     expect(card.textContent).toContain("reports/merged.json, version 2, sha256 9b2e9b2e9b2e9b2e…");
   });
 });
+
+// M7 T7.8: an approval whose tool changed since it was asked for (after an update, say) is not
+// dropped: the card says it needs a new approval and why, and offers only Deny.
+describe("an approval whose tool changed", () => {
+  it("says it needs a new approval and why, and cannot be approved", () => {
+    const why =
+      "`repository.publish` changed since this action was asked for (version 1 then, version 2 now). Approving it would not run it, so it needs a new approval: deny this one, then give the task again to do it with the tool as it is now.";
+    render(<ApprovalRow approval={approval({ needs_new_approval: why })} onDecided={() => {}} />);
+    expect(screen.getByRole("alert").textContent).toBe(why);
+    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(document.body.textContent).toContain("Deny closes it");
+  });
+
+  it("is approved as before when its tool is the same", () => {
+    render(<ApprovalRow approval={approval()} onDecided={() => {}} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});

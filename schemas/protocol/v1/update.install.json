@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `update.install`: installs what `update.check` accepted, exactly: the same id,\nversion, size and SHA-256, which the native confirmation showed. Core then records the\nintent, makes a backup, stops its worker, answers `update.ready` and stops.",
+  "properties": {
+    "confirmed": {
+      "description": "What the shell's native confirmation showed (`change_subject`); from the desktop the\ninstall completes only with it (ADR-012)."
+    },
+    "installer_bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "installer_sha256": {
+      "type": "string"
+    },
+    "update_id": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "update_id",
+    "version",
+    "installer_bytes",
+    "installer_sha256"
+  ],
+  "title": "UpdateInstall",
+  "type": "object"
+}

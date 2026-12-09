@@ -344,3 +344,93 @@ pub fn wait_for_firings(dir: &Path, routine: &str, count: usize) -> Vec<Value> {
 pub fn let_the_scheduler_look() {
     std::thread::sleep(Duration::from_millis(3_500));
 }
+
+impl Core {
+    /// Waits up to `within` for this Core to stop by itself; its exit code, or `None` if it is
+    /// still running (M7 T7.8: Core stops for an update).
+    pub fn wait_exit(&mut self, within: Duration) -> Option<i32> {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Some(status.code().unwrap_or(-1));
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// The shell's "Install an update from a file…" (M7 T7.8), through `ctl link-probe`: the
+/// package stands in for the file chosen in the shell's dialog, and `confirm` is the answer to
+/// its native confirmation. The probe's one JSON line: the outcome, the confirmation it showed,
+/// what it would have started, and its link afterwards.
+pub fn shell_update(dir: &Path, package: &Path, confirm: bool) -> Value {
+    shell_update_as(dir, package, if confirm { "confirm" } else { "cancel" })
+}
+
+/// As [`shell_update`], with the probe's answer as a word: `confirm`, `cancel`, or
+/// `confirm-when-released`, which writes `probe-confirm.shown` in the data folder once the
+/// confirmation is shown and confirms only once `probe-confirm.hold` is gone from it.
+pub fn shell_update_as(dir: &Path, package: &Path, answer: &str) -> Value {
+    use std::io::{BufRead, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // Only the probe's first line is read, and its standard error goes to a file: a Core the
+    // probe's link starts inherits the probe's handles, and a test waiting for their end would
+    // wait as long as that Core runs.
+    static PROBES: AtomicUsize = AtomicUsize::new(0);
+    let errors = dir.join(format!(
+        "probe-stderr-{}.txt",
+        PROBES.fetch_add(1, Ordering::SeqCst)
+    ));
+    let mut child = engine()
+        .args(["--role", "ctl"])
+        .args(dir_args(dir))
+        .arg("link-probe")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(
+            std::fs::File::create(&errors).expect("the probe's errors"),
+        ))
+        .spawn()
+        .expect("the probe starts");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        writeln!(stdin, "update {answer} {}", package.display()).expect("the line is sent");
+    }
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().expect("stdout"))
+        .read_line(&mut line)
+        .expect("the probe's line");
+    let _ = child.wait();
+    if line.trim().is_empty() {
+        panic!(
+            "the probe said nothing: {}",
+            std::fs::read_to_string(&errors).unwrap_or_default()
+        );
+    }
+    serde_json::from_str(line.trim()).expect("the probe prints JSON")
+}
+
+/// Waits until no process holds `path` open: it opens only with no sharing at all. Panics after
+/// `within`.
+pub fn released_within(path: &Path, within: Duration) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let deadline = Instant::now() + within;
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+        {
+            Ok(_) => return,
+            Err(error) => assert!(
+                Instant::now() < deadline,
+                "{} is still held: {error}",
+                path.display()
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

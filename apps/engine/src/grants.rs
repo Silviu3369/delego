@@ -132,6 +132,59 @@ pub fn same_tool_now(subject: &Value, now: Option<&delego_tools::ToolDescriptor>
         && subject["egress"].as_bool() == Some(descriptor.egress)
 }
 
+/// Why approving an action would not run it (M7 T7.8): the tool it was asked for is no longer
+/// the tool as registered now (another version, class or egress, after an update say, or no
+/// longer registered), so the dispatcher would refuse the call as changed. The approval is not
+/// dropped: the window shows this, approving it is refused with it, and denying it closes it.
+/// `None` when it is the same tool, or when the subject names no tool.
+pub fn needs_new_approval(
+    subject: &Value,
+    now: Option<&delego_tools::ToolDescriptor>,
+) -> Option<String> {
+    let tool = subject["tool"].as_str()?;
+    if same_tool_now(subject, now) {
+        return None;
+    }
+    let after = "Approving it would not run it, so it needs a new approval: deny this one, then \
+                 give the task again";
+    let Some(descriptor) = now else {
+        return Some(format!(
+            "`{tool}` is no longer in Delego, so this action cannot run as it was asked for. \
+             {after} if it is still needed."
+        ));
+    };
+    let mut changes = Vec::new();
+    if subject["version"].as_str() != Some(descriptor.version.as_str()) {
+        changes.push(format!(
+            "version {} then, version {} now",
+            subject["version"].as_str().unwrap_or("unknown"),
+            descriptor.version
+        ));
+    }
+    let class_now = format!("{:?}", descriptor.class);
+    if subject["class"].as_str() != Some(class_now.as_str()) {
+        changes.push(format!(
+            "class {} then, {class_now} now",
+            subject["class"].as_str().unwrap_or("unknown")
+        ));
+    }
+    if subject["egress"].as_bool() != Some(descriptor.egress) {
+        changes.push(if descriptor.egress {
+            "it now sends its request off this computer".to_string()
+        } else {
+            "it no longer sends its request off this computer".to_string()
+        });
+    }
+    if changes.is_empty() {
+        changes.push("it is not recorded as it was then".to_string());
+    }
+    Some(format!(
+        "`{tool}` changed since this action was asked for ({}). {after} to do it with the tool \
+         as it is now.",
+        changes.join("; ")
+    ))
+}
+
 /// Whether an approval may make a standing permission for any question (M5 T5.12): its tool
 /// only reads (R1) and sends its request off the machine (`tool`, the tool as this build
 /// registers it now), the run holds only `PUBLIC` data, and the approval fixes the tool's
@@ -289,6 +342,32 @@ mod tests {
             assert!(!same_tool_now(&asked, Some(&changed)), "{changed:?}");
         }
         assert!(!same_tool_now(&asked, None), "a tool no longer there");
+
+        // M7 T7.8: the window says why such an approval needs a new one, and only then.
+        assert_eq!(
+            needs_new_approval(&asked, Some(&now("d1", SideEffectClass::R2, true))),
+            None
+        );
+        let why = needs_new_approval(&asked, Some(&now("d2", SideEffectClass::R3, false)))
+            .expect("changed");
+        for words in [
+            "`mcp.docs.post` changed",
+            "version d1 then, version d2 now",
+            "class R2 then, R3 now",
+            "no longer sends its request off this computer",
+            "new approval",
+        ] {
+            assert!(why.contains(words), "{words:?} not in {why}");
+        }
+        let why = needs_new_approval(&asked, Some(&now("d1", SideEffectClass::R3, true)))
+            .expect("changed");
+        assert!(!why.contains("version"), "only what changed: {why}");
+        let gone = needs_new_approval(&asked, None).expect("gone");
+        assert!(
+            gone.contains("no longer in Delego") && gone.contains("new approval"),
+            "{gone}"
+        );
+        assert_eq!(needs_new_approval(&json!({"question": "?"}), None), None);
     }
 
     fn subject() -> Value {

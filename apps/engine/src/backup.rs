@@ -80,7 +80,6 @@ pub enum BackupKind {
     /// The person asked for it.
     Requested,
     /// Before an update (T7.8).
-    #[cfg_attr(not(test), allow(dead_code))]
     BeforeUpdate,
     /// Before a migration (T7.5, `crate::migration`).
     BeforeMigration,

@@ -10,6 +10,10 @@
 //! window's first start on a data folder with no workspace (M7 T7.4), where the person starts a
 //! new one or restores a backup into the empty folder ([`CoreLink::restore`]).
 //!
+//! While an update is installed (M7 T7.8, [`CoreLink::install_update`]) the link starts no Core
+//! and reaches none: Core stopped so that its installer can replace it, and the shell starts the
+//! installer and exits.
+//!
 //! When the Core a link started stops before it answers, the link says why at once (M7 T7.5):
 //! Core's standard error goes to `<data folder>\logs\core-start.txt`, and its last line, the
 //! reason Core gives for not starting (a backup or a migration that failed, a database from a
@@ -29,6 +33,8 @@ use tokio::sync::Mutex;
 
 /// How long a request waits for Core to start or restart.
 const WAIT_FOR_CORE: Duration = Duration::from_secs(30);
+/// How long the shell waits for Core to stop once it is ready for an update (M7 T7.8).
+const WAIT_FOR_CORE_TO_STOP: Duration = Duration::from_secs(60);
 /// The first pause between attempts; it doubles up to `LONGEST_PAUSE`.
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
@@ -61,6 +67,24 @@ impl fmt::Display for LinkError {
     }
 }
 
+/// Sends one request on `pipe` and returns the envelope that answers it.
+async fn exchange(pipe: &mut NamedPipeClient, message: Message) -> Result<Envelope, LinkError> {
+    let sent = request(message);
+    write_envelope(pipe, &sent)
+        .await
+        .map_err(|error| LinkError::Wire(error.to_string()))?;
+    loop {
+        let answer = read_envelope(pipe)
+            .await
+            .map_err(|error| LinkError::Wire(error.to_string()))?
+            .ok_or_else(|| LinkError::Wire("Core closed the connection".to_string()))?;
+        // A protocol error about an unreadable frame has no correlation id.
+        if answer.corr == sent.id || answer.corr.is_nil() {
+            return Ok(answer);
+        }
+    }
+}
+
 /// A Core this link started.
 struct StartedCore {
     child: Child,
@@ -74,6 +98,8 @@ pub struct CoreLink {
     started: Mutex<Option<StartedCore>>,
     /// While set, no Core is started or reached (M7 T7.4).
     held: AtomicBool,
+    /// While set, no Core is started or reached: Core stopped for an update (M7 T7.8).
+    updating: AtomicBool,
 }
 
 /// The database file of a data folder: without it the folder has no workspace yet.
@@ -97,6 +123,7 @@ impl CoreLink {
             engine,
             started: Mutex::new(None),
             held: AtomicBool::new(false),
+            updating: AtomicBool::new(false),
         }
     }
 
@@ -116,6 +143,93 @@ impl CoreLink {
         self.held.store(false, Ordering::SeqCst);
     }
 
+    /// Whether Core stopped for an update (M7 T7.8): no Core is started or reached.
+    pub fn is_updating(&self) -> bool {
+        self.updating.load(Ordering::SeqCst)
+    }
+
+    /// What a request gets while Core stops for an update (M7 T7.8).
+    fn stopping_for_an_update() -> LinkError {
+        LinkError::Unavailable(
+            "Delego is stopping to install an update; it starts again once the update is \
+             installed"
+                .to_string(),
+        )
+    }
+
+    /// The update could not be installed after Core stopped for it (M7 T7.8): from now on
+    /// requests reach Core again, starting it, and it says how the update ended.
+    pub fn end_update(&self) {
+        self.updating.store(false, Ordering::SeqCst);
+    }
+
+    /// Sends `update.install` (M7 T7.8). From the moment it is sent the link starts no Core and
+    /// reaches none ([`CoreLink::is_updating`]). When Core answers `update.ready`, the connection
+    /// is closed, which lets Core stop, and the link waits until Core's process has ended, so its
+    /// executable is free for the installer; it then stays held. Any other answer, or a Core that
+    /// does not stop in time, releases the hold.
+    ///
+    /// Invariant: the process waited for is the Core this request was sent to, checked as every
+    /// connection is (`check_server`) and opened while connected to it, so its id cannot name
+    /// another process.
+    pub async fn install_update(&self, install: Message) -> Result<Envelope, LinkError> {
+        let mut pipe = self.connect().await?;
+        let waiter = self.core_process(&pipe)?;
+        {
+            // Set under the lock that starts Core: a start already under way ends first, and
+            // none begins after (independent review of T7.8).
+            let _starting = self.started.lock().await;
+            self.updating.store(true, Ordering::SeqCst);
+        }
+        let answer = exchange(&mut pipe, install).await;
+        if !matches!(&answer, Ok(envelope) if matches!(envelope.message, Message::UpdateReady(_))) {
+            self.end_update();
+            return answer;
+        }
+        drop(pipe);
+        let stopped = tokio::task::spawn_blocking(move || waiter.wait(WAIT_FOR_CORE_TO_STOP))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|waited| waited.map_err(|error| error.to_string()));
+        match stopped {
+            Ok(true) => answer,
+            Ok(false) => {
+                self.end_update();
+                Err(LinkError::Unavailable(
+                    "Core did not stop for the update in time; nothing was installed".to_string(),
+                ))
+            }
+            Err(error) => {
+                self.end_update();
+                Err(LinkError::Unavailable(format!(
+                    "whether Core stopped for the update cannot be known ({error}); nothing was \
+                     installed"
+                )))
+            }
+        }
+    }
+
+    /// The process serving `pipe`, opened to be waited for and checked again as the Core this
+    /// link expects.
+    fn core_process(&self, pipe: &NamedPipeClient) -> Result<delego_win::ProcessWaiter, LinkError> {
+        let refused = |what: String| LinkError::Refused(what);
+        let pid = delego_win::pipe_server_process_id(pipe).map_err(|error| {
+            refused(format!("the server's process id cannot be read ({error})"))
+        })?;
+        let waiter = delego_win::ProcessWaiter::open(pid)
+            .map_err(|error| refused(format!("the server's process cannot be opened ({error})")))?;
+        let own_sid = delego_win::current_user_sid()
+            .map_err(|error| LinkError::Unavailable(format!("the current user: {error}")))?;
+        crate::check_server(
+            &own_sid,
+            &self.engine,
+            delego_win::process_user_sid(pid),
+            waiter.image_path(),
+        )
+        .map_err(refused)?;
+        Ok(waiter)
+    }
+
     /// Restores the backup in `from` into this link's data folder, with the engine's `restore`
     /// role (M7 T7.4), only while the link is held, so this link starts no Core meanwhile; the
     /// engine itself takes the folder's pipe and refuses a folder that holds a database. Answers
@@ -124,7 +238,8 @@ impl CoreLink {
     pub async fn restore(&self, from: &Path) -> Result<serde_json::Value, String> {
         if !self.is_held() {
             return Err(
-                "Delego already has a workspace in this data folder; a backup is restored only                  into an empty one"
+                "Delego already has a workspace in this data folder; a backup is restored only \
+                 into an empty one"
                     .to_string(),
             );
         }
@@ -184,6 +299,9 @@ impl CoreLink {
     /// A checked connection to Core. Starts Core when none holds the pipe, at most once per
     /// call, and retries with backoff until Core answers or `WAIT_FOR_CORE` has passed.
     pub async fn connect(&self) -> Result<NamedPipeClient, LinkError> {
+        if self.is_updating() {
+            return Err(Self::stopping_for_an_update());
+        }
         if self.is_held() {
             return Err(LinkError::Unavailable(
                 "this data folder has no workspace yet: start a new one or restore a backup"
@@ -194,6 +312,11 @@ impl CoreLink {
         let mut pause = FIRST_PAUSE;
         let mut started_now = false;
         loop {
+            // A request in its retries when an update is asked for reaches no Core after that
+            // (independent review of T7.8).
+            if self.is_updating() {
+                return Err(Self::stopping_for_an_update());
+            }
             let reason = match connect(&self.data_dir, &self.engine).await {
                 Ok(pipe) => return Ok(pipe),
                 Err(ConnectError::Refused(reason)) => return Err(LinkError::Refused(reason)),
@@ -221,26 +344,18 @@ impl CoreLink {
     /// Sends one request and returns the envelope that answers it.
     pub async fn request(&self, message: Message) -> Result<Envelope, LinkError> {
         let mut pipe = self.connect().await?;
-        let sent = request(message);
-        write_envelope(&mut pipe, &sent)
-            .await
-            .map_err(|error| LinkError::Wire(error.to_string()))?;
-        loop {
-            let answer = read_envelope(&mut pipe)
-                .await
-                .map_err(|error| LinkError::Wire(error.to_string()))?
-                .ok_or_else(|| LinkError::Wire("Core closed the connection".to_string()))?;
-            // A protocol error about an unreadable frame has no correlation id.
-            if answer.corr == sent.id || answer.corr.is_nil() {
-                return Ok(answer);
-            }
-        }
+        exchange(&mut pipe, message).await
     }
 
     /// Starts Core unless a Core this link started is still running (it may still be setting
     /// up its pipe). Returns whether it started one now.
     async fn start_unless_starting(&self) -> Result<bool, LinkError> {
         let mut started = self.started.lock().await;
+        // Looked at under the lock `install_update` sets it under: no Core is started once an
+        // update is asked for (independent review of T7.8).
+        if self.is_updating() {
+            return Err(Self::stopping_for_an_update());
+        }
         if let Some(core) = started.as_mut()
             && matches!(core.child.try_wait(), Ok(None))
         {
@@ -317,5 +432,28 @@ impl CoreLink {
             },
             _ => reason,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M7 T7.8 (independent review): once an update is asked for, no request starts a Core, also
+    /// one that was already past its first look, in its retries, when it was asked for.
+    #[tokio::test]
+    async fn no_core_is_started_once_an_update_is_asked_for() {
+        let dir = std::env::temp_dir().join(format!("delego-link-updating-{}", std::process::id()));
+        let link = CoreLink::new(dir.clone(), dir.join("no-such-engine.exe"));
+        link.updating.store(true, Ordering::SeqCst);
+        let refused = link.start_unless_starting().await.expect_err("refused");
+        assert!(
+            refused
+                .to_string()
+                .contains("stopping to install an update"),
+            "{refused}"
+        );
+        assert!(link.started_core().await.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -83,6 +83,8 @@
     "allow-workspace-new",
     "allow-restore-choose",
     "allow-credential-list",
+    "allow-update-get",
+    "allow-update-choose",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

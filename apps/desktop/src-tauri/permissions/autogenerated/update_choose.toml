@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-choose"
+description = "Enables the update_choose command without any pre-configured scope."
+commands.allow = ["update_choose"]
+
+[[permission]]
+identifier = "deny-update-choose"
+description = "Denies the update_choose command without any pre-configured scope."
+commands.deny = ["update_choose"]

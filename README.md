@@ -166,6 +166,18 @@ It signs `target/release/bundle/nsis/Delego_<version>.delego-package` with the k
 
 Rotating the key, with a package signed by the old key that names the new one, is a later decision.
 
+### Install an update
+
+Delego installs an update only from a file you bring (ADR-030, M7 T7.8); it downloads nothing. In Settings → Engine → Updates, choose "Install an update from a file…" and pick the `.delego-package` file in the Windows dialog. Delego copies it into `<data dir>\updates` and checks the copy: signed with Delego's key, naming Delego, newer than the running version, the installer exactly as the manifest names it. A package it refuses is not installed, and the window says why.
+
+The Windows confirmation, outside the window, then shows the running version and the new one, the installer's size and SHA-256, and what happens. On yes:
+1. Work in progress pauses: Core's worker stops, then Delego makes a backup (`BEFORE_UPDATE` in `ctl backup list`).
+2. Core stops.
+3. The installer runs silently for the current user, and Delego starts again by itself on the same data folder.
+4. Core migrates behind its own backup and recovers: work in progress continues, and approvals waiting for you stay waiting for the same actions. An approval whose tool changed in the new version says it needs a new approval and why.
+
+The next start records how the update ended (`ctl update show`, and Settings). If the installer did not finish, Delego does not start again by itself: open it, and it says so; nothing of your work is lost, and the backup made first is kept. To go back to the version before an update, restore the backup made before it (below); Delego then says that how the update ended is not known in that workspace (`RESTORED`). If Delego was started by another program that keeps it from starting the installer on its own, nothing is installed and the window says so: open Delego from the Start menu and install the update again.
+
 Type check and audit the frontend:
 
 ```bash

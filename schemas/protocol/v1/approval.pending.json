@@ -31,6 +31,13 @@
           "format": "int64",
           "type": "integer"
         },
+        "needs_new_approval": {
+          "description": "Why approving this would not run the action, so it needs a new approval (M7 T7.8): the\ntool it was asked for changed since (another version, class or egress; after an update,\nsay). Core refuses to approve it; denying it closes it. `None` when it can be approved.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "operation_id": {
           "type": "string"
         },

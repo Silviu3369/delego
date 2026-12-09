@@ -90,4 +90,8 @@ pub const COMMANDS: &[&str] = &[
     "workspace_new",
     "restore_choose",
     "credential_list",
+    // M7 T7.8: updates from a file: the package chosen in the shell's dialog, checked by Core,
+    // installed only after the native confirmation.
+    "update_get",
+    "update_choose",
 ];

@@ -140,6 +140,10 @@ pub const COMMANDS: &[&str] = &[
     "workspace_new",
     "restore_choose",
     "credential_list",
+    // M7 T7.8: updates from a file. The package is chosen in the shell's dialog, checked by Core,
+    // and installed only after the native confirmation; the WebView names no file.
+    "update_get",
+    "update_choose",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -713,6 +717,16 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             Message::CredentialList(parse::<delego_protocol::CredentialList>(args)?),
             "credential.listing",
         ),
+        // M7 T7.8: what Core runs and how the last update ended; installing one goes through the
+        // shell's dialog and its native confirmation (`install_update`).
+        "update_get" => (
+            Message::UpdateGet(parse::<delego_protocol::UpdateGet>(args)?),
+            "update.state",
+        ),
+        "update_choose" => {
+            parse::<UpdateArgs>(args)?;
+            return Err(dialog_command());
+        }
         "backup_verify" => {
             let verify: delego_protocol::BackupVerify = parse(args)?;
             if verify.folder.is_some() {
@@ -2569,6 +2583,8 @@ pub enum Pick {
     BackupFolder,
     /// A backup's folder to restore into the empty data folder (M7 T7.4).
     RestoreFolder,
+    /// One update package (`.delego-package`, M7 T7.8).
+    UpdatePackage,
 }
 
 /// Shows the native dialog for a `Pick` and answers, once the person has closed it, with the
@@ -2751,7 +2767,8 @@ pub async fn restore_from(
     if !link.is_held() {
         return Err(Rejection::new(
             "not_empty",
-            "Delego already has a workspace in this data folder; a backup is restored only into              an empty one",
+            "Delego already has a workspace in this data folder; a backup is restored only into \
+             an empty one",
         ));
     }
     let choice = choose(Pick::RestoreFolder)?.await.unwrap_or(None);
@@ -2782,6 +2799,235 @@ pub async fn restore_from(
             "streams": field("streams"),
         }
     }))
+}
+
+/// The WebView's arguments of `update_choose` (M7 T7.8): none, never a file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateArgs {}
+
+/// The installer the shell starts once Core has stopped for an update (M7 T7.8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installer {
+    /// `<data folder>\updates\<the file name Core gave>`.
+    pub path: std::path::PathBuf,
+    /// Its command line after the program ([`installer_arguments`]).
+    pub arguments: String,
+    /// The size and SHA-256 (lowercase hex) Core checked against the package's signed manifest.
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// Starts the installer and answers once it is started. The desktop's opens it with
+/// [`open_installer`], starts it while it holds it, and exits; the probe gives its own, which
+/// records what it would start.
+pub type StartInstaller<'a> = dyn Fn(&Installer) -> Result<(), Rejection> + Sync + 'a;
+
+/// The installer's command line after the program: `/S`, NSIS's silent install (NSIS manual
+/// §3.2); `/R`, which Tauri's NSIS template reads to start Delego again once installed, with the
+/// arguments of `/ARGS`: the same data folder, quoted (Tauri's `installer.nsi`, `.onInstSuccess`;
+/// FileFunc's `GetOptions` keeps the quotes, which do not surround the whole value). A Windows
+/// path holds no `"`, and no `/` once made absolute. The Delego the installer starts reads its
+/// arguments by Microsoft's rules, where backslashes right before a `"` escape it: those at the
+/// folder's end (`D:\`, or a folder named with a final `\`) are doubled, so the closing quote
+/// stays one (independent review of T7.8).
+pub fn installer_arguments(data_dir: &std::path::Path) -> String {
+    let data_dir = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let folder = data_dir.display().to_string();
+    let final_backslashes = folder.len() - folder.trim_end_matches('\\').len();
+    format!(
+        "/S /R /ARGS --data-dir \"{folder}{}\"",
+        "\\".repeat(final_backslashes)
+    )
+}
+
+/// `FILE_SHARE_READ` (learn.microsoft.com, `CreateFileW`): others may read the file, never
+/// write, rename or delete it, while it is open.
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+/// Opens the installer so that nothing can write, rename or delete it while the returned file is
+/// open, and checks that it is exactly what Core took out of the package: its size and SHA-256
+/// (the T7.7 review). The caller starts it while it holds the file; Windows then keeps the
+/// executable from being changed while it runs.
+pub fn open_installer(installer: &Installer) -> Result<std::fs::File, Rejection> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    let not_installed =
+        |why: String| Rejection::new("not_installed", format!("nothing was installed: {why}"));
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&installer.path)
+        .map_err(|error| not_installed(format!("the installer cannot be opened ({error})")))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| not_installed(format!("the installer cannot be read ({error})")))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        bytes += read as u64;
+    }
+    let sha256: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if bytes != installer.bytes || sha256 != installer.sha256 {
+        return Err(not_installed(
+            "the installer changed since Delego checked it".to_string(),
+        ));
+    }
+    Ok(file)
+}
+
+/// The native confirmation of an update (M7 T7.8): both versions, the key the package is signed
+/// with, the installer's size and SHA-256, and what happens to the work. Everything is Core's
+/// record of the signed manifest, never the file's name.
+pub fn render_update(checked: &delego_protocol::UpdateChecked) -> ConfirmationText {
+    let key = match checked.signed_with.as_str() {
+        "RELEASE" => "Delego's key",
+        _ => "Delego's test key (a development build)",
+    };
+    let version = shown(&checked.version);
+    let running = shown(&checked.running_version);
+    ConfirmationText {
+        title: "Delego: confirm an update".to_string(),
+        instruction: format!("Install Delego {version}?"),
+        content: format!(
+            "Delego {running} is running. This installs Delego {version}, from a package signed \
+             with {key} and checked by Delego.\n\
+             Its installer: {size}, SHA-256 {sha256}\n\
+             What happens: A backup is made first. Then work in progress pauses: Delego closes, the \
+             installer runs without asking anything, and Delego starts again by itself. Work in \
+             progress continues after the update. Approvals waiting for you stay waiting, for the \
+             same actions.\n\
+             If the installer does not finish, Delego does not start again by itself: open it, and \
+             it says how the update ended. Your data and the backup made first are kept.",
+            size = byte_words(checked.installer_bytes),
+            sha256 = shown(&checked.installer_sha256),
+        ),
+        confirm_label: format!("Install {version}"),
+        cancel_label: "Not now".to_string(),
+        verification: "I want to install this update now".to_string(),
+        // An update is bound by its subject (`confirmed`), not by a digest.
+        digest: String::new(),
+    }
+}
+
+/// A size as a person reads it.
+fn byte_words(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= MIB {
+        format!("{:.1} MiB ({bytes} bytes)", bytes as f64 / MIB as f64)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// Whether Core's `installer` is a plain file name: the shell joins it to the updates folder.
+fn plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && !name.starts_with('.')
+        && name.ends_with(".exe")
+}
+
+/// Installs an update from a file for the WebView (M7 T7.8, ADR-030): the person chooses the
+/// package in the shell's dialog; Core copies it into the updates folder and checks the copy;
+/// the native confirmation shows what Core read in its signed manifest; only then is
+/// `update.install` sent, with what the confirmation showed. Core records the intent, makes a
+/// backup, stops its worker and stops; the link waits for it and then starts no Core. The
+/// installer is then checked once more and started (`start`); the desktop exits after it.
+///
+/// Invariant: the WebView names no file and completes nothing; the installer started is the one
+/// Core checked, of the version the person confirmed, unchanged since.
+pub async fn install_update(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+    confirm: &Confirm<'_>,
+    start: &StartInstaller<'_>,
+) -> Result<Value, Rejection> {
+    parse::<UpdateArgs>(args)?;
+    let choice = choose(Pick::UpdatePackage)?.await.unwrap_or(None);
+    let path = chosen(choice, "no file was chosen; nothing was installed")?;
+    let envelope = link
+        .request(Message::UpdateCheck(delego_protocol::UpdateCheck { path }))
+        .await
+        .map_err(link_rejection)?;
+    let checked = match envelope.message {
+        Message::UpdateChecked(checked) => checked,
+        Message::Error(error) => return Err(core_rejection(&error)),
+        other => return Err(unexpected(&other, "update.checked")),
+    };
+    let confirmed = confirm(render_update(&checked))?.await.unwrap_or(false);
+    if !confirmed {
+        return Err(Rejection::new(
+            "not_confirmed",
+            "the update was not confirmed in the native window; nothing was installed",
+        ));
+    }
+    let mut install = delego_protocol::UpdateInstall {
+        update_id: checked.update_id.clone(),
+        version: checked.version.clone(),
+        installer_bytes: checked.installer_bytes,
+        installer_sha256: checked.installer_sha256.clone(),
+        confirmed: None,
+    };
+    install.confirmed = change_subject(&Message::UpdateInstall(install.clone()));
+    let envelope = link
+        .install_update(Message::UpdateInstall(install))
+        .await
+        .map_err(link_rejection)?;
+    let ready = match envelope.message {
+        Message::UpdateReady(ready) => ready,
+        Message::Error(error) => return Err(core_rejection(&error)),
+        other => return Err(unexpected(&other, "update.ready")),
+    };
+    let same = ready.version == checked.version
+        && ready.installer_bytes == checked.installer_bytes
+        && ready.installer_sha256 == checked.installer_sha256
+        && plain_file_name(&ready.installer);
+    if !same {
+        link.end_update();
+        return Err(Rejection::new(
+            "unexpected_answer",
+            "Core's answer is not the update that was confirmed; nothing was installed",
+        ));
+    }
+    let installer = Installer {
+        path: link.data_dir().join("updates").join(&ready.installer),
+        arguments: installer_arguments(link.data_dir()),
+        bytes: ready.installer_bytes,
+        sha256: ready.installer_sha256.clone(),
+    };
+    if let Err(rejection) = start(&installer) {
+        link.end_update();
+        return Err(rejection);
+    }
+    Ok(json!({
+        "kind": "update.started",
+        "body": {"version": ready.version, "from_version": ready.from_version}
+    }))
+}
+
+fn unexpected(answer: &Message, expected: &str) -> Rejection {
+    Rejection::new(
+        "unexpected_answer",
+        format!(
+            "Core answered `{}` where `{expected}` was expected",
+            answer.kind()
+        ),
+    )
 }
 
 /// The WebView's arguments of `table_save_csv`: only the table's artifact.
@@ -3782,6 +4028,7 @@ mod tests {
             subject,
             any_question: false,
             connection_name: None,
+            needs_new_approval: None,
         }
     }
 
@@ -5329,5 +5576,154 @@ Returns  passages	with pages.
                                        "deadline_ms": 60000}}}),
         );
         assert!(empty.is_err(), "a plan has a step");
+    }
+
+    // M7 T7.8: updates from a file.
+
+    #[test]
+    fn q08_an_update_is_chosen_only_in_the_shells_dialog() {
+        let refused = prepare("update_choose", json!({})).expect_err("a dialog command");
+        assert_eq!(refused.code, "dialog_command");
+        let refused = prepare("update_choose", json!({"path": r"C:\x.delego-package"}))
+            .expect_err("no path from the WebView");
+        assert_eq!(refused.code, "invalid_argument");
+        let prepared = prepare("update_get", json!({})).expect("prepared");
+        assert_eq!(prepared.answer_kind, "update.state");
+    }
+
+    #[test]
+    fn the_installer_runs_silently_and_starts_delego_again_on_the_same_data_folder() {
+        let dir = std::path::Path::new(r"C:\Users\me\Delego data");
+        assert_eq!(
+            installer_arguments(dir),
+            r#"/S /R /ARGS --data-dir "C:\Users\me\Delego data""#
+        );
+        // A relative folder is made absolute, as the installer runs from another folder.
+        let relative = installer_arguments(std::path::Path::new("data"));
+        let absolute = std::path::absolute("data").expect("absolute");
+        assert_eq!(
+            relative,
+            format!(r#"/S /R /ARGS --data-dir "{}""#, absolute.display())
+        );
+        // A folder named with a final `\`, or a drive's root: the backslashes before the closing
+        // quote are doubled, or the last would make that quote part of the folder's name for the
+        // Delego the installer starts (independent review of T7.8).
+        assert_eq!(
+            installer_arguments(std::path::Path::new(r"D:\DelegoData\")),
+            r#"/S /R /ARGS --data-dir "D:\DelegoData\\""#
+        );
+        assert_eq!(
+            installer_arguments(std::path::Path::new(r"D:\")),
+            r#"/S /R /ARGS --data-dir "D:\\""#
+        );
+    }
+
+    #[test]
+    fn an_installer_name_from_core_is_a_plain_file_name() {
+        assert!(plain_file_name("Delego_0.7.1_setup.exe"));
+        for bad in [
+            "",
+            r"..\Delego.exe",
+            "a/b.exe",
+            r"C:\x.exe",
+            "Delego_0.7.1_setup.msi",
+            ".exe",
+            "Delego 0.7.1.exe",
+        ] {
+            assert!(!plain_file_name(bad), "{bad:?}");
+        }
+    }
+
+    fn installer_file(name: &str, bytes: &[u8]) -> Installer {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir()
+            .join("delego-client-unit")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("Delego_0.7.1_setup.exe");
+        std::fs::write(&path, bytes).expect("written");
+        Installer {
+            path,
+            arguments: installer_arguments(&dir),
+            bytes: bytes.len() as u64,
+            sha256: Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_installer_is_held_against_writers_and_checked_before_it_starts() {
+        let installer = installer_file("held", b"MZ a stand-in installer");
+        let held = open_installer(&installer).expect("the same file");
+        // While it is held, nothing can write, rename or delete it.
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&installer.path)
+                .is_err()
+        );
+        assert!(std::fs::remove_file(&installer.path).is_err());
+        drop(held);
+        // A byte changed, or a size other than Core's, is refused.
+        std::fs::write(&installer.path, b"MZ a stand-in installeR").expect("changed");
+        let refused = open_installer(&installer).expect_err("changed");
+        assert_eq!(refused.code, "not_installed");
+        assert!(refused.message.contains("changed since"), "{refused:?}");
+        let mut shorter = installer.clone();
+        shorter.bytes -= 1;
+        assert!(open_installer(&shorter).is_err());
+        let mut gone = installer.clone();
+        gone.path = gone.path.with_file_name("missing.exe");
+        assert_eq!(
+            open_installer(&gone).expect_err("gone").code,
+            "not_installed"
+        );
+    }
+
+    #[test]
+    fn the_update_confirmation_says_both_versions_the_key_and_what_happens_to_the_work() {
+        let mut checked = delego_protocol::UpdateChecked {
+            update_id: "u1".to_string(),
+            version: "0.7.1".to_string(),
+            running_version: "0.7.0".to_string(),
+            installer_bytes: 5 * 1024 * 1024,
+            installer_sha256: "ab".repeat(32),
+            signed_with: "RELEASE".to_string(),
+        };
+        let text = render_update(&checked);
+        assert_eq!(text.instruction, "Install Delego 0.7.1?");
+        assert_eq!(text.confirm_label, "Install 0.7.1");
+        for words in [
+            "Delego 0.7.0 is running",
+            "installs Delego 0.7.1",
+            "signed with Delego's key and checked",
+            "5.0 MiB (5242880 bytes)",
+            &"ab".repeat(32),
+            "A backup is made first",
+            "work in progress pauses",
+            "continues after the update",
+            "Approvals waiting for you stay waiting",
+            // Only a finished install starts Delego again (Tauri's `.onInstSuccess`).
+            "If the installer does not finish, Delego does not start again by itself",
+            "the backup made first are kept",
+        ] {
+            assert!(
+                text.content.contains(words),
+                "{words:?} not in {}",
+                text.content
+            );
+        }
+        checked.signed_with = "TEST".to_string();
+        assert!(
+            render_update(&checked)
+                .content
+                .contains("Delego's test key")
+        );
+        // A version is shown as Core read it, never with hidden characters.
+        checked.version = "0.7.1\u{202E}".to_string();
+        assert!(!render_update(&checked).instruction.contains('\u{202E}'));
     }
 }

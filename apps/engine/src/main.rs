@@ -30,6 +30,7 @@ mod sealer;
 mod studio;
 mod tools;
 mod toolservers;
+mod update;
 mod verify;
 mod worker;
 

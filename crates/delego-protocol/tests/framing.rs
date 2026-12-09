@@ -50,6 +50,17 @@ impl Read for Budgeted<'_> {
     }
 }
 
+fn update_checked() -> UpdateChecked {
+    UpdateChecked {
+        update_id: "u1".to_string(),
+        version: "0.7.1".to_string(),
+        running_version: "0.7.0".to_string(),
+        installer_bytes: 4096,
+        installer_sha256: "ab".repeat(32),
+        signed_with: "RELEASE".to_string(),
+    }
+}
+
 fn account_view() -> AccountView {
     AccountView {
         account_id: "c".to_string(),
@@ -181,6 +192,9 @@ fn round_trip_of_every_message_kind() {
                     name: "w2-test".to_string(),
                     removed: false,
                 }),
+                needs_new_approval: Some(
+                    "`fake.write_idempotent` changed since this action was asked for".to_string(),
+                ),
             }],
         }),
         Message::ApprovalDecide(ApprovalDecide {
@@ -1003,6 +1017,41 @@ fn round_trip_of_every_message_kind() {
                 credential_ref: "delego/provider/hosted".to_string(),
                 status: "MISSING".to_string(),
             }],
+        }),
+        Message::UpdateCheck(UpdateCheck {
+            path: r"C:\Downloads\Delego_0.7.1.delego-package".to_string(),
+        }),
+        Message::UpdateChecked(update_checked()),
+        Message::UpdateInstall(UpdateInstall {
+            update_id: "u1".to_string(),
+            version: "0.7.1".to_string(),
+            installer_bytes: 4096,
+            installer_sha256: "ab".repeat(32),
+            confirmed: Some(serde_json::json!({"change": "update.install"})),
+        }),
+        Message::UpdateReady(UpdateReady {
+            update_id: "u1".to_string(),
+            version: "0.7.1".to_string(),
+            from_version: "0.7.0".to_string(),
+            installer: "Delego_0.7.1_setup.exe".to_string(),
+            installer_bytes: 4096,
+            installer_sha256: "ab".repeat(32),
+            backup_id: "b1".to_string(),
+        }),
+        Message::UpdateGet(UpdateGet {}),
+        Message::UpdateState(UpdateState {
+            running_version: "0.7.0".to_string(),
+            trusted_key: "RELEASE".to_string(),
+            checked: Some(update_checked()),
+            last: Some(UpdateOutcome {
+                update_id: "u0".to_string(),
+                from_version: "0.6.9".to_string(),
+                to_version: "0.7.0".to_string(),
+                outcome: "INSTALLED".to_string(),
+                at_ms: 1,
+                backup_id: Some("b0".to_string()),
+                reason: None,
+            }),
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();

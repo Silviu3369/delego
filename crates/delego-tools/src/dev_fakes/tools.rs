@@ -104,6 +104,21 @@ impl Core {
     }
 }
 
+/// The environment variable a test sets to play a newer build whose fake tools changed their
+/// contract (M7 T7.8): their version, `1` otherwise. Core and the worker it starts read the same.
+pub const FAKE_TOOL_VERSION_ENV: &str = "DELEGO_DEV_FAKE_TOOL_VERSION";
+
+/// The fake tools' version: [`FAKE_TOOL_VERSION_ENV`] when it holds one to eight ASCII digits,
+/// else `1`.
+fn fake_version() -> String {
+    std::env::var(FAKE_TOOL_VERSION_ENV)
+        .ok()
+        .filter(|version| {
+            (1..=8).contains(&version.len()) && version.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .unwrap_or_else(|| "1".to_string())
+}
+
 /// A local, idempotent, not queryable tool; each fake overrides what differs.
 fn descriptor(
     id: &str,
@@ -114,7 +129,7 @@ fn descriptor(
 ) -> ToolDescriptor {
     ToolDescriptor {
         id: id.to_string(),
-        version: "1".to_string(),
+        version: fake_version(),
         operation: operation.to_string(),
         description: description.to_string(),
         class,

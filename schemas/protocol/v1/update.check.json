@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `update.check` (M7 T7.8, ADR-030): Core copies the file at `path` (a full path, from\nthe shell's Windows open dialog; the WebView never names one) into `<data folder>\\updates`,\nchecks the copy (`delego_package::check_package`) against the key this build trusts and the\nversion it runs, and takes the installer out of it. Only the copy is ever used.",
+  "properties": {
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "UpdateCheck",
+  "type": "object"
+}

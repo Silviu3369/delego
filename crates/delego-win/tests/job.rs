@@ -2,11 +2,12 @@
 //! job allows breakaway (architecture.md §5.1, §5.2).
 //!
 //! The test binary runs itself in other roles, chosen by environment variables: a "sleeper"
-//! that writes a heartbeat until told to stop, and a "launcher" that starts a sleeper with
-//! `spawn_detached` and then waits to be killed.
+//! that writes a heartbeat until told to stop, a "launcher" that starts a sleeper with
+//! `spawn_detached` and then waits to be killed, and an "installer launcher" that starts one
+//! with `spawn_outside_job`, as the desktop starts an update's installer (M7 T7.8).
 #![cfg(windows)]
 
-use delego_win::{Detachment, KillOnCloseJob, spawn_detached};
+use delego_win::{Detachment, KillOnCloseJob, spawn_detached, spawn_outside_job};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -77,9 +78,32 @@ fn role_launcher() {
     std::thread::sleep(Duration::from_secs(30));
 }
 
+/// Role "installer launcher": starts a sleeper the way the desktop starts an update's
+/// installer, reports whether it started, and waits.
+#[test]
+fn role_installer_launcher() {
+    if std::env::var(ROLE).as_deref() != Ok("installer-launcher") {
+        return;
+    }
+    let mut sleeper = me("role_sleeper");
+    sleeper.env(ROLE, "sleeper").stdout(Stdio::null());
+    match spawn_outside_job(&mut sleeper) {
+        Ok(_child) => println!("outside=started"),
+        Err(_) => println!("outside=refused"),
+    }
+    std::thread::sleep(Duration::from_secs(30));
+}
+
 fn start_launcher_in(job: &KillOnCloseJob, dir: &Path) -> (Child, String) {
-    let mut launcher = me("role_launcher");
-    launcher.env(ROLE, "launcher").env(DIR, dir);
+    start_role_in(job, dir, "launcher", "detachment=")
+}
+
+/// Starts the test binary as `role` in `job` and returns it with the line it reported after
+/// `key`.
+fn start_role_in(job: &KillOnCloseJob, dir: &Path, role: &str, key: &str) -> (Child, String) {
+    let test = format!("role_{}", role.replace('-', "_"));
+    let mut launcher = me(&test);
+    launcher.env(ROLE, role).env(DIR, dir);
     // The launcher is put in the job right after it starts, before it starts the sleeper (it
     // only does so once it runs its test, well after this call returns).
     let mut child = launcher.spawn().expect("launcher");
@@ -87,7 +111,7 @@ fn start_launcher_in(job: &KillOnCloseJob, dir: &Path) -> (Child, String) {
     let mut output = String::new();
     let deadline = Instant::now() + Duration::from_secs(30);
     let stdout = child.stdout.as_mut().expect("stdout");
-    while !output.contains("detachment=") {
+    while !output.contains(key) {
         assert!(
             Instant::now() < deadline,
             "the launcher did not report: {output}"
@@ -109,10 +133,10 @@ fn start_launcher_in(job: &KillOnCloseJob, dir: &Path) -> (Child, String) {
     }
     // The test harness prints the test name on the same line, before the report.
     let line = output
-        .split("detachment=")
+        .split(key)
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
-        .map(|value| format!("detachment={value}"))
+        .map(|value| format!("{key}{value}"))
         .unwrap_or_default();
     (child, line)
 }
@@ -174,4 +198,31 @@ fn core_inside_a_launcher_job_that_forbids_breakaway_says_so() {
         !alive(&dir),
         "inside the job, Core stops with it: hence the notice"
     );
+}
+
+/// M7 T7.8 (independent review): an update's installer never starts inside a launcher's job it
+/// cannot leave, where closing that job would stop it half way through the install.
+#[test]
+fn an_installer_is_never_started_inside_a_launcher_job_that_forbids_breakaway() {
+    let dir = temp_dir("installer-inside");
+    let job = KillOnCloseJob::new(false).expect("job");
+    let (mut launcher, line) = start_role_in(&job, &dir, "installer-launcher", "outside=");
+    assert_eq!(line, "outside=refused");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(heartbeat(&dir), 0, "nothing was started");
+    drop(job);
+    launcher.wait().expect("launcher killed");
+}
+
+#[test]
+fn an_installer_leaves_a_launcher_job_that_allows_breakaway_and_survives_it() {
+    let dir = temp_dir("installer-outside");
+    let job = KillOnCloseJob::new(true).expect("job");
+    let (mut launcher, line) = start_role_in(&job, &dir, "installer-launcher", "outside=");
+    assert_eq!(line, "outside=started");
+    wait_for_heartbeat(&dir);
+    drop(job);
+    launcher.wait().expect("launcher killed");
+    assert!(alive(&dir), "the installer survived the launcher's job");
+    stop(&dir);
 }

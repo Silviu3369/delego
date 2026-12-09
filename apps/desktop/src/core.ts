@@ -89,7 +89,9 @@ export type Command =
   | "workspace_get"
   | "workspace_new"
   | "restore_choose"
-  | "credential_list";
+  | "credential_list"
+  | "update_get"
+  | "update_choose";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -154,6 +156,32 @@ export type CredentialView = {
 };
 
 export type CredentialListing = { credentials: CredentialView[] };
+
+/** M7 T7.8: a package Core checked, from its signed manifest. */
+export type UpdateChecked = {
+  update_id: string;
+  version: string;
+  running_version: string;
+  installer_bytes: number;
+  installer_sha256: string;
+  signed_with: string;
+};
+
+/** M7 T7.8: how the last update ended, as the start after it found it. */
+export type UpdateOutcome = {
+  update_id: string;
+  from_version: string;
+  to_version: string;
+  outcome: "INSTALLED" | "NOT_INSTALLED" | "NOT_STARTED" | "RESTORED" | string;
+  at_ms: number;
+  backup_id?: string;
+  reason?: string;
+};
+
+export type UpdateState = { running_version: string; trusted_key: string; checked?: UpdateChecked; last?: UpdateOutcome };
+
+/** M7 T7.8: the shell's answer once the installer started; the window closes right after. */
+export type UpdateStarted = { version: string; from_version: string };
 
 export type BackupVerified = { ok: boolean; problems: string[]; files: number; bytes: number; backup?: BackupView };
 
@@ -316,6 +344,9 @@ export type ApprovalView = {
   /** M7 T7.2: the account or tool server the subject's `connection` names, as Core's records
    * name that exact id: the name the person gave it, and whether it is removed. */
   connection_name?: { kind: string; name: string; removed: boolean };
+  /** M7 T7.8: why approving this would not run it (its tool changed since, after an update
+   * say), so it needs a new approval; Core refuses to approve it, denying closes it. */
+  needs_new_approval?: string;
 };
 
 export type ArtifactSummary = {

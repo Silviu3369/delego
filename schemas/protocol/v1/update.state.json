@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "UpdateChecked": {
+      "additionalProperties": false,
+      "description": "Body of `update.checked`: the package was accepted. Everything here is from its signed\nmanifest or from the running build, never from the file's name.",
+      "properties": {
+        "installer_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "installer_sha256": {
+          "description": "SHA-256 of the installer, lowercase hex.",
+          "type": "string"
+        },
+        "running_version": {
+          "description": "The version Core runs.",
+          "type": "string"
+        },
+        "signed_with": {
+          "description": "The key the package's signature verified with: `RELEASE` (Delego's) or `TEST` (a\ndevelopment build's test key).",
+          "type": "string"
+        },
+        "update_id": {
+          "description": "Names this check: `update.install` installs only what it accepted.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version the package holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "update_id",
+        "version",
+        "running_version",
+        "installer_bytes",
+        "installer_sha256",
+        "signed_with"
+      ],
+      "type": "object"
+    },
+    "UpdateOutcome": {
+      "additionalProperties": false,
+      "description": "How the last update ended, as the start after it found it.",
+      "properties": {
+        "at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "backup_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from_version": {
+          "type": "string"
+        },
+        "outcome": {
+          "description": "`INSTALLED`, `NOT_INSTALLED` (Core stopped for it, and the same version started again),\n`NOT_STARTED` (it ended before Core stopped: its backup failed, or Core stopped first) or\n`RESTORED` (the workspace was restored from a backup made during it, which cannot say how\nit ended).",
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_version": {
+          "type": "string"
+        },
+        "update_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "update_id",
+        "from_version",
+        "to_version",
+        "outcome",
+        "at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `update.state`: the version Core runs, the key it trusts, the package it checked and\nnot yet installed, and how the last update ended.",
+  "properties": {
+    "checked": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UpdateChecked"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UpdateOutcome"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "running_version": {
+      "type": "string"
+    },
+    "trusted_key": {
+      "description": "`RELEASE` or `TEST`, as in `update.checked`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "running_version",
+    "trusted_key"
+  ],
+  "title": "UpdateState",
+  "type": "object"
+}

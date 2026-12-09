@@ -72,6 +72,9 @@ pub enum CtlCommand {
     /// Update packages (M7 T7.7, ADR-030), checked here without Core.
     #[command(subcommand)]
     Package(PackageCommand),
+    /// Updates (M7 T7.8): installed only from the desktop's "Install an update from a file…".
+    #[command(subcommand)]
+    Update(UpdateCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
@@ -92,6 +95,13 @@ pub enum PackageCommand {
     /// Checks an update package against the key this build trusts and the version it runs, as
     /// Core's update does (T7.8), and prints the result; exit code 1 when it is refused.
     Check { file: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UpdateCommand {
+    /// The version Core runs, the key it trusts, the package it checked and has not installed,
+    /// and how the last update ended (`INSTALLED`, `NOT_INSTALLED` or `NOT_STARTED`).
+    Show,
 }
 
 #[derive(Debug, Subcommand)]
@@ -714,6 +724,15 @@ async fn link_probe(paths: &Paths) -> Result<u8, String> {
             println!("{line}");
             continue;
         }
+        // `update <confirm|cancel> <package>` (M7 T7.8): the shell's "Install an update from a
+        // file…", the package standing in for the file chosen in its dialog and the word for the
+        // person's answer in its native confirmation. The installer is opened and checked as the
+        // desktop does before it starts it, then recorded instead of started. The link is then
+        // asked for Core once more, as the window would.
+        if let Some(rest) = line.strip_prefix("update ") {
+            println!("{}", update_probe(&link, rest).await?);
+            continue;
+        }
         // `call <command> <arguments as JSON>`: through the shell's command surface.
         if let Some(rest) = line.strip_prefix("call ") {
             let (command, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
@@ -754,6 +773,118 @@ async fn link_probe(paths: &Paths) -> Result<u8, String> {
         println!("{line}");
     }
     Ok(0)
+}
+
+/// One `update <confirm|cancel|confirm-when-released> <package>` line of `link_probe` (M7 T7.8),
+/// as one JSON value: the outcome, what the native confirmation showed, the installer that would
+/// start, whether the link holds off Core, what a request after it got, and any Core the link
+/// started. `confirm-when-released` writes `probe-confirm.shown` in the data folder once the
+/// confirmation is shown, and confirms once `probe-confirm.hold` is gone from it (at most a
+/// minute), so a test can act while a person reads the confirmation.
+#[cfg(feature = "dev-fakes")]
+async fn update_probe(
+    link: &delego_client::CoreLink,
+    rest: &str,
+) -> Result<serde_json::Value, String> {
+    use delego_client::shell::{ConfirmationText, Installer, Pick, Rejection};
+    use delego_protocol::HealthGet;
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+    let (word, package) = rest
+        .split_once(' ')
+        .ok_or("update: `confirm` or `cancel`, then the package")?;
+    let (yes, held_by) = match word {
+        "confirm" => (true, None),
+        "cancel" => (false, None),
+        "confirm-when-released" => (true, Some(link.data_dir().to_path_buf())),
+        other => {
+            return Err(format!(
+                "update: `{other}` is not `confirm`, `cancel` or `confirm-when-released`"
+            ));
+        }
+    };
+    let chosen = std::path::PathBuf::from(package);
+    let choose = |_: Pick| {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let _ = sender.send(Some(chosen.clone()));
+        Ok(receiver)
+    };
+    let shown: Mutex<Option<Value>> = Mutex::new(None);
+    let confirm = |text: ConfirmationText| {
+        if let Ok(mut shown) = shown.lock() {
+            *shown = Some(json!({
+                "title": text.title,
+                "instruction": text.instruction,
+                "content": text.content,
+                "confirm_label": text.confirm_label,
+                "verification": text.verification,
+            }));
+        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        match &held_by {
+            None => {
+                let _ = sender.send(yes);
+            }
+            Some(data) => {
+                let _ = std::fs::write(data.join("probe-confirm.shown"), b"");
+                let hold = data.join("probe-confirm.hold");
+                std::thread::spawn(move || {
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    while hold.exists() && std::time::Instant::now() < until {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    let _ = sender.send(yes);
+                });
+            }
+        }
+        Ok(receiver)
+    };
+    let started: Mutex<Option<Value>> = Mutex::new(None);
+    let start = |installer: &Installer| -> Result<(), Rejection> {
+        // As the desktop: opened so that nothing can write it, checked, and held while it would
+        // start. Whether a writer is refused meanwhile is recorded.
+        let held = delego_client::shell::open_installer(installer)?;
+        let write_refused = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&installer.path)
+            .is_err();
+        drop(held);
+        if let Ok(mut started) = started.lock() {
+            *started = Some(json!({
+                "installer": installer.path.display().to_string(),
+                "arguments": installer.arguments,
+                "bytes": installer.bytes,
+                "sha256": installer.sha256,
+                "write_refused": write_refused,
+            }));
+        }
+        Ok(())
+    };
+    let outcome =
+        delego_client::shell::install_update(link, json!({}), &choose, &confirm, &start).await;
+    let held = link.is_updating();
+    let after = match link.request(Message::HealthGet(HealthGet {})).await {
+        Ok(envelope) => envelope.message.kind().to_string(),
+        Err(error) => error.to_string(),
+    };
+    let after_started_pid = link.started_core().await.map(|(pid, _)| pid);
+    let taken = |cell: &Mutex<Option<Value>>| {
+        cell.lock()
+            .ok()
+            .and_then(|mut value| value.take())
+            .unwrap_or(Value::Null)
+    };
+    let (confirmation, started) = (taken(&shown), taken(&started));
+    let mut line = match outcome {
+        Ok(answer) => json!({"ok": true, "answer": answer}),
+        Err(rejection) => json!({"ok": false, "rejection": rejection}),
+    };
+    line["confirmation"] = confirmation;
+    line["started"] = started;
+    line["held"] = json!(held);
+    line["after"] = json!(after);
+    line["after_started_pid"] = json!(after_started_pid);
+    Ok(line)
 }
 
 fn absolute(path: &std::path::Path) -> Result<String, String> {
@@ -1122,6 +1253,9 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::ProviderResume(delego_protocol::ProviderResume {
                 provider_id: id.clone(),
             })
+        }
+        CtlCommand::Update(UpdateCommand::Show) => {
+            Message::UpdateGet(delego_protocol::UpdateGet {})
         }
         CtlCommand::Key(KeyCommand::List) => {
             Message::CredentialList(delego_protocol::CredentialList {})

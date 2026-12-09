@@ -30,8 +30,9 @@ utils_sha256="5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709"
 utils_path="$tools/NSIS/Plugins/x86-unicode/additional/nsis_tauri_utils.dll"
 
 # Strings only test-support code puts in an executable: failpoints, the fake tools and models,
-# the development clock and sealer, the testkit (checked on a development build, M7 T7.6).
-test_markers=(DELEGO_FAILPOINTS dev-effects.log fake.write_idempotent dev-clock dev-sealer delego-testkit delego_testkit)
+# the development clock and sealer, the testkit (checked on a development build, M7 T7.6); the
+# version a development build plays and its fake tools' version (M7 T7.8).
+test_markers=(DELEGO_FAILPOINTS dev-effects.log fake.write_idempotent dev-clock dev-sealer delego-testkit delego_testkit dev-version DELEGO_DEV_FAKE_TOOL_VERSION)
 
 # The update package keys (M7 T7.7), read from crates/delego-package/src/lib.rs: a release build
 # holds the release public key and nothing of the test key (its seeds and its public half).

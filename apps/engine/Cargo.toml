@@ -176,6 +176,13 @@ required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 name = "migration"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
+# Updates from a file (M7 T7.8, gate Q16's scripted part): the shell's install through
+# `ctl link-probe` with packages signed with the test key, a failpoint that fails the backup
+# before the update, and the fake tools played as a newer build's.
+[[test]]
+name = "update"
+required-features = ["dev-approvals", "dev-fakes", "failpoints"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

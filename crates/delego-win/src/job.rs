@@ -94,3 +94,23 @@ pub fn spawn_detached(command: &mut Command) -> io::Result<(Child, Detachment)> 
         Err(error) => Err(error),
     }
 }
+
+/// Starts `command` outside the launcher's job (`CREATE_BREAKAWAY_FROM_JOB`), or not at all: an
+/// update's installer (M7 T7.8). Inside a job the shell cannot leave, closing that job would stop
+/// the installer half way through the install, so a job that forbids leaving it refuses the
+/// start (independent review of T7.8). Like [`spawn_detached`], with no console window.
+pub fn spawn_outside_job(command: &mut Command) -> io::Result<Child> {
+    match command
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(child) => Ok(child),
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Windows refused to start it outside the job Delego runs in (access denied)",
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}

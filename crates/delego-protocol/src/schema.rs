@@ -31,6 +31,7 @@ use crate::message::{
     RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled,
     RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated,
     SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
+    UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall, UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -385,6 +386,18 @@ enum Kind {
     CredentialList,
     #[serde(rename = "credential.listing")]
     CredentialListing,
+    #[serde(rename = "update.check")]
+    UpdateCheck,
+    #[serde(rename = "update.checked")]
+    UpdateChecked,
+    #[serde(rename = "update.install")]
+    UpdateInstall,
+    #[serde(rename = "update.ready")]
+    UpdateReady,
+    #[serde(rename = "update.get")]
+    UpdateGet,
+    #[serde(rename = "update.state")]
+    UpdateState,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -594,5 +607,11 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             "credential.listing.json",
             value(schema_for!(CredentialListing)),
         ),
+        ("update.check.json", value(schema_for!(UpdateCheck))),
+        ("update.checked.json", value(schema_for!(UpdateChecked))),
+        ("update.install.json", value(schema_for!(UpdateInstall))),
+        ("update.ready.json", value(schema_for!(UpdateReady))),
+        ("update.get.json", value(schema_for!(UpdateGet))),
+        ("update.state.json", value(schema_for!(UpdateState))),
     ]
 }

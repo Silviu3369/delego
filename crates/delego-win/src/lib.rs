@@ -1,4 +1,4 @@
-//! Windows APIs: named-pipe security, process identity, job objects. The only crate allowed
+//! Windows APIs: named-pipe security, process identity, job objects, waiting for a process. The only crate allowed
 //! `unsafe` (architecture.md §6).
 //!
 //! Every `unsafe` block is as small as the call it wraps and says, in a `// SAFETY:` comment,
@@ -19,14 +19,18 @@ mod identity;
 mod job;
 #[cfg(windows)]
 mod pipe;
+#[cfg(windows)]
+mod process;
 #[cfg(all(windows, feature = "dialogs"))]
 pub mod prompt;
 
 #[cfg(windows)]
 pub use identity::{canonical_sid, current_user_sid, process_image_path, process_user_sid};
 #[cfg(windows)]
-pub use job::{Detachment, KillOnCloseJob, spawn_detached};
+pub use job::{Detachment, KillOnCloseJob, spawn_detached, spawn_outside_job};
 #[cfg(windows)]
 pub use pipe::{
     create_pipe_server, pipe_client_process_id, pipe_dacl_sddl, pipe_server_process_id,
 };
+#[cfg(windows)]
+pub use process::ProcessWaiter;

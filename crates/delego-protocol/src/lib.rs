@@ -54,6 +54,7 @@ pub use message::{
     ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, ToolList, ToolListing, ToolReview,
     ToolReviewed, ToolServerAdd, ToolServerAdded, ToolServerList, ToolServerListing,
     ToolServerRefresh, ToolServerRefreshed, ToolServerRemove, ToolServerRemoved, ToolServerView,
-    ToolView, WatchedItem, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    ToolView, UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall, UpdateOutcome, UpdateReady,
+    UpdateState, WatchedItem, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
     change_subject, widens,
 };

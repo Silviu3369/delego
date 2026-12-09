@@ -100,7 +100,11 @@ export function ApprovalRow({
       });
   };
   const subject = subjectOf(approval);
-  const grantable = typeof subject.connection === "string" && typeof subject.destination === "string" && subject.destination !== "";
+  // M7 T7.8: an action whose tool changed since it was asked for cannot be approved; Core says
+  // why, and only Deny is offered.
+  const stale = approval.needs_new_approval;
+  const grantable =
+    stale === undefined && typeof subject.connection === "string" && typeof subject.destination === "string" && subject.destination !== "";
   return (
     <DelegoCard
       label="Delego asks you"
@@ -117,7 +121,7 @@ export function ApprovalRow({
           <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => decide("deny")}>
             Deny
           </button>
-          <button type="button" className="btn btn-auth" disabled={busy} onClick={() => decide("approve")}>
+          <button type="button" className="btn btn-auth" disabled={busy || stale !== undefined} onClick={() => decide("approve")}>
             Approve
           </button>
         </>
@@ -125,6 +129,11 @@ export function ApprovalRow({
     >
       <p className="ask-q">{approvalText(approval)}</p>
       <p>{`Why: ${reasonText(approval.reason)}`}</p>
+      {stale !== undefined && (
+        <p role="alert">
+          {stale}
+        </p>
+      )}
       {detailed && (
         <Facts
           rows={[
@@ -163,7 +172,11 @@ export function ApprovalRow({
           ))}
         </div>
       )}
-      <p className="small muted">Approving opens a Windows confirmation outside this window; only that confirmation approves.</p>
+      <p className="small muted">
+        {stale === undefined
+          ? "Approving opens a Windows confirmation outside this window; only that confirmation approves."
+          : "Deny closes it; the task goes on without this action."}
+      </p>
       {outcome && (
         <p role="status" className="outcome">
           {outcome}

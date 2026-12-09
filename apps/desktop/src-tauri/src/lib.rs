@@ -14,7 +14,7 @@
 
 use delego_client::CoreLink;
 use delego_client::shell::{
-    self, ConfirmationText, EnteredKey, KeyFor, KeyPrompt, Pick, Rejection,
+    self, ConfirmationText, EnteredKey, Installer, KeyFor, KeyPrompt, Pick, Rejection,
 };
 use delego_protocol::{HealthGet, Message};
 use serde_json::Value;
@@ -139,6 +139,14 @@ pub fn native_chooser() -> ChoosePath {
             // M7 T7.4: the backup to restore; the engine checks it whole before copying.
             Pick::RestoreFolder => delego_win::files::Choice::Folder {
                 title: "Delego: choose the backup to restore (a delego-backup-… folder)",
+            },
+            // M7 T7.8: an update package; Core copies and checks it before anything else.
+            Pick::UpdatePackage => delego_win::files::Choice::File {
+                title: "Delego: install an update from a file",
+                filters: &[(
+                    "Delego update packages (*.delego-package)",
+                    "*.delego-package",
+                )],
             },
             // M5 T5.6: where to save a table's CSV copy; the shell writes it.
             Pick::TableCsv => {
@@ -313,6 +321,44 @@ async fn account_remove(link: Link<'_>, args: Value) -> Answer {
 struct Choosers {
     choose: ChoosePath,
     open: Arc<AtomicBool>,
+}
+
+/// Starts an update's installer once Core has stopped for it (M7 T7.8). The application's is
+/// [`native_installer`]; the Q8 tests give their own.
+pub type StartUpdate = Arc<dyn Fn(&Installer) -> Result<(), Rejection> + Send + Sync>;
+
+/// Opens the installer so that nothing can write it, checks its size and SHA-256 once more
+/// (`delego_client::shell::open_installer`), and, while it holds it, starts it outside the
+/// shell's job with exactly `"<installer>" <arguments>`: silent, Delego started again on the
+/// same data folder once installed. The shell then exits (`update_choose`). Never inside a job
+/// the shell cannot leave, where closing it would stop the install half way (independent review
+/// of T7.8): then nothing is started, and the window says why.
+pub fn native_installer() -> StartUpdate {
+    Arc::new(|installer: &Installer| {
+        use std::os::windows::process::CommandExt;
+        let _held = shell::open_installer(installer)?;
+        let mut command = std::process::Command::new(&installer.path);
+        command
+            .raw_arg(&installer.arguments)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        delego_win::spawn_outside_job(&mut command)
+            .map(|_| ())
+            .map_err(|error| Rejection {
+                code: "not_installed".to_string(),
+                message: format!(
+                    "nothing was installed: the installer did not start ({error}). If Delego was \
+                     started from another program, open it from the Start menu and install the \
+                     update again"
+                ),
+            })
+    })
+}
+
+/// The installer start in use (M7 T7.8).
+struct Installers {
+    start: StartUpdate,
 }
 
 /// The confirmation in use, and whether one is open: one at a time, so a compromised WebView
@@ -723,6 +769,36 @@ async fn credential_list(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "credential_list", args).await
 }
 
+/// The version Core runs and how the last update ended (M7 T7.8).
+#[tauri::command]
+async fn update_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "update_get", args).await
+}
+
+/// Installs an update from a file the person chooses in the native dialog (M7 T7.8, ADR-030):
+/// Core checks it, the native confirmation shows it, Core stops for it, and the shell starts
+/// its installer and exits; the installer starts Delego again
+/// (`delego_client::shell::install_update`).
+#[tauri::command]
+async fn update_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    confirmations: State<'_, Confirmations>,
+    installers: State<'_, Installers>,
+    args: Value,
+) -> Answer {
+    let choose = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    let confirm = |text: ConfirmationText| ask_to_confirm(&app, &confirmations, text);
+    let start = |installer: &Installer| (installers.start)(installer);
+    let answer = shell::install_update(link.inner(), args, &choose, &confirm, &start).await;
+    if answer.is_ok() {
+        // The installer replaces this executable; it starts Delego again once it is done.
+        app.exit(0);
+    }
+    answer
+}
+
 #[tauri::command]
 async fn backup_list(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "backup_list", args).await
@@ -856,9 +932,13 @@ pub fn build<R: Runtime>(
     choose_path: ChoosePath,
     prompt_key: PromptKey,
     store_key: StoreKey,
+    start_update: StartUpdate,
 ) -> tauri::Result<App<R>> {
     builder
         .manage(link)
+        .manage(Installers {
+            start: start_update,
+        })
         .manage(Confirmations {
             show: show_confirmation,
             open: Arc::new(AtomicBool::new(false)),
@@ -952,6 +1032,8 @@ pub fn build<R: Runtime>(
             workspace_new,
             restore_choose,
             credential_list,
+            update_get,
+            update_choose,
             plan_stop,
             plan_retry,
             plan_propose,
@@ -993,6 +1075,7 @@ pub fn run() {
         native_chooser(),
         native_key_prompt(),
         native_key_store(),
+        native_installer(),
     )
     .expect("the Tauri application failed to start");
     // Reaching Core starts it when it is not running; the screens (T3.6) show the outcome,
