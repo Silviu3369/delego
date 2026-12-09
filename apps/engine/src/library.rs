@@ -416,7 +416,8 @@ pub fn enable_skill(
             return Err((
                 ErrorCode::Conflict,
                 format!(
-                    "the skill requests {}, which agents may not use yet: a tool server's tool                      is used only once you approve it (Connections, Tool servers)",
+                    "the skill requests {}, which agents may not use yet: a tool server's tool \
+                     is used only once you approve it (Connections, Tool servers)",
                     named.join(", ")
                 ),
             ));

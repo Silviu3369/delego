@@ -227,7 +227,8 @@ fn check_pin(
         || pin.profile_version != Some(profile.version)
     {
         return Err(PinProblem::Unavailable(format!(
-            "the run was pinned to {}/{} with protocol {:?}, adapter {:?}, profile {:?}; now              protocol {}, adapter {:?}, profile {} (qualify the model again, or start a new run)",
+            "the run was pinned to {}/{} with protocol {:?}, adapter {:?}, profile {:?}; now \
+             protocol {}, adapter {:?}, profile {} (qualify the model again, or start a new run)",
             pin.provider,
             pin.model,
             pin.protocol,

@@ -1801,7 +1801,8 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 .as_str()
                 .map_or("the agent's".to_string(), shown);
             let inbox = if routine.inbox.is_some() {
-                "Inbox: each firing names the files new in the inbox since it last looked (up to                  20); none of what is there now; when nothing is new, no task.\n"
+                "Inbox: each firing names the files new in the inbox since it last looked (up to \
+                 20); none of what is there now; when nothing is new, no task.\n"
             } else {
                 ""
             };
@@ -3339,7 +3340,8 @@ pub async fn enter_key(
         Rejection::new(
             "not_resumed",
             format!(
-                "the key was stored, but Delego could not tell the runs waiting for the                  provider: {why}; enter the key again to retry"
+                "the key was stored, but Delego could not tell the runs waiting for the \
+                 provider: {why}; enter the key again to retry"
             ),
         )
     };

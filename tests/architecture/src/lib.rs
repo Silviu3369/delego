@@ -918,6 +918,166 @@ pub fn check_workload_terms(files: &[SourceFile]) -> Vec<Violation> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Broken line continuations in string literals (found 9 Dec 2026, after M7 T7.8).
+// ---------------------------------------------------------------------------------------------
+
+/// The fewest spaces in a row, after another character on the same line of a string literal,
+/// that count as a broken line continuation. A `\` at the end of a line drops the next line's
+/// indentation from the string; an edit that loses the `\` but keeps the line break's removal
+/// leaves that indentation in the middle of a sentence, and a message then shows a row of
+/// spaces. The six found on 9 Dec 2026 had 14 to 22 (the continuation line's indentation and
+/// the space before the `\`); columns aligned inside our strings use fewer, the widest (in
+/// `live_check`) eleven.
+pub const STRAY_SPACES: usize = 12;
+
+/// No string literal in Rust source has `STRAY_SPACES` spaces in a row between two other
+/// characters of one line. An escape counts as a character, a continuation's `\` too: the
+/// spaces before it stay in the string. Comments, character literals and raw strings are not
+/// scanned (nested block comments are not handled; our code has none); the
+/// indentation that starts a line of a multi-line string (our SQL) follows a line break, not
+/// another character, and is not counted.
+pub fn check_stray_spaces_in_strings(files: &[SourceFile]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for file in files.iter().filter(|file| file.path.ends_with(".rs")) {
+        for line in lines_with_stray_spaces(&file.content) {
+            violations.push(format!(
+                "{}:{line}: a row of spaces inside a string literal; a line continuation (`\\` at the end of a line) was probably lost",
+                file.path
+            ));
+        }
+    }
+    violations
+}
+
+/// The lines (counted from 1) on which a normal string literal has a row of `STRAY_SPACES`
+/// spaces between two other characters, each line once.
+fn lines_with_stray_spaces(content: &str) -> Vec<usize> {
+    let chars: Vec<char> = content.chars().collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let next = chars.get(i + 1).copied();
+        i = match chars[i] {
+            '/' if next == Some('/') => end_of_line(&chars, i),
+            '/' if next == Some('*') => end_of_block_comment(&chars, i + 2),
+            '"' => end_of_string(&chars, i + 1, &mut found),
+            '\'' => end_of_quote(&chars, i),
+            'r' | 'b' | 'c' if !is_identifier_char(i.checked_sub(1).map(|at| chars[at])) => {
+                end_of_raw_string(&chars, i).unwrap_or(i + 1)
+            }
+            _ => i + 1,
+        };
+    }
+    let mut lines: Vec<usize> = found
+        .iter()
+        .map(|&at| 1 + chars[..at].iter().filter(|&&c| c == '\n').count())
+        .collect();
+    lines.dedup();
+    lines
+}
+
+fn is_identifier_char(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// The index of the line break that ends the line at `from`, or the end of the text.
+fn end_of_line(chars: &[char], from: usize) -> usize {
+    (from..chars.len())
+        .find(|&at| chars[at] == '\n')
+        .unwrap_or(chars.len())
+}
+
+/// The index after the `*/` that closes a block comment whose text starts at `from`. Nested
+/// block comments are not used in our code and are not handled.
+fn end_of_block_comment(chars: &[char], from: usize) -> usize {
+    (from..chars.len())
+        .find(|&at| chars[at] == '*' && chars.get(at + 1) == Some(&'/'))
+        .map_or(chars.len(), |at| at + 2)
+}
+
+/// Whether `c` ends a line: `\n`, or the `\r` before it in a checkout with Windows line ends
+/// (the rule must find the same rows in both).
+fn is_line_end(c: Option<char>) -> bool {
+    c == Some('\n') || c == Some('\r')
+}
+
+/// The index after a normal string literal whose text starts at `from` (after its `"`). Each
+/// row of `STRAY_SPACES` spaces that follows another character of the same line and is
+/// followed by one is pushed onto `found`, by the index of its first space.
+fn end_of_string(chars: &[char], from: usize, found: &mut Vec<usize>) -> usize {
+    let mut at = from;
+    // Whether a character other than a space came before, on this line of the literal.
+    let mut after_text = false;
+    let mut spaces = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if c == '"' {
+            return at + 1;
+        }
+        if c == ' ' {
+            spaces += 1;
+            at += 1;
+            continue;
+        }
+        if after_text && spaces >= STRAY_SPACES && !is_line_end(Some(c)) {
+            found.push(at - spaces);
+        }
+        spaces = 0;
+        if c == '\\' {
+            // An escape is text; a `\` before a line break is a continuation, after which the
+            // next line's indentation is not part of the string.
+            after_text = !is_line_end(chars.get(at + 1).copied());
+            at += 2;
+            continue;
+        }
+        after_text = !is_line_end(Some(c));
+        at += 1;
+    }
+    chars.len()
+}
+
+/// The index after a character literal (`'x'`, `'\''`, `'\u{2014}'`) at `at`, or after the
+/// `'` of a lifetime or a label.
+fn end_of_quote(chars: &[char], at: usize) -> usize {
+    if chars.get(at + 1) == Some(&'\\') {
+        // The escaped character is skipped; the literal ends at the next quote.
+        return (at + 3..chars.len())
+            .find(|&close| chars[close] == '\'')
+            .map_or(chars.len(), |close| close + 1);
+    }
+    if chars.get(at + 2) == Some(&'\'') {
+        return at + 3;
+    }
+    at + 1
+}
+
+/// The index after a raw string literal (`r"…"`, `r#"…"#`, `br"…"`, `cr"…"`) that starts at
+/// `at`, or `None` when none starts there (`r#ident` included).
+fn end_of_raw_string(chars: &[char], at: usize) -> Option<usize> {
+    let mut next = at;
+    if chars[next] == 'b' || chars[next] == 'c' {
+        next += 1;
+    }
+    if chars.get(next) != Some(&'r') {
+        return None;
+    }
+    next += 1;
+    let mut hashes = 0;
+    while chars.get(next) == Some(&'#') {
+        hashes += 1;
+        next += 1;
+    }
+    if chars.get(next) != Some(&'"') {
+        return None;
+    }
+    let closes = |close: usize| (1..=hashes).all(|h| chars.get(close + h) == Some(&'#'));
+    let end = (next + 1..chars.len())
+        .find(|&close| chars[close] == '"' && closes(close))
+        .map_or(chars.len(), |close| close + 1 + hashes);
+    Some(end)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Each rule must be able to fail: synthetic violations.
 // ---------------------------------------------------------------------------------------------
 
@@ -1250,23 +1410,8 @@ disallowed-methods = [
             .filter(|(at, _, _)| *at == path)
             .map(|(_, text, _)| *text)
             .collect();
-        assert!(
-            check_workload_terms(&[file(
-                path,
-                &excepted.join(
-                    "
-"
-                )
-            )])
-            .is_empty()
-        );
-        let stale = check_workload_terms(&[file(
-            path,
-            &excepted[1..].join(
-                "
-",
-            ),
-        )]);
+        assert!(check_workload_terms(&[file(path, &excepted.join("\n"))]).is_empty());
+        let stale = check_workload_terms(&[file(path, &excepted[1..].join("\n"))]);
         assert_eq!(stale.len(), 1, "{stale:?}");
         assert!(stale[0].contains("no longer exists"), "{stale:?}");
         for path in [
@@ -1554,5 +1699,77 @@ const ID: &str = \"github.contents\";
             package_names_from_metadata(&metadata).expect("parses"),
             strings(&["delego-a", "serde_json"])
         );
+    }
+
+    /// A row of spaces is built here, never written out, so this file passes its own rule.
+    fn row(spaces: usize) -> String {
+        " ".repeat(spaces)
+    }
+
+    #[test]
+    fn rule_stray_spaces_in_a_string_are_refused() {
+        let wide = row(STRAY_SPACES);
+        let refused = [
+            // The `\` of a continuation lost, the next line's indentation kept.
+            format!("let m = \"a tool{wide}is used only once approved\";"),
+            format!("fail(format!(\"key {{}} for{wide}{{}}\", a, b));"),
+            // In a byte string, after an escape, before an escape.
+            format!("let m = b\"one{wide}two\";"),
+            format!("let m = \"\\\"quoted\\\"{wide}text\";"),
+            format!("let m = \"text{wide}\\n\";"),
+            // In a string that spans lines, on its second line.
+            format!("let q = \"SELECT a\n    FROM t{wide}WHERE b\";"),
+            // After a character literal holding a quote and a lifetime, still found.
+            format!("let q = '\"'; fn f<'a>(x: &'a str) {{ g(\"x{wide}y\") }}"),
+        ];
+        for content in &refused {
+            let violations = check_stray_spaces_in_strings(&[file("crates/a/src/lib.rs", content)]);
+            assert_eq!(violations.len(), 1, "{content}: {violations:?}");
+        }
+        // Several rows on one line are one violation; the line is named.
+        let two = format!("fn f() {{}}\nlet m = \"a{wide}b{wide}c\";");
+        let violations = check_stray_spaces_in_strings(&[file("crates/a/src/lib.rs", &two)]);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].starts_with("crates/a/src/lib.rs:2:"),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn rule_stray_spaces_accepts_what_is_not_a_broken_continuation() {
+        let wide = row(STRAY_SPACES);
+        let accepted = [
+            // Fewer spaces than the rule counts: aligned output.
+            format!("println!(\"connected:{}{{}}\", c);", row(STRAY_SPACES - 1)),
+            // A continuation done right, and a multi-line string's indentation (SQL).
+            format!("let m = \"a tool \\\n{wide}is used\";"),
+            format!("let q = \"SELECT a\n{wide}FROM t\";"),
+            // Spaces at the end of a literal's line, or of the literal.
+            format!("let q = \"SELECT a{wide}\n FROM t\";"),
+            format!("let pad = \"name{wide}\";"),
+            // Outside strings: code, comments, raw strings, character literals.
+            format!("let a = 1;{wide}let b = 2;"),
+            format!("// a comment{wide}with spaces \"in quotes{wide}too\""),
+            format!("/* a block{wide}comment \"x{wide}y\" */ let a = 1;"),
+            format!("let r = r#\"raw \"text\"{wide}here\"#;"),
+            format!("let r = br\"raw{wide}bytes\";"),
+            // A raw C string with a quote inside: read as one literal, not as two strings.
+            format!("let s = cr#\"a\"b\"#; let t = 1;{wide}let u = \"v\";"),
+            format!("let c = ' '; let d = '\\''; let e = 'x';{wide}let f = 1;"),
+            // The same with Windows line ends, as a Windows checkout has them.
+            format!("let m = \"a tool \\\r\n{wide}is used\";"),
+            format!("let q = \"SELECT a\r\n{wide}FROM t\";"),
+            format!("let q = \"SELECT a{wide}\r\n FROM t\";"),
+        ];
+        for content in &accepted {
+            assert!(
+                check_stray_spaces_in_strings(&[file("crates/a/src/lib.rs", content)]).is_empty(),
+                "{content}"
+            );
+        }
+        // Only Rust source is scanned.
+        let markdown = format!("A \"quoted{wide}phrase\" in prose.");
+        assert!(check_stray_spaces_in_strings(&[file("docs/a.md", &markdown)]).is_empty());
     }
 }

@@ -307,7 +307,8 @@ fn a_qualification_raises_the_profile_version_and_keeps_its_report() {
     let raw = Connection::open(&path).expect("raw");
     let stored: String = raw
         .query_row(
-            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref              WHERE e.kind = 'model.qualified'",
+            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.kind = 'model.qualified'",
             [],
             |r| r.get(0),
         )

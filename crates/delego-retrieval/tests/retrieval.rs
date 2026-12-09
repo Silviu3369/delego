@@ -373,11 +373,7 @@ fn a_source_is_read_in_whole_passages_within_the_limit_and_only_in_scope() {
     let text = (0..5)
         .map(|n| format!("paragraph {n} {}", "x".repeat(90)))
         .collect::<Vec<_>>()
-        .join(
-            "
-
-",
-        );
+        .join("\n\n");
     let id = document(&database, mine, "file:a.md", DataClass::Internal, &text);
     let reader = database.reader().expect("reader");
     let within = scope(mine, DataClass::Internal);
@@ -387,14 +383,7 @@ fn a_source_is_read_in_whole_passages_within_the_limit_and_only_in_scope() {
         .expect("in scope");
     assert_eq!((first.origin.as_str(), first.version), ("file:a.md", 1));
     assert_eq!(
-        first
-            .text
-            .split(
-                "
-
-"
-            )
-            .count(),
+        first.text.split("\n\n").count(),
         2,
         "two passages of ~103 bytes fit in 250"
     );

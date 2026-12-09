@@ -187,6 +187,16 @@ fn q07_workspace_dependency_matrix() {
     assert_clean("matrix rows", arch::check_matrix_rows_exist(&members));
 }
 
+/// No string literal keeps the indentation of a lost line continuation (found 9 Dec 2026:
+/// five messages showed a row of spaces in the middle of a sentence).
+#[test]
+fn no_row_of_spaces_inside_a_string_literal() {
+    assert_clean(
+        "stray spaces in strings",
+        arch::check_stray_spaces_in_strings(&rust_files()),
+    );
+}
+
 #[test]
 fn q07_workspace_network_clients_only_in_network_crates() {
     let members = arch::members_from_metadata(&metadata()).expect("metadata parses");

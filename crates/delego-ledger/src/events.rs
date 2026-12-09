@@ -167,7 +167,8 @@ impl fmt::Display for LedgerError {
             LedgerError::UnknownProvider => write!(f, "unknown provider"),
             LedgerError::ProviderExists => write!(
                 f,
-                "a provider with this id exists or existed; its endpoint never changes and its id                  is never taken again, add another provider"
+                "a provider with this id exists or existed; its endpoint never changes and its id \
+                 is never taken again, add another provider"
             ),
             LedgerError::ProviderInUse(runs) => write!(
                 f,
