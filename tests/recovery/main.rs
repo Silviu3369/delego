@@ -1788,17 +1788,23 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     let before = pending_approvals(&dir);
     assert_eq!(before.len(), 1);
     drop(core);
-    // The database as M6's last build left it: migration 32 only added the `backups` table
+    // The database as M6's last build left it: migration 33 only added retention's four tables
+    // (M7 T7.9), empty here, and migration 32 only the `backups` table
     // (apps/engine/tests/migration.rs checks this against the migration files).
     let known = delego_storage::MIGRATIONS.last().expect("one").version;
     assert_eq!(
-        known, 32,
-        "this test undoes migration 32; extend it for the next one"
+        known, 33,
+        "this test undoes migrations 33 and 32; extend it for the next one"
     );
     Connection::open(dir.join("delego.db"))
         .expect("database")
-        .execute_batch("DROP TABLE backups; DELETE FROM schema_migrations WHERE version = 32;")
-        .expect("migration 32 undone");
+        .execute_batch(
+            "DROP TABLE retention_settings; DROP TABLE content_deleted;
+             DROP TABLE note_tombstones; DROP TABLE payload_tombstones;
+             DELETE FROM schema_migrations WHERE version = 33;
+             DROP TABLE backups; DELETE FROM schema_migrations WHERE version = 32;",
+        )
+        .expect("migrations 33 and 32 undone");
 
     let points = dir.join("failpoints");
     std::fs::create_dir_all(&points).expect("failpoints");

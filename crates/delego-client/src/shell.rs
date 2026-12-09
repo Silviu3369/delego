@@ -144,6 +144,9 @@ pub const COMMANDS: &[&str] = &[
     // and installed only after the native confirmation; the WebView names no file.
     "update_get",
     "update_choose",
+    // M7 T7.9: retention, a plain setting that widens nothing.
+    "retention_get",
+    "retention_set",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -723,6 +726,21 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             Message::UpdateGet(parse::<delego_protocol::UpdateGet>(args)?),
             "update.state",
         ),
+        // M7 T7.9: how long a run's content is kept after the run ends. It narrows or widens
+        // nothing anyone may do: no confirmation.
+        "retention_get" => (
+            Message::RetentionGet(parse::<delego_protocol::RetentionGet>(args)?),
+            "retention.state",
+        ),
+        "retention_set" => {
+            let set: delego_protocol::RetentionSet = parse(args)?;
+            if !["DAYS_30", "DAYS_90", "DAYS_365", "NEVER"].contains(&set.run_content.as_str()) {
+                return Err(Rejection::invalid(
+                    "run_content is DAYS_30, DAYS_90, DAYS_365 or NEVER",
+                ));
+            }
+            (Message::RetentionSet(set), "retention.state")
+        }
         "update_choose" => {
             parse::<UpdateArgs>(args)?;
             return Err(dialog_command());
@@ -1566,16 +1584,22 @@ fn origin_words(item: &delego_protocol::MemoryItemView) -> String {
             ""
         };
         let (step, plan_run, run) = (shown(&note.step), shown(&note.plan_run_id), shown(run));
+        // M7 T7.9: the item's words are all that is left of a note deleted under retention.
+        let deleted = if note.source_deleted {
+            "; the note itself was deleted under retention"
+        } else {
+            ""
+        };
         if item.version > 1 {
             return format!(
                 "your correction of note {} of step {step} in plan run {plan_run}; the note was \
-                 written by the model of task run {run}{read}",
+                 written by the model of task run {run}{read}{deleted}",
                 note.seq
             );
         }
         return format!(
             "note {} of step {step} in plan run {plan_run}, written by the model of task run \
-             {run}{read}",
+             {run}{read}{deleted}",
             note.seq
         );
     }
@@ -4553,6 +4577,7 @@ mod tests {
             plan_run_id: "p1".to_string(),
             seq: 2,
             step: "read".to_string(),
+            source_deleted: false,
         });
         let text = render_change(
             &keep.message,
@@ -4590,6 +4615,7 @@ mod tests {
             plan_run_id: "p1".to_string(),
             seq: 2,
             step: "read".to_string(),
+            source_deleted: false,
         });
         let text = render_change(
             &keep.message,
@@ -4603,6 +4629,36 @@ mod tests {
             text.content.contains(
                 "your correction of note 2 of step read in plan run p1; the note was written by \
                  the model of task run r1, which had read content Delego cannot vouch for"
+            ),
+            "{}",
+            text.content
+        );
+    }
+
+    /// M7 T7.9: the note an item came from may have been deleted under retention; keeping or
+    /// correcting the item says so, as its words are all that is left.
+    #[test]
+    fn keeping_a_memory_whose_note_was_deleted_says_so() {
+        let keep = prepare("memory_keep", json!({"memory_item_id": "m1"})).expect("valid");
+        let mut item = memory_item(false);
+        item.note = Some(delego_protocol::MemoryNoteView {
+            plan_run_id: "p1".to_string(),
+            seq: 2,
+            step: "read".to_string(),
+            source_deleted: true,
+        });
+        let text = render_change(
+            &keep.message,
+            &Current::Memory {
+                item,
+                now_ms: 1_000_000,
+            },
+        )
+        .expect("text");
+        assert!(
+            text.content.contains(
+                "note 2 of step read in plan run p1, written by the model of task run r1; the \
+                 note itself was deleted under retention"
             ),
             "{}",
             text.content
@@ -5591,6 +5647,27 @@ Returns  passages	with pages.
         assert_eq!(refused.code, "invalid_argument");
         let prepared = prepare("update_get", json!({})).expect("prepared");
         assert_eq!(prepared.answer_kind, "update.state");
+    }
+
+    // M7 T7.9: retention.
+
+    #[test]
+    fn retention_is_one_of_four_rules() {
+        let prepared = prepare("retention_get", json!({})).expect("prepared");
+        assert_eq!(prepared.answer_kind, "retention.state");
+        for rule in ["DAYS_30", "DAYS_90", "DAYS_365", "NEVER"] {
+            let prepared = prepare("retention_set", json!({"run_content": rule})).expect("a rule");
+            assert_eq!(prepared.answer_kind, "retention.state");
+        }
+        for refused in [
+            json!({"run_content": "DAYS_45"}),
+            json!({"run_content": "never"}),
+            json!({}),
+            json!({"run_content": "DAYS_90", "logs": "NEVER"}),
+        ] {
+            let error = prepare("retention_set", refused.clone()).expect_err("refused");
+            assert_eq!(error.code, "invalid_argument", "{refused}");
+        }
     }
 
     #[test]

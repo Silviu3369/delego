@@ -192,8 +192,31 @@ impl Core {
     }
 
     pub fn log(&self) -> String {
-        std::fs::read_to_string(self.dir.join("logs").join("core.log")).unwrap_or_default()
+        role_log(&self.dir, "core")
     }
+}
+
+/// What `role` logged in the data folder `dir`: its daily files (`<role>-YYYY-MM-DD.log`, M7
+/// T7.9), oldest first, one after the other; empty when there are none.
+#[allow(dead_code)]
+pub fn role_log(dir: &Path, role: &str) -> String {
+    let mut days: Vec<(i64, std::path::PathBuf)> = std::fs::read_dir(dir.join("logs"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let day = delego_observability::daily::day_of_file(&name)?;
+                    let stem = delego_observability::daily::file_name(role, day);
+                    (stem == name).then(|| (day, entry.path()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    days.sort();
+    days.iter()
+        .map(|(_, path)| std::fs::read_to_string(path).unwrap_or_default())
+        .collect()
 }
 
 impl Drop for Core {

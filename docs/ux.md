@@ -200,6 +200,20 @@ Activity: every decision as recorded, filterable. Settings: appearance (like Win
 
 As built (M7 T7.3): Settings → Engine has a Backups part. It says that Delego backs up every day and keeps the last 7, and that keys and tokens are never in a backup. "Back up now" makes one in the data folder. "Back up to…" asks for a folder in the Windows folder dialog, and the window says, beside it, that a backup outside the data folder holds the documents and outputs in clear and is never removed by Delego. A table lists each backup: when it was made and why, where (the data folder or a folder the person chose, with the backup folder's own name), its size and file count, and whether it verified when last checked, with what differed if it did not. "Verify" checks one again. A daily backup that failed is said in an alert, with its reason, until one succeeds.
 
+As built (M7 T7.9): Settings → Engine has a Retention part.
+- **The rule.** Four choices: delete a task's content 30 days, 90 days, a year after it ends, or never. Choosing one sets it at once, with no confirmation: it widens nothing.
+- **What goes and what stays**, said beside the rule:
+  - a task's content is what its model answered, what its tools returned, its questions and your answers, and a plan run's notes;
+  - the task stays, with its history, its summary and its outputs, and what Delego did outside your computer;
+  - documents and the facts you kept stay.
+- **Backups**, said honestly: a backup made before the content was deleted still holds it until that backup is replaced, and so does any copy of a backup saved elsewhere.
+- **Logs** are deleted 30 days after their day.
+- **The last check**: when it ran, what it deleted, and how many tasks it could not delete now (tried again at the next check).
+- **Pages after a deletion.**
+  - A task's conversation says, in the place of its messages, that its content was deleted, when, and under which rule.
+  - A plan run says its notes were deleted.
+  - A fact kept from a deleted note says the note itself was deleted.
+
 As built (M7 T7.4):
 - **First start.** On a data folder with no workspace, the window starts on Welcome and no engine runs yet. It offers two things:
   - "Start a new workspace".

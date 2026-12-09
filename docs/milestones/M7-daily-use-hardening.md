@@ -675,6 +675,78 @@ The `delego-ledger` change was reviewed independently like any change to that cr
 
 Done when: the tests pass, the review is done, and `architecture.md` §18 says what was built.
 
+**Decisions (Silviu, 9 Dec 2026).**
+- The receipt of an action outside the computer (R3) is kept: "Le păstrez (Recomandat)".
+- A run's questions and the person's answers are deleted with its content: "Da, se șterg (Recomandat)".
+
+**Status (9 Dec 2026).** Done, as `architecture.md` §18 ("As built (M7 T7.9)") describes. In short:
+- **Migration 0033** adds four tables:
+  - `payload_tombstones`: a deleted payload's id, SHA-256, media type, size, what is kept of it (a model answer's usage), the rule and the time;
+  - `note_tombstones`: a deleted plan note's place, its step, run and class, and the SHA-256 of its text;
+  - `content_deleted`: each run and plan run whose content went, once;
+  - `retention_settings`: the rule, 30, 90 or 365 days, or NULL for never; no row is 90 days.
+- **`delego-ledger::retention`.**
+  - What a run's content is: `operation.succeeded` payloads, the questions (`run.waiting` for `USER_INPUT`) and the answers (`run.input_provided`). R3 receipts stay. The class comes from `operation.proposed`'s `tool.class`, or for an older operation from what authorised it: an approval's subject, or a grant's tool and the run's pinned class. A tool operation whose class cannot be told keeps its receipt.
+  - Which runs are due: ended (by the event that ended it) the rule's days before, not a step or item of a plan run still going, not deleted before. A plan run is due once it ended the rule's days before and every run of its steps ended.
+  - One run's deletion, or one plan run's notes, is one transaction. It checks the run is still due and the rule unchanged, writes the tombstones, deletes the payloads, and records the run in `content_deleted`. A plan run's deletion also takes the words out of the notes pinned in its step runs' configurations.
+  - The rule, read and set, each change a `retention.set` event; a sweep recorded as `retention.swept`.
+- **Memory.** A memory item proposed from a note says `source_deleted` once the note was deleted; its own words stay. A deleted note proposed again answers the item made from it, or says it was deleted.
+- **Storage.** Every connection sets `secure_delete`, so what is deleted is overwritten in the file.
+- **Core's sweep** (`apps/engine/src/retention.rs`).
+  - Due a day after the last sweep, or after the workspace was made. A failed one is tried again after an hour.
+  - It holds the content store for deletion, so it waits for a backup that copies.
+  - One transaction per run and per plan run; failpoint `retention.deleted` after each. A deletion that fails (failpoint `retention.deleting` in a test) is counted in the sweep's `failed` and tried again at the next sweep; the sweep goes on.
+  - It deletes the log files more than 30 days older than its day, never today's or yesterday's by the computer's clock, and only files named as Delego names them.
+  - `dev-retention-clock` in the data folder is its time in a development build; `ci/package.sh` looks for that name, and for `dev-backup-clock` (T7.3's, which it did not look for), in the release build.
+- **Logs.** Each role now writes `<role>-YYYY-MM-DD.log`, one file per UTC day (`delego-observability::daily`). The engine's tests read a role's log through `common::role_log`.
+- **T7.5's migration tests**, and the recovery suite's `q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup_next_time`, make M6's database by undoing migration 33 too: it adds only retention's four tables, empty in a workspace less than a day old.
+- **Readers of deleted content.** `run check` (a check by code reads the tool receipts), saving a plan proposed by a planning run (it reads that run's receipts) and enabling a Studio skill whose passed trials were swept are refused for a run whose content was deleted, with that reason. A plan run still going is never swept, so a plan's limits, counted from its steps' receipts, are never short.
+- **Protocol.** `retention.get`, `retention.set` and `retention.state` (the rule as `DAYS_30`, `DAYS_90`, `DAYS_365` or `NEVER`, the choices, logs' 30 days, the last sweep). `run.state` has `content_deleted`, a plan run's view has `notes_deleted`, and a memory item's note has `source_deleted`.
+- **`ctl retention show | set 30|90|365|never`.** The shell's `retention_get` and `retention_set` take one of the four rules and nothing else.
+- **The window.** Settings → Engine → Retention: the four rules (set at once, no confirmation), what goes and what stays, that a backup made before keeps what was deleted until it is replaced, and so does any copy, logs' 30 days, and the last sweep. A run's conversation, a plan run and a kept fact from a deleted note each say what was deleted and when.
+
+**Tests.**
+- `crates/delego-ledger/tests/retention.rs`, written first:
+  - `a_runs_content_goes_after_the_rule_and_its_record_stays`: the model's answer, the tool's result, the question and the answer go; the R3 receipt, the decisions, the summary and the events stay; usage is kept; `verify_chain` passes; a second sweep takes nothing;
+  - `a_run_that_ended_less_than_the_rule_ago_keeps_everything`;
+  - `a_run_that_has_not_ended_is_never_swept`;
+  - `an_operation_proposed_before_tools_were_recorded_is_told_by_what_authorised_it`: an approval for R3, a grant for an R3 tool, a class default;
+  - `the_rule_is_90_days_until_the_person_chooses_another_and_only_a_choice`;
+  - `a_sweep_is_recorded_with_its_rule_and_counts`;
+  - `a_plan_runs_notes_and_its_steps_content_go_only_once_it_ended`, with the kept fact's `source_deleted`;
+  - from the review: `a_deleted_payloads_words_are_gone_from_the_database_file`, `a_rule_changed_during_a_sweep_stops_its_deletions`, `a_run_with_nothing_to_delete_is_not_said_to_have_lost_any`, `the_sweeps_lookups_read_one_stream_by_its_index`, `a_plan_run_stopped_while_a_step_still_runs_keeps_its_notes_until_that_run_ends`, and the plan test extended (pinned copies, the rule, a deleted note proposed).
+- `apps/engine/tests/retention.rs`, through `ctl` with Core's retention clock, written first:
+  - `t79_a_runs_content_goes_91_days_after_it_ended_and_stays_at_89`: at 89 days everything stays; at 91 the content goes, events, summary and artifacts stay, `events verify` passes, and `run show` says when;
+  - `t79_a_run_that_has_not_ended_is_never_swept`;
+  - `t79_never_deletes_nothing_and_the_rule_is_one_of_four`;
+  - `t79_a_sweep_waits_for_a_backup_that_still_copies` (failpoint `backup.copying`);
+  - `t79_a_sweep_cut_off_leaves_whole_deletions_and_the_next_finishes` (failpoint `retention.deleted`): after the crash each run is whole, deleted or not, no sweep is recorded, and the next sweep finishes;
+  - from the review: `t79_a_run_that_cannot_be_deleted_now_stops_nothing_else_and_is_tried_again` and `t79_what_needs_a_deleted_runs_content_says_it_was_deleted`;
+  - `t79_logs_go_30_days_after_their_day`: a log 35 days old goes, one 25 days old stays, today's and yesterday's by the computer's clock stay even 91 days ahead, and other files stay. The 30-day line itself is `a_log_goes_after_more_than_thirty_days`'s.
+- `crates/delego-observability/src/daily.rs`: `dates_and_days_agree`, `only_a_log_file_delego_wrote_has_a_day`, `a_log_goes_after_more_than_thirty_days`.
+- The shell: `retention_is_one_of_four_rules`, `keeping_a_memory_whose_note_was_deleted_says_so`. The desktop's Q8 map has both commands. The protocol's round trip has the new messages and fields.
+- The window's fast tests, `src/retention.test.tsx`: the rules' and a sweep's words, the card (its four rules, what stays, the backups' truth), a rule set with no confirmation, and what a run, a plan run and a kept fact say once content was deleted.
+- Mutation checks: every changed condition of `delego-ledger::retention` (6) and of Core's sweep (3), each changed by hand, failed a test.
+
+**Review.** An independent reviewer, an agent started without this work's context, reviewed the working tree against eeb75d5 following `docs/review/security-review.md`, with the ledger (`retention.rs`, `memory.rs`, migration 0033) as its focus and Core's sweep as its caller. It found the chain, the tombstones, what is content, the R3 receipts, the due conditions, whole deletions, the rule's checks and the SQL to hold; no critical finding. Its four important and four minor findings, each verified:
+1. **Deleted words stayed in `delego.db`'s free pages**: SQLite does not overwrite what it deletes unless `secure_delete` is on. Its scratch test found the model's answer in the file after the sweep. Fixed: every connection sets `secure_delete` (`delego-storage`). Test: `a_deleted_payloads_words_are_gone_from_the_database_file`, which closes every connection and searches the file's bytes; it failed before the fix, and finds the kept R3 receipt as a control.
+2. **A plan note's text stayed in its step runs' pinned configurations** (`plan.notes`, M6 T6.3). Fixed: deleting a plan run's notes takes `text` and `passage` out of those copies, which keep their place, step, kind and class. A plan run is due only once every run of its steps ended too, since stopping a plan run ends it before Core cancels its runs, and a run that may still read the notes is never changed. Tests: the plan test now pins two notes in a step run and finds no word of them after the sweep; `a_plan_run_stopped_while_a_step_still_runs_keeps_its_notes_until_that_run_ends` failed before the fix.
+3. **A rule changed during a sweep did not stop it**: the rule was read once, at the start. Fixed: each deletion's transaction reads the rule again and deletes nothing if it changed; a shorter rule deletes at the next sweep. Tests: `a_rule_changed_during_a_sweep_stops_its_deletions` and the same in the plan test; both failed before the fix.
+4. **Long transactions**: the class lookups for each tool receipt (`last_payload_of`) scanned the whole events table, measured at 284-491 ms each on 270,000 events. Fixed: the lookups read the run's own stream (`OPERATION_PAYLOAD`, through `events_by_stream`). Test: `the_sweeps_lookups_read_one_stream_by_its_index`, which reads SQLite's query plan; it failed with the old query, which used no index.
+5. **`kept_of_receipt` was unused, and its comment said a plan counts what its steps used from it**, which no code did (a plan run still going is never swept). Removed; the migration's comment says what the kept usage is: part of the run's record of what it used. The ledger test reads the tombstone's row.
+6. **Misleading refusals.** Saving a swept planning run's proposal said its check by code failed; enabling a Studio skill whose passed trial was swept said no trial passed; proposing a deleted note as memory said the plan run had no such note; a run swept with nothing to delete was said to have lost its content. Fixed: the retention reason comes first in each, a deleted note answers the fact made from it, and `content_deleted` is `None` when nothing was deleted. Tests: `t79_what_needs_a_deleted_runs_content_says_it_was_deleted` (its first refusal failed before the fix), `a_run_with_nothing_to_delete_is_not_said_to_have_lost_any` (failed before the fix), and the plan test's proposals of a deleted note.
+7. **One run whose deletion failed stopped all retention**: the sweep ended at the error, before the logs and its record, and every retry stopped at the same run. Fixed: such a run is logged, counted in the sweep's `failed` and left for the next sweep; the sweep goes on, and Settings says how many. Test: `t79_a_run_that_cannot_be_deleted_now_stops_nothing_else_and_is_tried_again` (failpoint `retention.deleting`), which failed before the fix; the window's test of the sweep's words too.
+8. **The scheduler's look at the last sweep sorted the whole workspace stream every second** (47 ms at 20,000 events). Fixed: `LAST_SWEEP` reads the stream newest first through its index, with no sort; the same query-plan test checks it.
+
+It also noted, as no finding, that the window alone sets the rule to 30 days with no native confirmation, so the next sweep deletes content 30 to 90 days old. That is the accepted decision: the rule widens nothing.
+
+**Not covered here.**
+- The text of a coordinator's issues and moves (M6) is the plan run's record, not notes, and is kept.
+- A note the person proposed as memory and never kept, or rejected, keeps its words in Library → Memory: the person copied it there, and memory has its own lifecycle (M5 T5.7).
+- There is no test of Settings → Retention in the real window: the window's fast tests and the Q8 command map cover it, and the walkthrough (T7.15) looks at it.
+- Log files named as before T7.9 (`core.log`) are not deleted: no install wrote them outside tests and development folders.
+- A backup holds the content lock while it copies files, not while it writes its manifest. The manifest lists files already copied, so a sweep after the copy changes nothing in it.
+
 ## T7.10 — Run bundle export and its verifier (Q21, bundle)
 
 - **`run export <id> <folder>`**, and "Export proof…" on a run's page, through the Windows save or folder dialog. The bundle is a folder (`architecture.md` §15.1) holding:

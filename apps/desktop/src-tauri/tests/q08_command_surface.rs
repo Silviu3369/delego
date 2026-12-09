@@ -231,6 +231,7 @@ fn started_plan() -> PlanRunView {
         issues: Vec::new(),
         moves: Vec::new(),
         proposals: Vec::new(),
+        notes_deleted: None,
     }
 }
 
@@ -1002,6 +1003,9 @@ fn valid(command: &str) -> (Value, &'static str) {
         // M7 T7.8: the package comes from the shell's dialog; Core checks it first.
         "update_get" => (json!({}), "update.get"),
         "update_choose" => (json!({}), "update.check"),
+        // M7 T7.9: retention, a plain setting.
+        "retention_get" => (json!({}), "retention.get"),
+        "retention_set" => (json!({"run_content": "DAYS_30"}), "retention.set"),
         // M5 T5.6: the shell first reads the table from Core.
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
         "grant_list" => (json!({}), "grant.list"),

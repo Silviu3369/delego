@@ -603,7 +603,7 @@ fn a_store_that_cannot_be_read_when_a_routine_is_due_decides_nothing() {
     let_the_scheduler_look();
     assert_eq!(status(), "ENABLED", "not held");
     assert_eq!(firings(), 0, "nothing decided");
-    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+    let log = common::role_log(&dir, "core");
     assert!(
         log.contains("no such table: agents"),
         "the scheduler looked and met the unreadable store"
@@ -679,7 +679,7 @@ fn still_undecided_at(dir: &Path, routine: &str, at: &str, error: &str) {
     let looked = format!("\"clock\":{clock},");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+        let log = common::role_log(dir, "core");
         if log
             .lines()
             .any(|line| line.contains(&looked) && line.contains(error))

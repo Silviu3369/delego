@@ -66,6 +66,9 @@ pub enum CtlCommand {
     Passage(PassageCommand),
     #[command(subcommand)]
     Backup(BackupCommand),
+    /// How long a run's content is kept after the run ends, and the last sweep (M7 T7.9).
+    #[command(subcommand)]
+    Retention(RetentionCommand),
     /// The keys and tokens Delego needs, and whether each is stored on this computer (M7 T7.4).
     #[command(subcommand)]
     Key(KeyCommand),
@@ -125,6 +128,15 @@ pub enum BackupCommand {
     List,
     /// Checks a backup folder against its manifest: a file missing, changed or added.
     Verify { folder: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RetentionCommand {
+    /// The rule (how many days a run's content is kept after the run ends), how long logs are
+    /// kept, and the last sweep.
+    Show,
+    /// Sets the rule: 30, 90 or 365 days, or never (always kept). It widens nothing.
+    Set { rule: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1311,6 +1323,21 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }
         CtlCommand::Backup(BackupCommand::List) => {
             Message::BackupList(delego_protocol::BackupList {})
+        }
+        CtlCommand::Retention(RetentionCommand::Show) => {
+            Message::RetentionGet(delego_protocol::RetentionGet {})
+        }
+        CtlCommand::Retention(RetentionCommand::Set { rule }) => {
+            let run_content = match rule.as_str() {
+                "30" | "90" | "365" => format!("DAYS_{rule}"),
+                "never" => "NEVER".to_string(),
+                _ => {
+                    return Err(format!(
+                        "`{rule}` is not a retention rule: 30, 90, 365 or never"
+                    ));
+                }
+            };
+            Message::RetentionSet(delego_protocol::RetentionSet { run_content })
         }
         CtlCommand::Backup(BackupCommand::Verify { folder }) => {
             Message::BackupVerify(delego_protocol::BackupVerify {

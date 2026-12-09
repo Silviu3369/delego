@@ -6,9 +6,8 @@ mod common;
 
 use common::{Core, ctl, dir_args, engine, fresh_dir};
 
-fn log_messages(path: &std::path::Path) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
+fn log_messages(dir: &std::path::Path, role: &str) -> Vec<serde_json::Value> {
+    common::role_log(dir, role)
         .lines()
         .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
         .collect()
@@ -20,13 +19,13 @@ fn each_role_logs_its_start_with_its_version() {
     let core = Core::start(&dir);
     // The worker started by Core logs too.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while log_messages(&dir.join("logs").join("worker.log")).is_empty() {
+    while log_messages(&dir, "worker").is_empty() {
         assert!(std::time::Instant::now() < deadline, "no worker log");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     drop(core);
     for role in ["core", "worker", "ctl"] {
-        let events = log_messages(&dir.join("logs").join(format!("{role}.log")));
+        let events = log_messages(&dir, role);
         let start = events
             .iter()
             .find(|e| e["fields"]["message"] == "starting")
@@ -46,7 +45,7 @@ fn ctl_without_core_says_so_and_logs_append_across_runs() {
         assert!(lines.is_empty());
         assert!(stderr.contains("Core is not running"), "{stderr}");
     }
-    let events = log_messages(&dir.join("logs").join("ctl.log"));
+    let events = log_messages(&dir, "ctl");
     let messages: Vec<&str> = events
         .iter()
         .filter_map(|e| e["fields"]["message"].as_str())

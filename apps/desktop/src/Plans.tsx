@@ -1,7 +1,7 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { type AccountView, type ConnectorView, call, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanLimitsView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
+import { type AccountView, type ConnectorView, call, type ContentDeleted, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanLimitsView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
 import { usePolled } from "./poll";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
@@ -16,6 +16,11 @@ import { dataClassText, describe, effectText, localTime, localitiesText, plural 
 // an item a coordinator added is text its model wrote, shown in the untrusted voice.
 
 /** A plan run's status in words. */
+/** What a plan run's page says once its notes were deleted under retention (M7 T7.9). */
+export function notesDeletedText(deleted: ContentDeleted): string {
+  return `Its notes were deleted on ${localTime(deleted.deleted_at_ms)}, ${deleted.rule_days} days after it ended (Settings → Engine → Retention).`;
+}
+
 export function planRunWords(run: Pick<PlanRunView, "status" | "status_reason">): { words: string; tone: Tone } {
   switch (run.status) {
     case "RUNNING":
@@ -552,6 +557,7 @@ export function PlanRunCard({
           </div>
         </>
       )}
+      {run.notes_deleted && <p className="small muted">{notesDeletedText(run.notes_deleted)}</p>}
       {notes.length > 0 && (
         <>
           <h5>Notes</h5>

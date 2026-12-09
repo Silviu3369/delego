@@ -85,6 +85,8 @@
     "allow-credential-list",
     "allow-update-get",
     "allow-update-choose",
+    "allow-retention-get",
+    "allow-retention-set",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

@@ -103,6 +103,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "attempts",
             // Backups Core made (M7 T7.3).
             "backups",
+            // Streams whose content was deleted under retention (M7 T7.9).
+            "content_deleted",
             "data_policies",
             // Tools disabled in the catalogue (M5 T5.13).
             "disabled_tools",
@@ -111,6 +113,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             // Curated memory (M5 T5.7).
             "memory_items",
             "model_profiles",
+            // Deleted notes' tombstones (M7 T7.9).
+            "note_tombstones",
             "operations",
             "passages",
             // FTS5: the index and its shadow tables (T2.13).
@@ -119,6 +123,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "passages_fts_data",
             "passages_fts_docsize",
             "passages_fts_idx",
+            // Deleted payloads' tombstones (M7 T7.9).
+            "payload_tombstones",
             "payloads",
             // Plans, their runs and their runs' steps (M6 T6.1), and their notes (T6.3).
             // The coordinator's moves and issues (M6 T6.4).
@@ -135,6 +141,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "providers",
             "qualification_progress",
             "request_log",
+            // The retention rule (M7 T7.9).
+            "retention_settings",
             // Routines and their firings (M5 T5.9).
             "routine_firings",
             "routines",

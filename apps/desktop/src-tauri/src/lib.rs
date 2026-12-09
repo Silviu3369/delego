@@ -775,6 +775,18 @@ async fn update_get(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "update_get", args).await
 }
 
+/// How long a run's content is kept after the run ends, and the last sweep (M7 T7.9).
+#[tauri::command]
+async fn retention_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "retention_get", args).await
+}
+
+/// Sets that rule: a plain setting, which widens nothing (M7 T7.9).
+#[tauri::command]
+async fn retention_set(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "retention_set", args).await
+}
+
 /// Installs an update from a file the person chooses in the native dialog (M7 T7.8, ADR-030):
 /// Core checks it, the native confirmation shows it, Core stops for it, and the shell starts
 /// its installer and exits; the installer starts Delego again
@@ -1034,6 +1046,8 @@ pub fn build<R: Runtime>(
             credential_list,
             update_get,
             update_choose,
+            retention_get,
+            retention_set,
             plan_stop,
             plan_retry,
             plan_propose,

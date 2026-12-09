@@ -91,7 +91,10 @@ export type Command =
   | "restore_choose"
   | "credential_list"
   | "update_get"
-  | "update_choose";
+  | "update_choose"
+  // M7 T7.9: retention, a plain setting.
+  | "retention_get"
+  | "retention_set";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -180,6 +183,26 @@ export type UpdateOutcome = {
 
 export type UpdateState = { running_version: string; trusted_key: string; checked?: UpdateChecked; last?: UpdateOutcome };
 
+/** M7 T7.9: one retention sweep: when, under which rule, and what it deleted. */
+export type RetentionSweep = {
+  at_ms: number;
+  run_content: string;
+  runs: number;
+  payloads: number;
+  plan_runs: number;
+  notes: number;
+  logs: number;
+  /** Runs and plan runs it could not delete now; the next sweep tries them again. */
+  failed?: number;
+};
+
+/** M7 T7.9: how long a task's content is kept after it ends (DAYS_30, DAYS_90, DAYS_365 or
+ * NEVER), the choices, how long logs are kept, and the last sweep. */
+export type RetentionState = { run_content: string; choices: string[]; logs_days: number; last_sweep?: RetentionSweep };
+
+/** M7 T7.9: that a task's content, or a plan run's notes, were deleted under retention. */
+export type ContentDeleted = { deleted_at_ms: number; rule_days: number };
+
 /** M7 T7.8: the shell's answer once the installer started; the window closes right after. */
 export type UpdateStarted = { version: string; from_version: string };
 
@@ -233,6 +256,8 @@ export type RunState = {
   pinned: Pinned;
   follows: string | null;
   follow_ups: string[];
+  /** M7 T7.9: its content was deleted under retention; its record and summary stay. */
+  content_deleted?: ContentDeleted;
 };
 
 /** A task as `task_submit` and `task_brief` take it. */
@@ -379,7 +404,7 @@ export type MemoryItemView = {
   created_at_ms: number;
   /** M6 T6.8: the plan step's note it comes from, when you proposed one; its words are that
    * step's model's, and `proposed_by_run` is the run that wrote it. */
-  note?: { plan_run_id: string; seq: number; step: string } | null;
+  note?: { plan_run_id: string; seq: number; step: string; source_deleted?: boolean } | null;
 };
 
 /** One version of a routine (M5 T5.9, T5.10), as Core lists it. */
@@ -697,4 +722,6 @@ export type PlanRunView = {
   moves?: PlanMoveView[];
   /** The changes its coordinators proposed (M6 T6.7). */
   proposals?: PlanProposalView[];
+  /** M7 T7.9: its notes were deleted under retention. */
+  notes_deleted?: ContentDeleted;
 };

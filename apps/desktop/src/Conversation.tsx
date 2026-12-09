@@ -1,12 +1,12 @@
-import { CircleHelp, CornerDownRight, Flag, MessageSquare } from "lucide-react";
+import { CircleHelp, CornerDownRight, Eraser, Flag, MessageSquare } from "lucide-react";
 import { useEffect, useState } from "react";
 import { agentName, cap, followUpAgent, followUpConfig, useCoreAgents } from "./presets";
 import { useBriefFlow } from "./Assign";
 import { BriefCard } from "./Brief";
-import { call, type EventView, type RunState } from "./core";
+import { call, type ContentDeleted, type EventView, type RunState } from "./core";
 import { DelegoCard, Glyph, ModelText, Planned } from "./ui";
 import type { RunData } from "./useRun";
-import { TERMINAL, describe, eventWithKind, stateWords } from "./words";
+import { TERMINAL, describe, eventWithKind, localTime, stateWords } from "./words";
 
 // M3 T3.6b (ux.md §4.3a): the conversation beside a task. Every line comes from Core's record
 // of the run: the person's assignment (the goal), the agent's words (the text of its model
@@ -19,10 +19,17 @@ type Line =
   | { kind: "you"; key: string; text: string; label: string }
   | { kind: "agent"; key: string; text: string }
   | { kind: "question"; key: string; step: string; text: string }
-  | { kind: "end"; key: string; text: string };
+  | { kind: "end"; key: string; text: string }
+  // M7 T7.9: the task's content was deleted under retention.
+  | { kind: "deleted"; key: string; text: string };
 
 function payload(event: EventView): Record<string, unknown> {
   return (event.payload ?? {}) as Record<string, unknown>;
+}
+
+/** What a task's page says once its content was deleted under retention (M7 T7.9). */
+export function contentDeletedText(deleted: ContentDeleted): string {
+  return `What the model answered, what its tools returned, its questions and your answers were deleted on ${localTime(deleted.deleted_at_ms)}, ${deleted.rule_days} days after the task ended (Settings → Engine → Retention). The task, its history, its summary and its outputs stay.`;
 }
 
 /** The conversation's lines, from the run's events in their order. */
@@ -30,6 +37,10 @@ export function linesOf(state: RunState | null, events: EventView[]): Line[] {
   const lines: Line[] = [];
   if (state) {
     lines.push({ kind: "you", key: "goal", text: state.goal, label: "You asked" });
+  }
+  // M7 T7.9: those events keep no payload; the line says why, where their words were.
+  if (state?.content_deleted) {
+    lines.push({ kind: "deleted", key: "deleted", text: contentDeletedText(state.content_deleted) });
   }
   const models = new Set<string>();
   for (const event of events) {
@@ -280,6 +291,14 @@ export function Conversation({ run, onOpenRun }: { run: RunData; onOpenRun: (run
                 <ModelText>
                   <p className="plain">{line.text}</p>
                 </ModelText>
+              </li>
+            );
+          }
+          if (line.kind === "deleted") {
+            return (
+              <li key={line.key} className="msg msg-end">
+                <Glyph icon={Eraser} size={13} />
+                <span>{line.text}</span>
               </li>
             );
           }

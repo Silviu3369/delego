@@ -4,8 +4,9 @@
 //! reason; an older Delego refused a newer database names the backup to go back to.
 //!
 //! The older database is the one M6's last build (migration 31) leaves: a test makes it from a
-//! database the current build wrote, by undoing migration 32, which only added the `backups`
-//! table, and checks it against a database built from the migration files 1 to 31.
+//! database the current build wrote, by undoing migrations 33 and 32, which only added tables
+//! (retention's four, M7 T7.9, and `backups`), and checks it against a database built from the
+//! migration files 1 to 31.
 //!
 //! A development build (`dev-approvals`, `dev-fakes`, `failpoints`): the scripted model and the
 //! fake tools; a failpoint stands in for a full disk.
@@ -127,20 +128,28 @@ fn built_from_files(dir: &Path, version: u32) -> Connection {
     connection
 }
 
-/// Makes the stopped Core's database the one M6's last build left: migration 32 added only the
-/// `backups` table (and its index), so dropping it and its history row undoes it exactly. Checked
-/// against a database built from the migration files 1 to 31.
+/// Makes the stopped Core's database the one M6's last build left: migration 33 added only
+/// retention's four tables (M7 T7.9), empty in a workspace less than a day old, and migration 32
+/// only the `backups` table (and its index), so dropping them and their history rows undoes them
+/// exactly. Checked against a database built from the migration files 1 to 31.
 fn as_m6_left_it(dir: &Path) {
     assert_eq!(
         known(),
-        32,
-        "this test undoes migration 32; extend it for the next one"
+        33,
+        "this test undoes migrations 33 and 32; extend it for the next one"
     );
     // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
     // holds the database, closing the connection below would leave the write-ahead log behind.
     released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
+        connection
+            .execute_batch(
+                "DROP TABLE retention_settings; DROP TABLE content_deleted;
+                 DROP TABLE note_tombstones; DROP TABLE payload_tombstones;
+                 DELETE FROM schema_migrations WHERE version = 33;",
+            )
+            .expect("migration 33 undone");
         connection
             .execute_batch("DROP TABLE backups; DELETE FROM schema_migrations WHERE version = 32;")
             .expect("migration 32 undone");

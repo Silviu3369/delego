@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "RetentionSweep": {
+      "additionalProperties": false,
+      "description": "One sweep: when, under which rule, and what it deleted.",
+      "properties": {
+        "at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "description": "Runs and plan runs whose content it could not delete now; the next sweep tries them again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "logs": {
+          "description": "Log files it deleted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "payloads": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plan_runs": {
+          "description": "Plan runs whose notes it deleted, and how many notes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run_content": {
+          "description": "The rule it applied, as in `retention.set`.",
+          "type": "string"
+        },
+        "runs": {
+          "description": "Runs whose content it deleted, and how many payloads.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "run_content",
+        "runs",
+        "payloads",
+        "plan_runs",
+        "notes",
+        "logs"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `retention.state`: the rule, the choices Settings offers, how many days logs are\nkept, and the last sweep.",
+  "properties": {
+    "choices": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "last_sweep": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RetentionSweep"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "logs_days": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "run_content": {
+      "description": "As in `retention.set`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_content",
+    "choices",
+    "logs_days"
+  ],
+  "title": "RetentionState",
+  "type": "object"
+}

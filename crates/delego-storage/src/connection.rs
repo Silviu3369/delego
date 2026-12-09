@@ -25,6 +25,10 @@ pub(crate) fn open(path: &Path, access: Access) -> Result<Connection, StorageErr
     let connection = Connection::open_with_flags(path, flags)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    // What is deleted is overwritten, not left in the file's free pages: retention's deletions
+    // (M7 T7.9; independent review, finding 1) leave no words behind in delego.db. Delego deletes
+    // rarely, so the extra writes cost little.
+    connection.pragma_update(None, "secure_delete", true)?;
 
     // WAL: readers never block the writer and the writer never blocks readers.
     let mode: String =

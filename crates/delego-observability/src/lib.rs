@@ -2,12 +2,13 @@
 //!
 //! M0: one JSON log file per role, in a directory the caller passes in. Library crates never
 //! decide where logs go; the binary does (architecture.md §15, M0 T0.7). Redaction at capture
-//! arrives with the first events that carry payloads (security.md §13).
+//! arrives with the first events that carry payloads (security.md §13). Since M7 T7.9 a role's
+//! log is one file per UTC day ([`daily`]), deleted 30 days after its day.
 
+pub mod daily;
 pub mod failpoint;
 
 use std::fmt;
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 /// Logging could not be started.
@@ -47,7 +48,8 @@ impl fmt::Display for LogError {
 impl std::error::Error for LogError {}
 
 /// Starts process-wide JSON logging (one object per line, level INFO and above) to
-/// `<dir>/<name>.log`, appending. Returns the path of the log file.
+/// `<dir>/<name>-YYYY-MM-DD.log`, one file per UTC day, appending. Returns the path of today's
+/// log file.
 ///
 /// `name` is a plain file stem such as a role name; anything that could form a path is
 /// rejected.
@@ -65,15 +67,11 @@ pub fn init_file_logging(dir: &Path, name: &str) -> Result<PathBuf, LogError> {
         dir: dir.to_path_buf(),
         source,
     })?;
-    let path = dir.join(format!("{name}.log"));
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|source| LogError::OpenFile {
-            path: path.clone(),
-            source,
-        })?;
+    let file = daily::DailyFile::new(dir.to_path_buf(), name.to_string());
+    let path = file.open_today().map_err(|source| LogError::OpenFile {
+        path: dir.join(format!("{name}-YYYY-MM-DD.log")),
+        source,
+    })?;
     tracing_subscriber::fmt()
         .json()
         .with_ansi(false)

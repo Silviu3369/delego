@@ -635,7 +635,7 @@ Migrations, as built (M7 T7.5, `apps/engine/src/migration.rs`, `delego_storage::
 - **Recorded once migrated.** The backup's row in `backups` (a database older than migration 32 has no such table yet) and `workspace.migrated` in the workspace's stream, with the backup's id and both schema versions, each once. Then `migration.json` is removed, and the backups made before a change are rotated (the newest 3 kept).
 - **An older Delego on a newer database** is refused, as always (`NewerSchema`). Its reason names the newest backup made before a migration whose database this build can open, to restore into an empty data folder (§11.4, "Restore") if the person wants to go back.
 - **The window says why.** The shell writes the standard error of the Core it starts to `<data folder>\logs\core-start.txt`. When that Core stops before it answers, the link says so at once, with the last line Core wrote, instead of waiting its 30 seconds; the window shows it under "Engine not connected", with "Try again".
-- **Tests.** `apps/engine/tests/migration.rs` (gate Q16's part `q16_*`): a database at migration 31, made by undoing migration 32 and checked against one built from the migration files, is backed up and then migrated; its runs and pending approval are unchanged, and the approval still runs its one effect for its digest; a migration made to fail leaves the database byte for byte and its backup unchanged, and a second start uses that same backup; a full disk, simulated by the failpoint `backup.copying`, stops the start with the reason; an older Delego names the backup to go back to. `crates/delego-storage/tests/storage.rs` (`pending_migrations`, `snapshot`); the recovery suite (`q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup_next_time`, failpoint `migration.backed_up`); `apps/engine/tests/link.rs` (`q16_the_shell_says_why_the_core_it_started_did_not_start`).
+- **Tests.** `apps/engine/tests/migration.rs` (gate Q16's part `q16_*`): a database at migration 31, made by undoing migrations 33 and 32 (since M7 T7.9) and checked against one built from the migration files, is backed up and then migrated; its runs and pending approval are unchanged, and the approval still runs its one effect for its digest; a migration made to fail leaves the database byte for byte and its backup unchanged, and a second start uses that same backup; a full disk, simulated by the failpoint `backup.copying`, stops the start with the reason; an older Delego names the backup to go back to. `crates/delego-storage/tests/storage.rs` (`pending_migrations`, `snapshot`); the recovery suite (`q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup_next_time`, failpoint `migration.backed_up`); `apps/engine/tests/link.rs` (`q16_the_shell_says_why_the_core_it_started_did_not_start`).
 
 Core and worker are separate processes and **both write**. Core writes tasks, approvals, grants and configuration; the worker writes the ledger, events and receipts. Each process has one writer connection behind a dedicated thread; readers use separate connections. Every write transaction starts with `BEGIN IMMEDIATE`. In WAL mode a deferred transaction that reads first and then writes can fail with `SQLITE_BUSY` even with a busy timeout, if the other process committed in between. The only correct response is to retry the whole transaction, so the write lock is taken up front instead. Contention between the two processes is tested (`database busy` in §19).
 
@@ -679,7 +679,7 @@ As built (M7 T7.3, `apps/engine/src/backup.rs`, migration 0032):
 - **What it never holds.** Keys and tokens live in Credential Manager, never in the data folder, and a backup reads only the data folder. The inbox folder is the person's own files and is not copied; what a run read from it is a source, so the backup has it. Gate Q15's part `q15_a_backup_holds_no_secret` stores a test token, uses it in a run and searches every byte of two backups for it.
 - **Made while work goes on.**
   - Content files never change once written, so they are copied after the database. Each is hashed as it is copied, and must hash to its name, or no backup is made.
-  - The copy holds the content store's lock (`content.lock`, shared; `ContentStore::hold_for_copy`). Start-up reconciliation deletes only under the same lock, exclusive (`hold_for_delete`), and retention will too (T7.9). So no file the copy refers to is deleted before the backup has copied it.
+  - The copy holds the content store's lock (`content.lock`, shared; `ContentStore::hold_for_copy`). Start-up reconciliation and retention's sweep (T7.9, §18) delete only under the same lock, exclusive (`hold_for_delete`). So no file the copy refers to is deleted before the backup has copied it.
   - The folder is written as `.partial-<name>` and renamed to `delego-backup-<UTC time>-<kind>-<id>` only after its manifest, written last and synced, is on disk. A backup cut off by a crash never looks complete. The next backup removes the `.partial-` folders in the data folder's `backups`.
   - Core makes one backup at a time, on a blocking thread, so it goes on serving meanwhile.
 - **When.**
@@ -926,7 +926,7 @@ As built (M6 T6.1):
 
 Every durable event has id, run sequence, schema version, timestamp, causation id, correlation id and a redacted payload reference. The audit trail answers: who requested, which run, which agent and skill versions, which provider and model, which tools, which data, which destination, which approval, what changed, what is uncertain, what failed, what it cost.
 
-Logging uses `tracing` with redaction at capture: no secrets, no full document bodies, no raw tool payloads in ordinary logs. Payloads go to access-controlled storage with retention.
+Logging uses `tracing` with redaction at capture: no secrets, no full document bodies, no raw tool payloads in ordinary logs. Payloads go to access-controlled storage with retention. Each role logs JSON lines to one file per UTC day, `<logs>\<role>-YYYY-MM-DD.log`, and Core's retention sweep deletes a file 30 days after its day (M7 T7.9, §18).
 
 ### 15.1 Hash chain and run bundle
 
@@ -970,6 +970,48 @@ A projection over relational records; not a database, not memory, not the engine
 Every persistent class has a retention policy. Deletion removes searchable payload, keeps permitted tombstones and hashes for audit consistency, invalidates derived indexes and triggers review of dependent memory. Run payloads may expire before artifacts. Backup retention is separate and stated honestly.
 
 Decided (Silviu, 7 Dec 2026, M7 T7.0): a run's payloads are deleted 90 days after it ends. The person can choose 30 days, a year or never in Settings. Built in M7 T7.9.
+
+As built (M7 T7.9; Silviu, 9 Dec 2026, on what a run's content is):
+- **A run's content** is, on its stream:
+  - the payload of each `operation.succeeded`: what a model answered (its text, its tool calls, its usage and its sealed provider state) and what a tool returned;
+  - the agent's questions (`run.waiting` for `USER_INPUT`) and the person's answers (`run.input_provided`).
+
+  The receipt of an action outside the computer (an operation of class R3, such as W2's publication commit) is kept: it says what Delego did there. Its class comes from the tool recorded with the proposal (`operation.proposed`). For an operation proposed before tools were recorded, it comes from what authorised it: an approval's subject names its class, and a standing grant names its tool, whose class the run pinned. A tool operation whose class cannot be told keeps its receipt.
+- **A plan run's notes** are its `plan_notes` rows and the payloads of its `plan.note_posted` events.
+- **Kept:**
+  - the run and all its events;
+  - their other payloads: decisions, approvals, context manifests, waits for a retry, the summary in `run.succeeded`;
+  - the artifacts it produced, documents and sources, and memory the person kept.
+- **When.**
+  - A run's content goes the rule's days after the event that ended it (`run.succeeded`, `run.failed`, `run.cancelled` or `run.expired`).
+  - A run that has not ended is never swept. Nor is a run that is a step or an item of a plan run still going, since a plan counts what its steps' runs used from their receipts.
+  - A plan run's notes go the rule's days after the plan run ends, once every run of its steps has ended too (a run stopped with its plan is cancelled after it).
+- **Tombstones** (migration 0033). A deleted payload leaves a row in `payload_tombstones`: its id (the event that carried it), its SHA-256, media type and size, the rule and the time. For a model's answer it also keeps its usage counts, which are not content. The event is never touched, and the chain covers `payload_hash`, not the payload (§15.1), so `events verify` passes. A deleted note leaves a row in `note_tombstones` with the SHA-256 of its text, and its copies pinned in the configuration of its plan run's step runs (M6 T6.3) lose their words. Each run and plan run swept is recorded once in `content_deleted`, so no sweep takes it twice and its page says when. One swept with nothing to delete is not said to have lost anything.
+- **In the file.** Every connection deletes with SQLite's `secure_delete`, so the words deleted are overwritten, not left in the database file's free pages.
+- **Pages.**
+  - A run's page says its content was deleted, when, and under which rule. Its events show without those payloads.
+  - A plan run's page says its notes were deleted.
+  - A fact kept from a deleted note keeps its words and says its note was deleted.
+  - A run's check by code (`run check`) is refused for a run whose content was deleted, as is saving a plan proposed by a planning run whose content was deleted, and enabling a skill written in Agent Studio whose passed trials were swept. What they read is gone, and the refusal says why. A deleted note proposed as memory answers the fact made from it, or says it was deleted.
+- **The sweep** (`apps/engine/src/retention.rs`).
+  - Core's scheduler looks every second. A sweep is due when the last one, or before the first the workspace, is more than a day old. It runs on a blocking thread beside the work.
+  - It holds the content store for deletion (`ContentStore::hold_for_delete`), so it waits while a backup copies, and no backup starts while it deletes.
+  - Each run's (each plan run's) deletion is one transaction, which checks again that the run is due and that the rule is still the one the sweep began with: a rule the person changes during a sweep is followed at once. Its lookups read the run's own stream through its index, so the transaction stays short however long Delego has run.
+  - A run or plan run whose deletion fails is logged, counted and left for the next sweep; the sweep goes on with the others and the logs.
+  - Each sweep ends with a `retention.swept` event on the workspace's stream: the rule, what it deleted, and how many it could not delete now.
+  - A sweep cut off records none, so the next is due at once and finishes what was left. Every deletion before the cut is whole (failpoint `retention.deleted`). A failed sweep is tried again after an hour.
+  - A development build reads retention's time from `dev-retention-clock` in the data folder, a clock of its own.
+- **The rule** (`retention_settings`, migration 0033).
+  - 90 days until the person chooses 30, 365 or never, in Settings → Engine → Retention or with `ctl retention set`. Each change is a `retention.set` event.
+  - It widens nothing, so it needs no confirmation.
+  - A shorter rule deletes at the next sweep, never at once. "Never" deletes no run content.
+- **Logs.**
+  - Each role writes one JSON log file per UTC day, `<role>-YYYY-MM-DD.log` (§15).
+  - A sweep deletes the files more than 30 days older than its day, whatever the rule, and never the file of today or yesterday by the computer's clock.
+  - Any other file in the logs folder stays.
+- **Backups** (§11.4) keep what they copied. A deleted payload stays in a backup made before it was deleted until that backup is replaced (the newest 7 are kept), and in any copy of a backup saved elsewhere. Settings says so.
+
+Not covered: the text of a coordinator's issues and moves (M6) is kept; they are the plan run's record, not notes.
 
 ---
 

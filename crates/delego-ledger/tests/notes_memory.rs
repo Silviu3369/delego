@@ -257,6 +257,7 @@ fn an_observation_becomes_a_candidate_with_its_note_as_source_and_is_kept_only_o
             plan_run_id: fixture.plan_run.to_string(),
             seq,
             step_key: "read".to_string(),
+            source_deleted: false,
         })
     );
     assert!(proposed.decided_by.is_none(), "nobody decided yet");

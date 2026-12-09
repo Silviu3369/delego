@@ -714,12 +714,8 @@ fn a_run_is_not_driven_while_the_approved_tools_cannot_be_read() {
         )
         .expect("break the store");
     ok(&dir, &["approval", "decide", &id, "approve"]);
-    let log = dir.join("logs").join("worker.log");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .contains("no such table: tool_servers")
-    {
+    while !common::role_log(&dir, "worker").contains("no such table: tool_servers") {
         assert!(
             std::time::Instant::now() < deadline,
             "the worker never met the unreadable store"
@@ -1234,7 +1230,7 @@ fn a_routine_using_a_tool_servers_tool_is_not_held_while_the_tools_cannot_be_rea
         "not held: {shown}"
     );
     assert_eq!(shown["firings"], json!([]), "nothing fired: {shown}");
-    let log = std::fs::read_to_string(dir.join("logs").join("core.log")).unwrap_or_default();
+    let log = common::role_log(&dir, "core");
     assert!(
         log.contains("no such table: tool_servers"),
         "the scheduler looked and met the unreadable store"

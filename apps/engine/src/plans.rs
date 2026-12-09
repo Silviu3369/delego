@@ -33,11 +33,12 @@ use delego_ledger::{
 };
 use delego_observability::failpoint;
 use delego_protocol::{
-    ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanFanOut, PlanGet, PlanInput,
-    PlanIssueView, PlanItemView, PlanLimitsView, PlanListing, PlanMoveView, PlanNoteView,
-    PlanOriginView, PlanOutputView, PlanProposalView, PlanRetried, PlanRetry, PlanRunGet,
-    PlanRunShown, PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted, PlanStepView,
-    PlanStop, PlanStopped, PlanSummaryView, PlanToolView, PlanUpdate, PlanUpdated, PlanView,
+    ContentDeletedView, ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanFanOut,
+    PlanGet, PlanInput, PlanIssueView, PlanItemView, PlanLimitsView, PlanListing, PlanMoveView,
+    PlanNoteView, PlanOriginView, PlanOutputView, PlanProposalView, PlanRetried, PlanRetry,
+    PlanRunGet, PlanRunShown, PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted,
+    PlanStepView, PlanStop, PlanStopped, PlanSummaryView, PlanToolView, PlanUpdate, PlanUpdated,
+    PlanView,
 };
 use delego_runtime::{Handover, IssuePin, ItemPin, NotePin, PlanPin};
 use delego_storage::Database;
@@ -401,6 +402,7 @@ pub fn run_view(record: &PlanRunRecord) -> PlanRunView {
         issues: Vec::new(),
         moves: Vec::new(),
         proposals: Vec::new(),
+        notes_deleted: None,
     }
 }
 
@@ -418,6 +420,13 @@ fn run_shown(
         .map_err(|_| internal("a stored plan run id"))?;
     let reader = database.reader().map_err(internal)?;
     let mut shown = run_view(record);
+    // M7 T7.9: its notes may have been deleted under retention; the page says when.
+    shown.notes_deleted = ledger::retention::content_deleted(&reader, &StreamId::Plan(id))
+        .map_err(refusal)?
+        .map(|deleted| ContentDeletedView {
+            deleted_at_ms: deleted.deleted_at.unix_millis(),
+            rule_days: deleted.rule_days,
+        });
     shown.notes = ledger::plan_notes(&reader, workspace, id)
         .map_err(refusal)?
         .into_iter()

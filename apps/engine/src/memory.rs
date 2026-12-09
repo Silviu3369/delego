@@ -66,6 +66,7 @@ pub fn view(record: &MemoryRecord) -> MemoryItemView {
             plan_run_id: note.plan_run_id.clone(),
             seq: note.seq,
             step: note.step_key.clone(),
+            source_deleted: note.source_deleted,
         }),
     }
 }

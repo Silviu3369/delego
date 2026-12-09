@@ -83,6 +83,9 @@ pub struct MemoryNote {
     pub plan_run_id: String,
     pub seq: i64,
     pub step_key: String,
+    /// Whether the note itself was deleted under retention (M7 T7.9): the item keeps its words,
+    /// and says so.
+    pub source_deleted: bool,
 }
 
 /// The person's act of proposing a step's note as memory (M6 T6.8; Silviu, 6 Dec 2026).
@@ -360,11 +363,23 @@ pub fn propose_note_as_memory(
     database.writer().transact(move |tx| {
         let plan_run = proposal.plan_run.to_string();
         let seq = proposal.seq;
+        let key = format!("note:{plan_run}:{seq}");
         let Some(note) = stored_note(tx, proposal.workspace, &plan_run, seq)? else {
+            // A note deleted under retention (M7 T7.9; independent review, finding 6): the
+            // candidate made from it, if any, is answered as for any note; otherwise the refusal
+            // says the note was deleted.
+            if crate::retention::note_deleted(tx, proposal.workspace, &plan_run, seq)? {
+                if let Some(id) = latest_version_for_key(tx, &key)? {
+                    return read(tx, &id, now)?
+                        .ok_or_else(|| invalid("the earlier proposal is gone"));
+                }
+                return Err(invalid(format!(
+                    "note {seq} of plan run `{plan_run}` was deleted under retention"
+                )));
+            }
             return Err(invalid(format!("plan run `{plan_run}` has no note {seq}")));
         };
         // A note becomes at most one candidate, checked before anything else about it.
-        let key = format!("note:{plan_run}:{seq}");
         if let Some(id) = latest_version_for_key(tx, &key)? {
             return read(tx, &id, now)?.ok_or_else(|| invalid("the earlier proposal is gone"));
         }
@@ -391,6 +406,7 @@ pub fn propose_note_as_memory(
             plan_run_id: plan_run.clone(),
             seq,
             step_key: note.step_key,
+            source_deleted: false,
         };
         let id = proposal.id.to_string();
         let sources = sources_json(&sources);
@@ -648,6 +664,8 @@ struct Row {
     supersedes: Option<String>,
     created_at: i64,
     note: Option<String>,
+    /// Whether the note it comes from was deleted under retention (M7 T7.9).
+    note_deleted: bool,
 }
 
 fn corrupt(what: &str) -> LedgerError {
@@ -663,7 +681,10 @@ fn read(
         .query_row(
             "SELECT id, memory_id, version, statement, sources_json, data_class,
                     proposed_by_run, tainted, status, decided_by, decided_at, expires_at,
-                    supersedes, created_at, workspace_id, note_json
+                    supersedes, created_at, workspace_id, note_json,
+                    EXISTS (SELECT 1 FROM note_tombstones t
+                            WHERE t.plan_run_id = json_extract(note_json, '$.plan_run_id')
+                              AND t.seq = json_extract(note_json, '$.seq'))
              FROM memory_items WHERE id = ?1",
             params![id],
             |row| {
@@ -684,6 +705,7 @@ fn read(
                         supersedes: row.get(12)?,
                         created_at: row.get(13)?,
                         note: row.get(15)?,
+                        note_deleted: row.get(16)?,
                     },
                     row.get::<_, String>(14)?,
                 ))
@@ -727,6 +749,7 @@ fn read(
                     .as_str()
                     .ok_or_else(|| corrupt("note"))?
                     .to_string(),
+                source_deleted: row.note_deleted,
             })
         }
     };

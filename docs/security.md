@@ -299,6 +299,8 @@ The installer (M7 T7.6) is built from pinned parts:
 
 Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings and error classes, not document bodies, prompts, tool payloads or tokens. Payloads, where needed for audit, go to access-controlled storage with retention. Remote trace export is off and would be opt-in.
 
+Retention (M7 T7.9, `architecture.md` §18): a run's content (model answers with their sealed provider state, tool results, its questions and the person's answers) and a plan run's notes are deleted 90 days after the run ends, or as the person chose (30, 365 days or never). Each leaves a tombstone with its hash, so the audit trail still verifies; the receipt of an action outside the computer is kept. SQLite's `secure_delete` overwrites what is deleted, so the words do not stay in the database file's free pages. Logs are deleted 30 days after their day. A deleted payload stays in any backup made before, until that backup is replaced, and in any copy of a backup; Settings says so.
+
 ---
 
 ## 14. Threat → control → test

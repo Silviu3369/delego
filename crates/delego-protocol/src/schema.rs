@@ -28,10 +28,11 @@ use crate::message::{
     CredentialList, CredentialListing, PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing,
     PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown, PlanShown, PlanStart,
     PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, ProviderResume, ProviderResumed,
-    RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled,
-    RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated,
-    SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
-    UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall, UpdateReady, UpdateState,
+    RetentionGet, RetentionSet, RetentionState, RoutineAdd, RoutineAdded, RoutineDisable,
+    RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet, RoutineList, RoutineListing,
+    RoutineShown, RoutineUpdate, RoutineUpdated, SkillTrial, SkillWrite, SkillWritten, ToolDisable,
+    ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall,
+    UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -398,6 +399,12 @@ enum Kind {
     UpdateGet,
     #[serde(rename = "update.state")]
     UpdateState,
+    #[serde(rename = "retention.get")]
+    RetentionGet,
+    #[serde(rename = "retention.set")]
+    RetentionSet,
+    #[serde(rename = "retention.state")]
+    RetentionState,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -613,5 +620,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("update.ready.json", value(schema_for!(UpdateReady))),
         ("update.get.json", value(schema_for!(UpdateGet))),
         ("update.state.json", value(schema_for!(UpdateState))),
+        ("retention.get.json", value(schema_for!(RetentionGet))),
+        ("retention.set.json", value(schema_for!(RetentionSet))),
+        ("retention.state.json", value(schema_for!(RetentionState))),
     ]
 }

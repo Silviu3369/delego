@@ -1,10 +1,43 @@
 {
+  "$defs": {
+    "ContentDeletedView": {
+      "additionalProperties": false,
+      "description": "That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and\nunder a rule of how many days.",
+      "properties": {
+        "deleted_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "rule_days": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deleted_at_ms",
+        "rule_days"
+      ],
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Body of `run.state`.",
   "properties": {
     "cancel_requested": {
       "type": "boolean"
+    },
+    "content_deleted": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentDeletedView"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Whether its content (model answers, tool results, its questions and the person's answers)\nwas deleted under retention (M7 T7.9); its events stay, without those payloads."
     },
     "detail": {
       "description": "The payload of the run's latest status event: what it waits for, or how it ended."

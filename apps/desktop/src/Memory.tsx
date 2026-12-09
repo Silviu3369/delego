@@ -248,9 +248,11 @@ export function MemoryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void 
 export function memoryOriginWords(item: Pick<MemoryItemView, "proposed_by_run" | "tainted" | "version" | "note">): string {
   const read = item.tainted ? ", after it read content Delego cannot vouch for" : "";
   if (item.note && item.proposed_by_run !== null) {
+    // M7 T7.9: the fact's words are all that is left of a note deleted under retention.
+    const deleted = item.note.source_deleted ? "; the note itself was deleted under retention" : "";
     return item.version > 1
-      ? `your correction of note ${item.note.seq} of step ${item.note.step} in a plan run, which that step's model wrote${read}`
-      : `note ${item.note.seq} of step ${item.note.step} in a plan run; its words are that step's model's${read}`;
+      ? `your correction of note ${item.note.seq} of step ${item.note.step} in a plan run, which that step's model wrote${read}${deleted}`
+      : `note ${item.note.seq} of step ${item.note.step} in a plan run; its words are that step's model's${read}${deleted}`;
   }
   return item.proposed_by_run === null ? "your own statement" : `proposed by a task's model${read}`;
 }

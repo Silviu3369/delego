@@ -147,6 +147,10 @@ fn round_trip_of_every_message_kind() {
             pinned: serde_json::json!({"data_class": "INTERNAL"}),
             follows: Some("r0".to_string()),
             follow_ups: vec!["r2".to_string()],
+            content_deleted: Some(ContentDeletedView {
+                deleted_at_ms: 9,
+                rule_days: 90,
+            }),
         }),
         Message::RunWatch(RunWatch {
             run_id: "r".to_string(),
@@ -1053,6 +1057,30 @@ fn round_trip_of_every_message_kind() {
                 reason: None,
             }),
         }),
+        Message::RetentionGet(RetentionGet {}),
+        Message::RetentionSet(RetentionSet {
+            run_content: "DAYS_30".to_string(),
+        }),
+        Message::RetentionState(RetentionState {
+            run_content: "DAYS_90".to_string(),
+            choices: vec![
+                "DAYS_30".to_string(),
+                "DAYS_90".to_string(),
+                "DAYS_365".to_string(),
+                "NEVER".to_string(),
+            ],
+            logs_days: 30,
+            last_sweep: Some(RetentionSweep {
+                at_ms: 5,
+                run_content: "DAYS_90".to_string(),
+                runs: 2,
+                payloads: 9,
+                plan_runs: 1,
+                notes: 3,
+                logs: 4,
+                failed: 1,
+            }),
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1546,6 +1574,10 @@ fn plan_run_view() -> PlanRunView {
             version: Some(2),
             reason: None,
         }],
+        notes_deleted: Some(ContentDeletedView {
+            deleted_at_ms: 9,
+            rule_days: 90,
+        }),
     }
 }
 
@@ -1617,6 +1649,7 @@ fn memory_item() -> MemoryItemView {
             plan_run_id: "p".to_string(),
             seq: 2,
             step: "read".to_string(),
+            source_deleted: true,
         }),
     }
 }

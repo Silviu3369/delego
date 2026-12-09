@@ -169,7 +169,10 @@
         "update.install",
         "update.ready",
         "update.get",
-        "update.state"
+        "update.state",
+        "retention.get",
+        "retention.set",
+        "retention.state"
       ],
       "type": "string"
     }

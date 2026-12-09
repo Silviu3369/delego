@@ -93,6 +93,8 @@ cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <b
 # backups (M7 T7.3): backup now [--to <folder outside the data folder>] | list | verify <folder>
 #   (a development Core reads the backups' time from <data-dir>\dev-backup-clock)
 # keys (M7 T7.4): key list (every provider's key and account's token by name: STORED, MISSING or UNREADABLE on this computer)
+# retention (M7 T7.9): retention show | set 30|90|365|never (how long a run's content is kept after it ends; logs 30 days)
+#   (a development Core reads the sweep's time from <data-dir>\dev-retention-clock)
 # update packages (M7 T7.7): package check <file> (no Core needed; exit 1 and the reason when refused)
 # updates (M7 T7.8): update show (the version Core runs, the key it trusts, the package it checked, how the last update ended);
 #   an update is installed only from the desktop (Settings -> Engine -> Updates), through the Windows open dialog and the native confirmation
@@ -128,6 +130,8 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test studio   #
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test recovery q14_   # gate Q14 with Core's test clock (M5 T5.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test backup   # backups (M7 T7.3, gate Q15's part): in flight, verify, no secret, the content lock, cut off, 7 kept
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test migration   # migrations behind a backup (M7 T7.5, gate Q16's part): as M6 left it, a failed migration, a full disk, an older Delego
+cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test retention   # retention (M7 T7.9): 91 days gone, 89 kept, a running run never swept, a backup waited for, never, a sweep cut off, logs
+cargo test -p delego-ledger --test retention     # what a run's content is, R3 receipts kept, tombstones that verify, plan notes, the rule (M7 T7.9)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test restore   # restore (M7 T7.4, gate Q15's part): an empty folder only, a changed byte refused, a pending approval and a run in flight recover, a new model segment
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)

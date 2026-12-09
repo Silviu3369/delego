@@ -182,6 +182,8 @@ struct CoreState {
     deferred: std::sync::Mutex<crate::routines::Deferred>,
     /// Backups (M7 T7.3): one at a time, the daily one in the background.
     backups: Arc<crate::backup::Backups>,
+    /// Retention (M7 T7.9): the daily sweep, in the background.
+    retention: Arc<crate::retention::Retention>,
     /// The version this build runs (M7 T7.8; a development build may play a newer one,
     /// `crate::update::running_version`).
     running: delego_package::Version,
@@ -286,6 +288,12 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         database.clone(),
         paths.data.clone(),
     ));
+    let retention = Arc::new(crate::retention::Retention::new(
+        database.clone(),
+        workspace,
+        paths.data.clone(),
+        paths.logs.clone(),
+    ));
     let state = Arc::new(CoreState {
         database,
         workspace,
@@ -299,6 +307,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         builtin_tools,
         deferred: std::sync::Mutex::new(crate::routines::Deferred::default()),
         backups,
+        retention,
         running,
         checked_update: std::sync::Mutex::new(None),
         update_lock: tokio::sync::Mutex::new(()),
@@ -534,7 +543,7 @@ fn run_workers(
 
 /// Every second: requeues runs whose retry delay passed, runs whose approval was decided but not
 /// requeued (Core stopped in between), and runs whose approval expired undecided; and starts the
-/// daily backup when it is due (M7 T7.3).
+/// daily backup (M7 T7.3) and the daily retention sweep (M7 T7.9) when they are due.
 async fn schedule(state: Arc<CoreState>) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -567,6 +576,8 @@ async fn schedule(state: Arc<CoreState>) {
         }
         // M7 T7.3: the daily backup, made beside the work, never in this loop.
         state.backups.tick();
+        // M7 T7.9: the daily retention sweep, beside the work too; it waits for a backup's copy.
+        state.retention.tick();
     }
 }
 
@@ -1260,6 +1271,9 @@ impl CoreState {
             }
             // M7 T7.3.
             Message::BackupList(_) => crate::backup::listing(&self.backups),
+            // M7 T7.9: a plain setting, which widens nothing: any client may change it.
+            Message::RetentionGet(_) => self.retention.state(),
+            Message::RetentionSet(set) => self.retention.set(set),
             _ => Err((
                 ErrorCode::InvalidBody,
                 format!("`{}` is not a request", request.message.kind()),
@@ -1735,6 +1749,19 @@ impl CoreState {
             return Ok(());
         }
         let trials = crate::studio::trial_runs(&reader, digest)?;
+        // M7 T7.9: a trial whose content was deleted under retention can no longer be checked
+        // by code; the refusal names it (independent review, finding 6).
+        let mut swept = Vec::new();
+        for (run, status) in &trials {
+            let id: RunId = run.parse().map_err(|_| internal("a stored run id"))?;
+            if status == "SUCCEEDED"
+                && ledger::retention::content_deleted(&reader, &StreamId::Run(id))
+                    .map_err(internal)?
+                    .is_some()
+            {
+                swept.push(run.clone());
+            }
+        }
         drop(reader);
         let Some((latest, status)) = trials.first() else {
             return Err((
@@ -1753,6 +1780,17 @@ impl CoreState {
             {
                 return Ok(());
             }
+        }
+        if !swept.is_empty() {
+            return Err((
+                ErrorCode::Conflict,
+                format!(
+                    "the content of this version's trial tasks that succeeded ({}) was deleted \
+                     under retention, so their check by code can no longer be run: start a new \
+                     trial",
+                    swept.join(", ")
+                ),
+            ));
         }
         Err((
             ErrorCode::Conflict,
@@ -2594,6 +2632,13 @@ impl CoreState {
         let pinned = pinned_view(&record.pinned_config);
         let follows = ledger::follows(&reader, run).map_err(ledger_refusal)?;
         let follow_ups = ledger::follow_ups(&reader, run).map_err(ledger_refusal)?;
+        // M7 T7.9: its content may have been deleted under retention; the page says when.
+        let content_deleted = ledger::retention::content_deleted(&reader, &StreamId::Run(run))
+            .map_err(ledger_refusal)?
+            .map(|deleted| delego_protocol::ContentDeletedView {
+                deleted_at_ms: deleted.deleted_at.unix_millis(),
+                rule_days: deleted.rule_days,
+            });
         Ok(Message::RunState(RunState {
             run_id: record.id,
             goal: record.goal,
@@ -2606,6 +2651,7 @@ impl CoreState {
             detail,
             follows,
             follow_ups,
+            content_deleted,
         }))
     }
 
@@ -2949,10 +2995,24 @@ impl CoreState {
         }))
     }
 
-    /// The run's acceptance by code (`delego_skills::acceptance`) and its event chain.
+    /// The run's acceptance by code (`delego_skills::acceptance`) and its event chain. Refused
+    /// for a run whose content was deleted under retention (M7 T7.9): what the check reads is
+    /// gone, so it would find problems that were not there; its summary says how it ended.
     fn check_run(&self, text: &str) -> Result<Message, Refusal> {
         let id = run_id(text)?;
         let reader = self.database.reader().map_err(internal)?;
+        if let Some(deleted) = ledger::retention::content_deleted(&reader, &StreamId::Run(id))
+            .map_err(ledger_refusal)?
+        {
+            return Err((
+                ErrorCode::Conflict,
+                format!(
+                    "run `{text}`'s content was deleted under retention ({} days after it ended): \
+                     its check by code can no longer be run; its summary says how it ended",
+                    deleted.rule_days
+                ),
+            ));
+        }
         let mut problems = delego_skills::acceptance::check_run(&reader, &self.data, text)
             .map_err(|reason| (ErrorCode::NotFound, reason))?;
         let chain = ledger::verify_chain(&reader, &StreamId::Run(id)).map_err(ledger_refusal)?;

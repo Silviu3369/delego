@@ -210,12 +210,8 @@ fn a_run_whose_drives_keep_failing_is_driven_again_after_growing_pauses() {
             json!(["artifact.read"]),
         ),
     );
-    let log = dir.join("logs").join("worker.log");
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .contains("no such table: artifacts")
-    {
+    while !common::role_log(&dir, "worker").contains("no such table: artifacts") {
         assert!(
             Instant::now() < deadline,
             "the worker never met the unreadable store"

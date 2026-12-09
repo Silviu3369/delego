@@ -24,6 +24,7 @@ mod plans;
 mod providers;
 mod reports;
 mod restore;
+mod retention;
 mod routines;
 mod schedule;
 mod sealer;

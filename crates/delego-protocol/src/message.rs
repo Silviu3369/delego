@@ -283,11 +283,15 @@ pub enum Message {
     UpdateReady(UpdateReady),
     UpdateGet(UpdateGet),
     UpdateState(UpdateState),
+    // M7 T7.9: retention.
+    RetentionGet(RetentionGet),
+    RetentionSet(RetentionSet),
+    RetentionState(RetentionState),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 167] = [
+    pub const KINDS: [&'static str; 170] = [
         "error",
         "health.get",
         "health.status",
@@ -455,6 +459,9 @@ impl Message {
         "update.ready",
         "update.get",
         "update.state",
+        "retention.get",
+        "retention.set",
+        "retention.state",
     ];
 
     /// The `kind` field for this message.
@@ -627,6 +634,9 @@ impl Message {
             Message::UpdateReady(_) => "update.ready",
             Message::UpdateGet(_) => "update.get",
             Message::UpdateState(_) => "update.state",
+            Message::RetentionGet(_) => "retention.get",
+            Message::RetentionSet(_) => "retention.set",
+            Message::RetentionState(_) => "retention.state",
         }
     }
 
@@ -800,6 +810,9 @@ impl Message {
             Message::UpdateReady(body) => serde_json::to_value(body),
             Message::UpdateGet(body) => serde_json::to_value(body),
             Message::UpdateState(body) => serde_json::to_value(body),
+            Message::RetentionGet(body) => serde_json::to_value(body),
+            Message::RetentionSet(body) => serde_json::to_value(body),
+            Message::RetentionState(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -1007,6 +1020,9 @@ impl Message {
             "update.ready" => parse("update.ready", body).map(Message::UpdateReady),
             "update.get" => parse("update.get", body).map(Message::UpdateGet),
             "update.state" => parse("update.state", body).map(Message::UpdateState),
+            "retention.get" => parse("retention.get", body).map(Message::RetentionGet),
+            "retention.set" => parse("retention.set", body).map(Message::RetentionSet),
+            "retention.state" => parse("retention.state", body).map(Message::RetentionState),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1179,6 +1195,10 @@ pub struct RunState {
     /// The runs whose tasks follow this one up, oldest first.
     #[serde(default)]
     pub follow_ups: Vec<String>,
+    /// Whether its content (model answers, tool results, its questions and the person's answers)
+    /// was deleted under retention (M7 T7.9); its events stay, without those payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_deleted: Option<ContentDeletedView>,
 }
 
 /// Body of `run.watch`.
@@ -1597,6 +1617,9 @@ pub struct MemoryNoteView {
     pub plan_run_id: String,
     pub seq: i64,
     pub step: String,
+    /// Whether the note itself was deleted under retention (M7 T7.9): the item keeps its words.
+    #[serde(default)]
+    pub source_deleted: bool,
 }
 
 /// Body of `memory.list`: no fields.
@@ -2189,6 +2212,9 @@ pub struct PlanRunView {
     /// The changes its coordinators proposed (M6 T6.7), in order: given by `plan.run.shown` only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposals: Vec<PlanProposalView>,
+    /// Whether its notes were deleted under retention (M7 T7.9): given by `plan.run.shown` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_deleted: Option<ContentDeletedView>,
 }
 
 /// Body of `plan.add`: version 1. Nothing runs until the person approves a run of it.
@@ -2563,6 +2589,62 @@ pub struct UpdateState {
     pub checked: Option<UpdateChecked>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<UpdateOutcome>,
+}
+
+/// Body of `retention.get` (M7 T7.9): no fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionGet {}
+
+/// Body of `retention.set` (M7 T7.9): how long a run's content is kept after the run ends,
+/// `DAYS_30`, `DAYS_90`, `DAYS_365` or `NEVER` (always kept). A plain setting that widens nothing:
+/// any client may send it. Answered with `retention.state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionSet {
+    pub run_content: String,
+}
+
+/// One sweep: when, under which rule, and what it deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionSweep {
+    pub at_ms: i64,
+    /// The rule it applied, as in `retention.set`.
+    pub run_content: String,
+    /// Runs whose content it deleted, and how many payloads.
+    pub runs: u64,
+    pub payloads: u64,
+    /// Plan runs whose notes it deleted, and how many notes.
+    pub plan_runs: u64,
+    pub notes: u64,
+    /// Log files it deleted.
+    pub logs: u64,
+    /// Runs and plan runs whose content it could not delete now; the next sweep tries them again.
+    #[serde(default)]
+    pub failed: u64,
+}
+
+/// Body of `retention.state`: the rule, the choices Settings offers, how many days logs are
+/// kept, and the last sweep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionState {
+    /// As in `retention.set`.
+    pub run_content: String,
+    pub choices: Vec<String>,
+    pub logs_days: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sweep: Option<RetentionSweep>,
+}
+
+/// That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and
+/// under a rule of how many days.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentDeletedView {
+    pub deleted_at_ms: i64,
+    pub rule_days: u32,
 }
 
 /// Body of `tool.disable`: the person disables a tool in the catalogue (M5 T5.13). It narrows, so

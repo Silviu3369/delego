@@ -94,4 +94,7 @@ pub const COMMANDS: &[&str] = &[
     // installed only after the native confirmation.
     "update_get",
     "update_choose",
+    // M7 T7.9: retention, a plain setting.
+    "retention_get",
+    "retention_set",
 ];

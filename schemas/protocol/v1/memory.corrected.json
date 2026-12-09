@@ -109,6 +109,11 @@
           "format": "int64",
           "type": "integer"
         },
+        "source_deleted": {
+          "default": false,
+          "description": "Whether the note itself was deleted under retention (M7 T7.9): the item keeps its words.",
+          "type": "boolean"
+        },
         "step": {
           "type": "string"
         }

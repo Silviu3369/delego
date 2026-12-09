@@ -13,7 +13,7 @@
 use crate::routines::{Refusal, TaskMaker};
 use delego_artifacts::store::{ContentStore, Kind};
 use delego_domain::{EventId, PlanId, RunId, SystemIds, Timestamp, WorkspaceId};
-use delego_ledger::{self as ledger, LedgerError};
+use delego_ledger::{self as ledger, LedgerError, StreamId};
 use delego_protocol::{AgentListing, ErrorCode, Message, PlanAdded, PlanDefinition, PlanPropose};
 use delego_runtime::RunConfig;
 use delego_storage::Database;
@@ -392,6 +392,21 @@ pub fn propose(
             "run `{run}` is not a planning agent's run: only such a run's proposal is saved as a \
              plan"
         )));
+    }
+    // M7 T7.9: what the run wrote, and its check by code, are read from its tools' receipts,
+    // which retention deletes; the refusal says so before any check (independent review,
+    // finding 6).
+    if ledger::retention::content_deleted(&reader, &StreamId::Run(run))
+        .map_err(internal)?
+        .is_some()
+    {
+        return Err((
+            ErrorCode::Conflict,
+            format!(
+                "run `{run}`'s content was deleted under retention: its plan can no longer be \
+                 read; ask the planning agent again"
+            ),
+        ));
     }
     let problems = delego_skills::acceptance::check_run(&reader, data_dir, &run.to_string())
         .map_err(internal)?;

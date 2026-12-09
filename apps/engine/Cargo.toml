@@ -183,6 +183,12 @@ required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 name = "update"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
+# Retention (M7 T7.9): the scripted model, the fake tools, retention's test clock and failpoints
+# that hold a backup or cut off a sweep.
+[[test]]
+name = "retention"
+required-features = ["dev-approvals", "dev-fakes", "failpoints"]
+
 # Gate tests with real processes (T1.10). They live in the workspace's tests/ directories and
 # are targets of this package because they need its binary.
 [[test]]

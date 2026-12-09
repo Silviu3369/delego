@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `retention.set` (M7 T7.9): how long a run's content is kept after the run ends,\n`DAYS_30`, `DAYS_90`, `DAYS_365` or `NEVER` (always kept). A plain setting that widens nothing:\nany client may send it. Answered with `retention.state`.",
+  "properties": {
+    "run_content": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_content"
+  ],
+  "title": "RetentionSet",
+  "type": "object"
+}
