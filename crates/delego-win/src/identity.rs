@@ -8,7 +8,11 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
-use windows_sys::Win32::Security::{GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, PSID, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+#[cfg(feature = "tray")]
+use windows_sys::Win32::Security::{TOKEN_OWNER, TokenOwner};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -35,8 +39,9 @@ pub(crate) unsafe fn wide_to_string(text: PWSTR) -> String {
 #[allow(unsafe_code)]
 fn sid_to_string(sid: PSID) -> io::Result<String> {
     let mut text: PWSTR = null_mut();
-    // SAFETY: `sid` points to a valid SID inside a live TOKEN_USER buffer; `text` is a valid
-    // out pointer that receives a LocalAlloc'ed string.
+    // SAFETY: every caller passes a valid SID that outlives the call: one inside a live
+    // TOKEN_USER or TOKEN_OWNER buffer, or one LocalAlloc'ed by ConvertStringSidToSidW and not
+    // freed yet; `text` is a valid out pointer that receives a LocalAlloc'ed string.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -63,10 +68,11 @@ pub fn canonical_sid(text: &str) -> io::Result<String> {
     result
 }
 
-/// The user SID in the token of `process` (a handle with at least
-/// PROCESS_QUERY_LIMITED_INFORMATION).
+/// One class of information about the token of `process` (a handle with at least
+/// PROCESS_QUERY_LIMITED_INFORMATION), in a buffer of u64 elements: 8-byte aligned, enough for
+/// TOKEN_USER and TOKEN_OWNER.
 #[allow(unsafe_code)]
-fn token_user_sid(process: HANDLE) -> io::Result<String> {
+fn token_information(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
     let mut raw_token: HANDLE = null_mut();
     // SAFETY: `process` is a valid process handle for the duration of the call; `raw_token` is
     // a valid out pointer.
@@ -77,17 +83,16 @@ fn token_user_sid(process: HANDLE) -> io::Result<String> {
     let token = unsafe { OwnedHandle::from_raw_handle(raw_token) };
     let mut needed = 0u32;
     // SAFETY: a null buffer of length 0 only asks for the size, which is written to `needed`.
-    unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut needed) };
+    unsafe { GetTokenInformation(token.as_raw_handle(), class, null_mut(), 0, &mut needed) };
     if needed == 0 {
         return Err(io::Error::last_os_error());
     }
-    // u64 elements: the buffer is 8-byte aligned, enough for TOKEN_USER.
     let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
     // SAFETY: `buffer` holds at least `needed` bytes and stays alive while it is written.
     let ok = unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenUser,
+            class,
             buffer.as_mut_ptr().cast(),
             needed,
             &mut needed,
@@ -96,10 +101,33 @@ fn token_user_sid(process: HANDLE) -> io::Result<String> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: on success the buffer starts with a TOKEN_USER (aligned, see above), and its SID
-    // pointer points inside the same buffer, which outlives the read.
+    Ok(buffer)
+}
+
+/// The user SID in the token of `process`.
+#[allow(unsafe_code)]
+fn token_user_sid(process: HANDLE) -> io::Result<String> {
+    let buffer = token_information(process, TokenUser)?;
+    // SAFETY: the buffer starts with a TOKEN_USER (aligned, see `token_information`), and its
+    // SID pointer points inside the same buffer, which outlives the read.
     let user: TOKEN_USER = unsafe { *buffer.as_ptr().cast::<TOKEN_USER>() };
     sid_to_string(user.User.Sid)
+}
+
+/// The SID that owns what this process creates without naming an owner: its token's default
+/// owner. That is the user, except in an elevated administrator's token, where Windows makes it
+/// the Administrators group (S-1-5-32-544) unless a local policy says otherwise. Only the
+/// desktop's single-instance check needs it.
+#[cfg(feature = "tray")]
+#[allow(unsafe_code)]
+pub fn current_default_owner_sid() -> io::Result<String> {
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing and is always valid.
+    let process = unsafe { GetCurrentProcess() };
+    let buffer = token_information(process, TokenOwner)?;
+    // SAFETY: the buffer starts with a TOKEN_OWNER (aligned, see `token_information`), and its
+    // SID pointer points inside the same buffer, which outlives the read.
+    let owner: TOKEN_OWNER = unsafe { *buffer.as_ptr().cast::<TOKEN_OWNER>() };
+    sid_to_string(owner.Owner)
 }
 
 /// The SID of the user this process runs as.

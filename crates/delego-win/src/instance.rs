@@ -8,14 +8,18 @@
 //! with no security attributes, so its access is the default of this user's token.
 //!
 //! The invariant: a desktop ends in favour of another only when the event it found was made by
-//! this person at Medium integrity or above (its owner is this user, its label at least Medium).
+//! this person at Medium integrity or above: its owner is this user or the owner this desktop's
+//! own token gives what it creates, and its label is at least Medium. An elevated
+//! administrator's token makes the Administrators group that owner (CI run 48635223076); only
+//! an elevated administrator can make an object it owns, and a desktop that does not run
+//! elevated does not count such an event.
 //! Any program may create names in the session's namespace, a sandboxed one at Low integrity
 //! included; its event would otherwise keep Delego's window from ever opening on that folder.
 //! An event made by anything else is refused, and the desktop runs alone. A program of the same
 //! person at Medium integrity can still signal the event (bringing the window forward) or make
 //! it first; it could stop a desktop anyway, and same-user code is out of scope (security.md §1).
 
-use crate::identity::{current_user_sid, wide_to_string};
+use crate::identity::{canonical_sid, current_default_owner_sid, current_user_sid, wide_to_string};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
@@ -64,7 +68,8 @@ pub fn claim_instance(name: &str) -> io::Result<Instance> {
         return Ok(Instance::First(FirstInstance(owned)));
     }
     let made_by = owner_and_label(owned.as_raw_handle())?;
-    if !made_by_this_person(&made_by, &current_user_sid()?) {
+    let (user, own) = (current_user_sid()?, current_default_owner_sid()?);
+    if !made_by_this_person(&made_by, &[&user, &own]) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "the desktop's event was made by another program, not by a Delego of this person",
@@ -142,10 +147,12 @@ const TRUSTED_LABELS: [&str; 8] = [
     "S-1-16-16384",
 ];
 
-/// Whether an object whose owner and label are `sddl` (from [`owner_and_label`]) was made by the
-/// user `user` at Medium integrity or above. No label means Medium, as Windows treats it; any
-/// label below Medium, or one this cannot read, means another program made it.
-fn made_by_this_person(sddl: &str, user: &str) -> bool {
+/// Whether an object whose owner and label are `sddl` (from [`owner_and_label`]) was made at
+/// Medium integrity or above by one of `owners` (SIDs as `S-1-…`): this user, and the owner this
+/// desktop's own objects get. SDDL may write the owner as an alias (`BA`), so it is compared in
+/// its `S-1-…` form; one that is no SID means another program. No label means Medium, as Windows
+/// treats it; any label below Medium, or one this cannot read, means another program made it.
+fn made_by_this_person(sddl: &str, owners: &[&str]) -> bool {
     let Some(rest) = sddl.strip_prefix("O:") else {
         return false;
     };
@@ -154,7 +161,10 @@ fn made_by_this_person(sddl: &str, user: &str) -> bool {
         Some(at) => (&rest[..at], &rest[at + 2..]),
         None => (rest, ""),
     };
-    if owner != user {
+    let Ok(owner) = canonical_sid(owner) else {
+        return false;
+    };
+    if !owners.contains(&owner.as_str()) {
         return false;
     }
     label
@@ -284,30 +294,72 @@ mod tests {
     #[test]
     fn t712_only_this_persons_event_at_medium_or_above_counts_as_a_desktop() {
         let user = "S-1-5-21-1-2-3-1001";
-        assert!(made_by_this_person(&format!("O:{user}"), user));
+        assert!(made_by_this_person(&format!("O:{user}"), &[user]));
         assert!(made_by_this_person(
             &format!("O:{user}S:(ML;;NW;;;ME)"),
-            user
+            &[user]
         ));
         assert!(made_by_this_person(
             &format!("O:{user}S:(ML;;NW;;;HI)"),
-            user
+            &[user]
         ));
         assert!(made_by_this_person(
             &format!("O:{user}S:(ML;;NW;;;S-1-16-8192)"),
-            user
+            &[user]
         ));
         assert!(!made_by_this_person(
             &format!("O:{user}S:(ML;;NW;;;LW)"),
-            user
+            &[user]
         ));
         assert!(!made_by_this_person(
             &format!("O:{user}S:(ML;;NW;;;S-1-16-0)"),
-            user
+            &[user]
         ));
-        assert!(!made_by_this_person(&format!("O:{user}S:(ML;;NW;;)"), user));
-        assert!(!made_by_this_person("O:S-1-5-21-9-9-9-1002", user));
-        assert!(!made_by_this_person("O:BAS:(ML;;NW;;;ME)", user));
-        assert!(!made_by_this_person("", user));
+        assert!(!made_by_this_person(
+            &format!("O:{user}S:(ML;;NW;;)"),
+            &[user]
+        ));
+        assert!(!made_by_this_person("O:S-1-5-21-9-9-9-1002", &[user]));
+        assert!(!made_by_this_person("O:BAS:(ML;;NW;;;ME)", &[user]));
+        assert!(!made_by_this_person("", &[user]));
+    }
+
+    /// CI run 48635223076: an elevated administrator's token makes the Administrators group the
+    /// owner of what it creates, so the event the first desktop made was refused by the second.
+    /// An event owned as this desktop's own objects are counts; one owned by the Administrators
+    /// group still does not for a desktop whose token does not own as them.
+    #[test]
+    fn t712_an_event_owned_as_this_desktops_own_objects_counts() {
+        let user = "S-1-5-21-1-2-3-1001";
+        let administrators = "S-1-5-32-544";
+        assert!(made_by_this_person("O:BA", &[user, administrators]));
+        assert!(made_by_this_person(
+            "O:S-1-5-32-544S:(ML;;NW;;;HI)",
+            &[user, administrators]
+        ));
+        assert!(!made_by_this_person(
+            "O:BAS:(ML;;NW;;;LW)",
+            &[user, administrators]
+        ));
+        assert!(!made_by_this_person("O:BA", &[user]));
+        assert!(!made_by_this_person("O:not-a-sid", &[user, administrators]));
+    }
+
+    /// The event this process makes is owned by its token's default owner, elevated or not.
+    #[test]
+    fn t712_the_event_this_desktop_makes_is_owned_by_its_default_owner() {
+        let name = format!("Local\\Delego.desktop.test-owner-{}", std::process::id());
+        let Instance::First(first) = claim_instance(&name).expect("first") else {
+            panic!("the first claim found another desktop");
+        };
+        let sddl = owner_and_label(first.0.as_raw_handle()).expect("owner");
+        let owner = sddl
+            .strip_prefix("O:")
+            .and_then(|rest| rest.split("S:").next())
+            .expect("an owner");
+        assert_eq!(
+            canonical_sid(owner).expect("a SID"),
+            current_default_owner_sid().expect("the default owner")
+        );
     }
 }

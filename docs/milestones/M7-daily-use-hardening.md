@@ -938,6 +938,10 @@ Done when: the tests pass, the UI suite passes 20 consecutive runs, and `ux.md` 
 - **What a repeat will tell.** The window tests now say, when they fail, whether the desktop still runs, whether it responds, which of its windows Windows calls its main window, every window it has, and the end of its own error output (`tests/integration/main.rs`, `Desktop::diagnosis`). One suspect is that last choice: the window runtime keeps a visible helper window of its own, which Windows may name the main window instead of Delego's.
 - **Silviu's decision (10 Dec 2026):** commit with this failure recorded, and find its cause if it comes back.
 
+**Follow-up: CI run 48635223076 failed.** (Reviewed with T7.13's change: no finding in the owner rule; one comment made exact, T7.13's finding 8.) `t712_the_second_desktop_on_a_folder_signals_the_first_and_another_folder_does_not` refused the event its own first claim had made: "made by another program". GitHub's Windows runner runs the tests as an elevated administrator, whose token makes the Administrators group, not the user, the owner of what it creates. A desktop started with "Run as administrator" would have been refused the same way and run a second time.
+- **The fix.** A desktop counts an event whose owner is this user or the owner its own token gives what it creates (`current_default_owner_sid`), compared as a SID because SDDL writes the Administrators group as `BA`. Only an elevated administrator can make an object the Administrators group owns, so a desktop that does not run elevated still refuses one; a label below Medium is still refused.
+- **Tests:** an event owned as this desktop's own objects counts and one owned by the Administrators group does not for a desktop that does not own as them; the event this process makes is owned by its token's default owner. The failure could not be reproduced on Silviu's computer, where Delego and the tests do not run elevated; the first test holds the case the runner met.
+
 ## T7.13 — The bounded relationship view (ADR-020)
 
 - **"Related" on the page of a run, an artifact or a document** shows its neighbourhood. The relations are `architecture.md` §17's:
