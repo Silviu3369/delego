@@ -219,6 +219,10 @@ A task whose model provider kept state that only the old computer can open goes 
 
 **After an update** (M7 T7.5). When a newer Delego starts on a database an older one left, Core backs it up before migrating it, in `<data dir>\backups` (`ctl backup list` shows it as `BEFORE_MIGRATION`). If that backup cannot be made, for example on a full disk, Core does not start and the window says why. An older Delego refuses a database a newer one migrated, and its message names the backup to restore, as above, to go back.
 
+### Diagnostics
+
+When something goes wrong, Settings → Engine → Diagnostics shows what runs and since when, the database's schema and size, stored files found missing or changed, backups, retention, and the warnings and errors of the last 7 days by kind (M7 T7.11). "Check the database" runs SQLite's integrity check. "Save diagnostics…" writes all of it to a file you choose, to give whoever helps. Without the window: `ctl diagnostics [--to <file>]` and `ctl database check`. The file never holds a log line, a key, a token, a document, task content or a folder's path.
+
 ### Record provider fixtures (manual)
 
 `tools/fixture-recorder/record.mjs` records real exchanges with a model endpoint into `fixtures/providers/<protocol>/<provider>/<scenario>/` (M0 T0.10). It needs only Node. The key is never written to any file, and the recorder stops if a response would put it into a fixture. Retryable errors (429, 5xx) are retried with a pause and kept as fixtures of their own.

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What \"Check the database\" found (`PRAGMA integrity_check`, at most 20 problems), when.",
+  "properties": {
+    "at_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "problems": {
+      "description": "SQLite's words for each problem: which table, index or page; never a row's values.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "at_ms",
+    "ok",
+    "problems"
+  ],
+  "title": "DatabaseChecked",
+  "type": "object"
+}

@@ -174,7 +174,11 @@
         "retention.set",
         "retention.state",
         "run.export",
-        "run.exported"
+        "run.exported",
+        "diagnostics.get",
+        "diagnostics.state",
+        "database.check",
+        "database.checked"
       ],
       "type": "string"
     }

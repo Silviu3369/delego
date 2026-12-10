@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-database-check"
+description = "Enables the database_check command without any pre-configured scope."
+commands.allow = ["database_check"]
+
+[[permission]]
+identifier = "deny-database-check"
+description = "Denies the database_check command without any pre-configured scope."
+commands.deny = ["database_check"]

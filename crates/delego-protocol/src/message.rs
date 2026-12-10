@@ -290,11 +290,16 @@ pub enum Message {
     // M7 T7.10: run bundles.
     RunExport(RunExport),
     RunExported(RunExported),
+    // M7 T7.11: diagnostics.
+    DiagnosticsGet(DiagnosticsGet),
+    DiagnosticsState(DiagnosticsState),
+    DatabaseCheck(DatabaseCheck),
+    DatabaseChecked(DatabaseChecked),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 172] = [
+    pub const KINDS: [&'static str; 176] = [
         "error",
         "health.get",
         "health.status",
@@ -467,6 +472,10 @@ impl Message {
         "retention.state",
         "run.export",
         "run.exported",
+        "diagnostics.get",
+        "diagnostics.state",
+        "database.check",
+        "database.checked",
     ];
 
     /// The `kind` field for this message.
@@ -644,6 +653,10 @@ impl Message {
             Message::RetentionState(_) => "retention.state",
             Message::RunExport(_) => "run.export",
             Message::RunExported(_) => "run.exported",
+            Message::DiagnosticsGet(_) => "diagnostics.get",
+            Message::DiagnosticsState(_) => "diagnostics.state",
+            Message::DatabaseCheck(_) => "database.check",
+            Message::DatabaseChecked(_) => "database.checked",
         }
     }
 
@@ -822,6 +835,10 @@ impl Message {
             Message::RetentionState(body) => serde_json::to_value(body),
             Message::RunExport(body) => serde_json::to_value(body),
             Message::RunExported(body) => serde_json::to_value(body),
+            Message::DiagnosticsGet(body) => serde_json::to_value(body),
+            Message::DiagnosticsState(body) => serde_json::to_value(body),
+            Message::DatabaseCheck(body) => serde_json::to_value(body),
+            Message::DatabaseChecked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -1034,6 +1051,10 @@ impl Message {
             "retention.state" => parse("retention.state", body).map(Message::RetentionState),
             "run.export" => parse("run.export", body).map(Message::RunExport),
             "run.exported" => parse("run.exported", body).map(Message::RunExported),
+            "diagnostics.get" => parse("diagnostics.get", body).map(Message::DiagnosticsGet),
+            "diagnostics.state" => parse("diagnostics.state", body).map(Message::DiagnosticsState),
+            "database.check" => parse("database.check", body).map(Message::DatabaseCheck),
+            "database.checked" => parse("database.checked", body).map(Message::DatabaseChecked),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -2695,6 +2716,152 @@ pub struct RetentionState {
     pub last_sweep: Option<RetentionSweep>,
 }
 
+/// Body of `diagnostics.get` (M7 T7.11): no fields. Answered with `diagnostics.state`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosticsGet {}
+
+/// Core, as Settings → Engine shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoreRunning {
+    pub version: String,
+    pub started_at_ms: i64,
+}
+
+/// The worker Core supervises: connected to Core or not, since when, the version it announced,
+/// and how many times Core started it since Core started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerRunning {
+    pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub starts: u64,
+}
+
+/// What "Check the database" found (`PRAGMA integrity_check`, at most 20 problems), when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseChecked {
+    pub at_ms: i64,
+    pub ok: bool,
+    /// SQLite's words for each problem: which table, index or page; never a row's values.
+    pub problems: Vec<String>,
+}
+
+/// The database: the last migration applied (absent when it could not be read), its file's size
+/// and its write-ahead log's, and the last check since Core started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
+    pub bytes: u64,
+    pub wal_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<DatabaseChecked>,
+}
+
+/// A stored file whose bytes are missing or no longer match their row: `sources` (a document)
+/// or `artifacts` (an output), and the first 12 hexadecimal digits of its SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DamagedFile {
+    pub kind: String,
+    pub sha256_start: String,
+}
+
+/// The content store, as reconciliation found it when Core started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentStoreState {
+    pub checked_at_ms: i64,
+    pub damaged: Vec<DamagedFile>,
+}
+
+/// The backups: how many, the newest one's time, kind and whether it verified when last checked,
+/// and when the last automatic one failed, until one succeeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupsState {
+    pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure_at_ms: Option<i64>,
+}
+
+/// Retention: the rule and the last sweep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionNow {
+    pub run_content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sweep: Option<RetentionSweep>,
+}
+
+/// One kind of warning or error in the logs, and how many times it was logged. `source` is
+/// `delego` for Delego's own code, or the library's name; `message` is one of the fixed messages
+/// Delego's code logs, `null` for another library's or one Delego never writes. Nothing else of
+/// a log line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorKind {
+    /// The process that logged it: `core`, `worker`, `ctl`, `restore`, or `other`.
+    pub role: String,
+    /// `WARN` or `ERROR`.
+    pub level: String,
+    pub source: String,
+    pub message: Option<String>,
+    pub count: u64,
+    pub last_at_ms: i64,
+}
+
+/// The logs folder (`logs` in the data folder, or `--log-dir`): its files and their size, and the warnings and
+/// errors logged since `since_ms` (7 days), by kind. `whole` is false when the reading stopped at
+/// its limit before the last line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogsState {
+    pub files: u64,
+    pub bytes: u64,
+    pub since_ms: i64,
+    pub errors: Vec<ErrorKind>,
+    pub whole: bool,
+}
+
+/// Body of `diagnostics.state` (M7 T7.11): what Settings → Engine shows and "Save diagnostics…"
+/// writes. Facts and error kinds only: no log line, key, token, document content, payload, model
+/// text or folder path. A part that could not be read is absent (`backups`, `retention`, the
+/// database's `schema_version`): diagnostics answer most when something is wrong.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosticsState {
+    pub at_ms: i64,
+    pub core: CoreRunning,
+    pub worker: WorkerRunning,
+    pub database: DatabaseState,
+    pub content_store: ContentStoreState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups: Option<BackupsState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<RetentionNow>,
+    pub logs: LogsState,
+}
+
+/// Body of `database.check` (M7 T7.11): "Check the database", on request. Answered with
+/// `database.checked`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseCheck {}
+
 /// That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and
 /// under a rule of how many days.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2827,10 +2994,14 @@ pub struct EventsVerified {
     pub head_seq: Option<i64>,
 }
 
-/// Body of `worker.hello`: no fields.
+/// Body of `worker.hello`: the version of the worker that announces itself (M7 T7.11: Settings →
+/// Engine shows it).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WorkerHello {}
+pub struct WorkerHello {
+    #[serde(default)]
+    pub version: String,
+}
 
 /// Body of `worker.wake`: no fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

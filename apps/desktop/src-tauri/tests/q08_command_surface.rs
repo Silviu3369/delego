@@ -24,13 +24,13 @@ use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StartUpdate, Store
 use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, AgentLimits, AgentTool, AgentView,
     ApprovalDecided, ApprovalPending, ApprovalView, ArtifactContent, BackupMade, BackupView,
-    DataPolicyState, DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope, HealthStatus,
-    InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected,
-    Message, PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView, PlanView,
-    ProviderAdded, ProviderResume, ProviderResumed, ProviderView, RoutineEnabled, RoutineShown,
-    RoutineView, RunState, ServerToolView, SkillImported, SkillView, ToolDecision, ToolEnabled,
-    ToolListing, ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView, ToolView,
-    change_subject,
+    DataPolicyState, DiagnosticsState, DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope,
+    HealthStatus, InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing,
+    MemoryRejected, Message, PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView,
+    PlanView, ProviderAdded, ProviderResume, ProviderResumed, ProviderView, RoutineEnabled,
+    RoutineShown, RoutineView, RunState, ServerToolView, SkillImported, SkillView, ToolDecision,
+    ToolEnabled, ToolListing, ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView,
+    ToolView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -74,6 +74,8 @@ enum Answer {
     /// [`pending_search`] for `approval.list`, `approval.decided` with a grant for
     /// `approval.decide` (M5 T5.12); `not_found` for anything else.
     Searches,
+    /// [`diagnostics`] for `diagnostics.get` (M7 T7.11); `not_found` for anything else.
+    Diagnostics,
     /// The three changes that widen where data may go (M5 T5.16) and the two that widen what
     /// agents may do (M5 T5.12: a tool server added, a tool approved): `confirmation_required`
     /// without `confirmed`, their answer with it; a tool refused is answered at once;
@@ -566,6 +568,15 @@ impl FakeCore {
                                         message: "the fake Core knows nothing".to_string(),
                                     }),
                                 },
+                                Answer::Diagnostics => match &envelope.message {
+                                    Message::DiagnosticsGet(_) => {
+                                        Message::DiagnosticsState(diagnostics())
+                                    }
+                                    _ => Message::Error(ErrorBody {
+                                        code: ErrorCode::NotFound,
+                                        message: "the fake Core knows nothing".to_string(),
+                                    }),
+                                },
                                 Answer::Updates => match &envelope.message {
                                     Message::UpdateCheck(_) => {
                                         Message::UpdateChecked(checked_update())
@@ -1040,6 +1051,11 @@ fn valid(command: &str) -> (Value, &'static str) {
         "run_export_choose" => (json!({"run_id": run}), "run.get"),
         // M5 T5.6: the shell first reads the table from Core.
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
+        // M7 T7.11: diagnostics; "Save diagnostics…" first asks Core for them, then the shell's
+        // save dialog where to write them.
+        "diagnostics_get" => (json!({}), "diagnostics.get"),
+        "database_check" => (json!({}), "database.check"),
+        "diagnostics_save" => (json!({}), "diagnostics.get"),
         "grant_list" => (json!({}), "grant.list"),
         "grant_revoke" => (json!({"grant_id": run}), "grant.revoke"),
         // M5 T5.12: tool servers. Approving a tool goes to Core as asked first; only a
@@ -1771,6 +1787,74 @@ fn q08_a_tables_csv_copy_is_saved_only_where_the_shells_dialog_says() {
     .expect_err("not a table");
     assert_eq!(refused["code"], "not_found", "{refused}");
     assert_eq!(shown.lock().expect("log").len(), before);
+}
+
+/// The diagnostics the fake Core answers (M7 T7.11).
+fn diagnostics() -> DiagnosticsState {
+    serde_json::from_value(json!({
+        "at_ms": 1_765_360_800_000_i64,
+        "core": {"version": "fake", "started_at_ms": 1},
+        "worker": {"connected": true, "since_ms": 2, "version": "fake", "starts": 1},
+        "database": {"schema_version": 34, "bytes": 4096, "wal_bytes": 0},
+        "content_store": {"checked_at_ms": 1, "damaged": []},
+        "backups": {"count": 0},
+        "retention": {"run_content": "DAYS_90"},
+        "logs": {"files": 1, "bytes": 10, "since_ms": 0, "errors": [], "whole": true}
+    }))
+    .expect("diagnostics")
+}
+
+/// M7 T7.11: the diagnostics file is written by the shell, where the person chose in its save
+/// dialog, with what Core answered; the WebView names nothing and learns only the file's name.
+#[test]
+fn q08_diagnostics_are_saved_only_where_the_shells_dialog_says() {
+    let core = FakeCore::start("diagnostics");
+    core.answer_with(Answer::Diagnostics);
+    let shown: Arc<Mutex<Vec<Pick>>> = Arc::new(Mutex::new(Vec::new()));
+    let folder = core.dir.join("private-folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let target = folder.join("diagnostics.json");
+    let (_app, main, _link) = app_with(
+        &core,
+        never_shown(),
+        choosing(target.clone(), shown.clone()),
+    );
+
+    // A path from the WebView is refused before Core is asked or any dialog opens.
+    for args in [
+        json!({"path": "C:\\Windows\\x.json"}),
+        json!({"name": "x.json"}),
+    ] {
+        let refused =
+            invoke(&main, "diagnostics_save", json!({"args": args}), LOCAL).expect_err("refused");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+    assert!(shown.lock().expect("log").is_empty(), "no dialog");
+    assert!(core.received().is_empty(), "nothing reached Core");
+
+    let saved = invoke(&main, "diagnostics_save", json!({"args": {}}), LOCAL).expect("saved");
+    assert_eq!(
+        *shown.lock().expect("log"),
+        vec![Pick::DiagnosticsFile(1_765_360_800_000)]
+    );
+    assert_eq!(kinds(&core), vec!["diagnostics.get"]);
+    assert_eq!(saved["kind"], "diagnostics.saved", "{saved}");
+    assert_eq!(saved["body"]["name"], "diagnostics.json");
+    assert!(!saved.to_string().contains("private-folder"), "{saved}");
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(&target).expect("the file")).expect("JSON");
+    assert_eq!(written["format"], "delego-diagnostics/1");
+    assert_eq!(
+        written["diagnostics"],
+        serde_json::to_value(diagnostics()).expect("value")
+    );
+
+    // When Core cannot answer, no dialog opens and nothing is written.
+    core.answer_with(Answer::NotFound);
+    let refused =
+        invoke(&main, "diagnostics_save", json!({"args": {}}), LOCAL).expect_err("no answer");
+    assert_eq!(refused["code"], "not_found", "{refused}");
+    assert_eq!(shown.lock().expect("log").len(), 1);
 }
 
 /// M5 T5.17: an approval that also makes a standing permission is completed only by the native

@@ -99,4 +99,9 @@ pub const COMMANDS: &[&str] = &[
     "retention_set",
     // M7 T7.10: "Export proof…": the folder chosen in the shell's dialog.
     "run_export_choose",
+    // M7 T7.11: diagnostics, "Check the database", and "Save diagnostics…" through the shell's
+    // save dialog.
+    "diagnostics_get",
+    "database_check",
+    "diagnostics_save",
 ];

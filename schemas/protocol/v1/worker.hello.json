@@ -1,7 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Body of `worker.hello`: no fields.",
+  "description": "Body of `worker.hello`: the version of the worker that announces itself (M7 T7.11: Settings →\nEngine shows it).",
+  "properties": {
+    "version": {
+      "default": "",
+      "type": "string"
+    }
+  },
   "title": "WorkerHello",
   "type": "object"
 }

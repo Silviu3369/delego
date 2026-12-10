@@ -3311,3 +3311,72 @@ fn t72_a_plan_is_changed_in_the_window_into_its_next_version() {
     }
     assert_eq!(shown["runs"], json!([]), "nothing runs");
 }
+
+/// Waits until a line the window shows passes `wanted`; returns it.
+fn line_shown(window: &Desktop, what: &str, wanted: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let text = window.text();
+        if let Some(line) = text.lines().map(str::trim).find(|line| wanted(line)) {
+            return line.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window never showed {what}; it showed:\n{text}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// M7 T7.11 in the real window: Settings → Engine shows the diagnostics, "Check the database"
+/// says what it found, and "Save diagnostics…" writes the file where the person chose in the
+/// Windows save dialog, with no folder's path in it.
+#[test]
+fn t711_settings_shows_the_diagnostics_checks_the_database_and_saves_them() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "diagnostics");
+    let _core = Core::start(&dir);
+    let window = Desktop::open(&desktop, &dir);
+    window.open_place("Settings", "Check the database", || {
+        window.press(MAIN_WINDOW, "Check the database")
+    });
+    line_shown(&window, "the engine's version", |line| {
+        line.starts_with(&format!(
+            "Version {}, running since ",
+            env!("CARGO_PKG_VERSION")
+        ))
+    });
+    line_shown(&window, "the database's schema", |line| {
+        line.starts_with("Schema version ")
+    });
+    line_shown(&window, "the check's result", |line| {
+        line.starts_with("Checked ") && line.ends_with(": no problem found.")
+    });
+    let (code, lines, stderr) = ctl(&dir, &["diagnostics"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(lines[0]["body"]["database"]["last_check"]["ok"], true);
+
+    let file = dir.join(format!("t711-{}.json", std::process::id()));
+    window.press_when_shown(MAIN_WINDOW, "Save diagnostics…");
+    window.when_shown("the save dialog", || {
+        window.save_in_file_dialog("Delego: save diagnostics", &file)
+    });
+    window.wait_for(&[format!("Saved as t711-{}.json.", std::process::id())]);
+    let text = std::fs::read_to_string(&file).expect("the diagnostics file");
+    let saved: Value = serde_json::from_str(&text).expect("JSON");
+    assert_eq!(saved["format"], "delego-diagnostics/1");
+    assert_eq!(
+        saved["diagnostics"]["core"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(saved["diagnostics"]["database"]["last_check"]["ok"], true);
+    let data_folder = dir.to_string_lossy().to_string();
+    assert!(!text.contains(&data_folder), "no path in the file");
+    let escaped = serde_json::to_string(&data_folder).expect("JSON");
+    assert!(
+        !text.contains(escaped.trim_matches('"')),
+        "no path in the file"
+    );
+}

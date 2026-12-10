@@ -161,6 +161,17 @@ pub fn native_chooser() -> ChoosePath {
                     "*.delego-package",
                 )],
             },
+            // M7 T7.11: where to save the diagnostics file; the shell writes it.
+            Pick::DiagnosticsFile(at_ms) => {
+                let file_name = delego_client::diagnostics::file_name(at_ms);
+                let save = delego_win::files::Save {
+                    title: "Delego: save diagnostics",
+                    file_name: &file_name,
+                    extension: "json",
+                    filter: ("Diagnostics, JSON (*.json)", "*.json"),
+                };
+                return delego_win::files::save(owner, &save).ok().flatten();
+            }
             // M5 T5.6: where to save a table's CSV copy; the shell writes it.
             Pick::TableCsv => {
                 let save = delego_win::files::Save {
@@ -806,6 +817,31 @@ async fn retention_get(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "retention_get", args).await
 }
 
+/// M7 T7.11: Settings → Engine's diagnostics: facts and error kinds only.
+#[tauri::command]
+async fn diagnostics_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "diagnostics_get", args).await
+}
+
+/// M7 T7.11: "Check the database", on request.
+#[tauri::command]
+async fn database_check(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "database_check", args).await
+}
+
+/// M7 T7.11: "Save diagnostics…": the person chooses the file in the Windows save dialog, and
+/// the shell writes it; the WebView names nothing.
+#[tauri::command]
+async fn diagnostics_save<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::save_diagnostics(link.inner(), args, &ask).await
+}
+
 /// Sets that rule: a plain setting, which widens nothing (M7 T7.9).
 #[tauri::command]
 async fn retention_set(link: Link<'_>, args: Value) -> Answer {
@@ -1072,6 +1108,9 @@ pub fn build<R: Runtime>(
             update_get,
             update_choose,
             retention_get,
+            diagnostics_get,
+            database_check,
+            diagnostics_save,
             retention_set,
             run_export_choose,
             plan_stop,

@@ -869,6 +869,25 @@ Done when: the tests pass and `quality-gates.md` names the bundle tests.
 
 Done when: the tests pass and the window test opens Settings → Engine.
 
+**Status (10 Dec 2026).** Done, as `architecture.md` §15 ("Diagnostics (M7 T7.11)") and `ux.md` §4.9 describe. In short:
+- **Core** answers `diagnostics.get` and `database.check` on a blocking thread, for any client (`apps/engine/src/diagnostics.rs`). It keeps:
+  - when it started;
+  - the worker's connection, with the version the worker now gives in `worker.hello`, forgotten as soon as the worker's process ends;
+  - how many times it started the worker;
+  - what start-up reconciliation found damaged;
+  - the last database check.
+- **The file** is made by `delego_client::diagnostics` for both `ctl diagnostics --to <file>` and the shell's "Save diagnostics…". The shell asks Core, shows the Windows save dialog and writes the file itself.
+- **Error kinds** name Delego's own messages only from `KNOWN_MESSAGES`, which `tests/architecture` keeps exactly the fixed messages of Delego's `warn!` and `error!` calls. All 63 were already fixed words.
+- **A part that cannot be read** is left out, and the rest is answered.
+- **Tests.**
+  - `apps/engine/tests/diagnostics.rs` (4): none of a test token, a CONFIDENTIAL document, a model answer or the data folder's path is in the file, though their words are planted in log lines; a stored file deleted while Core was stopped is named by the start of its hash; an index corrupted on purpose (its definition changed through `writable_schema`) makes "Check the database" report problems naming it, and exit 1; a worker stopped as a crash would stop it is started again, and the diagnostics say since when and count both starts.
+  - The engine module's unit tests (3), `delego-client`'s (2).
+  - The Q8 test `q08_diagnostics_are_saved_only_where_the_shells_dialog_says`.
+  - The architecture rule and its unit tests (3).
+  - `apps/desktop/src/diagnostics.test.tsx` (3).
+  - The window test `t711_settings_shows_the_diagnostics_checks_the_database_and_saves_them` opens Settings → Engine, checks the database and saves the file through the Windows save dialog.
+- **Review.** No security-critical crate was changed (`delego-policy`, the `delego-tools` dispatcher, `delego-ledger`, `delego-win`, `delego-package`), so no independent review is required.
+
 ## T7.12 — Notifications and the tray icon
 
 - **A tray icon.** It shows how many things wait for the person, and offers Open and Quit. Closing the window can leave Delego in the tray (a setting).

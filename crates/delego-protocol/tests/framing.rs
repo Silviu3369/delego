@@ -226,7 +226,9 @@ fn round_trip_of_every_message_kind() {
             broken: None,
             head_seq: Some(7),
         }),
-        Message::WorkerHello(WorkerHello {}),
+        Message::WorkerHello(WorkerHello {
+            version: "0.7.0".to_string(),
+        }),
         Message::WorkerWake(WorkerWake {}),
         Message::ProviderAdd(ProviderAdd {
             provider_id: "local".to_string(),
@@ -1107,6 +1109,68 @@ fn round_trip_of_every_message_kind() {
                 payloads_left_out: 0,
             }],
             artifacts: 1,
+        }),
+        Message::DiagnosticsGet(DiagnosticsGet {}),
+        Message::DiagnosticsState(DiagnosticsState {
+            at_ms: 12,
+            core: CoreRunning {
+                version: "0.7.0".to_string(),
+                started_at_ms: 1,
+            },
+            worker: WorkerRunning {
+                connected: true,
+                since_ms: Some(2),
+                version: Some("0.7.0".to_string()),
+                starts: 1,
+            },
+            database: DatabaseState {
+                schema_version: Some(34),
+                bytes: 4096,
+                wal_bytes: 0,
+                last_check: Some(DatabaseChecked {
+                    at_ms: 11,
+                    ok: false,
+                    problems: vec!["row 1 missing from index backups_by_time".to_string()],
+                }),
+            },
+            content_store: ContentStoreState {
+                checked_at_ms: 1,
+                damaged: vec![DamagedFile {
+                    kind: "sources".to_string(),
+                    sha256_start: "ab".repeat(6),
+                }],
+            },
+            backups: Some(BackupsState {
+                count: 2,
+                newest_at_ms: Some(3),
+                newest_kind: Some("DAILY".to_string()),
+                newest_verified: Some(true),
+                last_failure_at_ms: None,
+            }),
+            retention: Some(RetentionNow {
+                run_content: "DAYS_90".to_string(),
+                last_sweep: None,
+            }),
+            logs: LogsState {
+                files: 3,
+                bytes: 900,
+                since_ms: 0,
+                errors: vec![ErrorKind {
+                    role: "worker".to_string(),
+                    level: "WARN".to_string(),
+                    source: "delego".to_string(),
+                    message: Some("run not driven".to_string()),
+                    count: 2,
+                    last_at_ms: 10,
+                }],
+                whole: true,
+            },
+        }),
+        Message::DatabaseCheck(DatabaseCheck {}),
+        Message::DatabaseChecked(DatabaseChecked {
+            at_ms: 11,
+            ok: false,
+            problems: vec!["row 1 missing from index backups_by_time".to_string()],
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();

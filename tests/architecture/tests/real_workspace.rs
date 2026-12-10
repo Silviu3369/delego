@@ -190,6 +190,30 @@ fn q07_workspace_dependency_matrix() {
 
 /// No string literal keeps the indentation of a lost line continuation (found 9 Dec 2026:
 /// five messages showed a row of spaces in the middle of a sentence).
+/// M7 T7.11: diagnostics name a warning's or an error's message only when it is one of
+/// `KNOWN_MESSAGES`, which must be exactly the fixed messages Delego's code logs.
+#[test]
+fn t711_diagnostics_know_exactly_the_messages_delego_logs() {
+    let files = rust_files();
+    let logged = arch::log_messages(&files).unwrap_or_else(|violations| {
+        panic!(
+            "log messages: {} violation(s):\n  {}",
+            violations.len(),
+            violations.join("\n  ")
+        )
+    });
+    assert!(logged.len() > 50, "the scan finds Delego's messages");
+    let file = files
+        .iter()
+        .find(|file| file.path == arch::KNOWN_MESSAGES_FILE)
+        .expect("the diagnostics module");
+    let listed = arch::listed_messages(file).expect("KNOWN_MESSAGES is found");
+    assert_clean(
+        "known messages",
+        arch::check_known_messages(&logged, &listed),
+    );
+}
+
 #[test]
 fn no_row_of_spaces_inside_a_string_literal() {
     assert_clean(

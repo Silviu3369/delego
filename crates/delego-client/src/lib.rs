@@ -7,8 +7,10 @@
 //! - [`connect`]: opens Core's pipe and checks the server;
 //! - [`CoreLink`]: what the shell uses: a checked connection per request, Core started when
 //!   none runs, and backoff while Core starts or restarts;
-//! - [`shell`]: the shell's command surface, what the WebView may ask and how it is checked.
+//! - [`shell`]: the shell's command surface, what the WebView may ask and how it is checked;
+//! - [`diagnostics`]: the diagnostics file `ctl` and the shell write (M7 T7.11).
 
+pub mod diagnostics;
 mod server;
 pub mod wire;
 

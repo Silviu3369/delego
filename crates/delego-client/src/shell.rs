@@ -150,6 +150,11 @@ pub const COMMANDS: &[&str] = &[
     // M7 T7.10: "Export proof…" on a task's page. The folder is chosen in the shell's dialog;
     // the WebView names the run only, and sees the proof's folder by its own name.
     "run_export_choose",
+    // M7 T7.11: Settings → Engine's diagnostics and "Check the database"; "Save diagnostics…"
+    // chooses its file in the shell's save dialog and the shell writes it.
+    "diagnostics_get",
+    "database_check",
+    "diagnostics_save",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -751,6 +756,21 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         }
         "update_choose" => {
             parse::<UpdateArgs>(args)?;
+            return Err(dialog_command());
+        }
+        // M7 T7.11: facts and error kinds only, which change nothing: no confirmation.
+        "diagnostics_get" => (
+            Message::DiagnosticsGet(parse::<delego_protocol::DiagnosticsGet>(args)?),
+            "diagnostics.state",
+        ),
+        "database_check" => (
+            Message::DatabaseCheck(parse::<delego_protocol::DatabaseCheck>(args)?),
+            "database.checked",
+        ),
+        // The file is chosen in the shell's save dialog and written by the shell
+        // ([`save_diagnostics`]); the WebView names nothing.
+        "diagnostics_save" => {
+            parse::<DiagnosticsSaveArgs>(args)?;
             return Err(dialog_command());
         }
         "backup_verify" => {
@@ -2633,6 +2653,9 @@ pub enum Pick {
     /// class: the proof holds its content in clear, and the dialog says at which class
     /// (independent review, finding 5).
     ProofFolder(ProofClass),
+    /// Where to save the diagnostics file (M7 T7.11), with the time Core made them, which names
+    /// the file the dialog proposes; the shell writes it.
+    DiagnosticsFile(i64),
 }
 
 /// The data class a proof's dialog names (M7 T7.10): one of Delego's four, or unknown when Core
@@ -3161,6 +3184,60 @@ fn unexpected(answer: &Message, expected: &str) -> Rejection {
             answer.kind()
         ),
     )
+}
+
+/// The WebView's arguments of `diagnostics_save` (M7 T7.11): none, never a file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagnosticsSaveArgs {}
+
+/// Saves the diagnostics file for the WebView (M7 T7.11). The shell asks Core for its
+/// diagnostics, asks the person where to save them in the Windows save dialog, and writes the
+/// file itself ([`crate::diagnostics::file_bytes`]): facts and error kinds only, as Core answered
+/// them. The page names nothing and receives only the file's name.
+pub async fn save_diagnostics(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    parse::<DiagnosticsSaveArgs>(args)?;
+    let envelope = link
+        .request(Message::DiagnosticsGet(delego_protocol::DiagnosticsGet {}))
+        .await
+        .map_err(link_rejection)?;
+    let state = match envelope.message {
+        Message::DiagnosticsState(state) => state,
+        Message::Error(error) => return Err(core_rejection(&error)),
+        other => {
+            return Err(Rejection::new(
+                "unexpected_answer",
+                format!(
+                    "Core answered `{}` where `diagnostics.state` was expected",
+                    other.kind()
+                ),
+            ));
+        }
+    };
+    let bytes = crate::diagnostics::file_bytes(&state);
+    let choice = choose(Pick::DiagnosticsFile(state.at_ms))?
+        .await
+        .unwrap_or(None);
+    let path = choice
+        .ok_or_else(|| Rejection::new("not_chosen", "no file was chosen; nothing was saved"))?;
+    std::fs::write(&path, &bytes).map_err(|error| {
+        Rejection::new(
+            "not_saved",
+            format!("the file could not be written: {error}"),
+        )
+    })?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "kind": "diagnostics.saved",
+        "body": {"name": name, "bytes": bytes.len()}
+    }))
 }
 
 /// The WebView's arguments of `table_save_csv`: only the table's artifact.
@@ -5780,6 +5857,26 @@ Returns  passages	with pages.
         assert_eq!(refused.code, "invalid_argument");
         let prepared = prepare("update_get", json!({})).expect("prepared");
         assert_eq!(prepared.answer_kind, "update.state");
+    }
+
+    // M7 T7.11: diagnostics.
+
+    #[test]
+    fn diagnostics_take_no_argument_and_the_file_is_never_named_by_the_webview() {
+        let prepared = prepare("diagnostics_get", json!({})).expect("prepared");
+        assert_eq!(prepared.answer_kind, "diagnostics.state");
+        let prepared = prepare("database_check", json!({})).expect("prepared");
+        assert_eq!(prepared.answer_kind, "database.checked");
+        let error = prepare("diagnostics_save", json!({})).expect_err("the shell's own");
+        assert_eq!(error.code, dialog_command().code);
+        for (command, refused) in [
+            ("diagnostics_get", json!({"logs": true})),
+            ("database_check", json!({"pragma": "writable_schema"})),
+            ("diagnostics_save", json!({"path": "C:\\Windows\\x.json"})),
+        ] {
+            let error = prepare(command, refused.clone()).expect_err("refused");
+            assert_eq!(error.code, "invalid_argument", "{command}: {refused}");
+        }
     }
 
     // M7 T7.9: retention.

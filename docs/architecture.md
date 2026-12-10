@@ -930,6 +930,32 @@ Every durable event has id, run sequence, schema version, timestamp, causation i
 
 Logging uses `tracing` with redaction at capture: no secrets, no full document bodies, no raw tool payloads in ordinary logs. Payloads go to access-controlled storage with retention. Each role logs JSON lines to one file per UTC day, `<logs>\<role>-YYYY-MM-DD.log`, and Core's retention sweep deletes a file 30 days after its day (M7 T7.9, §18).
 
+**Diagnostics (M7 T7.11).** Settings → Engine → Diagnostics, and `ctl diagnostics`, show what someone who helps needs to know. "Save diagnostics…" (through the Windows save dialog) and `ctl diagnostics --to <file>` write the same to one JSON file: `{"format": "delego-diagnostics/1", "about", "diagnostics"}`, made by `delego_client::diagnostics` for both.
+
+- **What they hold** (`diagnostics.state`, made by `apps/engine/src/diagnostics.rs`):
+  - Core's version and when it started;
+  - the worker: whether it is connected, since when, the version it gave in `worker.hello`, and how many times Core started it. Core forgets the connection as soon as the worker's process ends, before it starts the next one;
+  - the database: its schema version (the last migration), the size of `delego.db` and of its write-ahead log, and the last "Check the database" since Core started;
+  - the stored files start-up reconciliation found missing or changed, by kind (`sources` or `artifacts`) and the first 12 digits of their SHA-256;
+  - backups: how many, the newest one's time, why it was made and whether it verified, and when the last daily one failed (without its reason, which may name a folder);
+  - retention: the rule and the last sweep;
+  - the logs folder: how many files and their size, and the warnings and errors of the last 7 days, by kind.
+- **An error's kind** is the process that logged it (from the file's name), its level, its source and, for Delego's own code only, its message:
+  - the source is `delego` or the library's name, from the line's target;
+  - Delego's message is named only when it is one of `KNOWN_MESSAGES`, the fixed words of every `warn!` and `error!` in Delego's code. The data of a warning goes in its fields, which are never read. `tests/architecture` (`t711_diagnostics_know_exactly_the_messages_delego_logs`) keeps the list exactly those messages, each a plain string literal;
+  - a library's message, and a message not on the list, are counted without their words.
+  - Of a line, only its level, its time, its target and that message are read. At most 64 MiB of logs is read, the newest days first; `whole` says whether every file was read.
+- **Never in them:** a log line, a key, a token, a document, a payload, a model's text or a folder's path.
+- **"Check the database"** (`database.check`; `ctl database check`, exit 1 when it finds a problem) runs `PRAGMA integrity_check(20)` on a reader of its own, so work goes on meanwhile.
+  - SQLite's words name a table, an index or a page, never a row's values.
+  - A check that SQLite stops with an error is itself a problem found.
+- **When they are read.** On request (`diagnostics.get`), on a blocking thread, and by any client: neither request changes anything. A part that cannot be read (the schema version, the backups, retention) is left out, and the rest is still answered: diagnostics are asked for most when something is wrong.
+- **Tests.**
+  - `apps/engine/tests/diagnostics.rs`: with a test token, a CONFIDENTIAL document and a model answer in the data folder, and their words planted in log lines, the file holds none of them, nor the data folder's path; a stored file deleted while Core was stopped is named; an index corrupted on purpose is reported, by name; a worker stopped as a crash would stop it is started again, and said so.
+  - The Q8 test `q08_diagnostics_are_saved_only_where_the_shells_dialog_says`.
+  - The window test `t711_settings_shows_the_diagnostics_checks_the_database_and_saves_them`.
+  - `apps/desktop/src/diagnostics.test.tsx`.
+
 ### 15.1 Hash chain and run bundle
 
 Each event's `hash` is SHA-256 over the RFC 8785 object `{ "d": "delego.event.v1", id, stream_id, seq, kind, schema_version, causation_id, correlation_id, payload_hash, created_at, prev_hash }` (`id` added at T1.2, so an edited event id is detected too). `gseq` is not hashed; the check requires it to increase with `seq` instead. The first event of a stream uses the hash of a genesis object naming the stream as `prev_hash`. The chain covers `payload_hash`, not the payload, so payloads can expire under retention and the chain still verifies.

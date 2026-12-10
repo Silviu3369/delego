@@ -96,7 +96,12 @@ export type Command =
   | "retention_get"
   | "retention_set"
   // M7 T7.10: "Export proof...": the folder is chosen in the shell's dialog.
-  | "run_export_choose";
+  | "run_export_choose"
+  // M7 T7.11: diagnostics, "Check the database", and "Save diagnostics..." through the shell's
+  // save dialog.
+  | "diagnostics_get"
+  | "database_check"
+  | "diagnostics_save";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -201,6 +206,29 @@ export type RetentionSweep = {
 /** M7 T7.9: how long a task's content is kept after it ends (DAYS_30, DAYS_90, DAYS_365 or
  * NEVER), the choices, how long logs are kept, and the last sweep. */
 export type RetentionState = { run_content: string; choices: string[]; logs_days: number; last_sweep?: RetentionSweep };
+
+/** M7 T7.11: "Check the database": SQLite's integrity check; at most 20 problems. */
+export type DatabaseChecked = { at_ms: number; ok: boolean; problems: string[] };
+
+/** M7 T7.11: a kind of warning or error in the logs of the last 7 days: who logged it, its level,
+ * where it came from ("delego" or a library's name) and, for Delego's own, its fixed message. */
+export type ErrorKind = { role: string; level: string; source: string; message: string | null; count: number; last_at_ms: number };
+
+/** M7 T7.11: Settings → Engine's diagnostics: facts and error kinds only, never a path. A part
+ * that could not be read is absent (the database's schema_version, backups, retention). */
+export type DiagnosticsState = {
+  at_ms: number;
+  core: { version: string; started_at_ms: number };
+  worker: { connected: boolean; since_ms?: number; version?: string; starts: number };
+  database: { schema_version?: number; bytes: number; wal_bytes: number; last_check?: DatabaseChecked };
+  content_store: { checked_at_ms: number; damaged: { kind: string; sha256_start: string }[] };
+  backups?: { count: number; newest_at_ms?: number; newest_kind?: string; newest_verified?: boolean; last_failure_at_ms?: number };
+  retention?: { run_content: string; last_sweep?: RetentionSweep };
+  logs: { files: number; bytes: number; since_ms: number; errors: ErrorKind[]; whole: boolean };
+};
+
+/** M7 T7.11: the diagnostics file the shell wrote, by its own name. */
+export type DiagnosticsSaved = { name: string; bytes: number };
 
 /** M7 T7.9: that a task's content, or a plan run's notes, were deleted under retention. */
 export type ContentDeleted = { deleted_at_ms: number; rule_days: number };

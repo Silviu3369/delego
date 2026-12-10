@@ -316,9 +316,14 @@ pub async fn run(paths: Paths) -> Result<(), String> {
         Arc::new(Database::open(&paths.database(), clock.as_ref()).map_err(|e| e.to_string())?);
     let wake = Arc::new(Notify::new());
     let mut pipe = crate::ctl::connect(&paths).await?;
-    write_envelope(&mut pipe, &request(Message::WorkerHello(WorkerHello {})))
-        .await
-        .map_err(|e| e.to_string())?;
+    write_envelope(
+        &mut pipe,
+        &request(Message::WorkerHello(WorkerHello {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        })),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let woken = wake.clone();
     tokio::spawn(async move {
         loop {

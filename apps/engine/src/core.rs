@@ -199,6 +199,22 @@ struct CoreState {
     worker: Arc<WorkerControl>,
     /// Ends the accept loop: Core stops (M7 T7.8).
     stop: Arc<Notify>,
+    /// The logs folder (M7 T7.11: diagnostics count its warnings and errors).
+    logs: PathBuf,
+    /// When this Core started (M7 T7.11).
+    started_at_ms: i64,
+    /// The stored files reconciliation found missing or changed when this Core started.
+    content_store: delego_protocol::ContentStoreState,
+    /// The last "Check the database" since this Core started.
+    last_check: std::sync::Mutex<Option<delego_protocol::DatabaseChecked>>,
+}
+
+/// The worker connected to Core (M7 T7.11).
+#[derive(Clone)]
+struct WorkerSeen {
+    connection: u64,
+    since_ms: i64,
+    version: String,
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -275,6 +291,10 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     for damaged in &found.damaged {
         tracing::error!(%damaged, "stored bytes missing or changed");
     }
+    let content_store = delego_protocol::ContentStoreState {
+        checked_at_ms: clock.now().unix_millis(),
+        damaged: crate::diagnostics::damaged_files(&found),
+    };
     // The skills shipped with Delego, before any task can name one (T2.16).
     crate::first_party::install(&database, workspace, clock.now());
     // The agents shipped with Delego, which follow those skills (M5 T5.3).
@@ -314,6 +334,10 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         stopping: std::sync::atomic::AtomicBool::new(false),
         worker: Arc::new(WorkerControl::new()),
         stop: Arc::new(Notify::new()),
+        logs: paths.logs.clone(),
+        started_at_ms: clock.now().unix_millis(),
+        content_store,
+        last_check: std::sync::Mutex::new(None),
     });
     let supervised = paths.clone();
     let control = state.worker.clone();
@@ -376,6 +400,12 @@ struct WorkerControl {
     asked: std::sync::atomic::AtomicBool,
     stopped: std::sync::Mutex<bool>,
     changed: std::sync::Condvar,
+    /// How many times the supervisor started the worker (M7 T7.11).
+    starts: std::sync::atomic::AtomicU64,
+    /// The worker connected now, if any (M7 T7.11): set by its connection, cleared by that
+    /// connection when it fails and by the supervisor as soon as the worker's process ends, so
+    /// diagnostics never call a worker that is gone connected.
+    seen: std::sync::Mutex<Option<WorkerSeen>>,
 }
 
 impl WorkerControl {
@@ -384,11 +414,38 @@ impl WorkerControl {
             asked: std::sync::atomic::AtomicBool::new(false),
             stopped: std::sync::Mutex::new(false),
             changed: std::sync::Condvar::new(),
+            starts: std::sync::atomic::AtomicU64::new(0),
+            seen: std::sync::Mutex::new(None),
         }
     }
 
     fn asked(&self) -> bool {
         self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The worker connected now, if any (M7 T7.11).
+    fn seen(&self) -> Option<WorkerSeen> {
+        self.seen.lock().ok().and_then(|seen| seen.clone())
+    }
+
+    /// Said by the worker's connection when it opens.
+    fn connected(&self, seen: WorkerSeen) {
+        if let Ok(mut now) = self.seen.lock() {
+            *now = Some(seen);
+        }
+    }
+
+    /// Said when the connection `connection` failed, or with `None` by the supervisor when the
+    /// worker's process ended: a later worker's connection stays.
+    fn disconnected(&self, connection: Option<u64>) {
+        if let Ok(mut now) = self.seen.lock()
+            && connection.is_none_or(|connection| {
+                now.as_ref()
+                    .is_some_and(|seen| seen.connection == connection)
+            })
+        {
+            *now = None;
+        }
     }
 
     /// Said by the supervisor once it runs no worker and will start none.
@@ -523,7 +580,12 @@ fn run_workers(
             Ok(mut child) => match job.assign(&child) {
                 Ok(()) => {
                     tracing::info!(pid = child.id(), "worker started");
+                    control
+                        .starts
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     wait_or_stop(&mut child, control);
+                    // M7 T7.11: its connection is gone with it, before any next worker starts.
+                    control.disconnected(None);
                 }
                 Err(error) => {
                     tracing::error!(%error, "cannot put the worker in its job; stopping it");
@@ -746,8 +808,8 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
             return;
         }
         let served = match &envelope.message {
-            Message::WorkerHello(_) => {
-                state.worker_session(&mut pipe).await;
+            Message::WorkerHello(hello) => {
+                state.worker_session(&mut pipe, &hello.version).await;
                 return;
             }
             Message::RunWatch(watch) => {
@@ -779,6 +841,11 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
             // M7 T7.10: a bundle copies the run's payloads and artifacts.
             Message::RunExport(_) => {
                 let answer = state.export_request(&envelope).await;
+                write_envelope(&mut pipe, &answer).await
+            }
+            // M7 T7.11: reading the logs and checking the whole database take their time.
+            Message::DiagnosticsGet(_) | Message::DatabaseCheck(_) => {
+                let answer = state.diagnostics_request(&envelope).await;
                 write_envelope(&mut pipe, &answer).await
             }
             // M7 T7.8: copying and checking a package takes its time.
@@ -1338,6 +1405,67 @@ impl CoreState {
             self.remember(request, &answer);
         }
         answer
+    }
+
+    /// `diagnostics.get` and `database.check` (M7 T7.11), on a blocking thread: the first reads
+    /// up to 7 days of logs, the second the whole database. Neither changes anything, so any
+    /// client may ask, and neither is remembered.
+    async fn diagnostics_request(&self, request: &Envelope) -> Envelope {
+        let now = self.now().unix_millis();
+        let result = match request.message {
+            Message::DatabaseCheck(_) => {
+                let database = self.database.clone();
+                let checked = tokio::task::spawn_blocking(move || {
+                    crate::diagnostics::check_database(&database, now)
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+                if let Ok(checked) = &checked
+                    && let Ok(mut last) = self.last_check.lock()
+                {
+                    *last = Some(checked.clone());
+                }
+                checked.map(Message::DatabaseChecked)
+            }
+            _ => {
+                let sources = self.diagnostics_sources();
+                tokio::task::spawn_blocking(move || crate::diagnostics::state(&sources, now))
+                    .await
+                    .map(Message::DiagnosticsState)
+                    .map_err(|error| error.to_string())
+            }
+        };
+        let message = result.unwrap_or_else(|message| {
+            Message::Error(ErrorBody {
+                code: ErrorCode::Internal,
+                message,
+            })
+        });
+        reply(request, message)
+    }
+
+    /// What diagnostics read of this Core (M7 T7.11).
+    fn diagnostics_sources(&self) -> crate::diagnostics::Sources {
+        let seen = self.worker.seen();
+        crate::diagnostics::Sources {
+            database: self.database.clone(),
+            data: self.data.clone(),
+            logs: self.logs.clone(),
+            backups: self.backups.clone(),
+            retention: self.retention.clone(),
+            core: delego_protocol::CoreRunning {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                started_at_ms: self.started_at_ms,
+            },
+            worker: delego_protocol::WorkerRunning {
+                connected: seen.is_some(),
+                since_ms: seen.as_ref().map(|seen| seen.since_ms),
+                version: seen.map(|seen| seen.version),
+                starts: self.worker.starts.load(std::sync::atomic::Ordering::SeqCst),
+            },
+            content_store: self.content_store.clone(),
+            last_check: self.last_check.lock().ok().and_then(|last| last.clone()),
+        }
     }
 
     /// `run.export` (M7 T7.10): written and checked on a blocking thread, as it copies the run's
@@ -3160,14 +3288,24 @@ impl CoreState {
         Ok(due)
     }
 
-    /// The worker's connection: a `worker.wake` whenever something may be runnable.
-    async fn worker_session(&self, pipe: &mut NamedPipeServer) {
+    /// The worker's connection: a `worker.wake` whenever something may be runnable. While it is
+    /// open, diagnostics say the worker is connected, since when and in which version (M7
+    /// T7.11).
+    async fn worker_session(&self, pipe: &mut NamedPipeServer, version: &str) {
         tracing::info!("worker connected");
+        static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let connection = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.worker.connected(WorkerSeen {
+            connection,
+            since_ms: self.now().unix_millis(),
+            version: version.to_string(),
+        });
         loop {
             self.wake.notified().await;
             let wake = delego_client::wire::request(Message::WorkerWake(WorkerWake {}));
             if write_envelope(pipe, &wake).await.is_err() {
                 tracing::warn!("worker disconnected");
+                self.worker.disconnected(Some(connection));
                 // Keep the wake-up for the next worker.
                 self.wake.notify_one();
                 return;

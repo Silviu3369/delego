@@ -168,6 +168,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "backup"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
+# M7 T7.11: diagnostics through ctl; none of a credential, a document, a model answer or a path.
+[[test]]
+name = "diagnostics"
+required-features = ["dev-approvals", "dev-fakes"]
+
 [[test]]
 name = "restore"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]

@@ -78,6 +78,17 @@ pub enum CtlCommand {
     /// Updates (M7 T7.8): installed only from the desktop's "Install an update from a file…".
     #[command(subcommand)]
     Update(UpdateCommand),
+    /// Diagnostics (M7 T7.11): versions, the database, stored files found damaged, backups, the
+    /// last retention sweep, the logs' size and the warnings and errors of the last 7 days by
+    /// kind; never a log line, key, token, document, task content or folder path. With `--to`,
+    /// also written to that file, which must not exist yet.
+    Diagnostics {
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+    /// The database (M7 T7.11).
+    #[command(subcommand)]
+    Database(DatabaseCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
@@ -128,6 +139,13 @@ pub enum BackupCommand {
     List,
     /// Checks a backup folder against its manifest: a file missing, changed or added.
     Verify { folder: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DatabaseCommand {
+    /// "Check the database": SQLite's integrity check, at most 20 problems; exit 1 when it finds
+    /// any.
+    Check,
 }
 
 #[derive(Debug, Subcommand)]
@@ -932,6 +950,19 @@ fn head_of(bundle: &std::path::Path, stream: &str) -> Result<delego_protocol::Ch
     })
 }
 
+/// Writes `bytes` to `path`, which must not exist (M7 T7.11: `diagnostics --to`).
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The data class `run show` gives the run, if Core knows the run.
 async fn data_class_of(paths: &Paths, run: &str) -> Result<Option<String>, String> {
     let mut pipe = connect(paths).await?;
@@ -1398,6 +1429,18 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Retention(RetentionCommand::Show) => {
             Message::RetentionGet(delego_protocol::RetentionGet {})
         }
+        CtlCommand::Diagnostics { to } => {
+            // Refused before Core is asked: a file is never written over.
+            if let Some(to) = to
+                && to.exists()
+            {
+                return Err(format!("{}: the file already exists", to.display()));
+            }
+            Message::DiagnosticsGet(delego_protocol::DiagnosticsGet {})
+        }
+        CtlCommand::Database(DatabaseCommand::Check) => {
+            Message::DatabaseCheck(delego_protocol::DatabaseCheck {})
+        }
         CtlCommand::Retention(RetentionCommand::Set { rule }) => {
             let run_content = match rule.as_str() {
                 "30" | "90" | "365" => format!("DAYS_{rule}"),
@@ -1481,8 +1524,14 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             .map_err(|e| e.to_string())?
             .ok_or("Core closed the connection")?;
         println!("{}", to_json(&answer).map_err(|e| e.to_string())?);
+        if let (CtlCommand::Diagnostics { to: Some(to) }, Message::DiagnosticsState(state)) =
+            (&command, &answer.message)
+        {
+            write_new(to, &delego_client::diagnostics::file_bytes(state))?;
+        }
         match &answer.message {
             Message::Error(_) => return Ok(1),
+            Message::DatabaseChecked(checked) if !checked.ok => return Ok(1),
             Message::ProviderTested(tested) if !tested.ok => return Ok(1),
             Message::ProviderModelList(listed) if listed.error.is_some() => return Ok(1),
             Message::RunChecked(checked) if !checked.passed => return Ok(1),

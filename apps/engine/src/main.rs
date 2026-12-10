@@ -12,6 +12,7 @@ mod catalogue;
 mod clock;
 mod core;
 mod ctl;
+mod diagnostics;
 mod first_party;
 mod grants;
 mod lanes;

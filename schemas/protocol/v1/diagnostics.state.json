@@ -1,0 +1,411 @@
+{
+  "$defs": {
+    "BackupsState": {
+      "additionalProperties": false,
+      "description": "The backups: how many, the newest one's time, kind and whether it verified when last checked,\nand when the last automatic one failed, until one succeeds.",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_failure_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "newest_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "newest_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "newest_verified": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "count"
+      ],
+      "type": "object"
+    },
+    "ContentStoreState": {
+      "additionalProperties": false,
+      "description": "The content store, as reconciliation found it when Core started.",
+      "properties": {
+        "checked_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "damaged": {
+          "items": {
+            "$ref": "#/$defs/DamagedFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "checked_at_ms",
+        "damaged"
+      ],
+      "type": "object"
+    },
+    "CoreRunning": {
+      "additionalProperties": false,
+      "description": "Core, as Settings → Engine shows it.",
+      "properties": {
+        "started_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "started_at_ms"
+      ],
+      "type": "object"
+    },
+    "DamagedFile": {
+      "additionalProperties": false,
+      "description": "A stored file whose bytes are missing or no longer match their row: `sources` (a document)\nor `artifacts` (an output), and the first 12 hexadecimal digits of its SHA-256.",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "sha256_start": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "sha256_start"
+      ],
+      "type": "object"
+    },
+    "DatabaseChecked": {
+      "additionalProperties": false,
+      "description": "What \"Check the database\" found (`PRAGMA integrity_check`, at most 20 problems), when.",
+      "properties": {
+        "at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "problems": {
+          "description": "SQLite's words for each problem: which table, index or page; never a row's values.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at_ms",
+        "ok",
+        "problems"
+      ],
+      "type": "object"
+    },
+    "DatabaseState": {
+      "additionalProperties": false,
+      "description": "The database: the last migration applied (absent when it could not be read), its file's size\nand its write-ahead log's, and the last check since Core started.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DatabaseChecked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wal_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "wal_bytes"
+      ],
+      "type": "object"
+    },
+    "ErrorKind": {
+      "additionalProperties": false,
+      "description": "One kind of warning or error in the logs, and how many times it was logged. `source` is\n`delego` for Delego's own code, or the library's name; `message` is one of the fixed messages\nDelego's code logs, `null` for another library's or one Delego never writes. Nothing else of\na log line.",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "level": {
+          "description": "`WARN` or `ERROR`.",
+          "type": "string"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "The process that logged it: `core`, `worker`, `ctl`, `restore`, or `other`.",
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "level",
+        "source",
+        "count",
+        "last_at_ms"
+      ],
+      "type": "object"
+    },
+    "LogsState": {
+      "additionalProperties": false,
+      "description": "The logs folder (`logs` in the data folder, or `--log-dir`): its files and their size, and the warnings and\nerrors logged since `since_ms` (7 days), by kind. `whole` is false when the reading stopped at\nits limit before the last line.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/ErrorKind"
+          },
+          "type": "array"
+        },
+        "files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "whole": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "bytes",
+        "since_ms",
+        "errors",
+        "whole"
+      ],
+      "type": "object"
+    },
+    "RetentionNow": {
+      "additionalProperties": false,
+      "description": "Retention: the rule and the last sweep.",
+      "properties": {
+        "last_sweep": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetentionSweep"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_content"
+      ],
+      "type": "object"
+    },
+    "RetentionSweep": {
+      "additionalProperties": false,
+      "description": "One sweep: when, under which rule, and what it deleted.",
+      "properties": {
+        "at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "description": "Runs and plan runs whose content it could not delete now; the next sweep tries them again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "logs": {
+          "description": "Log files it deleted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "payloads": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plan_runs": {
+          "description": "Plan runs whose notes it deleted, and how many notes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run_content": {
+          "description": "The rule it applied, as in `retention.set`.",
+          "type": "string"
+        },
+        "runs": {
+          "description": "Runs whose content it deleted, and how many payloads.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "run_content",
+        "runs",
+        "payloads",
+        "plan_runs",
+        "notes",
+        "logs"
+      ],
+      "type": "object"
+    },
+    "WorkerRunning": {
+      "additionalProperties": false,
+      "description": "The worker Core supervises: connected to Core or not, since when, the version it announced,\nand how many times Core started it since Core started.",
+      "properties": {
+        "connected": {
+          "type": "boolean"
+        },
+        "since_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "starts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "connected",
+        "starts"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `diagnostics.state` (M7 T7.11): what Settings → Engine shows and \"Save diagnostics…\"\nwrites. Facts and error kinds only: no log line, key, token, document content, payload, model\ntext or folder path. A part that could not be read is absent (`backups`, `retention`, the\ndatabase's `schema_version`): diagnostics answer most when something is wrong.",
+  "properties": {
+    "at_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "backups": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BackupsState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "content_store": {
+      "$ref": "#/$defs/ContentStoreState"
+    },
+    "core": {
+      "$ref": "#/$defs/CoreRunning"
+    },
+    "database": {
+      "$ref": "#/$defs/DatabaseState"
+    },
+    "logs": {
+      "$ref": "#/$defs/LogsState"
+    },
+    "retention": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RetentionNow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "worker": {
+      "$ref": "#/$defs/WorkerRunning"
+    }
+  },
+  "required": [
+    "at_ms",
+    "core",
+    "worker",
+    "database",
+    "content_store",
+    "logs"
+  ],
+  "title": "DiagnosticsState",
+  "type": "object"
+}

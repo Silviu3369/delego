@@ -201,6 +201,24 @@ Activity: every decision as recorded, filterable. Settings: appearance (like Win
 
 As built (M7 T7.3): Settings → Engine has a Backups part. It says that Delego backs up every day and keeps the last 7, and that keys and tokens are never in a backup. "Back up now" makes one in the data folder. "Back up to…" asks for a folder in the Windows folder dialog, and the window says, beside it, that a backup outside the data folder holds the documents and outputs in clear and is never removed by Delego. A table lists each backup: when it was made and why, where (the data folder or a folder the person chose, with the backup folder's own name), its size and file count, and whether it verified when last checked, with what differed if it did not. "Verify" checks one again. A daily backup that failed is said in an alert, with its reason, until one succeeds.
 
+As built (M7 T7.11): Settings → Engine has a Diagnostics part, for whoever helps when something goes wrong.
+- **What it says.** It says that the file holds what the part shows and the warnings and errors of the last 7 days by kind, and never a log line, key, token, document, task content or folder path.
+- **The facts.**
+  - Engine: version, running since when.
+  - Worker: running since when and its version, or not connected; how many times it was started, when more than once.
+  - Database: its schema version and size, and the last "Check the database". Problems found are said in an alert, with what to do: restore the newest backup that verifies, or keep the diagnostics file for whoever helps.
+  - Stored files: all found when the engine started, or how many are missing or changed.
+  - Backups: how many, the newest one's time, why it was made and whether it verifies; when the last daily one failed.
+  - Retention: the rule and the last check.
+  - Logs: files, size, and how many warnings and errors of how many kinds.
+  - A part the engine could not read says so.
+- **The kinds.** A table of the 10 most frequent kinds of warnings and errors of the last 7 days: what (Delego's message, or the library it came from), where (engine, worker, command line), how many, and the last time.
+- **Three buttons.**
+  - "Check the database": it reads the whole database; work goes on meanwhile.
+  - "Save diagnostics…": the Windows save dialog; the window then says the file's own name, or that nothing was saved.
+  - "Refresh".
+- **When it is read.** When the part opens and on "Refresh", not every few seconds: reading the logs takes its time.
+
 As built (M7 T7.9): Settings → Engine has a Retention part.
 - **The rule.** Four choices: delete a task's content 30 days, 90 days, a year after it ends, or never. Choosing one sets it at once, with no confirmation: it widens nothing.
 - **What goes and what stays**, said beside the rule:

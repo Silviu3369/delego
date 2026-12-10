@@ -16,6 +16,7 @@ import { WorkBoard } from "./Work";
 import { WorkflowsPlace } from "./Workflows";
 import { UpdatesCard } from "./Updates";
 import { RetentionCard } from "./Retention";
+import { DiagnosticsCard } from "./Diagnostics";
 import { Welcome, restoredWords } from "./Welcome";
 import { describe } from "./words";
 import "./App.css";
@@ -74,6 +75,7 @@ function SettingsPlace({ version }: { version: string }) {
         <BackupsCard />
         <RetentionCard />
         <UpdatesCard />
+        <DiagnosticsCard />
       </section>
       <section className="card">
         <h3 className="block-title">Watchlist</h3>

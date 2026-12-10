@@ -922,6 +922,191 @@ pub fn check_workload_terms(files: &[SourceFile]) -> Vec<Violation> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The messages diagnostics may name (M7 T7.11).
+// ---------------------------------------------------------------------------------------------
+
+/// The file that lists the messages diagnostics name, and the list's first line.
+pub const KNOWN_MESSAGES_FILE: &str = "apps/engine/src/diagnostics.rs";
+const KNOWN_MESSAGES_START: &str = "pub const KNOWN_MESSAGES: &[&str] = &[";
+
+/// The messages of every `warn!` and `error!` call in the workspace's code (`tracing`'s, with or
+/// without its path), outside tests: directories named `tests` and a file's tests from its
+/// `#[cfg(test)]` on. Diagnostics name a warning's or an error's message only when it is one of
+/// these, so each must be fixed words: its last argument a plain string literal, with no `{`
+/// (a format string carries data) and no escape. A call whose message is not is a violation.
+pub fn log_messages(files: &[SourceFile]) -> Result<BTreeSet<String>, Vec<Violation>> {
+    let mut messages = BTreeSet::new();
+    let mut violations = Vec::new();
+    let scanned = |path: &str| {
+        path.ends_with(".rs") && !path.starts_with("tests/") && !path.contains("/tests/")
+    };
+    for file in files.iter().filter(|file| scanned(&file.path)) {
+        let code = match file.content.find("\n#[cfg(test)]") {
+            Some(end) => &file.content[..end],
+            None => file.content.as_str(),
+        };
+        for (at, arguments) in log_calls(code) {
+            let line = 1 + code[..at].matches('\n').count();
+            match fixed_message(&arguments) {
+                Some(message) => {
+                    messages.insert(message);
+                }
+                None => violations.push(format!(
+                    "{}:{line}: a warning's or an error's message must be fixed words, a plain string literal as its last argument (diagnostics count it by its message, M7 T7.11)",
+                    file.path
+                )),
+            }
+        }
+    }
+    if violations.is_empty() {
+        Ok(messages)
+    } else {
+        Err(violations)
+    }
+}
+
+/// Each `warn!(` or `error!(` call in code (not in a comment or a literal): where it starts, and
+/// the text of its arguments.
+fn log_calls(code: &str) -> Vec<(usize, String)> {
+    let mask = code_mask(code);
+    let mut calls = Vec::new();
+    for name in ["warn!(", "error!("] {
+        let mut from = 0;
+        while let Some(found) = code[from..].find(name) {
+            let at = from + found;
+            from = at + name.len();
+            let before = code[..at].chars().next_back();
+            let in_code = mask
+                .get(code[..at].chars().count())
+                .copied()
+                .unwrap_or(false);
+            if is_identifier_char(before) || !in_code {
+                continue;
+            }
+            calls.push((at, arguments_of(&code[from..])));
+        }
+    }
+    calls.sort();
+    calls
+}
+
+/// For each character of `content`, whether it is code: not in a comment, a string literal or a
+/// character literal.
+fn code_mask(content: &str) -> Vec<bool> {
+    let chars: Vec<char> = content.chars().collect();
+    let mut mask = vec![true; chars.len()];
+    let mut unused = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let next = chars.get(at + 1).copied();
+        let end = match chars[at] {
+            '/' if next == Some('/') => Some(end_of_line(&chars, at)),
+            '/' if next == Some('*') => Some(end_of_block_comment(&chars, at + 2)),
+            '"' => Some(end_of_string(&chars, at + 1, &mut unused)),
+            '\'' => Some(end_of_quote(&chars, at)),
+            'r' | 'b' | 'c' if !is_identifier_char(at.checked_sub(1).map(|i| chars[i])) => {
+                end_of_raw_string(&chars, at)
+            }
+            _ => None,
+        };
+        match end {
+            Some(end) => {
+                let end = end.min(chars.len()).max(at + 1);
+                mask[at..end].iter_mut().for_each(|code| *code = false);
+                at = end;
+            }
+            None => at += 1,
+        }
+    }
+    mask
+}
+
+/// The text up to the `)` that closes a call whose arguments start `text`, strings skipped.
+fn arguments_of(text: &str) -> String {
+    let mut depth = 1;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, c) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return text[..index].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    text.to_string()
+}
+
+/// The last argument when it is a plain string literal of fixed words; `None` otherwise.
+fn fixed_message(arguments: &str) -> Option<String> {
+    let arguments = arguments.trim().trim_end_matches(',').trim_end();
+    let last = arguments.rsplit(',').next()?.trim();
+    let message = last.strip_prefix('"')?.strip_suffix('"')?;
+    let fixed =
+        !message.is_empty() && !message.contains(['"', '{', '}', '\\']) && !message.contains('\n');
+    fixed.then(|| message.to_string())
+}
+
+/// The messages `KNOWN_MESSAGES` lists in `file` (its string literals, in order), or `None` when
+/// the list is not found.
+pub fn listed_messages(file: &SourceFile) -> Option<Vec<String>> {
+    let start = file.content.find(KNOWN_MESSAGES_START)? + KNOWN_MESSAGES_START.len();
+    let end = start + file.content[start..].find("\n];")?;
+    let listed = file.content[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .map(|line| line.trim_end_matches(',').trim_matches('"').to_string())
+        .collect();
+    Some(listed)
+}
+
+/// `KNOWN_MESSAGES` is exactly the messages Delego's code logs as warnings and errors, each once
+/// and in order: a message logged but not listed would be counted without its words, and one
+/// listed but no longer logged is stale.
+pub fn check_known_messages(logged: &BTreeSet<String>, listed: &[String]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for message in logged {
+        if !listed.contains(message) {
+            violations.push(format!(
+                "`{message}` is logged as a warning or an error but not in {KNOWN_MESSAGES_FILE}'s KNOWN_MESSAGES"
+            ));
+        }
+    }
+    for message in listed {
+        if !logged.contains(message) {
+            violations.push(format!(
+                "`{message}` is in {KNOWN_MESSAGES_FILE}'s KNOWN_MESSAGES but no warning or error logs it"
+            ));
+        }
+    }
+    let mut sorted = listed.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    if sorted != listed {
+        violations.push(format!(
+            "{KNOWN_MESSAGES_FILE}'s KNOWN_MESSAGES must be in order, each message once"
+        ));
+    }
+    violations
+}
+
+// ---------------------------------------------------------------------------------------------
 // Broken line continuations in string literals (found 9 Dec 2026, after M7 T7.8).
 // ---------------------------------------------------------------------------------------------
 
@@ -1088,6 +1273,76 @@ fn end_of_raw_string(chars: &[char], at: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // M7 T7.11: the messages diagnostics may name.
+
+    fn rust(path: &str, content: &str) -> SourceFile {
+        SourceFile {
+            path: path.to_string(),
+            content: content.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_log_calls_message_is_its_last_string_literal() {
+        let files = [
+            rust(
+                "apps/engine/src/a.rs",
+                "fn a() {\n    tracing::warn!(error = %e, \"run not driven\");\n    error!(\n        %damaged,\n        \"stored bytes missing or changed\",\n    );\n    // warn!(\"in a comment\");\n    eprintln!(\"error!(x)\");\n}\n#[cfg(test)]\nmod tests { fn t() { warn!(\"a test's\"); } }\n",
+            ),
+            rust(
+                "crates/a/tests/b.rs",
+                "fn b() { warn!(\"a test file's\"); }",
+            ),
+        ];
+        let found = log_messages(&files).expect("fixed messages");
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            vec![
+                "run not driven".to_string(),
+                "stored bytes missing or changed".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_log_calls_message_that_carries_data_is_refused() {
+        for call in [
+            "warn!(\"run {} not driven\", id);",
+            "warn!(\"run {id} not driven\");",
+            "error!(message);",
+            "error!(error = %e, \"a \\\"quoted\\\" word\");",
+        ] {
+            let files = [rust(
+                "apps/engine/src/a.rs",
+                &format!("fn a() {{ {call} }}"),
+            )];
+            let refused = log_messages(&files).expect_err(call);
+            assert_eq!(refused.len(), 1, "{call}: {refused:?}");
+            assert!(
+                refused[0].starts_with("apps/engine/src/a.rs:1: "),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn known_messages_are_exactly_those_logged_in_order() {
+        let file = rust(
+            KNOWN_MESSAGES_FILE,
+            "pub const KNOWN_MESSAGES: &[&str] = &[\n    \"a\",\n    \"b\",\n];\n",
+        );
+        let listed = listed_messages(&file).expect("listed");
+        assert_eq!(listed, vec!["a".to_string(), "b".to_string()]);
+        let logged: BTreeSet<String> = ["a", "b"].iter().map(|m| m.to_string()).collect();
+        assert!(check_known_messages(&logged, &listed).is_empty());
+        let more: BTreeSet<String> = ["a", "b", "c"].iter().map(|m| m.to_string()).collect();
+        assert_eq!(check_known_messages(&more, &listed).len(), 1);
+        let fewer: BTreeSet<String> = ["a"].iter().map(|m| m.to_string()).collect();
+        assert_eq!(check_known_messages(&fewer, &listed).len(), 1);
+        let unordered = vec!["b".to_string(), "a".to_string()];
+        assert_eq!(check_known_messages(&logged, &unordered).len(), 1);
+    }
 
     fn member(name: &str, deps: &[(&str, DepKind)]) -> Member {
         Member {

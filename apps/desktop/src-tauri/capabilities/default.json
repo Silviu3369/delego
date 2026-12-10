@@ -88,6 +88,9 @@
     "allow-update-choose",
     "allow-retention-get",
     "allow-retention-set",
+    "allow-diagnostics-get",
+    "allow-database-check",
+    "allow-diagnostics-save",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"
