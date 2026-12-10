@@ -1172,6 +1172,50 @@ fn round_trip_of_every_message_kind() {
             ok: false,
             problems: vec!["row 1 missing from index backups_by_time".to_string()],
         }),
+        Message::RelationsNeighbourhood(RelationsNeighbourhood {
+            kind: "RUN".to_string(),
+            id: "r".to_string(),
+        }),
+        Message::RelationsListing(RelationsListing {
+            start: RelatedItemView {
+                kind: "RUN".to_string(),
+                id: "r".to_string(),
+                name: Some("Summarise Q3".to_string()),
+                version: None,
+                data_class: Some("INTERNAL".to_string()),
+                status: Some("SUCCEEDED".to_string()),
+                by_agent: false,
+                from_inbox: false,
+            },
+            related: vec![RelatedView {
+                relation: "RETRIEVED".to_string(),
+                from: RelatedItemView {
+                    kind: "RUN".to_string(),
+                    id: "r".to_string(),
+                    name: None,
+                    version: None,
+                    data_class: Some("INTERNAL".to_string()),
+                    status: None,
+                    by_agent: true,
+                    from_inbox: false,
+                },
+                to: RelatedItemView {
+                    kind: "DOCUMENT".to_string(),
+                    id: "s".to_string(),
+                    name: Some("q3.md".to_string()),
+                    version: Some("1".to_string()),
+                    data_class: Some("INTERNAL".to_string()),
+                    status: None,
+                    by_agent: false,
+                    from_inbox: true,
+                },
+                via: None,
+                step: 2,
+                through: None,
+                at_ms: 3,
+            }],
+            more: true,
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);

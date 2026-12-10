@@ -353,6 +353,52 @@ fn manifests(w: &World<impl ModelGateway>) -> Vec<Value> {
         .collect()
 }
 
+/// M7 T7.13: a tool's result in a model call's manifest names the step of the operation that
+/// returned it, so what a run's model calls included is found from its records (ADR-020): the
+/// relationship view tells a document a run's model was given from one its tools only returned.
+/// The model's own turns and the task's goal name no step.
+#[tokio::test]
+async fn t713_a_tool_result_in_the_manifest_names_its_operations_step() {
+    let w = scripted(
+        "t713-step",
+        Acceptance::default(),
+        vec![
+            ok(scripts::tool_call("c1", "fake.read", r#"{"path":"a"}"#)),
+            ok(scripts::tool_call("c1", "fake.read", r#"{"path":"b"}"#)),
+            ok(scripts::text("Done.")),
+        ],
+    );
+    assert_eq!(w.drive().await, Drive::Succeeded);
+    let manifests = manifests(&w);
+    assert_eq!(manifests.len(), 3);
+    let last = manifests[2]["items"].as_array().expect("items");
+    let results: Vec<&Value> = last
+        .iter()
+        .filter(|item| item["provenance"] == "tool result")
+        .collect();
+    assert_eq!(results.len(), 2, "{last:?}");
+    // The model gave both calls the same id: each result still names its own operation.
+    assert_eq!(results[0]["step"], "tool-1-0", "{:?}", results[0]);
+    assert_eq!(results[1]["step"], "tool-2-0", "{:?}", results[1]);
+    for item in last
+        .iter()
+        .filter(|item| item["provenance"] != "tool result")
+    {
+        assert!(item.get("step").is_none(), "{item:?}");
+    }
+    let steps: Vec<String> = w
+        .raw()
+        .prepare(
+            "SELECT step_key FROM operations WHERE kind = 'TOOL' ORDER BY created_at, step_key",
+        )
+        .expect("query")
+        .query_map([], |r| r.get(0))
+        .expect("rows")
+        .map(|step| step.expect("step"))
+        .collect();
+    assert_eq!(steps, ["tool-1-0", "tool-2-0"]);
+}
+
 /// M5 T5.7 (ADR-017): the person's kept memory reaches the model in its own slot, as the
 /// person's statement, listed in the manifest with its version and origin; it taints nothing.
 /// Beyond the slot's budget the oldest are left out, and the manifest says so.

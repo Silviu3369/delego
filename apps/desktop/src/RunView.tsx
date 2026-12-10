@@ -9,6 +9,7 @@ import { BriefCard } from "./Brief";
 import { Conversation } from "./Conversation";
 import { ProofCard } from "./Proof";
 import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill, Untrusted } from "./ui";
+import { RelatedCard } from "./Related";
 import { connectionText, reportOf, stepsOf, usageOf, useRun, type Step } from "./useRun";
 import { useWatchlist } from "./Watchlist";
 import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
@@ -769,6 +770,8 @@ export function RunView({
           {!report && finished && pinned?.handover && <CheckView runId={runId} skill={pinned?.skill?.id} />}
           {/* M7 T7.10: the task's proof, once it ended. */}
           {finished && <ProofCard runId={runId} dataClass={pinned?.data_class} />}
+          {/* M7 T7.13: what Delego's records relate to this task; read again once it ends. */}
+          <RelatedCard key={finished ? "ended" : "running"} kind="RUN" id={runId} onOpenRun={onOpenRun} />
 
           <details className="block timeline-box">
             <summary className="block-title">{`Timeline (${run.events.length} events)`}</summary>

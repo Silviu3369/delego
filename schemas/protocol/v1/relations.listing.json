@@ -1,0 +1,139 @@
+{
+  "$defs": {
+    "RelatedItemView": {
+      "additionalProperties": false,
+      "description": "An end of a relation as a window shows it (M7 T7.13).",
+      "properties": {
+        "by_agent": {
+          "default": false,
+          "description": "Its name is words an agent wrote (a plan step's task, a proposed plan's name), so none\nis given: a model's words are never shown as the person's.",
+          "type": "boolean"
+        },
+        "data_class": {
+          "description": "Its data class, for a run, an output and a document.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from_inbox": {
+          "default": false,
+          "description": "A document added through the inbox: content Delego cannot vouch for.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "A run's, an output's, a document version's, a routine's or a plan run's id; a skill\nversion's digest; a tool's id; a model's provider.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`RUN`, `ARTIFACT`, `DOCUMENT`, `SKILL`, `TOOL`, `MODEL`, `ROUTINE` or `PLAN_RUN`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What it is called: a run's task as the person wrote it, an output's path, a document's\nfile name (never its folder), a skill's id, a tool's id, a provider's model, a routine's\nor a plan's name. `None` when those words are an agent's (`by_agent`) or unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "A run's status.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "Its version, for an output, a document, a skill and a tool.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
+    "RelatedView": {
+      "additionalProperties": false,
+      "description": "One relation of a neighbourhood (M7 T7.13).",
+      "properties": {
+        "at_ms": {
+          "description": "When the record that states it was made, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/RelatedItemView"
+        },
+        "relation": {
+          "description": "`USED_SKILL`, `CALLED_TOOL`, `USED_MODEL`, `RETRIEVED`, `INCLUDED`, `REFERS_TO`,\n`GENERATED_BY`, `TRIGGERED` or `HAD_STEP`, from `from` to `to`.",
+          "type": "string"
+        },
+        "step": {
+          "description": "1: a relation of the start itself; 2: of an item one step away (`through`).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "through": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelatedItemView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "$ref": "#/$defs/RelatedItemView"
+        },
+        "via": {
+          "description": "The account or tool server a tool was called through, by its name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "relation",
+        "from",
+        "to",
+        "step",
+        "at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `relations.listing` (M7 T7.13): at most 50 relations, those of the start first, none\nwith an end above what a window may show (`SECRET`).",
+  "properties": {
+    "more": {
+      "description": "Whether there were more than these.",
+      "type": "boolean"
+    },
+    "related": {
+      "items": {
+        "$ref": "#/$defs/RelatedView"
+      },
+      "type": "array"
+    },
+    "start": {
+      "$ref": "#/$defs/RelatedItemView"
+    }
+  },
+  "required": [
+    "start",
+    "related",
+    "more"
+  ],
+  "title": "RelationsListing",
+  "type": "object"
+}

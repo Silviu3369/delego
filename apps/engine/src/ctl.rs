@@ -89,6 +89,9 @@ pub enum CtlCommand {
     /// The database (M7 T7.11).
     #[command(subcommand)]
     Database(DatabaseCommand),
+    /// The relationship view (M7 T7.13).
+    #[command(subcommand)]
+    Relations(RelationsCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
@@ -139,6 +142,18 @@ pub enum BackupCommand {
     List,
     /// Checks a backup folder against its manifest: a file missing, changed or added.
     Verify { folder: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RelationsCommand {
+    /// The relations of a run, an output or a document at most two steps away, as Delego's
+    /// records state them: at most 50, with `more` when there are more; none secret.
+    Show {
+        /// `run`, `artifact` or `document`.
+        kind: String,
+        /// The run's or the output's id, or one of the document's versions' id.
+        id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1440,6 +1455,12 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }
         CtlCommand::Database(DatabaseCommand::Check) => {
             Message::DatabaseCheck(delego_protocol::DatabaseCheck {})
+        }
+        CtlCommand::Relations(RelationsCommand::Show { kind, id }) => {
+            Message::RelationsNeighbourhood(delego_protocol::RelationsNeighbourhood {
+                kind: kind.to_uppercase(),
+                id: id.clone(),
+            })
         }
         CtlCommand::Retention(RetentionCommand::Set { rule }) => {
             let run_content = match rule.as_str() {

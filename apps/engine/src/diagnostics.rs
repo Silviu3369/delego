@@ -86,6 +86,7 @@ pub const KNOWN_MESSAGES: &[&str] = &[
     "plan run not advanced",
     "plans",
     "qualification progress not kept",
+    "relations",
     "repository connector not built",
     "repository connector not registered",
     "requeue failed",

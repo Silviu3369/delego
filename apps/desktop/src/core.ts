@@ -106,7 +106,9 @@ export type Command =
   // notification opens the window.
   | "notifications_get"
   | "notifications_set"
-  | "notice_opened";
+  | "notice_opened"
+  // M7 T7.13: "Related" on a task's, an output's and a document's page.
+  | "relations_get";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -567,6 +569,38 @@ export function watchRun(
     events,
   });
 }
+
+/** An end of a relation as the window shows it (M7 T7.13): Core names it, and gives no name
+ * for words an agent wrote (`by_agent`). */
+export type RelatedItemView = {
+  kind: "RUN" | "ARTIFACT" | "DOCUMENT" | "SKILL" | "TOOL" | "MODEL" | "ROUTINE" | "PLAN_RUN";
+  id: string;
+  name?: string;
+  version?: string;
+  data_class?: string;
+  status?: string;
+  by_agent: boolean;
+  from_inbox: boolean;
+};
+
+/** One relation of a neighbourhood (M7 T7.13): step 1 is the start's own, step 2 one of the
+ * item `through`. */
+export type RelatedView = {
+  relation: string;
+  from: RelatedItemView;
+  to: RelatedItemView;
+  via?: string;
+  step: number;
+  through?: RelatedItemView;
+  at_ms: number;
+};
+
+/** Body of `relations.listing` (M7 T7.13): at most 50, `more` when there were more. */
+export type RelationsListing = {
+  start: RelatedItemView;
+  related: RelatedView[];
+  more: boolean;
+};
 
 /** One document of the workspace, at its latest version, by file name (T3.7). */
 export type DocumentView = {

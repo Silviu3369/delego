@@ -184,6 +184,8 @@ struct CoreState {
     backups: Arc<crate::backup::Backups>,
     /// Retention (M7 T7.9): the daily sweep, in the background.
     retention: Arc<crate::retention::Retention>,
+    /// The relationship view (M7 T7.13): the relations read from the events, in the background.
+    relations: Arc<crate::relations::Relations>,
     /// The version this build runs (M7 T7.8; a development build may play a newer one,
     /// `crate::update::running_version`).
     running: delego_package::Version,
@@ -314,6 +316,10 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         paths.data.clone(),
         paths.logs.clone(),
     ));
+    let relations = Arc::new(crate::relations::Relations::new(
+        database.clone(),
+        paths.data.clone(),
+    ));
     let state = Arc::new(CoreState {
         database,
         workspace,
@@ -328,6 +334,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         deferred: std::sync::Mutex::new(crate::routines::Deferred::default()),
         backups,
         retention,
+        relations,
         running,
         checked_update: std::sync::Mutex::new(None),
         update_lock: tokio::sync::Mutex::new(()),
@@ -640,6 +647,8 @@ async fn schedule(state: Arc<CoreState>) {
         state.backups.tick();
         // M7 T7.9: the daily retention sweep, beside the work too; it waits for a backup's copy.
         state.retention.tick();
+        // M7 T7.13: the relations, read from what was recorded since, beside the work too.
+        state.relations.tick();
     }
 }
 
@@ -841,6 +850,11 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
             // M7 T7.10: a bundle copies the run's payloads and artifacts.
             Message::RunExport(_) => {
                 let answer = state.export_request(&envelope).await;
+                write_envelope(&mut pipe, &answer).await
+            }
+            // M7 T7.13: the relations are brought up to date first, which may read many events.
+            Message::RelationsNeighbourhood(_) => {
+                let answer = state.relations_request(&envelope).await;
                 write_envelope(&mut pipe, &answer).await
             }
             // M7 T7.11: reading the logs and checking the whole database take their time.
@@ -1405,6 +1419,31 @@ impl CoreState {
             self.remember(request, &answer);
         }
         answer
+    }
+
+    /// `relations.neighbourhood` (M7 T7.13), on a blocking thread: the events recorded since are
+    /// read into the relations first. It changes nothing a client sees, so any client may ask,
+    /// and it is not remembered.
+    async fn relations_request(&self, request: &Envelope) -> Envelope {
+        let Message::RelationsNeighbourhood(asked) = request.message.clone() else {
+            return reply(
+                request,
+                Message::Error(ErrorBody {
+                    code: ErrorCode::Internal,
+                    message: "not a neighbourhood".to_string(),
+                }),
+            );
+        };
+        let (database, workspace, data) =
+            (self.database.clone(), self.workspace, self.data.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            crate::relations::neighbourhood(&database, workspace, &data, &asked)
+        })
+        .await
+        .unwrap_or_else(|error| Err(internal(error)));
+        let message =
+            result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
+        reply(request, message)
     }
 
     /// `diagnostics.get` and `database.check` (M7 T7.11), on a blocking thread: the first reads

@@ -94,6 +94,7 @@
     "allow-notifications-get",
     "allow-notifications-set",
     "allow-notice-opened",
+    "allow-relations-get",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

@@ -1196,6 +1196,8 @@ fn valid(command: &str) -> (Value, &'static str) {
         // M7 T7.11: diagnostics; "Save diagnostics…" first asks Core for them, then the shell's
         // save dialog where to write them.
         "diagnostics_get" => (json!({}), "diagnostics.get"),
+        // M7 T7.13: "Related".
+        "relations_get" => (json!({"kind": "RUN", "id": run}), "relations.neighbourhood"),
         "database_check" => (json!({}), "database.check"),
         "diagnostics_save" => (json!({}), "diagnostics.get"),
         "grant_list" => (json!({}), "grant.list"),

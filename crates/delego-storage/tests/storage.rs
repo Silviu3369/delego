@@ -140,6 +140,9 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "plans",
             "providers",
             "qualification_progress",
+            // The relationship view's records and how far they are read (M7 T7.13).
+            "relations",
+            "relations_progress",
             "request_log",
             // The retention rule (M7 T7.9).
             "retention_settings",

@@ -17,9 +17,14 @@
 //! - **One failure stops nothing else.** A run or plan run whose deletion fails is counted and
 //!   left for the next sweep; the sweep goes on with the others and the logs (independent review,
 //!   finding 7).
+//! - **The relations first** (M7 T7.13). Some relations are read from receipts a sweep deletes,
+//!   so a sweep first reads every event recorded so far into them. A run whose events the
+//!   relations have not all read keeps its content, counted as not deleted now, until they have;
+//!   a projection that fails holds back only those runs, never the others or the logs (T7.13's
+//!   independent review, finding 3).
 
 use delego_artifacts::store::ContentStore;
-use delego_domain::{Clock, EventId, SystemIds, Timestamp, WorkspaceId};
+use delego_domain::{Clock, EventId, RunId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::retention::{self as rules, Sweep};
 use delego_observability::{daily, failpoint};
 use delego_protocol::{ErrorCode, Message, RetentionSet, RetentionState, RetentionSweep};
@@ -180,6 +185,12 @@ impl Retention {
         let _hold = ContentStore::new(&self.data)
             .hold_for_delete()
             .map_err(text)?;
+        // M7 T7.13: the relations are read from receipts a sweep deletes, so every event
+        // recorded so far is read into them first. If that fails, the runs it has not read keep
+        // their content (`read_through` below); the rest of the sweep goes on.
+        if let Err(error) = crate::relations::catch_up(&self.database, &self.data) {
+            tracing::warn!(%error, "relations");
+        }
         // The time is read once the hold is taken: a sweep that waited for a backup deletes by
         // the time it runs.
         let now_ms = self.now();
@@ -202,17 +213,19 @@ impl Retention {
                 )
             };
             for run in runs {
-                let deleted = may_delete().and_then(|()| {
-                    rules::delete_run_content(
-                        &self.database,
-                        self.workspace,
-                        run,
-                        days,
-                        cutoff,
-                        now,
-                    )
-                    .map_err(text)
-                });
+                let deleted = may_delete()
+                    .and_then(|()| self.read_through(run))
+                    .and_then(|()| {
+                        rules::delete_run_content(
+                            &self.database,
+                            self.workspace,
+                            run,
+                            days,
+                            cutoff,
+                            now,
+                        )
+                        .map_err(text)
+                    });
                 match deleted {
                     Ok(Some(payloads)) => {
                         sweep.runs += 1;
@@ -322,6 +335,19 @@ impl Retention {
 
 /// Whether the next deletion may go ahead: always, except where a test's failpoint makes it fail
 /// ([`failpoints::DELETING`]).
+impl Retention {
+    /// Refuses, for now, a run whose events the relations have not all read: its receipts
+    /// still state relations not recorded (M7 T7.13).
+    fn read_through(&self, run: RunId) -> Result<(), String> {
+        let reader = self.database.reader().map_err(text)?;
+        if delego_ledger::relations::read_through(&reader, &run.to_string()).map_err(text)? {
+            Ok(())
+        } else {
+            Err("its events are not read into the relations yet".to_string())
+        }
+    }
+}
+
 fn may_delete() -> Result<(), String> {
     match failpoint::hit(failpoints::DELETING) {
         failpoint::Action::Error => Err("failpoint".to_string()),

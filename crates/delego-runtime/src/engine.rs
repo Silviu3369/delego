@@ -296,6 +296,10 @@ struct State {
     next: Next,
     /// Step key → tool id, for every tool call the model made so far.
     tools_by_step: BTreeMap<String, String>,
+    /// The index in `messages` of each tool's result → the step key of the operation that
+    /// returned it (M7 T7.13): the manifest names it, so what a model call included is found
+    /// from its records. The model's call ids are not enough: a model may give two calls one id.
+    result_steps: BTreeMap<usize, String>,
     operations: Vec<OperationRecord>,
     tokens: u64,
     /// A model segment to start before the next model call (M7 T7.4): set when provider state
@@ -809,6 +813,7 @@ impl<G: ModelGateway> Engine<G> {
         // M6 T6.4: the issues a coordinator found, the same way.
         messages.extend(issue_messages(&record.pinned_config));
         let mut tools_by_step = BTreeMap::new();
+        let mut result_steps = BTreeMap::new();
         let mut tokens = 0;
         // M7 T7.4 (model-gateway.md §7): the state of an earlier segment is left sealed; state
         // that does not open is left behind only if it was sealed before a restore.
@@ -900,6 +905,7 @@ impl<G: ModelGateway> Engine<G> {
                         }
                     }
                 };
+                result_steps.insert(messages.len(), step);
                 messages.push(Message::ToolResult {
                     call_id: call.call_id.clone(),
                     content,
@@ -930,6 +936,7 @@ impl<G: ModelGateway> Engine<G> {
             messages,
             next,
             tools_by_step,
+            result_steps,
             operations,
             tokens,
             new_segment,
@@ -1042,6 +1049,8 @@ impl<G: ModelGateway> Engine<G> {
         };
         let mut items = Vec::new();
         let mut messages_by_id: BTreeMap<String, Message> = BTreeMap::new();
+        // M7 T7.13: item id → the step of the operation whose result it is.
+        let mut steps_by_id: BTreeMap<String, String> = BTreeMap::new();
         let mut specs_by_id: BTreeMap<String, ToolSpec> = BTreeMap::new();
         for (index, text) in config.system.iter().enumerate() {
             let id = format!("agent.system.{index}");
@@ -1180,13 +1189,13 @@ impl<G: ModelGateway> Engine<G> {
                         text,
                     )
                 }
-                Message::ToolResult { call_id, content } => (
-                    format!("history.{index}.result.{call_id}"),
-                    Slot::History,
-                    "tool result",
-                    true,
-                    content.clone(),
-                ),
+                Message::ToolResult { call_id, content } => {
+                    let id = format!("history.{index}.result.{call_id}");
+                    if let Some(step) = state.result_steps.get(&index) {
+                        steps_by_id.insert(id.clone(), step.clone());
+                    }
+                    (id, Slot::History, "tool result", true, content.clone())
+                }
                 Message::Data { label, text } => (
                     format!("data.{index}.{label}"),
                     Slot::Untrusted,
@@ -1231,7 +1240,7 @@ impl<G: ModelGateway> Engine<G> {
                     ContextDecision::Included => json!("included"),
                     ContextDecision::Dropped { reason } => json!({ "dropped": reason }),
                 };
-                json!({
+                let mut line = json!({
                     "id": entry.id,
                     "version": entry.version,
                     "slot": entry.slot.as_str(),
@@ -1240,7 +1249,12 @@ impl<G: ModelGateway> Engine<G> {
                     "data_class": entry.data_class.as_str(),
                     "tokens": entry.tokens,
                     "decision": decision,
-                })
+                });
+                // M7 T7.13: a tool's result names the step of the operation that returned it.
+                if let Some(step) = steps_by_id.get(&entry.id) {
+                    line["step"] = json!(step);
+                }
+                line
             })
             .collect();
         let manifest = json!({

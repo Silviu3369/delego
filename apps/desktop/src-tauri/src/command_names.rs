@@ -109,4 +109,6 @@ pub const COMMANDS: &[&str] = &[
     "notifications_get",
     "notifications_set",
     "notice_opened",
+    // M7 T7.13: "Related" on a task's, an output's and a document's page.
+    "relations_get",
 ];

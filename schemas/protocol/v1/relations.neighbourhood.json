@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `relations.neighbourhood` (M7 T7.13, ADR-020): the relations of a run, an output or\na document, at most two steps away, as Delego's records state them. Answered with\n`relations.listing`.",
+  "properties": {
+    "id": {
+      "description": "The run's or the output's id; for a document, the id of one of its versions (all its\nversions are its relations' start).",
+      "type": "string"
+    },
+    "kind": {
+      "description": "`RUN`, `ARTIFACT` or `DOCUMENT`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id"
+  ],
+  "title": "RelationsNeighbourhood",
+  "type": "object"
+}

@@ -13,6 +13,7 @@ pub mod operations;
 pub mod plans;
 pub mod preferences;
 pub mod providers;
+pub mod relations;
 pub mod retention;
 pub mod routines;
 pub mod runs;

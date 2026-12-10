@@ -5,6 +5,7 @@ import { usePolled } from "./poll";
 import { agentName, cap, useYourAgents } from "./presets";
 import { OutputView } from "./RunView";
 import { MemoryPlace } from "./Memory";
+import { RelatedCard } from "./Related";
 import { Glyph, PageHead, Untrusted } from "./ui";
 import { dataClassText, describe, localTime, sizeText } from "./words";
 
@@ -57,6 +58,7 @@ function Reports({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
       {open && (
         <section className="card" aria-label="Output">
           <OutputView artifactId={open} />
+          <RelatedCard key={open} kind="ARTIFACT" id={open} onOpenRun={onOpenRun} />
         </section>
       )}
     </div>
@@ -118,8 +120,9 @@ function InboxCard() {
   );
 }
 
-function Documents() {
+function Documents({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const listing = usePolled<{ documents: DocumentView[] }>("document_list");
+  const [related, setRelated] = useState<string | null>(null);
   const [dataClass, setDataClass] = useState("INTERNAL");
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
@@ -175,6 +178,7 @@ function Documents() {
               <th scope="col">Version</th>
               <th scope="col">Passages</th>
               <th scope="col">Added</th>
+              <th scope="col">Related</th>
             </tr>
           </thead>
           <tbody>
@@ -189,10 +193,27 @@ function Documents() {
                 <td>{doc.version}</td>
                 <td>{doc.passages}</td>
                 <td>{localTime(doc.added_at_ms)}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="btn btn-quiet"
+                    aria-expanded={related === doc.source_id}
+                    aria-label={`Related to ${doc.name}`}
+                    onClick={() => setRelated(related === doc.source_id ? null : doc.source_id)}
+                  >
+                    Related
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {/* M7 T7.13: the document's relations, all its versions'. */}
+      {related && documents.some((doc) => doc.source_id === related) && (
+        <section className="card" aria-label={`Related to ${documents.find((doc) => doc.source_id === related)?.name ?? "the document"}`}>
+          <RelatedCard key={related} kind="DOCUMENT" id={related} onOpenRun={onOpenRun} />
+        </section>
       )}
     </div>
   );
@@ -216,7 +237,7 @@ export function LibraryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void
         ))}
       </div>
       {tab === "reports" && <Reports onOpenRun={onOpenRun} />}
-      {tab === "documents" && <Documents />}
+      {tab === "documents" && <Documents onOpenRun={onOpenRun} />}
       {tab === "memory" && <MemoryPlace onOpenRun={onOpenRun} />}
     </section>
   );

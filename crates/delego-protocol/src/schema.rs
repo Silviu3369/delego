@@ -28,12 +28,12 @@ use crate::message::{
     CredentialList, CredentialListing, DatabaseCheck, DatabaseChecked, DiagnosticsGet,
     DiagnosticsState, PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried,
     PlanRetry, PlanRunGet, PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped,
-    PlanUpdate, PlanUpdated, ProviderResume, ProviderResumed, RetentionGet, RetentionSet,
-    RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable,
-    RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate,
-    RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten, ToolDisable,
-    ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall,
-    UpdateReady, UpdateState,
+    PlanUpdate, PlanUpdated, ProviderResume, ProviderResumed, RelationsListing,
+    RelationsNeighbourhood, RetentionGet, RetentionSet, RetentionState, RoutineAdd, RoutineAdded,
+    RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet, RoutineList,
+    RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated, RunExport, RunExported,
+    SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
+    UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall, UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -418,6 +418,10 @@ enum Kind {
     DatabaseCheck,
     #[serde(rename = "database.checked")]
     DatabaseChecked,
+    #[serde(rename = "relations.neighbourhood")]
+    RelationsNeighbourhood,
+    #[serde(rename = "relations.listing")]
+    RelationsListing,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -645,5 +649,13 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ),
         ("database.check.json", value(schema_for!(DatabaseCheck))),
         ("database.checked.json", value(schema_for!(DatabaseChecked))),
+        (
+            "relations.neighbourhood.json",
+            value(schema_for!(RelationsNeighbourhood)),
+        ),
+        (
+            "relations.listing.json",
+            value(schema_for!(RelationsListing)),
+        ),
     ]
 }

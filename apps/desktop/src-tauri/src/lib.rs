@@ -821,6 +821,12 @@ async fn retention_get(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "retention_get", args).await
 }
 
+/// M7 T7.13: "Related" on a task's, an output's and a document's page.
+#[tauri::command]
+async fn relations_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "relations_get", args).await
+}
+
 /// M7 T7.11: Settings → Engine's diagnostics: facts and error kinds only.
 #[tauri::command]
 async fn diagnostics_get(link: Link<'_>, args: Value) -> Answer {
@@ -1123,6 +1129,7 @@ pub fn build<R: Runtime>(
             notifications_get,
             notifications_set,
             notice_opened,
+            relations_get,
         ])
         .build(tauri::generate_context!())
 }

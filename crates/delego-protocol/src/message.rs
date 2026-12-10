@@ -295,11 +295,14 @@ pub enum Message {
     DiagnosticsState(DiagnosticsState),
     DatabaseCheck(DatabaseCheck),
     DatabaseChecked(DatabaseChecked),
+    // M7 T7.13: the relationship view.
+    RelationsNeighbourhood(RelationsNeighbourhood),
+    RelationsListing(RelationsListing),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 176] = [
+    pub const KINDS: [&'static str; 178] = [
         "error",
         "health.get",
         "health.status",
@@ -476,6 +479,8 @@ impl Message {
         "diagnostics.state",
         "database.check",
         "database.checked",
+        "relations.neighbourhood",
+        "relations.listing",
     ];
 
     /// The `kind` field for this message.
@@ -657,6 +662,8 @@ impl Message {
             Message::DiagnosticsState(_) => "diagnostics.state",
             Message::DatabaseCheck(_) => "database.check",
             Message::DatabaseChecked(_) => "database.checked",
+            Message::RelationsNeighbourhood(_) => "relations.neighbourhood",
+            Message::RelationsListing(_) => "relations.listing",
         }
     }
 
@@ -838,6 +845,8 @@ impl Message {
             Message::DiagnosticsGet(body) => serde_json::to_value(body),
             Message::DiagnosticsState(body) => serde_json::to_value(body),
             Message::DatabaseCheck(body) => serde_json::to_value(body),
+            Message::RelationsNeighbourhood(body) => serde_json::to_value(body),
+            Message::RelationsListing(body) => serde_json::to_value(body),
             Message::DatabaseChecked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
@@ -1055,6 +1064,10 @@ impl Message {
             "diagnostics.state" => parse("diagnostics.state", body).map(Message::DiagnosticsState),
             "database.check" => parse("database.check", body).map(Message::DatabaseCheck),
             "database.checked" => parse("database.checked", body).map(Message::DatabaseChecked),
+            "relations.neighbourhood" => {
+                parse("relations.neighbourhood", body).map(Message::RelationsNeighbourhood)
+            }
+            "relations.listing" => parse("relations.listing", body).map(Message::RelationsListing),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -2861,6 +2874,82 @@ pub struct DiagnosticsState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseCheck {}
+
+/// Body of `relations.neighbourhood` (M7 T7.13, ADR-020): the relations of a run, an output or
+/// a document, at most two steps away, as Delego's records state them. Answered with
+/// `relations.listing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationsNeighbourhood {
+    /// `RUN`, `ARTIFACT` or `DOCUMENT`.
+    pub kind: String,
+    /// The run's or the output's id; for a document, the id of one of its versions (all its
+    /// versions are its relations' start).
+    pub id: String,
+}
+
+/// An end of a relation as a window shows it (M7 T7.13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelatedItemView {
+    /// `RUN`, `ARTIFACT`, `DOCUMENT`, `SKILL`, `TOOL`, `MODEL`, `ROUTINE` or `PLAN_RUN`.
+    pub kind: String,
+    /// A run's, an output's, a document version's, a routine's or a plan run's id; a skill
+    /// version's digest; a tool's id; a model's provider.
+    pub id: String,
+    /// What it is called: a run's task as the person wrote it, an output's path, a document's
+    /// file name (never its folder), a skill's id, a tool's id, a provider's model, a routine's
+    /// or a plan's name. `None` when those words are an agent's (`by_agent`) or unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its version, for an output, a document, a skill and a tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Its data class, for a run, an output and a document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_class: Option<String>,
+    /// A run's status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Its name is words an agent wrote (a plan step's task, a proposed plan's name), so none
+    /// is given: a model's words are never shown as the person's.
+    #[serde(default)]
+    pub by_agent: bool,
+    /// A document added through the inbox: content Delego cannot vouch for.
+    #[serde(default)]
+    pub from_inbox: bool,
+}
+
+/// One relation of a neighbourhood (M7 T7.13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelatedView {
+    /// `USED_SKILL`, `CALLED_TOOL`, `USED_MODEL`, `RETRIEVED`, `INCLUDED`, `REFERS_TO`,
+    /// `GENERATED_BY`, `TRIGGERED` or `HAD_STEP`, from `from` to `to`.
+    pub relation: String,
+    pub from: RelatedItemView,
+    pub to: RelatedItemView,
+    /// The account or tool server a tool was called through, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// 1: a relation of the start itself; 2: of an item one step away (`through`).
+    pub step: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<RelatedItemView>,
+    /// When the record that states it was made, Unix milliseconds.
+    pub at_ms: i64,
+}
+
+/// Body of `relations.listing` (M7 T7.13): at most 50 relations, those of the start first, none
+/// with an end above what a window may show (`SECRET`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationsListing {
+    pub start: RelatedItemView,
+    pub related: Vec<RelatedView>,
+    /// Whether there were more than these.
+    pub more: bool,
+}
 
 /// That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and
 /// under a rule of how many days.

@@ -160,6 +160,9 @@ pub const COMMANDS: &[&str] = &[
     "notifications_get",
     "notifications_set",
     "notice_opened",
+    // M7 T7.13: "Related" on a task's, an output's and a document's page: their relations as
+    // Delego's records state them, which change nothing.
+    "relations_get",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -780,6 +783,18 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         "update_choose" => {
             parse::<UpdateArgs>(args)?;
             return Err(dialog_command());
+        }
+        // M7 T7.13: read only. The WebView names the item by its kind and id; Core checks it is
+        // of this workspace and not secret.
+        "relations_get" => {
+            let asked: delego_protocol::RelationsNeighbourhood = parse(args)?;
+            if !matches!(asked.kind.as_str(), "RUN" | "ARTIFACT" | "DOCUMENT") {
+                return Err(Rejection::invalid(
+                    "kind: RUN, ARTIFACT or DOCUMENT has relations shown",
+                ));
+            }
+            check_identifier("id", &asked.id)?;
+            (Message::RelationsNeighbourhood(asked), "relations.listing")
         }
         // M7 T7.11: facts and error kinds only, which change nothing: no confirmation.
         "diagnostics_get" => (
@@ -5892,6 +5907,33 @@ Returns  passages	with pages.
         assert_eq!(refused.code, "invalid_argument");
         let prepared = prepare("update_get", json!({})).expect("prepared");
         assert_eq!(prepared.answer_kind, "update.state");
+    }
+
+    // M7 T7.13: the relationship view.
+
+    #[test]
+    fn t713_relations_are_asked_for_a_run_an_output_or_a_document_by_its_id() {
+        let prepared =
+            prepare("relations_get", json!({"kind": "DOCUMENT", "id": "s1"})).expect("prepared");
+        assert_eq!(prepared.answer_kind, "relations.listing");
+        assert_eq!(
+            prepared.message,
+            Message::RelationsNeighbourhood(delego_protocol::RelationsNeighbourhood {
+                kind: "DOCUMENT".to_string(),
+                id: "s1".to_string(),
+            })
+        );
+        for refused in [
+            json!({"kind": "TOOL", "id": "workspace.search"}),
+            json!({"kind": "run", "id": "r"}),
+            json!({"kind": "RUN", "id": ""}),
+            json!({"kind": "RUN", "id": "a b"}),
+            json!({"kind": "RUN", "id": "r", "steps": 3}),
+            json!({"kind": "RUN"}),
+        ] {
+            let error = prepare("relations_get", refused.clone()).expect_err("refused");
+            assert_eq!(error.code, "invalid_argument", "{refused}");
+        }
     }
 
     // M7 T7.11: diagnostics.

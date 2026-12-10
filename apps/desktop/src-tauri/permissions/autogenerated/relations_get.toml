@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-relations-get"
+description = "Enables the relations_get command without any pre-configured scope."
+commands.allow = ["relations_get"]
+
+[[permission]]
+identifier = "deny-relations-get"
+description = "Denies the relations_get command without any pre-configured scope."
+commands.deny = ["relations_get"]

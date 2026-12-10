@@ -173,6 +173,11 @@ required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 name = "diagnostics"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# M7 T7.13: the relationship view through ctl, from a W1 run on the scripted model.
+[[test]]
+name = "relations"
+required-features = ["dev-approvals", "dev-fakes"]
+
 [[test]]
 name = "restore"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]

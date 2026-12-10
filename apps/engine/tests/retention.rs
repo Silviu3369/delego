@@ -2,7 +2,8 @@
 //! ends, its record, summary and artifacts and the receipt of an action outside the computer
 //! kept, and its event chain still verifies; a run that has not ended is never swept; a sweep
 //! waits for a backup that still copies; "never" deletes nothing; a sweep cut off leaves only
-//! whole deletions and the next one finishes; logs go after 30 days.
+//! whole deletions and the next one finishes; logs go after 30 days; a run whose events the
+//! relations have not read keeps its content, and the logs still go (M7 T7.13).
 //!
 //! A development build (`dev-approvals`, `dev-fakes`, `failpoints`): the scripted model, the fake
 //! tools, retention's test clock (`dev-retention-clock`) and failpoints.
@@ -527,6 +528,58 @@ fn t79_a_run_that_cannot_be_deleted_now_stops_nothing_else_and_is_tried_again() 
     );
     assert!(!in_payloads(&dir, &first, "The first secret."));
     assert!(!in_payloads(&dir, &second, "The second secret."));
+}
+
+/// A sweep deletes a run's content only once its events are read into the relations (M7 T7.13):
+/// while the projection fails, the run keeps its content and is counted as not deleted now, and
+/// the logs still go; once the projection reads again, the next sweep deletes it and the run's
+/// relations are still there (T7.13's independent review, finding 3).
+#[test]
+fn t713_a_sweep_holds_back_a_run_the_relations_have_not_read_and_the_logs_still_go() {
+    let dir = fresh_dir("engine-retention", "relations");
+    let points = dir.join("failpoints");
+    std::fs::create_dir_all(&points).expect("failpoints");
+    let env = [
+        ("DELEGO_FAILPOINTS", "relations.projecting=error"),
+        ("DELEGO_FAILPOINTS_STATE", points.to_str().expect("path")),
+    ];
+    let (run, end) = {
+        let _core = Core::start_with_env(&dir, &env);
+        let run = finished_full_run(&dir);
+        let end = ended_at(&dir, &run);
+        let old = daily::file_name("worker", daily::day_of(now_ms()) - 5);
+        std::fs::write(dir.join("logs").join(&old), "{}\n").expect("log");
+        let swept = sweep_at(&dir, end + 91 * DAY_MS);
+        assert_eq!(
+            (&swept["runs"], &swept["failed"], &swept["logs"]),
+            (&json!(0), &json!(1), &json!(1)),
+            "{swept}"
+        );
+        assert!(!dir.join("logs").join(&old).exists());
+        assert!(in_payloads(&dir, &run, "The hidden third quarter"));
+        (run, end)
+    };
+
+    // The projection reads again: the next sweep deletes the run's content.
+    let _core = Core::start(&dir);
+    let swept = sweep_at(&dir, end + 93 * DAY_MS);
+    assert_eq!(
+        (&swept["runs"], &swept["failed"]),
+        (&json!(1), &json!(0)),
+        "{swept}"
+    );
+    assert!(!in_payloads(&dir, &run, "The hidden third quarter"));
+    // The tools it called are still related to it.
+    let related = ctl_ok(&dir, &["relations", "show", "run", &run]);
+    let called: Vec<&str> = related["related"]
+        .as_array()
+        .expect("related")
+        .iter()
+        .filter(|item| item["relation"] == "CALLED_TOOL")
+        .filter_map(|item| item["to"]["id"].as_str())
+        .collect();
+    assert_eq!(called.len(), 2, "{related}");
+    assert!(called.contains(&"fake.read"), "{related}");
 }
 
 /// A planning run that proposed a plan, through the scripted model (as `tests/proposals.rs`).

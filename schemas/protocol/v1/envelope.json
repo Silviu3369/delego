@@ -178,7 +178,9 @@
         "diagnostics.get",
         "diagnostics.state",
         "database.check",
-        "database.checked"
+        "database.checked",
+        "relations.neighbourhood",
+        "relations.listing"
       ],
       "type": "string"
     }
