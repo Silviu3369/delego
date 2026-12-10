@@ -8,7 +8,9 @@
 //! - [`CoreLink`]: what the shell uses: a checked connection per request, Core started when
 //!   none runs, and backoff while Core starts or restarts;
 //! - [`shell`]: the shell's command surface, what the WebView may ask and how it is checked;
-//! - [`diagnostics`]: the diagnostics file `ctl` and the shell write (M7 T7.11).
+//! - [`diagnostics`]: the diagnostics file `ctl` and the shell write (M7 T7.11);
+//! - [`notices`]: what waits for the person, as the tray icon and Windows notifications say it
+//!   (M7 T7.12).
 
 pub mod diagnostics;
 mod server;
@@ -18,6 +20,8 @@ pub mod wire;
 mod connect;
 #[cfg(windows)]
 mod link;
+#[cfg(windows)]
+pub mod notices;
 #[cfg(windows)]
 pub mod shell;
 

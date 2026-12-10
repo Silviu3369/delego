@@ -38,6 +38,16 @@ dialogs = [
     "windows-sys/Win32_System_Com",
     "dep:windows",
 ]
+# The desktop shell's life beside its window (M7 T7.12): Windows notifications (WinRT, through
+# `windows`), the person's Run key for starting with Windows, and one desktop per data folder.
+# Only the desktop enables it.
+tray = [
+    "windows-sys/Win32_System_Registry",
+    "dep:windows",
+    "windows/Foundation",
+    "windows/Data_Xml_Dom",
+    "windows/UI_Notifications",
+]
 
 [target.'cfg(windows)'.dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "rt", "macros"] }

@@ -15,6 +15,8 @@ pub mod dpapi;
 pub mod files;
 #[cfg(windows)]
 mod identity;
+#[cfg(all(windows, feature = "tray"))]
+pub mod instance;
 #[cfg(windows)]
 mod job;
 #[cfg(windows)]
@@ -23,6 +25,10 @@ mod pipe;
 mod process;
 #[cfg(all(windows, feature = "dialogs"))]
 pub mod prompt;
+#[cfg(all(windows, feature = "tray"))]
+pub mod startup;
+#[cfg(all(windows, feature = "tray"))]
+pub mod toast;
 
 #[cfg(windows)]
 pub use identity::{canonical_sid, current_user_sid, process_image_path, process_user_sid};

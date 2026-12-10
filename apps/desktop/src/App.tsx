@@ -3,7 +3,7 @@ import { AgentPage, AgentsPlace } from "./Agents";
 import { Permissions } from "./Approvals";
 import { BackupsCard } from "./Backups";
 import { AssignWork } from "./Assign";
-import { call, type ApprovalView, type HealthStatus, type WorkspaceRestored, type WorkspaceState } from "./core";
+import { call, type ApprovalView, type HealthStatus, type NoticeOpened, type WorkspaceRestored, type WorkspaceState } from "./core";
 import { ConnectionsPlace } from "./Connections";
 import { Home } from "./Home";
 import { KeysCard } from "./Keys";
@@ -11,12 +11,13 @@ import { LibraryPlace } from "./Library";
 import { LaterPlace } from "./Later";
 import { RunView } from "./RunView";
 import { Palette, Rail, placeLabel, type Place } from "./Shell";
-import { PageHead, Planned } from "./ui";
+import { PageHead } from "./ui";
 import { WorkBoard } from "./Work";
 import { WorkflowsPlace } from "./Workflows";
 import { UpdatesCard } from "./Updates";
 import { RetentionCard } from "./Retention";
 import { DiagnosticsCard } from "./Diagnostics";
+import { NotificationsCard, noticePlace } from "./Notifications";
 import { Welcome, restoredWords } from "./Welcome";
 import { describe } from "./words";
 import "./App.css";
@@ -60,6 +61,41 @@ function useWaiting(active: boolean): number {
   return count;
 }
 
+/** M7 T7.12: a clicked Windows notification opens the window where it says. The shell answers
+ * `notice_opened` when a notification is clicked; the first call, without `after`, only learns
+ * how many clicks there were. */
+function useNoticeOpened(active: boolean, go: (place: Place) => void) {
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    let live = true;
+    let after: number | null = null;
+    const next = () => {
+      call<NoticeOpened>("notice_opened", { after })
+        .then((answer) => {
+          if (!live) {
+            return;
+          }
+          if (after !== null && answer.body.open) {
+            go(noticePlace(answer.body.open));
+          }
+          after = answer.body.count;
+          next();
+        })
+        .catch(() => {
+          if (live) {
+            window.setTimeout(next, WAITING_REFRESH_MS);
+          }
+        });
+    };
+    next();
+    return () => {
+      live = false;
+    };
+  }, [active, go]);
+}
+
 function SettingsPlace({ version }: { version: string }) {
   return (
     <section className="page" aria-labelledby="settings-title">
@@ -81,12 +117,7 @@ function SettingsPlace({ version }: { version: string }) {
         <h3 className="block-title">Watchlist</h3>
         <p>Pin a task or an agent from its page; the engine keeps the list, so it is there the next time you open Delego.</p>
       </section>
-      <section className="card">
-        <h3 className="block-title">Notifications</h3>
-        <p>
-          Windows notifications for "an agent needs you" and "an agent finished" get their settings when they are built. <Planned when="M7" />
-        </p>
-      </section>
+      <NotificationsCard />
     </section>
   );
 }
@@ -127,6 +158,7 @@ function App() {
 
   /** A place from the rail starts a new trail; one opened from a page goes on top of it. */
   const go = useCallback((next: Place) => setTrail([next]), []);
+  useNoticeOpened(connected, go);
   const open = useCallback((next: Place) => setTrail((known) => [...known.slice(-9), next]), []);
   const back = useCallback(() => setTrail((known) => (known.length > 1 ? known.slice(0, -1) : [{ name: "control" }])), []);
 

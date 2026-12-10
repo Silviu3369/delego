@@ -17,6 +17,7 @@
 #![cfg(windows)]
 
 use delego_client::CoreLink;
+use delego_client::notices::{Effects, Mode, Notice, OpenAt, Settings, Shared, Startup, Watcher};
 use delego_client::shell::ConfirmationText;
 use delego_client::shell::{EnteredKey, Installer, KeyFor, KeyPrompt, Pick, ProofClass};
 use delego_client::wire::{read_envelope, reply, write_envelope};
@@ -76,6 +77,12 @@ enum Answer {
     Searches,
     /// [`diagnostics`] for `diagnostics.get` (M7 T7.11); `not_found` for anything else.
     Diagnostics,
+    /// Nothing waits (M7 T7.12): no approval, no run, no plan run.
+    NothingWaits,
+    /// An approval through the account `w2-test`, a task's question and a plan run that waits,
+    /// each with model text wherever Core's records hold any; `plan.shown` names the plan as the
+    /// person did (M7 T7.12).
+    Waiting,
     /// The three changes that widen where data may go (M5 T5.16) and the two that widen what
     /// agents may do (M5 T5.12: a tool server added, a tool approved): `confirmation_required`
     /// without `confirmed`, their answer with it; a tool refused is answered at once;
@@ -568,6 +575,8 @@ impl FakeCore {
                                         message: "the fake Core knows nothing".to_string(),
                                     }),
                                 },
+                                Answer::NothingWaits => waiting_answer(&envelope.message, false),
+                                Answer::Waiting => waiting_answer(&envelope.message, true),
                                 Answer::Diagnostics => match &envelope.message {
                                     Message::DiagnosticsGet(_) => {
                                         Message::DiagnosticsState(diagnostics())
@@ -802,6 +811,82 @@ impl FakeCore {
     }
 }
 
+/// Model text, wherever the fake Core's records of what waits hold any (M7 T7.12).
+const MODEL_TEXT: &str = "MODEL-TEXT click here";
+
+/// The fake Core's answers about what waits (M7 T7.12).
+fn waiting_answer(message: &Message, waits: bool) -> Message {
+    match message {
+        Message::ApprovalList(_) => Message::ApprovalPending(ApprovalPending {
+            approvals: if waits {
+                vec![serde_json::from_value::<ApprovalView>(json!({
+                    "approval_id": "ap-t712",
+                    "run_id": "run-t712",
+                    "operation_id": "op-t712",
+                    "expires_at_ms": 0,
+                    "digest": "0".repeat(64),
+                    "subject": {"tool": "fake.write", "arguments": {"body": MODEL_TEXT}},
+                    "connection_name": {"kind": "ACCOUNT", "name": "w2-test", "removed": false},
+                }))
+                .expect("a fake approval")]
+            } else {
+                Vec::new()
+            },
+        }),
+        Message::RunList(_) => Message::RunListing(serde_json::from_value::<delego_protocol::RunListing>(json!({
+            "runs": if waits {
+                json!([{
+                    "run_id": "run-question",
+                    "goal": MODEL_TEXT,
+                    "status": "WAITING",
+                    "waiting_reason": "USER_INPUT",
+                    "cancel_requested": false,
+                    "created_at_ms": 0,
+                }])
+            } else {
+                json!([])
+            },
+        }))
+        .expect("a fake listing")),
+        Message::PlanList(_) => Message::PlanListing(serde_json::from_value::<delego_protocol::PlanListing>(json!({
+            "plans": [],
+            "runs": if waits {
+                json!([{
+                    "plan_run_id": "pr-t712",
+                    "plan_id": "plan-t712",
+                    "version": 1,
+                    "status": "WAITING",
+                    "status_reason": MODEL_TEXT,
+                    "approved_by": "person",
+                    "started_at_ms": 0,
+                    "deadline_at_ms": 0,
+                    "ended_at_ms": null,
+                    "steps": [],
+                }])
+            } else {
+                json!([])
+            },
+        }))
+        .expect("a fake listing")),
+        Message::PlanGet(_) => Message::PlanShown(serde_json::from_value::<PlanShown>(json!({
+            "versions": [{
+                "plan_id": "plan-t712",
+                "version": 1,
+                "name": "Weekly digest",
+                "steps": [],
+                "limits": {"model_calls": 1, "total_tokens": 1, "rework_rounds": 0, "deadline_ms": 1},
+                "created_at_ms": 0,
+            }],
+            "runs": [],
+        }))
+        .expect("a fake plan")),
+        _ => Message::Error(ErrorBody {
+            code: ErrorCode::NotFound,
+            message: "the fake Core knows nothing".to_string(),
+        }),
+    }
+}
+
 /// The package the fake Core checked (M7 T7.8).
 fn checked_update() -> delego_protocol::UpdateChecked {
     delego_protocol::UpdateChecked {
@@ -900,6 +985,56 @@ fn app_on(
         never_started(),
     )
     .expect("the app builds");
+    delego_desktop::manage_notices(
+        &app,
+        delego_desktop::Notices {
+            shared: Arc::new(Shared::new(link.data_dir().to_path_buf())),
+            startup: startup_in_memory(Arc::new(AtomicBool::new(false)), false),
+        },
+    );
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .expect("main window");
+    (app, main, link)
+}
+
+/// Starting with Windows as the Q8 tests see it: a value in memory, never the person's Run key;
+/// `fails`: Windows refuses every change.
+fn startup_in_memory(on: Arc<AtomicBool>, fails: bool) -> Startup {
+    let read = on.clone();
+    Startup {
+        read: Box::new(move || Ok(read.load(Ordering::SeqCst))),
+        write: Box::new(move |wanted| {
+            if fails {
+                return Err("access is denied".to_string());
+            }
+            on.store(wanted, Ordering::SeqCst);
+            Ok(false)
+        }),
+    }
+}
+
+/// The app on `core` with the notices the test gives (M7 T7.12).
+fn app_noticing(
+    core: &FakeCore,
+    shared: Arc<Shared>,
+    startup: Startup,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, Arc<CoreLink>) {
+    let link = Arc::new(CoreLink::new(
+        core.dir.clone(),
+        std::env::current_exe().expect("exe"),
+    ));
+    let app = delego_desktop::build(
+        mock_builder(),
+        link.clone(),
+        never_shown(),
+        Arc::new(|_, _| None),
+        never_prompted(),
+        never_stored(),
+        never_started(),
+    )
+    .expect("the app builds");
+    delego_desktop::manage_notices(&app, delego_desktop::Notices { shared, startup });
     let main = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("main window");
@@ -1038,6 +1173,13 @@ fn valid(command: &str) -> (Value, &'static str) {
         // restoring asks the shell's dialog first; neither sends what the WebView gave.
         "credential_list" => (json!({}), "credential.list"),
         "workspace_get" => (json!({}), "none"),
+        // M7 T7.12: answered by the shell itself.
+        "notifications_get" => (json!({}), "none"),
+        "notifications_set" => (
+            json!({"notifications": "QUIETLY", "close_to_tray": false, "start_with_windows": false}),
+            "none",
+        ),
+        "notice_opened" => (json!({"after": null}), "none"),
         "workspace_new" => (json!({}), "health.get"),
         "restore_choose" => (json!({}), "none"),
         // M7 T7.8: the package comes from the shell's dialog; Core checks it first.
@@ -1155,7 +1297,14 @@ fn valid(command: &str) -> (Value, &'static str) {
 /// The commands the shell answers itself (M7 T7.4): no Core runs yet when the window starts on a
 /// data folder with no workspace. `q08_a_backup_is_restored_only_into_an_empty_folder_through_the_shells_own_dialog`
 /// tests them; the tests of what reaches Core leave them out.
-const SHELL_ANSWERED: [&str; 3] = ["workspace_get", "workspace_new", "restore_choose"];
+const SHELL_ANSWERED: [&str; 6] = [
+    "workspace_get",
+    "workspace_new",
+    "restore_choose",
+    "notifications_get",
+    "notifications_set",
+    "notice_opened",
+];
 
 /// The same value of another JSON type.
 fn wrong_type(value: &Value) -> Value {
@@ -2646,4 +2795,371 @@ fn q08_an_update_is_installed_only_from_the_shells_dialog_after_its_native_confi
         other => panic!("{other:?}"),
     }
     assert!(!link.is_updating(), "the link goes on after a refusal");
+}
+
+// M7 T7.12: Settings → Notifications and the watcher, answered by the shell itself.
+
+#[test]
+fn q08_notification_settings_are_the_shells_own_and_reach_no_core() {
+    let core = FakeCore::start("notices");
+    let on = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(Shared::new(core.dir.clone()));
+    let (_app, main, _link) =
+        app_noticing(&core, shared.clone(), startup_in_memory(on.clone(), false));
+    let state = invoke(&main, "notifications_get", json!({"args": {}}), LOCAL).expect("state");
+    assert_eq!(
+        state,
+        json!({"kind": "notifications.state", "body": {
+            "notifications": "POPUP", "close_to_tray": true, "start_with_windows": false,
+            "tray": "Delego", "refused": null,
+        }})
+    );
+    let set = json!({"args": {"notifications": "QUIETLY", "close_to_tray": false, "start_with_windows": true}});
+    let state = invoke(&main, "notifications_set", set, LOCAL).expect("set");
+    assert_eq!(state["body"]["notifications"], "QUIETLY");
+    assert_eq!(state["body"]["close_to_tray"], false);
+    assert_eq!(state["body"]["start_with_windows"], true);
+    assert!(on.load(Ordering::SeqCst), "starting with Windows turned on");
+    assert_eq!(
+        Shared::new(core.dir.clone()).settings(),
+        Settings {
+            notifications: Mode::Quietly,
+            close_to_tray: false
+        },
+        "kept in the data folder"
+    );
+    for args in [
+        json!({"notifications": "LOUD", "close_to_tray": true, "start_with_windows": false}),
+        json!({"notifications": "OFF", "close_to_tray": true}),
+        json!({"notifications": "OFF", "close_to_tray": true, "start_with_windows": false, "app_id": "x"}),
+    ] {
+        let refused =
+            invoke(&main, "notifications_set", json!({"args": args}), LOCAL).expect_err("refused");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+    assert_eq!(shared.settings().notifications, Mode::Quietly, "unchanged");
+    assert!(core.received().is_empty(), "nothing reached Core");
+}
+
+#[test]
+fn q08_a_start_with_windows_that_windows_refuses_is_said_and_the_settings_are_kept() {
+    let core = FakeCore::start("startup");
+    let shared = Arc::new(Shared::new(core.dir.clone()));
+    let (_app, main, _link) = app_noticing(
+        &core,
+        shared.clone(),
+        startup_in_memory(Arc::new(AtomicBool::new(false)), true),
+    );
+    let set = json!({"args": {"notifications": "OFF", "close_to_tray": true, "start_with_windows": true}});
+    let refused = invoke(&main, "notifications_set", set, LOCAL).expect_err("refused");
+    assert_eq!(refused["code"], "startup_not_changed", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("access is denied")),
+        "{refused}"
+    );
+    assert_eq!(shared.settings().notifications, Mode::Off);
+    // Nothing to change: Windows is not asked.
+    let same = json!({"args": {"notifications": "POPUP", "close_to_tray": true, "start_with_windows": false}});
+    invoke(&main, "notifications_set", same, LOCAL).expect("saved");
+}
+
+#[test]
+fn q08_a_clicked_notification_opens_the_window_where_it_says() {
+    let core = FakeCore::start("opened");
+    let shared = Arc::new(Shared::new(core.dir.clone()));
+    let (_app, main, _link) = app_noticing(
+        &core,
+        shared.clone(),
+        startup_in_memory(Arc::new(AtomicBool::new(false)), false),
+    );
+    let now = invoke(
+        &main,
+        "notice_opened",
+        json!({"args": {"after": null}}),
+        LOCAL,
+    )
+    .expect("now");
+    assert_eq!(
+        now,
+        json!({"kind": "notice.opened", "body": {"count": 0, "open": null}})
+    );
+    shared.open(OpenAt::Run {
+        run_id: "run-question".to_string(),
+    });
+    let opened =
+        invoke(&main, "notice_opened", json!({"args": {"after": 0}}), LOCAL).expect("at once");
+    assert_eq!(
+        opened["body"],
+        json!({"count": 1, "open": {"place": "run", "run_id": "run-question"}})
+    );
+    // A window that waits gets the next click when it comes.
+    let waiting = main.clone();
+    let answer = std::thread::spawn(move || {
+        invoke(
+            &waiting,
+            "notice_opened",
+            json!({"args": {"after": 1}}),
+            LOCAL,
+        )
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!answer.is_finished(), "answered before any click");
+    shared.open(OpenAt::Permissions);
+    let opened = answer.join().expect("joined").expect("the click");
+    assert_eq!(
+        opened["body"],
+        json!({"count": 2, "open": {"place": "permissions"}})
+    );
+    assert!(core.received().is_empty(), "nothing reached Core");
+}
+
+/// The tray and Windows as the Q8 tests see them.
+#[derive(Default)]
+struct FakeEffects {
+    tray: Mutex<Vec<String>>,
+    shown: Mutex<Vec<Notice>>,
+    withdrawn: Mutex<Vec<String>>,
+    /// What each `withdraw_all_but` kept.
+    kept: Mutex<Vec<Vec<String>>>,
+    active: AtomicBool,
+    refuses: AtomicBool,
+}
+
+impl Effects for FakeEffects {
+    fn set_tray(&self, text: &str) {
+        self.tray.lock().expect("tray").push(text.to_string());
+    }
+    fn window_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+    fn show(&self, notice: &Notice) -> Result<(), String> {
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err("the notification platform is off".to_string());
+        }
+        self.shown.lock().expect("shown").push(notice.clone());
+        Ok(())
+    }
+    fn withdraw(&self, key: &str) {
+        self.withdrawn
+            .lock()
+            .expect("withdrawn")
+            .push(key.to_string());
+    }
+    fn withdraw_all_but(&self, waiting: &[String]) {
+        self.kept.lock().expect("kept").push(waiting.to_vec());
+    }
+}
+
+impl FakeEffects {
+    fn last_tray(&self) -> String {
+        self.tray
+            .lock()
+            .expect("tray")
+            .last()
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn shown(&self) -> Vec<Notice> {
+        self.shown.lock().expect("shown").clone()
+    }
+}
+
+/// The independent review of T7.12 (finding 4), with the real registry calls under the test's
+/// own key: turning on writes this desktop's command and says when it replaced another data
+/// folder's; turning off leaves another's value alone and deletes only this desktop's own.
+#[test]
+fn t712_start_with_windows_changes_only_this_desktops_value_under_a_test_key() {
+    use delego_win::startup::{read_run_value, write_run_value};
+    use std::path::Path;
+    let key = format!(r"Software\Delego-test-t712-desktop-{}", std::process::id());
+    let remove = || {
+        let _ = std::process::Command::new("reg")
+            .args(["delete", &format!(r"HKCU\{key}"), "/f"])
+            .output();
+    };
+    remove();
+    let exe = Path::new(r"C:\Delego\delego-desktop.exe");
+    let here = delego_desktop::native_startup_in(&key, exe, Path::new(r"D:\Delego\"));
+    let other = delego_desktop::native_startup_in(&key, exe, Path::new(r"E:\Other"));
+    let value = || read_run_value(&key, "Delego").expect("read");
+
+    assert_eq!((here.read)(), Ok(false));
+    assert_eq!((here.write)(true), Ok(false), "nothing was replaced");
+    assert_eq!((here.read)(), Ok(true));
+    assert_eq!((other.read)(), Ok(false));
+    assert_eq!(
+        value().as_deref(),
+        Some(r#""C:\Delego\delego-desktop.exe" --data-dir "D:\Delego\\" --in-tray"#)
+    );
+    assert_eq!((other.write)(false), Ok(false));
+    assert_eq!(
+        (here.read)(),
+        Ok(true),
+        "off elsewhere left this one's value"
+    );
+    assert_eq!(
+        (other.write)(true),
+        Ok(true),
+        "on elsewhere says it replaced it"
+    );
+    assert_eq!((here.read)(), Ok(false));
+    assert_eq!((other.read)(), Ok(true));
+
+    let elsewhere = r#""C:\elsewhere\delego-desktop.exe""#;
+    write_run_value(&key, "Delego", elsewhere).expect("another program's value");
+    assert_eq!((here.write)(false), Ok(false));
+    assert_eq!(
+        value().as_deref(),
+        Some(elsewhere),
+        "off left another's value"
+    );
+    assert_eq!((here.write)(true), Ok(true));
+    assert_eq!((here.write)(false), Ok(false));
+    assert_eq!(value(), None, "off deleted this desktop's own value");
+    remove();
+}
+
+#[test]
+fn q08_the_watcher_counts_what_waits_and_notifies_only_what_starts_waiting() {
+    let core = FakeCore::start("watcher");
+    let shared = Arc::new(Shared::new(core.dir.clone()));
+    let (_app, main, link) = app_noticing(
+        &core,
+        shared.clone(),
+        startup_in_memory(Arc::new(AtomicBool::new(false)), false),
+    );
+    let effects = FakeEffects::default();
+    let mut watcher = Watcher::default();
+    let step = |watcher: &mut Watcher| {
+        tauri::async_runtime::block_on(watcher.step(&link, &shared, &effects));
+    };
+
+    core.answer_with(Answer::Waiting);
+    step(&mut watcher);
+    assert_eq!(effects.last_tray(), "Delego: 3 items wait for you");
+    assert!(
+        effects.shown().is_empty(),
+        "already waiting when the desktop started"
+    );
+    // The review of T7.12 (finding 3): at the first look, what a desktop that quit or crashed
+    // left in the notification centre is withdrawn, except what still waits; only then.
+    assert_eq!(
+        *effects.kept.lock().expect("kept"),
+        [vec![
+            "approval:ap-t712".to_string(),
+            "question:run-question".to_string(),
+            "plan:pr-t712".to_string()
+        ]]
+    );
+    core.answer_with(Answer::NothingWaits);
+    step(&mut watcher);
+    assert_eq!(effects.last_tray(), "Delego: nothing waits for you");
+    assert_eq!(
+        *effects.withdrawn.lock().expect("withdrawn"),
+        ["approval:ap-t712", "plan:pr-t712", "question:run-question"]
+    );
+
+    core.answer_with(Answer::Waiting);
+    step(&mut watcher);
+    let shown = effects.shown();
+    let titles: Vec<&str> = shown.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "An approval waits for you",
+            "A question waits for you",
+            "A plan waits for you"
+        ]
+    );
+    assert!(
+        shown[0].body.contains("\u{201C}w2-test\u{201D}"),
+        "{}",
+        shown[0].body
+    );
+    assert!(
+        shown[2].body.contains("\u{201C}Weekly digest\u{201D}"),
+        "{}",
+        shown[2].body
+    );
+    for notice in &shown {
+        assert!(
+            !notice.body.contains("MODEL-TEXT"),
+            "model text: {}",
+            notice.body
+        );
+        assert!(!notice.title.contains("MODEL-TEXT"));
+    }
+    assert!(!effects.last_tray().contains("MODEL-TEXT"));
+    step(&mut watcher);
+    assert_eq!(effects.shown().len(), 3, "never twice");
+    // The window's Settings says what the tray says.
+    let state = invoke(&main, "notifications_get", json!({"args": {}}), LOCAL).expect("state");
+    assert_eq!(state["body"]["tray"], "Delego: 3 items wait for you");
+
+    // Quietly: the count, no pop-up; off: neither; the window in front: no pop-up.
+    for (settings, active) in [
+        (
+            Settings {
+                notifications: Mode::Quietly,
+                close_to_tray: true,
+            },
+            false,
+        ),
+        (
+            Settings {
+                notifications: Mode::Off,
+                close_to_tray: true,
+            },
+            false,
+        ),
+        (Settings::default(), true),
+    ] {
+        shared.save(settings).expect("saved");
+        effects.active.store(active, Ordering::SeqCst);
+        core.answer_with(Answer::NothingWaits);
+        step(&mut watcher);
+        core.answer_with(Answer::Waiting);
+        step(&mut watcher);
+        assert_eq!(
+            effects.shown().len(),
+            3,
+            "{settings:?}, active {active}: no pop-up"
+        );
+    }
+    assert_eq!(effects.last_tray(), "Delego: 3 items wait for you");
+    shared
+        .save(Settings {
+            notifications: Mode::Off,
+            close_to_tray: true,
+        })
+        .expect("saved");
+    step(&mut watcher);
+    assert_eq!(effects.last_tray(), "Delego");
+
+    // Windows refuses: Settings says why, until one is shown.
+    shared.save(Settings::default()).expect("saved");
+    effects.active.store(false, Ordering::SeqCst);
+    effects.refuses.store(true, Ordering::SeqCst);
+    core.answer_with(Answer::NothingWaits);
+    step(&mut watcher);
+    core.answer_with(Answer::Waiting);
+    step(&mut watcher);
+    assert_eq!(
+        shared.refused().as_deref(),
+        Some("the notification platform is off")
+    );
+    let state = invoke(&main, "notifications_get", json!({"args": {}}), LOCAL).expect("state");
+    assert_eq!(state["body"]["refused"], "the notification platform is off");
+
+    // Core cannot answer: the tray says so, and nothing is withdrawn or shown.
+    let withdrawn = effects.withdrawn.lock().expect("withdrawn").len();
+    core.answer_with(Answer::NotFound);
+    step(&mut watcher);
+    assert_eq!(effects.last_tray(), "Delego: the engine is not connected");
+    assert_eq!(
+        effects.withdrawn.lock().expect("withdrawn").len(),
+        withdrawn
+    );
 }

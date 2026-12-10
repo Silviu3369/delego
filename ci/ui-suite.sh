@@ -10,8 +10,10 @@
 # clock (T5.10), a tool disabled and enabled again in the catalogue and a skill written in Agent
 # Studio, tried, enabled and its agent given work (T5.13), a plan with its coordinator written in
 # Workflows and run from the native confirmation (M6 T6.5), a plan changed into its next
-# version in Workflows (M7 T7.2), and Settings → Engine's diagnostics, the database checked and
-# the file saved through the Windows save dialog (M7 T7.11), with the real desktop window
+# version in Workflows (M7 T7.2), Settings → Engine's diagnostics, the database checked and
+# the file saved through the Windows save dialog (M7 T7.11), and the tray icon's count of an
+# approval, the window closed to the tray and brought back by a second start (M7 T7.12; the
+# windows notify quietly, so nothing reaches the notification centre), with the real desktop window
 # (tests/integration/main.rs), one
 # window at a time. Builds what it needs first: the frontend (apps/desktop/dist), the development
 # desktop and the development engine.

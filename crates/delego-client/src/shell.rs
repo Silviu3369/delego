@@ -155,6 +155,11 @@ pub const COMMANDS: &[&str] = &[
     "diagnostics_get",
     "database_check",
     "diagnostics_save",
+    // M7 T7.12: Settings → Notifications, answered by the shell itself from its settings file and
+    // the person's Run key; and where a clicked notification opens the window.
+    "notifications_get",
+    "notifications_set",
+    "notice_opened",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -728,6 +733,24 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
         "restore_choose" => {
             parse::<WorkspaceArgs>(args)?;
             return Err(dialog_command());
+        }
+        // M7 T7.12: answered by the shell itself (`crate::notices`), never sent to Core.
+        "notifications_get" | "notifications_set" | "notice_opened" => {
+            match command {
+                "notifications_get" => {
+                    parse::<crate::notices::NotificationsGetArgs>(args)?;
+                }
+                "notifications_set" => {
+                    parse::<crate::notices::NotificationsSetArgs>(args)?;
+                }
+                _ => {
+                    parse::<crate::notices::NoticeOpenedArgs>(args)?;
+                }
+            }
+            return Err(Rejection::new(
+                "shell_command",
+                "this command is answered by the shell; it is not sent as it comes",
+            ));
         }
         "credential_list" => (
             Message::CredentialList(parse::<delego_protocol::CredentialList>(args)?),
@@ -2425,6 +2448,18 @@ pub fn shown(text: &str) -> String {
 /// description, a routine's task or a memory's statement, whose paragraphs need no count.
 fn shown_up_to(text: &str, max: usize) -> String {
     cleaned(text, max, false)
+}
+
+/// A name the person gave, as a Windows notification shows it (M7 T7.12): the cleaning of
+/// [`shown`], any run of blank space as one space, and at most `max` characters, "…" included.
+pub(crate) fn shown_name(text: &str, max: usize) -> String {
+    let clean = cleaned(text, usize::MAX, false);
+    if clean.chars().count() <= max {
+        return clean;
+    }
+    let mut cut: String = clean.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
 }
 
 /// A run of `many` blank characters as [`shown`] shows it. A no-break space inside, so the dialog

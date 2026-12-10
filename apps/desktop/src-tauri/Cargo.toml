@@ -18,10 +18,12 @@ tauri-build.workspace = true
 [dependencies]
 delego-client = { path = "../../../crates/delego-client" }
 delego-protocol = { path = "../../../crates/delego-protocol" }
-# `dialogs`: the native confirmation that completes an approval (ADR-012, T3.4).
-delego-win = { path = "../../../crates/delego-win", features = ["dialogs"] }
+# `dialogs`: the native confirmation that completes an approval (ADR-012, T3.4). `tray`: Windows
+# notifications, starting with Windows and one desktop per data folder (M7 T7.12).
+delego-win = { path = "../../../crates/delego-win", features = ["dialogs", "tray"] }
 serde_json.workspace = true
-tauri.workspace = true
+# `tray-icon`: the tray icon (M7 T7.12), Tauri's own feature (docs.rs, tauri 2.12.7).
+tauri = { workspace = true, features = ["tray-icon"] }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]

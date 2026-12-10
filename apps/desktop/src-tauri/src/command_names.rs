@@ -104,4 +104,9 @@ pub const COMMANDS: &[&str] = &[
     "diagnostics_get",
     "database_check",
     "diagnostics_save",
+    // M7 T7.12: Settings → Notifications, answered by the shell itself, and where a clicked
+    // notification opens the window.
+    "notifications_get",
+    "notifications_set",
+    "notice_opened",
 ];

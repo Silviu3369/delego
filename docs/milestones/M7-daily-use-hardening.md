@@ -904,6 +904,40 @@ Done when: the tests pass and the window test opens Settings → Engine.
 
 Done when: the tests pass, the UI suite passes 20 consecutive runs, and `ux.md` §9's row says it is done.
 
+**Status (10 Dec 2026).** Done, as `architecture.md` §5.1 ("The tray icon and notifications (M7 T7.12)"), `security.md` §7 and `ux.md` §4.9 describe. Silviu's decisions (10 Dec 2026): closing the window leaves Delego in the tray by default; "Quit" in the tray icon's menu ends the window and the icon, and Core goes on; notifications pop up by default. In short:
+- **The shell** (`apps/desktop/src-tauri/src/lib.rs`):
+  - one desktop per data folder, through a named event;
+  - Tauri's tray icon, with the count as its tooltip, "Open Delego" and "Quit";
+  - closing to the tray;
+  - a watcher every 5 s that shows a Windows notification for what starts waiting and withdraws it when it stops;
+  - `--in-tray` for starting with Windows.
+- **The logic** is in `delego_client::notices`, outside the Tauri crate so that it is tested without a window: what waits, the notifications' words, the tray's text, the settings file, the three commands, the Run key's command.
+- **`delego-win`** gained three modules behind a new `tray` feature, which only the desktop enables:
+  - `instance` (the named event);
+  - `startup` (the Run key's value);
+  - `toast` (WinRT notifications, as text nodes).
+- **Dependencies.** No new crate: features of `windows` and `windows-sys` already in the graph, and Tauri's own `tray-icon` feature. The WebView gained only the three commands; Q8 covers them.
+- **Notifications from a development build.** Microsoft documents that a desktop app needs its Start menu shortcut with its AppUserModelID; the installer gives it one (`local.delego.desktop`). On Silviu's computer a development build could show one too. So the window tests start the desktop with notifications set to quietly, and nothing reaches his notification centre.
+- **The tray in the window test.** Windows 11 keeps a tray icon in the hidden icons, where UI Automation finds it only while that panel is open. So the window test reads the tray icon's text where Settings → Notifications shows it. Its tooltip was read once in the real tray ("Delego: no workspace yet", with `--in-tray` and no window shown); that is not a repeated test.
+- **Tests.**
+  - `delego_client::notices` (11): no notification carries model text in any case (a goal, a question, a step's note, an approval's subject, a plan named by an agent); names cleaned and cut; what waits; the tray's text; once per item; the settings file; the startup command whatever the folder's spelling.
+  - `delego-win` (6): the second desktop signals the first and another folder's does not; an event made at Low integrity is refused; only this person's event at Medium or above counts; a NUL is refused; the Run value written, read and deleted under the test's own key; a notification's text is text, never markup.
+  - Q8 (5): the settings are the shell's own and reach no Core; a refused change of starting with Windows is said and the settings kept; a clicked notification opens the window where it says; the watcher counts, notifies only what starts waiting and withdraws what a quit desktop left; starting with Windows changes only this desktop's value, under a test key.
+  - `apps/desktop/src/notifications.test.tsx` (4).
+  - The window test `t712_an_approval_counts_in_the_tray_closing_keeps_delego_and_a_second_start_brings_it_back`: the tray's count is 1 for an approval and 0 once it is answered; closing the window keeps Delego running; a second start on the same folder ends and brings the window back.
+- **Review.** `delego-win` was changed, so an independent reviewer (an agent of the same tool, started without the author's context, following `docs/review/security-review.md`) reviewed the uncommitted change against `4fffb65`, with its callers. No critical or important finding; four minor ones, all real and fixed, each with a test that fails without the fix:
+  1. **An event made first by another program** stopped the desktop from starting on that folder: a program at Low integrity may create names in the session. Now a desktop ends only for an event whose owner is this user and whose label is Medium or above (`instance.rs`). Otherwise it runs alone.
+  2. **The Run key's command** broke for a data folder ending in `\` (the closing quote was read as part of the path, and `--in-tray` was lost) and for a relative folder. Now each path is made absolute and quoted as Windows programs read their arguments; the event's name also uses the absolute path.
+  3. **Notifications of a desktop that quit or crashed** stayed in the notification centre after their items stopped waiting. Now the first look withdraws Delego's notifications, except those of what still waits (`withdraw_toasts_except`). This is tested through the shell's watcher with a fake; the call to Windows itself is not run in tests, because it would act on the person's notification centre.
+  4. **Turning on** silently replaced another data folder's value, and "off deletes only this desktop's value" had no test. Now the window says when it replaced another's, and the rule is tested with the real registry calls under a test key.
+  - **Not changed:** the reviewer's suggestion that a second desktop say something when it ends. Ending quietly once the first window is forward is the intended behaviour, and since finding 1 no other program can cause it.
+  - The fixes were not reviewed again.
+
+**Checks.** `ci/check-all.sh`: every check passed. `ci/ui-suite.sh 20`: 20 consecutive runs passed, each with all 22 window tests, `t712_an_approval_counts_in_the_tray_closing_keeps_delego_and_a_second_start_brings_it_back` among them.
+- **One failure before that, cause not found.** A first `ci/ui-suite.sh 20` stopped in its sixth run: `t510_a_weekly_routine_is_made_and_enabled_in_the_window_and_runs_on_the_inbox_new_file` found nothing in the main window for 60 s, not even its title. Core's logs and Windows' application log showed nothing. The test then passed 10 times alone and in all 20 runs above.
+- **What a repeat will tell.** The window tests now say, when they fail, whether the desktop still runs, whether it responds, which of its windows Windows calls its main window, every window it has, and the end of its own error output (`tests/integration/main.rs`, `Desktop::diagnosis`). One suspect is that last choice: the window runtime keeps a visible helper window of its own, which Windows may name the main window instead of Delego's.
+- **Silviu's decision (10 Dec 2026):** commit with this failure recorded, and find its cause if it comes back.
+
 ## T7.13 — The bounded relationship view (ADR-020)
 
 - **"Related" on the page of a run, an artifact or a document** shows its neighbourhood. The relations are `architecture.md` §17's:

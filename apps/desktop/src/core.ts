@@ -101,7 +101,12 @@ export type Command =
   // save dialog.
   | "diagnostics_get"
   | "database_check"
-  | "diagnostics_save";
+  | "diagnostics_save"
+  // M7 T7.12: Settings → Notifications, answered by the shell itself, and where a clicked Windows
+  // notification opens the window.
+  | "notifications_get"
+  | "notifications_set"
+  | "notice_opened";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -229,6 +234,25 @@ export type DiagnosticsState = {
 
 /** M7 T7.11: the diagnostics file the shell wrote, by its own name. */
 export type DiagnosticsSaved = { name: string; bytes: number };
+
+/** M7 T7.12: Settings → Notifications: what notifications do (POPUP, QUIETLY or OFF), whether
+ * closing the window leaves Delego in the tray, whether Windows starts it (null when that cannot be
+ * read now), the tray icon's text, and why Windows refused the last notification. */
+export type NotificationsState = {
+  notifications: string;
+  close_to_tray: boolean;
+  start_with_windows: boolean | null;
+  tray: string;
+  refused: string | null;
+  /** Only in `notifications_set`'s answer: turning on replaced another data folder's start. */
+  replaced_another?: boolean;
+};
+
+/** M7 T7.12: where a clicked notification opens the window. */
+export type NoticeOpen = { place: "permissions" } | { place: "run"; run_id: string } | { place: "workflows" };
+
+/** M7 T7.12: the latest click the shell knows of, and where it opens (none before any). */
+export type NoticeOpened = { count: number; open: NoticeOpen | null };
 
 /** M7 T7.9: that a task's content, or a plan run's notes, were deleted under retention. */
 export type ContentDeleted = { deleted_at_ms: number; rule_days: number };

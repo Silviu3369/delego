@@ -265,8 +265,8 @@ switch ($env:DELEGO_UI_ACTION) {
 exit 3
 "#;
 
-/// The desktop app on `dir`; killed when dropped.
-struct Desktop(Child);
+/// The desktop app on `dir`, and the file its error output goes to; killed when dropped.
+struct Desktop(Child, PathBuf);
 
 impl Desktop {
     /// Each window gets its own WebView2 profile (`WEBVIEW2_USER_DATA_FOLDER`, sources.md):
@@ -275,6 +275,16 @@ impl Desktop {
     fn open(exe: &Path, dir: &Path) -> Desktop {
         static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // M7 T7.12: these windows notify quietly (the tray icon's count only), so the many
+        // approvals and questions of the suite put nothing in the person's notification centre.
+        // A test that sets its own settings first keeps them.
+        let settings = dir.join("desktop-settings.json");
+        if !settings.exists() {
+            std::fs::create_dir_all(dir).expect("the data folder");
+            std::fs::write(&settings, QUIET_SETTINGS).expect("the desktop's settings");
+        }
+        // Its error output (a panic's message among it) is kept for a failure's diagnosis.
+        let errors = dir.join(format!("desktop-{n}.stderr"));
         Desktop(
             Command::new(exe)
                 .arg("--data-dir")
@@ -285,10 +295,61 @@ impl Desktop {
                 )
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(std::fs::File::create(&errors).expect("the desktop's error file"))
                 .spawn()
                 .expect("the desktop starts"),
+            errors,
         )
+    }
+
+    /// What a failure needs to say besides the window's text: whether the desktop still runs
+    /// and responds, which window .NET takes for its main one, every top-level window it has
+    /// (class and whether it is visible), and the end of its error output.
+    fn diagnosis(&self) -> String {
+        const SCRIPT: &str = r#"
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text; using System.Collections.Generic;
+public static class DelegoDiagnosis {
+  public delegate bool EnumProc(IntPtr window, IntPtr data);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc each, IntPtr data);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+  public static string Name(IntPtr window) { var name = new StringBuilder(64); GetClassName(window, name, 64); return name.ToString(); }
+  public static List<string> Of(uint pid) {
+    var found = new List<string>();
+    EnumWindows((window, data) => {
+      uint owner; GetWindowThreadProcessId(window, out owner);
+      if (owner == pid) { found.Add(Name(window) + " visible=" + IsWindowVisible(window)); }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@
+$process = Get-Process -Id $env:DELEGO_UI_PID -ErrorAction SilentlyContinue
+if (-not $process) { "desktop: not running"; exit 0 }
+"desktop: running, responding=$($process.Responding), main window: " + $(if ($process.MainWindowHandle -eq 0) { "none" } else { [DelegoDiagnosis]::Name($process.MainWindowHandle) })
+foreach ($line in [DelegoDiagnosis]::Of([uint32]$env:DELEGO_UI_PID)) { "  window: $line" }
+"#;
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_else(|error| format!("no diagnosis: {error}"));
+        let errors = std::fs::read_to_string(&self.1).unwrap_or_default();
+        let tail: Vec<&str> = errors.lines().rev().take(20).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        format!(
+            "--- diagnosis ---\n{output}--- the desktop's error output, last lines ---\n{}",
+            tail.join("\n")
+        )
+    }
+
+    /// The window's text and the diagnosis, for a failure's message.
+    fn shown(&self) -> String {
+        format!("{}\n{}", self.text(), self.diagnosis())
     }
 
     /// Every name in the window's accessibility tree, one per line.
@@ -321,7 +382,8 @@ foreach ($element in $all) { $name = $element.Current.Name; if ($name) { [Consol
             }
             assert!(
                 Instant::now() < deadline,
-                "the window never showed {expected:?}; it showed:\n{text}"
+                "the window never showed {expected:?}; it showed:\n{text}\n{}",
+                self.diagnosis()
             );
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -741,7 +803,7 @@ exit 2
             assert!(
                 Instant::now() < deadline,
                 "never shown: {what}; the main window showed:\n{}",
-                self.text()
+                self.shown()
             );
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -766,7 +828,7 @@ exit 2
             assert!(
                 Instant::now() < deadline,
                 "never shown: {what}; the main window showed:\n{}",
-                self.text()
+                self.shown()
             );
         }
     }
@@ -778,10 +840,67 @@ exit 2
             assert!(
                 Instant::now() < deadline,
                 "no button {button:?} in a window {window:?}; the main window showed:\n{}",
-                self.text()
+                self.shown()
             );
             std::thread::sleep(Duration::from_millis(500));
         }
+    }
+
+    /// Closes the main window as its title bar's close button does (UI Automation's
+    /// WindowPattern.Close): true when the window was there to close.
+    fn close_main(&self) -> bool {
+        const SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$process = Get-Process -Id $env:DELEGO_UI_PID -ErrorAction SilentlyContinue
+if (-not $process -or $process.MainWindowHandle -eq 0) { exit 1 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+$root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+exit 0
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Whether the desktop's window ("Tauri Window") is visible. Not the process's main window
+    /// handle: once the window is hidden, .NET names another of its windows, a message window.
+    fn shows_a_window(&self) -> bool {
+        const SCRIPT: &str = r#"
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class DelegoWindows {
+  public delegate bool EnumProc(IntPtr window, IntPtr data);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc each, IntPtr data);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+  public static bool Shown(uint pid) {
+    bool shown = false;
+    EnumWindows((window, data) => {
+      uint owner; GetWindowThreadProcessId(window, out owner);
+      var name = new StringBuilder(64); GetClassName(window, name, 64);
+      if (owner == pid && name.ToString() == "Tauri Window" && IsWindowVisible(window)) { shown = true; }
+      return true;
+    }, IntPtr.Zero);
+    return shown;
+  }
+}
+'@
+if ([DelegoWindows]::Shown([uint32]$env:DELEGO_UI_PID)) { exit 0 }
+exit 1
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Whether the desktop's process still runs.
+    fn running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
     }
 
     /// Kills the process the way a crash or Task Manager does: no chance to clean up.
@@ -797,6 +916,10 @@ impl Drop for Desktop {
         let _ = self.0.wait();
     }
 }
+
+/// The desktop's settings in these tests (M7 T7.12): notifications quietly, closing to the tray.
+const QUIET_SETTINGS: &str =
+    r#"{"format":"delego-desktop-settings/1","notifications":"QUIETLY","close_to_tray":true}"#;
 
 /// A task whose run waits for an approval before its write (dev-fakes, as in e2e.rs).
 fn waiting_task() -> Value {
@@ -3322,7 +3445,8 @@ fn line_shown(window: &Desktop, what: &str, wanted: impl Fn(&str) -> bool) -> St
         }
         assert!(
             Instant::now() < deadline,
-            "the window never showed {what}; it showed:\n{text}"
+            "the window never showed {what}; it showed:\n{text}\n{}",
+            window.diagnosis()
         );
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -3379,4 +3503,77 @@ fn t711_settings_shows_the_diagnostics_checks_the_database_and_saves_them() {
         !text.contains(escaped.trim_matches('"')),
         "no path in the file"
     );
+}
+
+/// The tray icon's text as Settings → Notifications shows it (M7 T7.12).
+fn in_the_tray(text: &str) -> String {
+    format!("In the tray now: Delego: {text}")
+}
+
+/// M7 T7.12 in the real window: Settings → Notifications shows the tray icon's text, which an
+/// approval makes "1 item waits for you" and answering it "nothing waits for you" again. Closing
+/// the window leaves Delego running in the tray; starting Delego again on the same data folder
+/// brings that window back, and the second desktop ends at once.
+#[test]
+fn t712_an_approval_counts_in_the_tray_closing_keeps_delego_and_a_second_start_brings_it_back() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "tray");
+    let _core = Core::start(&dir);
+    let mut window = Desktop::open(&desktop, &dir);
+    let nothing = in_the_tray("nothing waits for you");
+    window.open_place("Settings", "Settings → Notifications", || {
+        window.text().lines().any(|line| line.trim() == nothing)
+    });
+
+    let run = submit(&dir, &waiting_task());
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    window.wait_for(&[in_the_tray("1 item waits for you")]);
+    let (_, lines, stderr) = ctl(&dir, &["approval", "list"]);
+    let approval = lines[0]["body"]["approvals"][0]["approval_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an approval: {lines:?} {stderr}"))
+        .to_string();
+    let (code, _, stderr) = ctl(&dir, &["approval", "decide", &approval, "deny"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    window.wait_for(std::slice::from_ref(&nothing));
+
+    // Closed, the window is hidden and Delego goes on in the tray.
+    assert!(window.close_main(), "the window was there to close");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while window.shows_a_window() {
+        assert!(
+            Instant::now() < deadline,
+            "the window stayed after it was closed"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(window.running(), "closing the window ended Delego");
+
+    // Started again on the same folder: the second desktop ends and the first window is back.
+    let mut second = Command::new(&desktop)
+        .arg("--data-dir")
+        .arg(&dir)
+        .env("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview2-second"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the second desktop starts");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let ended = loop {
+        if let Some(status) = second.try_wait().expect("the second desktop") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = second.kill();
+            panic!("the second desktop did not end");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(ended.success(), "the second desktop ended with {ended}");
+    window.wait_for(&[nothing]);
+    assert!(window.running());
 }

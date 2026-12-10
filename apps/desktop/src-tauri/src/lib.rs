@@ -13,16 +13,20 @@
 //! Core.
 
 use delego_client::CoreLink;
+use delego_client::notices::{self, Notice, Shared, Startup, Watcher};
 use delego_client::shell::{
     self, ConfirmationText, EnteredKey, Installer, KeyFor, KeyPrompt, Pick, Rejection,
 };
 use delego_protocol::{HealthGet, Message};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
-use tauri::{App, AppHandle, Builder, Manager, Runtime, State};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{App, AppHandle, Builder, Manager, RunEvent, Runtime, State, WindowEvent};
 use tokio::sync::oneshot;
 
 include!("command_names.rs");
@@ -1116,8 +1120,182 @@ pub fn build<R: Runtime>(
             plan_stop,
             plan_retry,
             plan_propose,
+            notifications_get,
+            notifications_set,
+            notice_opened,
         ])
         .build(tauri::generate_context!())
+}
+
+// M7 T7.12: the tray icon, Windows notifications, starting with Windows, one desktop per data
+// folder. The WebView gets no new permission: it reads and changes the settings through the
+// three commands below, which the shell answers itself (`delego_client::notices`).
+
+/// What Settings → Notifications and a clicked notification need: the state the shell's watcher
+/// keeps, and starting with Windows. [`run`] and the Q8 tests give it with [`manage_notices`].
+pub struct Notices {
+    pub shared: Arc<Shared>,
+    pub startup: Startup,
+}
+
+/// Gives `app` its notices; called once, after [`build`].
+pub fn manage_notices<R: Runtime>(app: &App<R>, given: Notices) {
+    app.manage(given);
+}
+
+#[tauri::command]
+async fn notifications_get(given: State<'_, Notices>, args: Value) -> Answer {
+    notices::notifications_get(&given.shared, &given.startup, args)
+}
+
+#[tauri::command]
+async fn notifications_set(given: State<'_, Notices>, args: Value) -> Answer {
+    notices::notifications_set(&given.shared, &given.startup, args)
+}
+
+/// Where a clicked notification opens the window: answered when one is clicked.
+#[tauri::command]
+async fn notice_opened(given: State<'_, Notices>, args: Value) -> Answer {
+    notices::notice_opened(&given.shared, args).await
+}
+
+/// The Run key's value this desktop writes (M7 T7.12).
+const STARTUP_NAME: &str = "Delego";
+
+/// Starting with Windows through the person's Run key, for this desktop on `data_dir`.
+pub fn native_startup(data_dir: &std::path::Path) -> Startup {
+    let exe = std::env::current_exe().expect("the shell's own path");
+    native_startup_in(delego_win::startup::RUN_KEY, &exe, data_dir)
+}
+
+/// Starting with Windows through the value "Delego" of `key` (the Run key; a test's own key in
+/// tests): on when the value is exactly this desktop's command for `data_dir`. Turning it on
+/// writes that command and says when it replaced another's; turning it off deletes the value
+/// only when it is this desktop's, so another installation's or data folder's is left alone.
+pub fn native_startup_in(key: &str, exe: &std::path::Path, data_dir: &std::path::Path) -> Startup {
+    use delego_win::startup::{delete_run_value, read_run_value, write_run_value};
+    let command = notices::startup_command(exe, data_dir);
+    // The value now, if any.
+    fn current(key: &str) -> Result<Option<String>, String> {
+        read_run_value(key, STARTUP_NAME).map_err(|error| error.to_string())
+    }
+    let (read_key, read_command) = (key.to_string(), command.clone());
+    let (write_key, write_command) = (key.to_string(), command);
+    Startup {
+        read: Box::new(move || Ok(current(&read_key)?.as_deref() == Some(read_command.as_str()))),
+        write: Box::new(move |on: bool| {
+            let before = current(&write_key)?;
+            let mine = before.as_deref() == Some(write_command.as_str());
+            if on {
+                write_run_value(&write_key, STARTUP_NAME, &write_command)
+                    .map_err(|error| error.to_string())?;
+                return Ok(before.is_some() && !mine);
+            }
+            if mine {
+                delete_run_value(&write_key, STARTUP_NAME).map_err(|error| error.to_string())?;
+            }
+            Ok(false)
+        }),
+    }
+}
+
+/// Brings the main window forward: from the tray, a clicked notification, or a second desktop.
+fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// The tray icon: its tooltip says how many things wait; its menu opens Delego or quits the
+/// desktop (Core goes on: Silviu, 10 Dec 2026); a left click opens Delego.
+fn tray_icon<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
+    let open = MenuItem::with_id(app, "open", "Open Delego", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&open, &separator, &quit])?;
+    let mut builder = TrayIconBuilder::with_id("delego")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("Delego")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)
+}
+
+/// The watcher's effects on the desktop: the tray icon's tooltip, and Windows notifications as
+/// the app the installer's Start menu shortcut names (its identifier).
+struct DesktopEffects<R: Runtime> {
+    app: AppHandle<R>,
+    tray: Option<TrayIcon<R>>,
+    shared: Arc<Shared>,
+    app_id: String,
+    /// The notifications shown, kept while what they say waits, so their click handlers live.
+    toasts: Mutex<BTreeMap<String, delego_win::toast::Toast>>,
+}
+
+impl<R: Runtime> notices::Effects for DesktopEffects<R> {
+    fn set_tray(&self, text: &str) {
+        if let Some(tray) = &self.tray {
+            let _ = tray.set_tooltip(Some(text));
+        }
+    }
+
+    fn window_active(&self) -> bool {
+        self.app.get_webview_window("main").is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+        })
+    }
+
+    fn show(&self, notice: &Notice) -> Result<(), String> {
+        let (app, shared, open) = (self.app.clone(), self.shared.clone(), notice.open.clone());
+        let toast = delego_win::toast::show_toast(
+            &self.app_id,
+            notices::GROUP,
+            &notices::tag(&notice.key),
+            &notice.title,
+            &notice.body,
+            Box::new(move || {
+                shared.open(open.clone());
+                show_main_window(&app);
+            }),
+        )?;
+        self.toasts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(notice.key.clone(), toast);
+        Ok(())
+    }
+
+    fn withdraw(&self, key: &str) {
+        self.toasts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key);
+        let _ = delego_win::toast::withdraw_toast(&self.app_id, notices::GROUP, &notices::tag(key));
+    }
+    fn withdraw_all_but(&self, waiting: &[String]) {
+        let keep: Vec<String> = waiting.iter().map(|key| notices::tag(key)).collect();
+        // A notification centre that cannot be read now leaves them until they end or expire.
+        let _ = delego_win::toast::withdraw_toasts_except(&self.app_id, notices::GROUP, &keep);
+    }
 }
 
 /// `--data-dir <dir>` (development and tests), otherwise Core's own default,
@@ -1132,9 +1310,24 @@ fn data_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Delego"))
 }
 
+/// `--in-tray`: started by Windows at sign-in (M7 T7.12), without its window.
+fn in_tray() -> bool {
+    std::env::args_os().skip(1).any(|arg| arg == "--in-tray")
+}
+
 /// The desktop application.
 pub fn run() {
     let data = data_dir().expect("LOCALAPPDATA is not set; pass --data-dir");
+    // M7 T7.12: one desktop per data folder. A second one brings the first one's window forward
+    // and ends; if the event cannot be made, this desktop runs on its own.
+    let first = match delego_win::instance::claim_instance(&notices::instance_name(&data)) {
+        Ok(delego_win::instance::Instance::Another) => return,
+        Ok(delego_win::instance::Instance::First(first)) => Some(first),
+        Err(error) => {
+            eprintln!("delego-desktop: one desktop per data folder is not ensured: {error}");
+            None
+        }
+    };
     // Core is the engine installed beside the shell; the link accepts no other server.
     let engine = std::env::current_exe()
         .expect("the shell's own path")
@@ -1143,9 +1336,9 @@ pub fn run() {
     // start a new one or to restore a backup into it.
     let fresh = !delego_client::holds_workspace(&data);
     let link = Arc::new(if fresh {
-        CoreLink::held(data, engine)
+        CoreLink::held(data.clone(), engine)
     } else {
-        CoreLink::new(data, engine)
+        CoreLink::new(data.clone(), engine)
     });
     let app = build(
         Builder::default(),
@@ -1160,11 +1353,72 @@ pub fn run() {
     // Reaching Core starts it when it is not running; the screens (T3.6) show the outcome,
     // until then a development build prints it.
     if !fresh {
+        let link = link.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(error) = link.request(Message::HealthGet(HealthGet {})).await {
                 eprintln!("delego-desktop: {error}");
             }
         });
     }
-    app.run(|_, _| {});
+    let shared = Arc::new(Shared::new(data.clone()));
+    manage_notices(
+        &app,
+        Notices {
+            shared: shared.clone(),
+            startup: native_startup(&data),
+        },
+    );
+    let handle = app.handle().clone();
+    // No taskbar (a session without Explorer): no tray icon, and closing the window quits.
+    let tray = match tray_icon(&handle) {
+        Ok(tray) => Some(tray),
+        Err(error) => {
+            eprintln!("delego-desktop: no tray icon: {error}");
+            None
+        }
+    };
+    let has_tray = tray.is_some();
+    if let Some(first) = first {
+        let forward = handle.clone();
+        std::thread::spawn(move || {
+            while first.wait_for_another().is_ok() {
+                show_main_window(&forward);
+            }
+        });
+    }
+    let shared_for_closing = shared.clone();
+    let effects = DesktopEffects {
+        app: handle.clone(),
+        tray,
+        shared: shared.clone(),
+        app_id: app.config().identifier.clone(),
+        toasts: Mutex::new(BTreeMap::new()),
+    };
+    tauri::async_runtime::spawn(async move {
+        let mut watcher = Watcher::default();
+        loop {
+            watcher.step(&link, &shared, &effects).await;
+            tokio::time::sleep(notices::LOOK_EVERY).await;
+        }
+    });
+    // The window is made hidden (tauri.conf.json) and shown once the app is ready, unless Windows
+    // started Delego at sign-in, when it waits in the tray; without a tray it is always shown.
+    // Tauri makes the window only when the app runs, so closing it is handled here: with a tray
+    // and "Keep Delego in the tray" on, closing hides the window and the desktop goes on.
+    let hidden_at_start = in_tray() && has_tray;
+    let settings = shared_for_closing;
+    app.run(move |app, event| match event {
+        RunEvent::Ready if !hidden_at_start => show_main_window(app),
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == "main" && has_tray && settings.settings().close_to_tray => {
+            api.prevent_close();
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.hide();
+            }
+        }
+        _ => {}
+    });
 }

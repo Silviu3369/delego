@@ -201,6 +201,15 @@ Activity: every decision as recorded, filterable. Settings: appearance (like Win
 
 As built (M7 T7.3): Settings → Engine has a Backups part. It says that Delego backs up every day and keeps the last 7, and that keys and tokens are never in a backup. "Back up now" makes one in the data folder. "Back up to…" asks for a folder in the Windows folder dialog, and the window says, beside it, that a backup outside the data folder holds the documents and outputs in clear and is never removed by Delego. A table lists each backup: when it was made and why, where (the data folder or a folder the person chose, with the backup folder's own name), its size and file count, and whether it verified when last checked, with what differed if it did not. "Verify" checks one again. A daily backup that failed is said in an alert, with its reason, until one succeeds.
 
+As built (M7 T7.12): Settings → Notifications.
+- **When something waits for you**: "Pop up" (the default), "Quietly: the tray icon's count only", or "Off". Beside it, what a notification says: Delego's own words and names you gave, never text a model wrote, and that clicking one opens the window at the item.
+- **"Keep Delego in the tray when this window is closed"**, on by default. Beside it, what "Quit" in the tray icon's menu does: it closes the window and the icon; the engine finishes its work, and routines still run.
+- **"Start Delego in the tray when Windows starts, so routines run after a restart"**, off by default. When Windows refuses the change, an alert says so and the other settings are kept. When Windows started Delego on another data folder until then, the window says that from now on it starts Delego on this one.
+- **"In the tray now: …"**: the tray icon's text as it is now, so the count can be checked without opening the tray.
+- An alert when Windows refused the last notification.
+- **The tray icon**: its tooltip is the count ("Delego: 2 items wait for you"); its menu has "Open Delego" and "Quit"; a click opens the window.
+- **A notification** has a title ("An approval waits for you", "A question waits for you", "A plan waits for you") and one or two sentences, for example: "A task asks for your approval before it acts. It would act through your account “w2-test”. Open Delego to see exactly what it would do." Clicking it opens Permissions, the task's page or Workflows.
+
 As built (M7 T7.11): Settings → Engine has a Diagnostics part, for whoever helps when something goes wrong.
 - **What it says.** It says that the file holds what the part shows and the warnings and errors of the last 7 days by kind, and never a log line, key, token, document, task content or folder path.
 - **The facts.**
@@ -355,7 +364,7 @@ Each is its own task or ADR, proposed for Silviu's decision:
 | Notes to a working agent, included in its next model call and its context manifest | runtime, ledger, design note or ADR | Later (decide) |
 | Watchlist storage | shell or Core preference | M3 |
 | Native confirmation buttons name the action; stray typing cannot approve (`ideas.md` I-9: a box to tick, and the action's button enabled only a second after it, so Tab then Enter reaches only "Not now") | `delego-client` shell, `delego-win` dialog, T3.4 tests and T4.1's window test | M4 (T4.1, done 13 Nov 2026) |
-| Windows notifications and a tray icon | shell, `delego-win` | M7 (Silviu, 7 Dec 2026; M7 T7.12): a tray icon with the count of what waits, and a notification for an approval, a question or a plan step waiting, in Delego's own words and never a model's |
+| Windows notifications and a tray icon | shell, `delego-win` | M7 (Silviu, 7 Dec 2026; M7 T7.12): a tray icon with the count of what waits, and a notification for an approval, a question or a plan step waiting, in Delego's own words and never a model's. Done (M7 T7.12, 10 Dec 2026) |
 | Tool catalogue query: descriptors, which skills request each tool, usage counts from the ledger; disabling a tool | protocol, Core, policy | M3 (catalogue, read-only) / M5 (disable, MCP) |
 | Agent definitions in Core, with their narrowed tool list; Agent Studio stores them | domain, schema, protocol | M5 |
 | Workflow definitions and schedule triggers | domain, ADR | M5 |
