@@ -2,14 +2,16 @@
 # Builds Delego's installer (M7 T7.6) and lists what it installs and where.
 #   1. The engine: a release build with no test-support feature, copied where Tauri looks for an
 #      external binary (apps/desktop/src-tauri/binaries/delego-engine-<target>.exe). The package
-#      installs it as delego-engine.exe beside the desktop, where the shell starts it.
+#      installs it as delego-engine.exe beside the desktop, where the shell starts it. The run
+#      bundles' verifier (M7 T7.10, Silviu, 9 Dec 2026) the same way, as delego-verify.exe, and
+#      beside the installer, for anyone who checks a proof without installing Delego.
 #   2. NSIS for Tauri's bundler, in target/.tauri (bundle.useLocalToolsDir): when it is not there,
 #      the two files Tauri would download are downloaded here instead, each checked against the
 #      SHA-256 recorded in docs/dependencies.md before it is used. Tauri checks its own SHA-1s too.
 #   3. `tauri build` with tauri.package.conf.json: the desktop (release) and the NSIS installer.
-#   4. Checks: neither executable holds test-support code or the package test key, the engine
-#      holds the release key (M7 T7.7); the installer's script installs exactly the desktop and
-#      the engine, into %LOCALAPPDATA%\Programs\Delego by default.
+#   4. Checks: no executable holds test-support code or the package test key, the engine holds
+#      the release key (M7 T7.7); the installer's script installs exactly the desktop, the engine
+#      and the verifier, into %LOCALAPPDATA%\Programs\Delego by default.
 #   5. Only when every check passed: the installer's SHA-256 in <installer>.checked, the record
 #      without which delego-signer signs nothing (M7 T7.7, independent review finding 1). The
 #      record of an earlier build is removed before anything is built.
@@ -63,12 +65,16 @@ fetch() {
   fi
 }
 
-rm -f target/release/bundle/nsis/*.checked
+rm -f target/release/bundle/nsis/*.checked target/release/bundle/nsis/delego-verify.exe
 
 echo "== the engine (release, no test-support feature)"
 cargo build --release --locked -p delego-engine
 mkdir -p apps/desktop/src-tauri/binaries
 cp target/release/delego-engine.exe "apps/desktop/src-tauri/binaries/delego-engine-$target_triple.exe"
+
+echo "== the run bundles' verifier (release)"
+cargo build --release --locked -p delego-bundle --bin delego-verify
+cp target/release/delego-verify.exe "apps/desktop/src-tauri/binaries/delego-verify-$target_triple.exe"
 
 echo "== NSIS for the bundler ($tools)"
 if [ -f "$tools/NSIS/makensis.exe" ] && [ -f "$utils_path" ]; then
@@ -106,7 +112,7 @@ if ! grep -q -a -F "$release_key" target/release/delego-engine.exe; then
   rm -f "$installer"
   fail "the engine does not hold the release key $release_key; the installer was removed"
 fi
-for exe in target/release/delego-desktop.exe target/release/delego-engine.exe; do
+for exe in target/release/delego-desktop.exe target/release/delego-engine.exe target/release/delego-verify.exe; do
   for marker in "${test_markers[@]}"; do
     if grep -q -a -F "$marker" "$exe"; then
       rm -f "$installer"
@@ -114,15 +120,16 @@ for exe in target/release/delego-desktop.exe target/release/delego-engine.exe; d
     fi
   done
 done
-# What the installer's script copies: exactly the desktop and the engine (and it writes its
-# uninstaller). The WebView2 installers the template can embed go to $TEMP, and only in modes
+# What the installer's script copies: exactly the desktop, the engine and the verifier (and it
+# writes its uninstaller). The WebView2 installers the template can embed go to $TEMP, and only in modes
 # Delego does not use.
 files="$(grep -E '^\s*File ' "$script" | grep -v -F '/oname=$TEMP' | sed -E 's/^\s+//')"
 copied="$(printf '%s\n' "$files" | grep -c '' || true)"
-[ "$copied" = "2" ] || fail "the installer copies $copied files, not 2: $files"
+[ "$copied" = "3" ] || fail "the installer copies $copied files, not 3: $files"
 printf '%s\n' "$files" | grep -q -F 'File "${MAINBINARYSRCPATH}"' || fail "the desktop is not installed"
 grep -q -E '^!define MAINBINARYSRCPATH ".*delego-desktop\.exe"' "$script" || fail "the main executable is not the desktop"
 printf '%s\n' "$files" | grep -q -F '"/oname=delego-engine.exe"' || fail "the engine is not installed as delego-engine.exe"
+printf '%s\n' "$files" | grep -q -F '"/oname=delego-verify.exe"' || fail "the verifier is not installed as delego-verify.exe"
 grep -q -F '!define INSTALLMODE "currentUser"' "$script" || fail "the installer is not for the current user"
 grep -q -F '!define INSTALLWEBVIEW2MODE "downloadBootstrapper"' "$script" || fail "the installer embeds a WebView2 installer"
 grep -q -F 'SetCompressor /SOLID "zlib"' "$script" || fail "the installer is not compressed with zlib (NSIS's LZMA module is under the CPL)"
@@ -133,6 +140,8 @@ grep -q -E '^!include ".*installer.hooks\.nsh"' "$script" || fail "Delego's hook
 echo "== the package"
 # Every check passed: the record that lets delego-signer sign this installer (ci/sign-package.sh).
 sha256_of "$installer" > "$installer.checked"
+# The verifier beside the installer (Silviu, 9 Dec 2026): checked above with the rest.
+cp target/release/delego-verify.exe target/release/bundle/nsis/delego-verify.exe
 bytes="$(wc -c < "$installer" | tr -d ' ')"
 echo "installer: $installer"
 echo "  $bytes bytes, SHA-256 $(sha256_of "$installer")"
@@ -140,9 +149,11 @@ echo "installs, for the current user and with no administrator:"
 echo "  into %LOCALAPPDATA%\\Programs\\Delego (the person may choose another folder; never a data folder)"
 echo "    delego-desktop.exe  SHA-256 $(sha256_of target/release/delego-desktop.exe)"
 echo "    delego-engine.exe   SHA-256 $(sha256_of target/release/delego-engine.exe)"
+echo "    delego-verify.exe   SHA-256 $(sha256_of target/release/delego-verify.exe)"
 echo "    uninstall.exe       written by the installer"
 echo "  registry: HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Delego (Apps > Installed apps)"
 echo "            HKCU\\Software\\delego\\Delego (the folder chosen, for the next install)"
 echo "  shortcuts: Start menu and desktop (none with /NS)"
 echo "  data: none; Delego's data folder stays %LOCALAPPDATA%\\Delego, which uninstalling never touches"
+echo "beside it: target/release/bundle/nsis/delego-verify.exe, checks a task's proof without Delego"
 echo "package: done"

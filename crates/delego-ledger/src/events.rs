@@ -7,16 +7,15 @@
 //! The chain is tamper-evident, not tamper-proof: code running as the same user can rewrite it
 //! whole (ADR-024).
 
-use delego_domain::canonical::canonical_string_literal;
+use delego_domain::chain::{self, ChainFields};
 use delego_domain::{EventId, PlanRunId, RunId, Timestamp, WorkspaceId};
 use delego_storage::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
 use delego_storage::{Database, StorageError};
-use sha2::{Digest, Sha256};
 use std::fmt;
 
-/// Domain-separation tags of the event hash and of a stream's genesis hash.
-pub const EVENT_HASH_TAG: &str = "delego.event.v1";
-pub const GENESIS_HASH_TAG: &str = "delego.event.genesis.v1";
+/// Domain-separation tags of the event hash and of a stream's genesis hash (defined with the
+/// chain's documents in `delego_domain::chain`, which the bundle verifier shares, M7 T7.10).
+pub use delego_domain::chain::{EVENT_HASH_TAG, GENESIS_HASH_TAG};
 
 /// The stream an event belongs to: a run, a plan run, or a workspace for events not tied to
 /// either.
@@ -302,55 +301,39 @@ pub(crate) fn append(tx: &Transaction<'_>, event: &NewEvent) -> Result<StoredEve
     Ok(stored)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[usize::from(byte >> 4)] as char);
-        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
+/// The fields of `event` its hash covers.
+fn chain_fields(event: &StoredEvent) -> ChainFields<'_> {
+    ChainFields {
+        id: &event.id,
+        stream_id: &event.stream_id,
+        seq: event.seq,
+        kind: &event.kind,
+        schema_version: event.schema_version,
+        causation_id: event.causation_id.as_deref(),
+        correlation_id: event.correlation_id.as_deref(),
+        payload_hash: event.payload_hash.as_deref(),
+        prev_hash: &event.prev_hash,
+        created_at: event.created_at,
     }
-    out
 }
 
-fn optional_literal(value: Option<&str>) -> String {
-    value.map_or_else(|| "null".to_string(), canonical_string_literal)
-}
-
-/// The RFC 8785 document an event's hash covers. Members in RFC 8785 order (sorted names, all
-/// ASCII). `gseq` and `payload_ref` are not covered: `gseq` is checked by order instead, and a
-/// payload may move under retention while its `payload_hash` stays.
+/// The RFC 8785 document an event's hash covers (`delego_domain::chain::event_document`).
+/// `gseq` and `payload_ref` are not covered: `gseq` is checked by order instead, and a payload
+/// may move under retention while its `payload_hash` stays.
 pub fn event_document(event: &StoredEvent) -> String {
-    format!(
-        "{{\"causation_id\":{},\"correlation_id\":{},\"created_at\":{},\"d\":{},\"id\":{},\"kind\":{},\"payload_hash\":{},\"prev_hash\":{},\"schema_version\":{},\"seq\":{},\"stream_id\":{}}}",
-        optional_literal(event.causation_id.as_deref()),
-        optional_literal(event.correlation_id.as_deref()),
-        event.created_at,
-        canonical_string_literal(EVENT_HASH_TAG),
-        canonical_string_literal(&event.id),
-        canonical_string_literal(&event.kind),
-        optional_literal(event.payload_hash.as_deref().map(hex).as_deref()),
-        canonical_string_literal(&hex(&event.prev_hash)),
-        event.schema_version,
-        event.seq,
-        canonical_string_literal(&event.stream_id),
-    )
+    chain::event_document(&chain_fields(event))
 }
 
 pub fn event_hash(event: &StoredEvent) -> [u8; 32] {
-    Sha256::digest(event_document(event).as_bytes()).into()
+    chain::event_hash(&chain_fields(event))
 }
 
 /// The `prev_hash` of a stream's first event.
 pub fn genesis_hash(stream_id: &str) -> [u8; 32] {
-    let document = format!(
-        "{{\"d\":{},\"stream_id\":{}}}",
-        canonical_string_literal(GENESIS_HASH_TAG),
-        canonical_string_literal(stream_id)
-    );
-    Sha256::digest(document.as_bytes()).into()
+    chain::genesis_hash(stream_id)
 }
 
-fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEvent> {
+pub(crate) fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEvent> {
     Ok(StoredEvent {
         gseq: row.get(0)?,
         id: row.get(1)?,
@@ -368,7 +351,7 @@ fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEvent> {
     })
 }
 
-const COLUMNS: &str = "gseq, id, stream_id, seq, kind, schema_version, causation_id, correlation_id, payload_ref, payload_hash, prev_hash, hash, created_at";
+pub(crate) const COLUMNS: &str = "gseq, id, stream_id, seq, kind, schema_version, causation_id, correlation_id, payload_ref, payload_hash, prev_hash, hash, created_at";
 
 /// Events with `gseq` greater than `after`, in `gseq` order, at most `limit`. A subscriber that
 /// has seen up to `after` asks for what follows (architecture.md §10.4).
@@ -384,6 +367,45 @@ pub fn events_after(
         .query_map(params![after, limit], read_event)?
         .collect::<Result<_, _>>()?;
     Ok(events)
+}
+
+/// Compares a stream with a head kept elsewhere (M7 T7.10: a run bundle exported earlier): the
+/// stream must still hold the head's event, with the head's hash. A stream whose newest events
+/// were deleted is still a valid chain, only shorter; a head kept outside the database is what
+/// reveals it (architecture.md §15.1). `None`: the head is the stream's event at that `seq`.
+pub fn head_problem(
+    connection: &Connection,
+    stream: &StreamId,
+    seq: i64,
+    hash: &[u8; 32],
+) -> Result<Option<String>, LedgerError> {
+    let stream_id = stream.as_text();
+    let found: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT hash FROM events WHERE stream_id = ?1 AND seq = ?2",
+            params![stream_id, seq],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match found {
+        Some(found) if found == hash.as_slice() => Ok(None),
+        Some(_) => Ok(Some(format!(
+            "event seq {seq} is not the one the head kept elsewhere names: the chain was \
+             rewritten at or before it"
+        ))),
+        None => {
+            let last: Option<i64> = connection.query_row(
+                "SELECT MAX(seq) FROM events WHERE stream_id = ?1",
+                params![stream_id],
+                |row| row.get(0),
+            )?;
+            Ok(Some(format!(
+                "the head kept elsewhere is seq {seq}, but the chain ends at seq {}: its newest \
+                 events were cut off",
+                last.unwrap_or(0)
+            )))
+        }
+    }
 }
 
 /// Where a stream's chain is broken.

@@ -215,11 +215,16 @@ fn round_trip_of_every_message_kind() {
         }),
         Message::EventsVerify(EventsVerify {
             stream: "r".to_string(),
+            head: Some(ChainHead {
+                seq: 7,
+                hash: "ab".repeat(32),
+            }),
         }),
         Message::EventsVerified(EventsVerified {
             stream: "r".to_string(),
             events: 3,
             broken: None,
+            head_seq: Some(7),
         }),
         Message::WorkerHello(WorkerHello {}),
         Message::WorkerWake(WorkerWake {}),
@@ -1080,6 +1085,28 @@ fn round_trip_of_every_message_kind() {
                 logs: 4,
                 failed: 1,
             }),
+        }),
+        Message::RunExport(RunExport {
+            run_id: "r".to_string(),
+            to: r"C:\Proofs".to_string(),
+        }),
+        Message::RunExported(RunExported {
+            bundle_id: "b".to_string(),
+            run_id: "r".to_string(),
+            folder: "delego-proof-20261209T120000Z-r".to_string(),
+            data_class: "INTERNAL".to_string(),
+            exported_at_ms: 9,
+            streams: vec![BundleStreamView {
+                stream: "RUN".to_string(),
+                stream_id: "r".to_string(),
+                events: 7,
+                head_seq: 7,
+                head_hash: "cd".repeat(32),
+                payloads: 5,
+                payloads_deleted: 1,
+                payloads_left_out: 0,
+            }],
+            artifacts: 1,
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();

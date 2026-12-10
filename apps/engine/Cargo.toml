@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 clap.workspace = true
 delego-artifacts = { path = "../../crates/delego-artifacts" }
+# Run bundles (M7 T7.10): the format Core writes and the check it runs before naming one.
+delego-bundle = { path = "../../crates/delego-bundle" }
 delego-client = { path = "../../crates/delego-client" }
 delego-domain = { path = "../../crates/delego-domain" }
 delego-ledger = { path = "../../crates/delego-ledger" }
@@ -185,6 +187,11 @@ required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
 # Retention (M7 T7.9): the scripted model, the fake tools, retention's test clock and failpoints
 # that hold a backup or cut off a sweep.
+# Run bundles (M7 T7.10): exported through ctl, checked, changed, swept; a plan step's.
+[[test]]
+name = "bundle"
+required-features = ["dev-approvals", "dev-fakes"]
+
 [[test]]
 name = "retention"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]

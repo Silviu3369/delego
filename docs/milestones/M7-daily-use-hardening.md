@@ -767,6 +767,91 @@ It also noted, as no finding, that the window alone sets the rule to 30 days wit
 
 Done when: the tests pass and `quality-gates.md` names the bundle tests.
 
+**Decisions (Silviu, 9 Dec 2026).**
+- **A plan step's bundle** holds its plan run's events with their content, except the notes other steps posted ("Structura + notele pasului"). The plan's chain verifies whole. Another step's note is listed as left out, and its hash stays in the chain.
+- **The verifier, `delego-verify.exe`,** is built by `ci/package.sh` beside the installer, and the installer puts it beside Delego ("Separat și în instalare"). Whoever is given a bundle can be given the verifier too, and it needs nothing installed.
+
+**Decisions (Silviu, 10 Dec 2026), from the review below.**
+- **Retention keeps an output's write receipt** ("Le păstrăm"). It names the output (id, path, version, type, size, SHA-256) and holds nothing the output does not keep, so every output in a bundle stays tied to the chain after a sweep.
+- **A plan step's bundle leaves out the moves another task made** ("Afară, ca notele"), as it does their notes: a coordinator's move may hold its model's words, of another data class.
+
+**Status (9 Dec 2026; the review's fixes 10 Dec 2026).** Done, as `architecture.md` §15.1 ("As built (M7 T7.10)") and `docs/bundle.md` describe. In short:
+
+- **One definition of the chain.** An event's hash, and a stream's genesis hash, moved from the ledger to `delego_domain::chain`. The ledger and the verifier both call it. The ledger's `event_chain` tests pass unchanged, and one pins the exact document hashed.
+- **The export.**
+  - `delego_ledger::run_export` reads, in one read transaction: the run, its data class, its stream with each payload or its tombstone, its plan run's stream if it was a step, and the artifacts it produced.
+  - A payload that is neither there nor deleted under retention makes no export.
+  - In a plan step's bundle, a `plan.note_posted` whose `run_id` is another run is left out.
+  - Core (`apps/engine/src/bundle.rs`) accepts only a full path to an existing folder outside the data folder. It holds the content store for a copy, writes `delego-proof-<UTC>-<run's first 8>` through `delego_bundle::write`, and records `run.exported` on the workspace's stream.
+  - `delego_bundle::write` writes `.partial-<name>`, verifies it, then renames it. A bundle that would not verify is removed.
+- **The verifier.** `crates/delego-bundle` (lib and `delego-verify`) depends only on `delego-domain`, serde_json and sha2. It exits with 0 when the bundle verifies, 1 when it does not, and 2 on a usage error. It is added to the dependency matrix and to the release binaries' no-test-code check (`RELEASE_BINARIES`), as T7.6 said it would be.
+- **`events verify <run> --head <bundle>`.** `ctl` checks the bundle first and sends Core the head it recorded for that stream. `delego_ledger::head_problem` then says whether the stream still holds that event with that hash. If it does not, the report is "…the chain ends at seq N: its newest events were cut off", or, for another hash at that seq, "…rewritten at or before it".
+- **The window.** A finished task's page has a Proof card. It shows the data class note before anything else. "Export proof…" sends `run_export_choose` with the run id only. The shell shows the Windows folder dialog (`Pick::ProofFolder`) and sends `run.export` with the folder chosen. The answer reaches the WebView with the new folder's own name.
+- **The package.** `ci/package.sh` builds `delego-verify` in release and adds it as Tauri's second external binary. Its checks now count three installed files, with `delego-verify.exe` among them. It checks the verifier for test-support strings like the other two executables, and leaves a copy beside the installer. `ci/package-install-test.ps1` expects the three files and runs the installed verifier on a folder that is not a bundle (exit code 1).
+
+**Tests.**
+- `crates/delego-bundle/tests/verify.rs` (22 since the reviews, all `q21_bundle_*`, so `ci/check-gate-tests.sh` guards them) on a synthetic bundle with a run stream (one payload deleted, one artifact recorded by its receipt) and a plan stream (another step's note left out):
+  - it is written and verifies;
+  - each change is reported at its first broken item: an event changed, deleted, inserted, moved, out of global order or renumbered; events cut off; the manifest's head; a payload changed, missing or present though absent; an artifact changed, missing, or replaced together with its manifest entry; an added file; a missing manifest or events file;
+  - nothing that would not verify is written;
+  - `q21_bundle_the_verifier_runs_from_another_folder_with_no_data_folder` runs `delego-verify.exe` with a cleared environment from an empty folder (exit codes 0, 1 and 2).
+- **Mutation check.** Each rule of `verify` was replaced in turn by `if false {`, and at least one test failed for each. The first round found the global order untested; its test was added.
+- `crates/delego-ledger/tests/export.rs` (6 since the review):
+  - a step's export holds its stream and its plan's, without another task's notes;
+  - a payload deleted under retention is listed with its tombstone;
+  - another workspace's run is not exported;
+  - a payload lost without a tombstone makes no export;
+  - the exported data class is the run's own.
+- `crates/delego-ledger/tests/event_chain.rs`: `q21_a_head_kept_elsewhere_reveals_the_newest_events_cut_off`.
+- `apps/engine/tests/bundle.rs` (6, through `ctl`):
+  - `q21_bundle_an_untouched_bundle_verifies_on_its_own_anywhere`: copied to another folder, Core stopped, the data folder removed. The output's bytes are the ones the run wrote, and the class note came before anything was written.
+  - `q21_bundle_each_change_is_reported_at_its_first_broken_item`: on a real export. `events verify --head` refuses a bundle that does not verify.
+  - `q21_bundle_exported_before_a_retention_sweep_still_verifies_after_it`: after the sweep at 91 days, the old bundle is unchanged, verifies, and its head passes `--head`. A new export lists the deleted payloads and has the same head.
+  - `q21_bundle_a_head_reveals_the_newest_events_cut_off_in_the_database`.
+  - `q21_bundle_a_plan_steps_bundle_holds_its_plan_run_without_another_steps_notes`: a two-step plan whose steps each post a note.
+  - `an_export_goes_only_into_a_folder_outside_the_data_folder_for_a_run_of_this_workspace`.
+- **Window and shell.**
+  - The shell's unit test and Q8 (`q08_a_document_or_skill_comes_only_from_the_shells_own_dialog`, `q08_a_well_formed_call_reaches_core_as_exactly_one_message_of_its_kind`): the WebView names the run only, the folder comes from the dialog, the answer names the folder by its own name, and nothing reaches Core when no folder is chosen.
+  - `apps/desktop/src/proof.test.tsx` (4).
+  - `tests/architecture/tests/package.rs`: the two external binaries.
+- **`bash ci/package.sh`**, run on 9 Dec 2026, passed. The rendered installer script copies `delego-desktop.exe`, `delego-engine.exe` and `delego-verify.exe`, and its uninstaller deletes all three. No executable holds a test-support string. The copy beside the installer prints its usage and exits with 2.
+- **Not run:** `ci/package-install-test.ps1`, which installs on this computer and runs only with Silviu's yes. It runs again at the gate's walkthrough (T7.15).
+
+**Review.** An independent reviewer, an agent started without this work's context, reviewed the working tree against 776e06b following `docs/review/security-review.md`, with the ledger's export and head check, the chain moved to `delego-domain`, the verifier and Core's export as its focus. It found the chain's hashing, the one read transaction, the content lock, the refusal of a folder inside the data folder and the WebView's paths to hold; no critical finding. Its two medium, four low and two note findings, each verified:
+1. **Medium: a bundle changed only in its manifest still verified.** The manifest's list of absent payloads, its outputs, and the run's status and data class were tied to nothing in the chain: a result could be said deleted and taken out, an output added or taken out with its entry, a failed run said to have succeeded. Fixed, so the manifest says only what the chain ties down (`docs/bundle.md`, steps 4 to 7):
+   - a payload may be absent only as retention deletes it (`operation.succeeded`, `run.waiting`, `run.input_provided`, a plan's `plan.note_posted`), after its event and under a rule, or as another step's note or move in the plan run's stream;
+   - the run's status is the end its stream records, and none when it records none;
+   - its data class is a known one, no lower than any context its chain records;
+   - the outputs are exactly those the run's write receipts name, each with its receipt's SHA-256 (`delego_domain::outputs`, one definition for the ledger and the verifier), and the export takes them from the receipts, not from the outputs recorded as the run's. With Silviu's decision, retention keeps those receipts, so this holds after a sweep too.
+
+   Tests: `q21_bundle_a_manifest_that_says_another_end_or_a_lower_class_is_reported`, `q21_bundle_a_payload_said_absent_that_cannot_be_is_reported`, `q21_bundle_an_output_no_receipt_names_or_one_a_receipt_names_missing_is_reported` (each change verified before the fix), the verifier's unit tests, `an_outputs_write_receipt_stays_when_the_runs_content_goes` (retention; failed before the fix: 4 receipts deleted, not 3) and `a_steps_export_names_every_output_it_wrote_and_leaves_out_another_tasks_moves` (export). `a_steps_export_holds_its_stream_and_its_plans_without_another_tasks_notes` now finds that an output recorded as the run's, with no receipt naming it, is not in the bundle.
+2. **Medium: a run started by a rework, a retry or the coordinator again could not be exported**: the verifier wanted a plan payload naming the run with `step` and `task_id`, which `plan.step_reworked`, `plan.item_reworked`, `plan.coordinator_again` and `plan.items_retried` (its items) do not all have, so the export refused its own bundle. Fixed: the plan stream must hold an event of a start kind naming the run (for retried items, one of its items). Tests: `q21_bundle_a_run_started_by_a_rework_or_a_retry_verifies_with_another_steps_move_left_out`, one bundle per start kind, and `only_a_start_kind_naming_the_run_starts_it`, where a note or a move naming the run starts nothing.
+3. **Low: a coordinator's move made by another task reached a step's bundle**, with its model's words (an item added, a stop's reason), perhaps of a higher class. Fixed with Silviu's decision: left out, as another step's note is. Tests: the export test above and `another_tasks_notes_and_moves_are_left_out_and_the_runs_own_kept`.
+4. **Low: an export's refusal could carry a path to the window**: the chosen folder in Core's refusal, and full paths (the data folder's content store among them) in `delego_bundle::write`'s I/O errors. Fixed: Core's refusals name no folder and log it; `write` names files only within the bundle, or the output by its id. Tests: `a_refused_folder_is_not_named_in_the_refusal`, and the bundle tests' messages.
+5. **Low: the folder dialog did not say which task's content or at which class.** Fixed: the shell asks Core for the run's class (`run.get`) and the dialog's title names it (`Pick::ProofFolder(ProofClass)`); a class it does not know is "unknown". Tests: Q8 (the dialog shown with CONFIDENTIAL, `run.get` before it, only `run.get` when no folder is chosen) and `a_proofs_dialog_names_a_known_class_or_unknown`.
+6. **Low: `delego-verify` printed what a bundle says as it is**, so a manifest could send escape sequences to the terminal. Fixed: control characters but a line break are shown as `\u{..}`. Tests: `control_characters_are_shown_not_sent_to_the_terminal`, and the executable run on a manifest whose `format` holds escape sequences.
+7. **Note: a rename that failed left the `.partial-` folder.** Fixed: it is removed. Test: `a_bundle_that_cannot_be_renamed_is_removed`.
+8. **Note: an export written but not recorded was answered as done.** Fixed: the bundle is removed and the export refused, so no proof exists that the record does not name. Test: `a_proof_that_cannot_be_recorded_is_removed`.
+
+**Second independent review** (10 Dec 2026). Another agent, started without this work's context, reviewed the fixes above following `docs/review/security-review.md`. It found no critical finding. Its one important and four minor findings, each verified:
+1. **Important: an output could still be taken out with its receipt.** A bundle whose output's write receipt was said deleted under retention, with the output and its entry removed, verified: `operation.succeeded` may be absent, and an absent payload cannot be read to see that it was a write's. Fixed in both places:
+   - retention keeps a receipt only for an operation proposed for `artifact.write` whose receipt names the output exactly as its row records it (path, version, media type, SHA-256); any other receipt is content, whatever its shape;
+   - the verifier finds each result's operation from the attempt before it (`operation.dispatching`, `attempt.started` or `operation.unknown`, whose payloads retention never deletes; a run carries one operation at a time), and refuses a bundle that says a write's result was deleted.
+
+   Tests: `q21_bundle_a_write_receipt_said_deleted_is_reported` (a read's result deleted verifies, the write's does not) and `an_outputs_write_receipt_stays_when_the_runs_content_goes` (now 7 of 8 deleted: another tool's look-alike, another path, version, media type, SHA-256 or output, and an output read back with its text).
+2. **Minor: a plan step's bundle with its plan stream removed whole verifies**, as a task on its own: the run's chain does not name its plan run. Recorded as a limit, not fixed (`docs/bundle.md`, "What a bundle does not prove"). Naming the plan run in the run's own chain would change `run.created` for every run; it can be proposed if Silviu wants it.
+3. **Minor: a status that only looks like the chain's could pass**, and a status other than an end was not checked. Fixed: `run.status` must be the status the stream's last status event leaves the run in (every change of a run's status appends one), and `delego-verify` shows invisible formatting characters as `\u{..}` too. Tests: `q21_bundle_a_manifest_that_says_another_end_or_a_lower_class_is_reported` (a look-alike `SUCCEEDED`, `ACTIVE` for a queued run), the executable on a look-alike status, and `control_characters_are_shown_not_sent_to_the_terminal`.
+4. **Minor: an output's path, version and media type in the manifest were tied to nothing.** Fixed: the verifier compares the whole entry with its receipt (`WrittenOutput` holds every field). Test: `q21_bundle_an_outputs_entry_that_says_other_than_its_receipt_is_reported`.
+5. **Minor: a row of spaces in `delego-verify`'s summary line**, from a lost line continuation. Fixed.
+
+   Its notes, done: `starts` accepts items only for `plan.items_retried`, as `docs/bundle.md` says (the unit test checks it); step 7 names the non-empty fields and the two-receipt rule; `docs/bundle.md` says that a stop between the rename and the record leaves an unrecorded bundle. And the check-all run after the first review's fixes found two exports of one run in the same second refused, the second's name being taken (`q21_bundle_exported_before_a_retention_sweep_still_verifies_after_it` with failpoints): a taken name now gets `-2` to `-9`. Test: `q21_bundle_a_name_taken_gets_the_next_free_one`.
+
+**Not covered here.**
+- A plan step's bundle with its plan stream removed whole verifies as a task's on its own (second review, finding 2).
+- The run's exact data class is not in its chain, so a bundle that verifies shows a class no lower than its contexts', not the pinned one (`docs/bundle.md`, "What a bundle proves").
+- Why a payload is absent is the manifest's word: the verifier checks that it could be, not that it was (the same section).
+- An output recorded as the run's whose write was cut off before its receipt is not in its bundle, which proves only what the chain records.
+
 ## T7.11 — Diagnostics
 
 - **Settings → Engine** shows:

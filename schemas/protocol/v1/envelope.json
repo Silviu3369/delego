@@ -172,7 +172,9 @@
         "update.state",
         "retention.get",
         "retention.set",
-        "retention.state"
+        "retention.state",
+        "run.export",
+        "run.exported"
       ],
       "type": "string"
     }

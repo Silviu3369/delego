@@ -1,8 +1,40 @@
 {
+  "$defs": {
+    "ChainHead": {
+      "additionalProperties": false,
+      "description": "A stream's event and its hash, as a head kept outside the database names them.",
+      "properties": {
+        "hash": {
+          "description": "Lowercase hexadecimal SHA-256.",
+          "type": "string"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "hash"
+      ],
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Body of `events.verify`.",
   "properties": {
+    "head": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ChainHead"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A head of the stream kept elsewhere (M7 T7.10: a run bundle exported earlier): the\nstream's event at `seq` must still have this hash. The chain alone cannot see its newest\nevents cut off; a head kept outside the database can (architecture.md §15.1)."
+    },
     "stream": {
       "description": "A run id or a workspace id.",
       "type": "string"

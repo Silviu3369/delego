@@ -117,11 +117,16 @@ try {
     $installed = Start-Process -FilePath $Installer -ArgumentList "/S", "/NS", "/D=$installDir" -Wait -PassThru
     if ($installed.ExitCode -ne 0) { Fail "the installer exited with $($installed.ExitCode)" }
     $files = (Get-ChildItem -LiteralPath $installDir -Recurse -File | ForEach-Object { $_.FullName.Substring($installDir.Length + 1) } | Sort-Object) -join ", "
-    if ($files -ne "delego-desktop.exe, delego-engine.exe, uninstall.exe") { Fail "installed: $files" }
+    if ($files -ne "delego-desktop.exe, delego-engine.exe, delego-verify.exe, uninstall.exe") { Fail "installed: $files" }
     $registered = Get-ItemProperty $uninstallKey
     if ($registered.DisplayVersion -ne $version) { Fail "registered version $($registered.DisplayVersion), not $version" }
     if ($registered.InstallLocation.Trim('"') -ne $installDir) { Fail "registered at $($registered.InstallLocation)" }
     Write-Output "installed: $files; registered as Delego $version"
+
+    Write-Output "== the installed verifier runs on its own (M7 T7.10)"
+    $verifier = Start-Process -FilePath (Join-Path $installDir "delego-verify.exe") -ArgumentList $refusedDir -Wait -PassThru -WindowStyle Hidden
+    if ($verifier.ExitCode -ne 1) { Fail "the verifier exited with $($verifier.ExitCode) for a folder that is not a bundle, not 1" }
+    Write-Output "a folder that is not a bundle does not verify, exit code 1"
 
     $engine = Join-Path $installDir "delego-engine.exe"
     Write-Output "== the installed engine starts Core on a test data folder"

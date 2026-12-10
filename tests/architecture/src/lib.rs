@@ -84,6 +84,9 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
     // Update packages (M7 T7.7, ADR-030): the check that decides what code is installed, on its
     // own, so its review covers all of it.
     ("delego-package", Allowed::Only(&[])),
+    // Run bundles and their verifier (M7 T7.10): only the chain's hashing and RFC 8785, so the
+    // verifier needs nothing else of Delego.
+    ("delego-bundle", Allowed::Only(&["delego-domain"])),
     // The developer's package signer (M7 T7.7): the release key in Credential Manager. Never part
     // of Delego.
     (
@@ -187,6 +190,7 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
             "delego-tools",
             "delego-runtime",
             "delego-package",
+            "delego-bundle",
         ]),
     ),
     (

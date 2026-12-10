@@ -147,6 +147,9 @@ pub const COMMANDS: &[&str] = &[
     // M7 T7.9: retention, a plain setting that widens nothing.
     "retention_get",
     "retention_set",
+    // M7 T7.10: "Export proof…" on a task's page. The folder is chosen in the shell's dialog;
+    // the WebView names the run only, and sees the proof's folder by its own name.
+    "run_export_choose",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -704,6 +707,11 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             parse::<BackupArgs>(args)?;
             return Err(dialog_command());
         }
+        // M7 T7.10: the proof's folder comes from the shell's dialog (`export_run_to`).
+        "run_export_choose" => {
+            export_args(args)?;
+            return Err(dialog_command());
+        }
         // M7 T7.4: answered by the shell itself, never sent to Core as they come.
         "workspace_get" | "workspace_new" => {
             parse::<WorkspaceArgs>(args)?;
@@ -840,19 +848,30 @@ pub fn answer(prepared: &Prepared, answer: &Envelope) -> Result<Value, Rejection
     if prepared.answer_kind.starts_with("backup.") {
         name_backup_folders(&mut body);
     }
+    if prepared.answer_kind == "run.exported"
+        && let Some(Value::String(folder)) = body.get_mut("folder")
+    {
+        *folder = own_name(folder);
+    }
     Ok(serde_json::json!({"kind": answer.message.kind(), "body": body}))
+}
+
+/// A folder's own name, never the path to it (security.md §7).
+fn own_name(folder: &str) -> String {
+    folder
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// A backup's folder as the WebView may see it (M7 T7.3, security.md §7): its own name, never
 /// the path to it, in the backups of `backup.made`, `backup.listing` and `backup.verified`.
+/// A proof's folder too, in `run.exported` (M7 T7.10).
 fn name_backup_folders(body: &mut Value) {
     let name = |backup: &mut Value| {
         if let Some(Value::String(folder)) = backup.get_mut("folder") {
-            *folder = folder
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or_default()
-                .to_string();
+            *folder = own_name(folder);
         }
     };
     if let Some(backup) = body.get_mut("backup") {
@@ -2610,6 +2629,44 @@ pub enum Pick {
     RestoreFolder,
     /// One update package (`.delego-package`, M7 T7.8).
     UpdatePackage,
+    /// A folder for a task's proof, outside Delego's data folder (M7 T7.10), with the task's data
+    /// class: the proof holds its content in clear, and the dialog says at which class
+    /// (independent review, finding 5).
+    ProofFolder(ProofClass),
+}
+
+/// The data class a proof's dialog names (M7 T7.10): one of Delego's four, or unknown when Core
+/// does not say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofClass {
+    Public,
+    Internal,
+    Confidential,
+    Secret,
+    Unknown,
+}
+
+impl ProofClass {
+    fn of(name: Option<&str>) -> ProofClass {
+        match name {
+            Some("PUBLIC") => ProofClass::Public,
+            Some("INTERNAL") => ProofClass::Internal,
+            Some("CONFIDENTIAL") => ProofClass::Confidential,
+            Some("SECRET") => ProofClass::Secret,
+            _ => ProofClass::Unknown,
+        }
+    }
+
+    /// How the dialog names the class.
+    pub fn words(self) -> &'static str {
+        match self {
+            ProofClass::Public => "PUBLIC",
+            ProofClass::Internal => "INTERNAL",
+            ProofClass::Confidential => "CONFIDENTIAL",
+            ProofClass::Secret => "SECRET",
+            ProofClass::Unknown => "unknown",
+        }
+    }
 }
 
 /// Shows the native dialog for a `Pick` and answers, once the person has closed it, with the
@@ -2639,6 +2696,19 @@ struct InboxArgs {}
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BackupArgs {}
+
+/// The WebView's arguments of `run_export_choose` (M7 T7.10): the run, never a folder.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportArgs {
+    run_id: String,
+}
+
+fn export_args(args: Value) -> Result<ExportArgs, Rejection> {
+    let asked: ExportArgs = parse(args)?;
+    check_identifier("run_id", &asked.run_id)?;
+    Ok(asked)
+}
 
 fn document_args(args: Value) -> Result<DocumentArgs, Rejection> {
     let asked: DocumentArgs = parse(args)?;
@@ -2745,6 +2815,44 @@ pub async fn backup_to(
     let prepared = Prepared {
         message: Message::BackupMake(delego_protocol::BackupMake { to: Some(to) }),
         answer_kind: "backup.made",
+    };
+    let envelope = link
+        .request(prepared.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&prepared, &envelope)
+}
+
+/// Exports a task's proof for the WebView ("Export proof…", M7 T7.10): the arguments are
+/// checked, the run's data class asked of Core (`run.get`), then the person chooses the folder
+/// in the shell's native dialog, which names that class, and only then is `run.export` sent with
+/// the run and that folder. Core writes a new folder inside it; the WebView sees that folder by
+/// its own name.
+pub async fn export_run_to(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    let asked = export_args(args)?;
+    let state = link
+        .request(Message::RunGet(RunGet {
+            run_id: asked.run_id.clone(),
+        }))
+        .await
+        .map_err(link_rejection)?;
+    let class = match &state.message {
+        Message::RunState(state) => ProofClass::of(state.pinned["data_class"].as_str()),
+        Message::Error(error) => return Err(core_rejection(error)),
+        _ => ProofClass::Unknown,
+    };
+    let choice = choose(Pick::ProofFolder(class))?.await.unwrap_or(None);
+    let to = chosen(choice, "no folder was chosen; no proof was written")?;
+    let prepared = Prepared {
+        message: Message::RunExport(delego_protocol::RunExport {
+            run_id: asked.run_id,
+            to,
+        }),
+        answer_kind: "run.exported",
     };
     let envelope = link
         .request(prepared.message.clone())
@@ -3805,6 +3913,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// M7 T7.10 (independent review, finding 5): the proof's dialog names one of Delego's four
+    /// classes, or says it does not know, never a word Core's answer chose.
+    #[test]
+    fn a_proofs_dialog_names_a_known_class_or_unknown() {
+        assert_eq!(ProofClass::of(Some("CONFIDENTIAL")).words(), "CONFIDENTIAL");
+        assert_eq!(ProofClass::of(Some("PUBLIC")).words(), "PUBLIC");
+        assert_eq!(ProofClass::of(Some("INTERNAL")).words(), "INTERNAL");
+        assert_eq!(ProofClass::of(Some("SECRET")).words(), "SECRET");
+        assert_eq!(ProofClass::of(Some("confidential")), ProofClass::Unknown);
+        assert_eq!(ProofClass::of(Some("TOP SECRET")).words(), "unknown");
+        assert_eq!(ProofClass::of(None), ProofClass::Unknown);
+    }
+
     #[test]
     fn every_listed_command_has_a_mapping() {
         for command in COMMANDS {
@@ -3962,6 +4083,18 @@ mod tests {
             let generic = prepare(command, json!({})).expect_err("needs the dialog");
             assert_eq!(generic.code, "dialog_command", "{command}");
         }
+        // M7 T7.10: the run is named, the folder never.
+        for args in [
+            json!({"run_id": "r1", "to": "C:\\Proofs"}),
+            json!({"to": "C:\\Proofs"}),
+            json!({"run_id": "a b"}),
+            json!({}),
+        ] {
+            let refused = prepare("run_export_choose", args).expect_err("refused");
+            assert_eq!(refused.code, "invalid_argument");
+        }
+        let generic = prepare("run_export_choose", json!({"run_id": "r1"})).expect_err("dialog");
+        assert_eq!(generic.code, "dialog_command");
         let class = prepare("document_choose", json!({"data_class": "CONFIDENTIAL"}))
             .expect_err("needs the dialog");
         assert_eq!(class.code, "dialog_command");

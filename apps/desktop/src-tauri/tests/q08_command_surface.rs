@@ -18,7 +18,7 @@
 
 use delego_client::CoreLink;
 use delego_client::shell::ConfirmationText;
-use delego_client::shell::{EnteredKey, Installer, KeyFor, KeyPrompt, Pick};
+use delego_client::shell::{EnteredKey, Installer, KeyFor, KeyPrompt, Pick, ProofClass};
 use delego_client::wire::{read_envelope, reply, write_envelope};
 use delego_desktop::{ChoosePath, PromptKey, ShowConfirmation, StartUpdate, StoreKey};
 use delego_protocol::{
@@ -28,8 +28,9 @@ use delego_protocol::{
     InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing, MemoryRejected,
     Message, PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView, PlanView,
     ProviderAdded, ProviderResume, ProviderResumed, ProviderView, RoutineEnabled, RoutineShown,
-    RoutineView, ServerToolView, SkillImported, SkillView, ToolDecision, ToolEnabled, ToolListing,
-    ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView, ToolView, change_subject,
+    RoutineView, RunState, ServerToolView, SkillImported, SkillView, ToolDecision, ToolEnabled,
+    ToolListing, ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView, ToolView,
+    change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -439,6 +440,34 @@ impl FakeCore {
                                                 checked_at_ms: Some(1),
                                                 problems: Some(Vec::new()),
                                             },
+                                        })
+                                    }
+                                    // M7 T7.10: the run whose proof is exported, of class
+                                    // CONFIDENTIAL, then the proof in the folder chosen.
+                                    Message::RunGet(get) => Message::RunState(RunState {
+                                        run_id: get.run_id.clone(),
+                                        goal: "Report on Q3".to_string(),
+                                        status: "SUCCEEDED".to_string(),
+                                        waiting_reason: None,
+                                        cancel_requested: false,
+                                        detail: json!({}),
+                                        pinned: json!({"data_class": "CONFIDENTIAL"}),
+                                        follows: None,
+                                        follow_ups: Vec::new(),
+                                        content_deleted: None,
+                                    }),
+                                    Message::RunExport(export) => {
+                                        Message::RunExported(delego_protocol::RunExported {
+                                            bundle_id: "bundle".to_string(),
+                                            run_id: export.run_id.clone(),
+                                            folder: format!(
+                                                "{}\\delego-proof-20261209T100000Z-0190a000",
+                                                export.to
+                                            ),
+                                            data_class: "CONFIDENTIAL".to_string(),
+                                            exported_at_ms: 1,
+                                            streams: Vec::new(),
+                                            artifacts: 1,
                                         })
                                     }
                                     Message::InboxAdd(add) => Message::InboxAdded(InboxAdded {
@@ -1006,6 +1035,9 @@ fn valid(command: &str) -> (Value, &'static str) {
         // M7 T7.9: retention, a plain setting.
         "retention_get" => (json!({}), "retention.get"),
         "retention_set" => (json!({"run_content": "DAYS_30"}), "retention.set"),
+        // M7 T7.10: the run from the WebView, the folder from the shell's dialog, which names
+        // the run's class Core gives first.
+        "run_export_choose" => (json!({"run_id": run}), "run.get"),
         // M5 T5.6: the shell first reads the table from Core.
         "table_save_csv" => (json!({"artifact_id": run}), "artifact.get"),
         "grant_list" => (json!({}), "grant.list"),
@@ -1925,6 +1957,11 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
         ("backup_now", json!({"to": "C:\\Users\\me\\Backups"})),
         ("backup_verify", json!({"folder": "C:\\Users\\me\\Backups"})),
         ("backup_verify", json!({})),
+        (
+            "run_export_choose",
+            json!({"run_id": "r", "to": "C:\\Users\\me\\Proofs"}),
+        ),
+        ("run_export_choose", json!({})),
     ] {
         let refused = invoke(&main, command, json!({"args": args}), LOCAL).expect_err("refused");
         assert_eq!(refused["code"], "invalid_argument", "{command} {refused}");
@@ -1994,6 +2031,43 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
         "{backed_up}"
     );
 
+    // M7 T7.10: "Export proof…": the run from the WebView, its class from Core, named in the
+    // shell's dialog (independent review, finding 5), the folder from that dialog; the answer
+    // names the proof's folder by its own name only.
+    let exported = invoke(
+        &main,
+        "run_export_choose",
+        json!({"args": {"run_id": "0190a000-0000-7000-8000-000000000000"}}),
+        LOCAL,
+    )
+    .expect("exported");
+    assert_eq!(
+        shown.lock().expect("log").last(),
+        Some(&Pick::ProofFolder(ProofClass::Confidential))
+    );
+    let asked = core.received();
+    assert!(
+        matches!(&asked[asked.len() - 2].message, Message::RunGet(get)
+            if get.run_id == "0190a000-0000-7000-8000-000000000000"),
+        "the run's class is asked of Core before the dialog"
+    );
+    match &core.received().last().expect("sent").message {
+        Message::RunExport(export) => {
+            assert_eq!(export.run_id, "0190a000-0000-7000-8000-000000000000");
+            assert_eq!(export.to, folder.join("q3.md").to_str().expect("path"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(exported["kind"], "run.exported", "{exported}");
+    assert_eq!(
+        exported["body"]["folder"],
+        "delego-proof-20261209T100000Z-0190a000"
+    );
+    assert!(
+        !exported.to_string().contains("private-folder"),
+        "{exported}"
+    );
+
     // The person closed the dialog without choosing: nothing reaches Core.
     let before = core.received().len();
     let none: ChoosePath = Arc::new(|_, _| None);
@@ -2008,6 +2082,18 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
     let refused = invoke(&nothing, "backup_choose", json!({"args": {}}), LOCAL).expect_err("none");
     assert_eq!(refused["code"], "not_chosen", "{refused}");
     assert_eq!(core.received().len(), before, "nothing reached Core");
+    // For a proof, only the read of the run's class, before the dialog, reached Core.
+    let refused = invoke(
+        &nothing,
+        "run_export_choose",
+        json!({"args": {"run_id": "r"}}),
+        LOCAL,
+    )
+    .expect_err("none");
+    assert_eq!(refused["code"], "not_chosen", "{refused}");
+    let after = core.received();
+    assert_eq!(after.len(), before + 1, "only the run's class was asked");
+    assert!(matches!(&after[before].message, Message::RunGet(_)));
 }
 
 /// A prompt in which the person types `typed` (or cancels, with `None`), counting the prompts.

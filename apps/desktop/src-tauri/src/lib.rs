@@ -120,6 +120,7 @@ pub fn native_chooser() -> ChoosePath {
             "Documents Delego reads (*.md, *.txt, *.csv, *.json)",
             "*.md;*.txt;*.csv;*.json",
         )];
+        let proof_title;
         let choice = match pick {
             Pick::Document => delego_win::files::Choice::File {
                 title: "Delego: add a document",
@@ -140,6 +141,18 @@ pub fn native_chooser() -> ChoosePath {
             Pick::RestoreFolder => delego_win::files::Choice::Folder {
                 title: "Delego: choose the backup to restore (a delego-backup-… folder)",
             },
+            // M7 T7.10: "Export proof…"; Core refuses a folder inside its data folder. The title
+            // names the task's data class (independent review, finding 5).
+            Pick::ProofFolder(class) => {
+                proof_title = format!(
+                    "Delego: choose a folder for this task's proof (it holds the task's content \
+                     in clear; data class: {})",
+                    class.words()
+                );
+                delego_win::files::Choice::Folder {
+                    title: &proof_title,
+                }
+            }
             // M7 T7.8: an update package; Core copies and checks it before anything else.
             Pick::UpdatePackage => delego_win::files::Choice::File {
                 title: "Delego: install an update from a file",
@@ -738,6 +751,18 @@ async fn backup_choose<R: Runtime>(
     shell::backup_to(link.inner(), args, &ask).await
 }
 
+/// Writes a task's proof into a folder the person chooses in the native dialog (M7 T7.10).
+#[tauri::command]
+async fn run_export_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::export_run_to(link.inner(), args, &ask).await
+}
+
 /// Whether this data folder has no workspace yet (M7 T7.4).
 #[tauri::command]
 async fn workspace_get(link: Link<'_>, args: Value) -> Answer {
@@ -1048,6 +1073,7 @@ pub fn build<R: Runtime>(
             update_choose,
             retention_get,
             retention_set,
+            run_export_choose,
             plan_stop,
             plan_retry,
             plan_propose,

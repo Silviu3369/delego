@@ -5,7 +5,10 @@
 //! on its stream:
 //! - what each model call answered, with its sealed provider state, and what each tool returned
 //!   (the payloads of `operation.succeeded`); the receipt of an action outside the computer
-//!   (class R3) is kept, because it says what Delego did there;
+//!   (class R3) is kept, because it says what Delego did there; so is the receipt of an output's
+//!   write (an `artifact.write` operation's, naming an output of the workspace exactly as its row
+//!   records it), which holds nothing the output does not keep (M7 T7.10, Silviu, 10 Dec 2026):
+//!   it ties the output in a run bundle to the run's chain;
 //! - the agent's questions (`run.waiting` for `USER_INPUT`) and the person's answers
 //!   (`run.input_provided`).
 //!
@@ -35,6 +38,7 @@
 use crate::LedgerError;
 use crate::dispatch::append_with_payload;
 use crate::events::StreamId;
+use delego_domain::outputs::{OUTPUT_WRITE_TOOL, written_output};
 use delego_domain::{EventId, OperationId, PlanRunId, RunId, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -210,7 +214,9 @@ pub fn delete_run_content(
         for (id, kind, body) in run_content(tx, run)? {
             let kept = if kind == "operation.succeeded" {
                 let operation = operation_of(&body)?;
-                if is_outside_action(tx, run, operation, &classes)? {
+                if is_outside_action(tx, run, operation, &classes)?
+                    || names_an_output(tx, workspace, run, operation, &body)?
+                {
                     continue;
                 }
                 usage_of(tx, operation, &body)?
@@ -309,6 +315,46 @@ fn operation_of(body: &Value) -> Result<OperationId, LedgerError> {
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| corrupt("a receipt's operation"))
+}
+
+/// Whether `body`, the receipt of `operation`, is an output's write receipt to keep (M7 T7.10,
+/// Silviu, 10 Dec 2026): the operation was proposed for the write tool (`OUTPUT_WRITE_TOOL`),
+/// and the receipt (`delego_domain::outputs`) names an output of `workspace` with exactly the
+/// path, version, media type and SHA-256 its row records. Its size is that of those bytes. Any
+/// other receipt is content like any other, whatever its shape: only the write tool's receipts,
+/// which mirror the output's row and hold no text, escape retention.
+fn names_an_output(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    run: RunId,
+    operation: OperationId,
+    body: &Value,
+) -> Result<bool, LedgerError> {
+    let Some(output) = written_output(body) else {
+        return Ok(false);
+    };
+    let proposed = operation_payload(tx, run, operation, "operation.proposed")?;
+    if proposed
+        .as_ref()
+        .and_then(|proposed| proposed["tool"]["id"].as_str())
+        != Some(OUTPUT_WRITE_TOOL)
+    {
+        return Ok(false);
+    }
+    let stored: Option<(Vec<u8>, String, i64, String)> = tx
+        .query_row(
+            "SELECT sha256, path_id, version, media_type FROM artifacts
+             WHERE id = ?1 AND workspace_id = ?2",
+            params![output.artifact_id, workspace.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(stored.is_some_and(|(sha256, path, version, media_type)| {
+        delego_domain::chain::hex(&sha256) == output.sha256
+            && path == output.path
+            && version == output.version
+            && media_type == output.media_type
+    }))
 }
 
 /// Whether `operation` was an action outside the computer (class R3), whose receipt is kept

@@ -2,7 +2,9 @@
 
 use delego_domain::{Clock, EventId, RunId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::events::{event_document, event_hash, genesis_hash};
-use delego_ledger::{Ledger, LedgerError, NewEvent, StreamId, events_after, verify_chain};
+use delego_ledger::{
+    Ledger, LedgerError, NewEvent, StreamId, events_after, head_problem, verify_chain,
+};
 use delego_storage::rusqlite::{Connection, params};
 use delego_storage::{Database, StorageError};
 use proptest::prelude::*;
@@ -286,6 +288,68 @@ fn q21_chain_detects_a_deleted_last_event_only_through_the_count() {
         .expect("delete");
     let check = verify_chain(&raw(&path), &stream).expect("check");
     assert_eq!((check.events, check.broken), (2, None));
+}
+
+/// M7 T7.10: the head a run bundle recorded is what reveals the newest events cut off, and a
+/// chain rewritten from an event on.
+#[test]
+fn q21_a_head_kept_elsewhere_reveals_the_newest_events_cut_off() {
+    let (database, path) = fresh_database("head");
+    let stream = run_stream(&Ledger::new(&database), 3);
+    let head: (i64, Vec<u8>) = raw(&path)
+        .query_row(
+            "SELECT seq, hash FROM events WHERE stream_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![stream.as_text()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("head");
+    let hash: [u8; 32] = head.1.clone().try_into().expect("32 bytes");
+    assert_eq!(
+        head_problem(&raw(&path), &stream, head.0, &hash).expect("check"),
+        None
+    );
+    // A head older than the stream's newest event: later events extend it.
+    let first: Vec<u8> = raw(&path)
+        .query_row(
+            "SELECT hash FROM events WHERE stream_id = ?1 AND seq = 1",
+            params![stream.as_text()],
+            |row| row.get(0),
+        )
+        .expect("first");
+    let first: [u8; 32] = first.try_into().expect("32 bytes");
+    assert_eq!(
+        head_problem(&raw(&path), &stream, 1, &first).expect("check"),
+        None
+    );
+    // Another hash at the head's seq: rewritten.
+    assert_eq!(
+        head_problem(&raw(&path), &stream, 1, &hash).expect("check"),
+        Some(
+            "event seq 1 is not the one the head kept elsewhere names: the chain was rewritten \
+             at or before it"
+                .to_string()
+        )
+    );
+
+    raw(&path)
+        .execute(
+            "DELETE FROM events WHERE stream_id = ?1 AND seq = 3",
+            params![stream.as_text()],
+        )
+        .expect("delete");
+    assert_eq!(
+        verify_chain(&raw(&path), &stream).expect("check").broken,
+        None,
+        "the chain alone sees nothing"
+    );
+    assert_eq!(
+        head_problem(&raw(&path), &stream, head.0, &hash).expect("check"),
+        Some(
+            "the head kept elsewhere is seq 3, but the chain ends at seq 2: its newest events \
+             were cut off"
+                .to_string()
+        )
+    );
 }
 
 #[test]

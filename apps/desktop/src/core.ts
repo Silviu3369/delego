@@ -94,7 +94,9 @@ export type Command =
   | "update_choose"
   // M7 T7.9: retention, a plain setting.
   | "retention_get"
-  | "retention_set";
+  | "retention_set"
+  // M7 T7.10: "Export proof...": the folder is chosen in the shell's dialog.
+  | "run_export_choose";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -202,6 +204,29 @@ export type RetentionState = { run_content: string; choices: string[]; logs_days
 
 /** M7 T7.9: that a task's content, or a plan run's notes, were deleted under retention. */
 export type ContentDeleted = { deleted_at_ms: number; rule_days: number };
+
+/** M7 T7.10: one stream of a task's proof: the task's own, or its plan run's. */
+export type BundleStreamView = {
+  stream: "RUN" | "PLAN";
+  stream_id: string;
+  events: number;
+  head_seq: number;
+  head_hash: string;
+  payloads: number;
+  payloads_deleted: number;
+  payloads_left_out: number;
+};
+
+/** M7 T7.10: a task's proof, written and checked whole; its folder by its own name only. */
+export type RunExported = {
+  bundle_id: string;
+  run_id: string;
+  folder: string;
+  data_class: string;
+  exported_at_ms: number;
+  streams: BundleStreamView[];
+  artifacts: number;
+};
 
 /** M7 T7.8: the shell's answer once the installer started; the window closes right after. */
 export type UpdateStarted = { version: string; from_version: string };

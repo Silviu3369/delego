@@ -7,8 +7,10 @@
 
 pub mod canonical;
 mod capability;
+pub mod chain;
 mod classes;
 mod ids;
+pub mod outputs;
 mod status;
 mod taint;
 mod time;

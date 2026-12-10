@@ -71,7 +71,7 @@ Exact commands, recorded at T0.9 and kept current. Prerequisites and explanation
 rustup toolchain install                       # the toolchain pinned in rust-toolchain.toml
 cargo build --workspace
 cargo run -p delego-engine -- --role core --data-dir target/delego-data   # Core; it starts its worker
-cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit|brief <file>, run list, run show|watch|cancel|check <id>, run answer <id> <step> <text>, approval list, grant list|revoke <id> (M5 T5.17), events verify <run>, artifact list|show <id>, passage show <source> <n>, watchlist show|set [<kind>:<id>...]
+cargo run -p delego-engine -- --role ctl --data-dir target/delego-data health   # also: task submit|brief <file>, run list, run show|watch|cancel|check <id>, run answer <id> <step> <text>, run export <id> <folder> (M7 T7.10: its proof, outside the data folder), approval list, grant list|revoke <id> (M5 T5.17), events verify <run> [--head <bundle>] (M7 T7.10: also against a bundle's head), artifact list|show <id>, passage show <source> <n>, watchlist show|set [<kind>:<id>...]
 cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <backup folder>   # M7 T7.4: only into a folder with no database and no Core; checks every file first
 # providers (T2.8): provider add <id> --protocol <family> --base-url <url> --auth none|bearer|x-api-key [--credential delego/provider/<name>] [--locality LOCAL|LAN|REMOTE];
 #   provider list | show <id> | models <id> | test <id> <model> | enable <id> | disable <id> | remove <id> (M5 T5.20: for good, its key deleted) | resume <id> (M7 T7.4: after save-key.ps1, the runs waiting for its key go on); model enable <provider> <model> [--context-window N] (M5 T5.5);
@@ -132,6 +132,9 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test migration   # migrations behind a backup (M7 T7.5, gate Q16's part): as M6 left it, a failed migration, a full disk, an older Delego
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test retention   # retention (M7 T7.9): 91 days gone, 89 kept, a running run never swept, a backup waited for, never, a sweep cut off, logs
 cargo test -p delego-ledger --test retention     # what a run's content is, R3 receipts kept, tombstones that verify, plan notes, the rule (M7 T7.9)
+cargo run -p delego-bundle --bin delego-verify -- <bundle folder>   # M7 T7.10: checks a run bundle with nothing else of Delego (docs/bundle.md); exit 1 and the first problem when it does not verify
+cargo test -p delego-bundle                      # run bundles (M7 T7.10, gate Q21's part): written and verified, each change at its first broken item, the verifier from a folder with no data folder
+cargo test -p delego-engine --features dev-approvals,dev-fakes --test bundle   # run bundles through ctl (M7 T7.10): verified copied elsewhere, changed, a plan step's, before a retention sweep, --head
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test restore   # restore (M7 T7.4, gate Q15's part): an empty folder only, a changed byte refused, a pending approval and a run in flight recover, a new model segment
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test toolservers   # tool servers added, reviewed, refreshed, removed against the fake MCP server (M5 T5.11)
 cargo test -p delego-mcp --test client          # the MCP client against its fake server, both eras (M5 T5.11)

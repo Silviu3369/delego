@@ -97,4 +97,6 @@ pub const COMMANDS: &[&str] = &[
     // M7 T7.9: retention, a plain setting.
     "retention_get",
     "retention_set",
+    // M7 T7.10: "Export proof…": the folder chosen in the shell's dialog.
+    "run_export_choose",
 ];

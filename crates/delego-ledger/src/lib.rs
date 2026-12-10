@@ -6,6 +6,7 @@ pub mod catalogue;
 pub mod digest;
 pub mod dispatch;
 pub mod events;
+pub mod export;
 pub mod leases;
 pub mod memory;
 pub mod operations;
@@ -35,8 +36,9 @@ pub use dispatch::{
 };
 pub use events::{
     BrokenLink, ChainCheck, Ledger, LedgerError, NewEvent, StoredEvent, StreamId, events_after,
-    verify_chain,
+    head_problem, verify_chain,
 };
+pub use export::{Absent, ExportedArtifact, ExportedStream, RunExport, run_export};
 pub use leases::{Lease, claim, lease_holder, release, renew};
 pub use memory::{
     MEMORY_SOURCES_MAX, MEMORY_STATEMENT_MAX_CHARS, MemoryNote, MemoryProposal, MemoryRecord,

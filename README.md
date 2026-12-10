@@ -133,9 +133,11 @@ bash ci/package.sh
 ```
 
 It builds the engine and the desktop in release, with no test-support feature, and makes `target/release/bundle/nsis/Delego_<version>_x64-setup.exe`. Then it prints what the installer puts where:
-- the desktop and the engine, into `%LOCALAPPDATA%\Programs\Delego` by default;
+- the desktop, the engine and `delego-verify.exe` (M7 T7.10), into `%LOCALAPPDATA%\Programs\Delego` by default;
 - for the current user, with no administrator;
 - never into a data folder.
+
+A copy of `delego-verify.exe` is also left beside the installer, for whoever checks a task's proof without installing Delego.
 
 The first time, it downloads NSIS 3.13 and Tauri's NSIS plugin into `target/.tauri` and checks their SHA-256 (`docs/dependencies.md`); after that it needs no network. Windows warns about an unknown publisher on the first install until packages carry an Authenticode signature (ADR-030, before a public release).
 
@@ -146,6 +148,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ci\package-install-test.ps1
 ```
 
 Installing for real: run the installer and keep its folder. Uninstalling (Settings → Apps → Installed apps → Delego) removes the programs and leaves the data folder, `%LOCALAPPDATA%\Delego`, as it is.
+
+### Check a task's proof
+
+A task's proof (a run bundle, M7 T7.10) is exported from its page ("Export proof…") or with `ctl run export <run> <folder>`, into a folder outside the data folder. Anyone can check it with nothing else of Delego:
+
+```powershell
+delego-verify.exe <bundle folder>
+```
+
+It prints "The bundle verifies." or the first thing that does not. `docs/bundle.md` gives the same check by hand, with any SHA-256 tool and RFC 8785. `ctl events verify <run> --head <bundle>` checks that the database still holds what the bundle recorded.
 
 ### Sign the update package
 

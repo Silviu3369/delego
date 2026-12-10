@@ -287,11 +287,14 @@ pub enum Message {
     RetentionGet(RetentionGet),
     RetentionSet(RetentionSet),
     RetentionState(RetentionState),
+    // M7 T7.10: run bundles.
+    RunExport(RunExport),
+    RunExported(RunExported),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 170] = [
+    pub const KINDS: [&'static str; 172] = [
         "error",
         "health.get",
         "health.status",
@@ -462,6 +465,8 @@ impl Message {
         "retention.get",
         "retention.set",
         "retention.state",
+        "run.export",
+        "run.exported",
     ];
 
     /// The `kind` field for this message.
@@ -637,6 +642,8 @@ impl Message {
             Message::RetentionGet(_) => "retention.get",
             Message::RetentionSet(_) => "retention.set",
             Message::RetentionState(_) => "retention.state",
+            Message::RunExport(_) => "run.export",
+            Message::RunExported(_) => "run.exported",
         }
     }
 
@@ -813,6 +820,8 @@ impl Message {
             Message::RetentionGet(body) => serde_json::to_value(body),
             Message::RetentionSet(body) => serde_json::to_value(body),
             Message::RetentionState(body) => serde_json::to_value(body),
+            Message::RunExport(body) => serde_json::to_value(body),
+            Message::RunExported(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
     }
@@ -1023,6 +1032,8 @@ impl Message {
             "retention.get" => parse("retention.get", body).map(Message::RetentionGet),
             "retention.set" => parse("retention.set", body).map(Message::RetentionSet),
             "retention.state" => parse("retention.state", body).map(Message::RetentionState),
+            "run.export" => parse("run.export", body).map(Message::RunExport),
+            "run.exported" => parse("run.exported", body).map(Message::RunExported),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -2625,6 +2636,52 @@ pub struct RetentionSweep {
     pub failed: u64,
 }
 
+/// Body of `run.export` (M7 T7.10, architecture.md §15.1): writes the run's bundle, its proof,
+/// into a new folder inside `to`, a full path to an existing folder outside Delego's data folder.
+/// The desktop's shell sends `to` from the Windows folder dialog; the WebView never names a path.
+/// A bundle holds the run's content in clear, at its data class: the window says so before the
+/// person chooses where it goes. Answered with `run.exported`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunExport {
+    pub run_id: String,
+    pub to: String,
+}
+
+/// One stream of an exported bundle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BundleStreamView {
+    /// `RUN`, or `PLAN` for the plan run the run was a step of.
+    pub stream: String,
+    pub stream_id: String,
+    pub events: u64,
+    /// The head: its last event's `seq` and hash.
+    pub head_seq: i64,
+    pub head_hash: String,
+    /// Payloads in the bundle; deleted under retention before the export; left out (notes
+    /// other tasks of the plan posted).
+    pub payloads: u64,
+    pub payloads_deleted: u64,
+    pub payloads_left_out: u64,
+}
+
+/// Body of `run.exported`: the bundle, which verified before its folder got its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunExported {
+    pub bundle_id: String,
+    pub run_id: String,
+    /// Its folder. The desktop's WebView is given only the folder's own name, never a path
+    /// (security.md §7).
+    pub folder: String,
+    /// The data class of what it holds: the run's.
+    pub data_class: String,
+    pub exported_at_ms: i64,
+    pub streams: Vec<BundleStreamView>,
+    pub artifacts: u64,
+}
+
 /// Body of `retention.state`: the rule, the choices Settings offers, how many days logs are
 /// kept, and the last sweep.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2740,6 +2797,20 @@ pub struct SkillTrial {
 pub struct EventsVerify {
     /// A run id or a workspace id.
     pub stream: String,
+    /// A head of the stream kept elsewhere (M7 T7.10: a run bundle exported earlier): the
+    /// stream's event at `seq` must still have this hash. The chain alone cannot see its newest
+    /// events cut off; a head kept outside the database can (architecture.md §15.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<ChainHead>,
+}
+
+/// A stream's event and its hash, as a head kept outside the database names them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainHead {
+    pub seq: i64,
+    /// Lowercase hexadecimal SHA-256.
+    pub hash: String,
 }
 
 /// Body of `events.verified`.
@@ -2748,8 +2819,12 @@ pub struct EventsVerify {
 pub struct EventsVerified {
     pub stream: String,
     pub events: u64,
-    /// Where the chain breaks, if it does.
+    /// Where the chain breaks, if it does; or, when a head was given, how the stream differs
+    /// from it.
     pub broken: Option<String>,
+    /// The `seq` of the head checked, when one was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_seq: Option<i64>,
 }
 
 /// Body of `worker.hello`: no fields.

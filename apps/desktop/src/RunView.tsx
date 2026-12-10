@@ -7,6 +7,7 @@ import { ApprovalRow } from "./Approvals";
 import { useBriefFlow, useModels } from "./Assign";
 import { BriefCard } from "./Brief";
 import { Conversation } from "./Conversation";
+import { ProofCard } from "./Proof";
 import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill, Untrusted } from "./ui";
 import { connectionText, reportOf, stepsOf, usageOf, useRun, type Step } from "./useRun";
 import { useWatchlist } from "./Watchlist";
@@ -766,6 +767,8 @@ export function RunView({
             </section>
           )}
           {!report && finished && pinned?.handover && <CheckView runId={runId} skill={pinned?.skill?.id} />}
+          {/* M7 T7.10: the task's proof, once it ended. */}
+          {finished && <ProofCard runId={runId} dataClass={pinned?.data_class} />}
 
           <details className="block timeline-box">
             <summary className="block-title">{`Timeline (${run.events.length} events)`}</summary>

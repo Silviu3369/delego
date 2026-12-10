@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "BundleStreamView": {
+      "additionalProperties": false,
+      "description": "One stream of an exported bundle.",
+      "properties": {
+        "events": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "head_hash": {
+          "type": "string"
+        },
+        "head_seq": {
+          "description": "The head: its last event's `seq` and hash.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "payloads": {
+          "description": "Payloads in the bundle; deleted under retention before the export; left out (notes\nother tasks of the plan posted).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "payloads_deleted": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "payloads_left_out": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "`RUN`, or `PLAN` for the plan run the run was a step of.",
+          "type": "string"
+        },
+        "stream_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "stream_id",
+        "events",
+        "head_seq",
+        "head_hash",
+        "payloads",
+        "payloads_deleted",
+        "payloads_left_out"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `run.exported`: the bundle, which verified before its folder got its name.",
+  "properties": {
+    "artifacts": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "bundle_id": {
+      "type": "string"
+    },
+    "data_class": {
+      "description": "The data class of what it holds: the run's.",
+      "type": "string"
+    },
+    "exported_at_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "folder": {
+      "description": "Its folder. The desktop's WebView is given only the folder's own name, never a path\n(security.md §7).",
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "streams": {
+      "items": {
+        "$ref": "#/$defs/BundleStreamView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "bundle_id",
+    "run_id",
+    "folder",
+    "data_class",
+    "exported_at_ms",
+    "streams",
+    "artifacts"
+  ],
+  "title": "RunExported",
+  "type": "object"
+}

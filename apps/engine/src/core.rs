@@ -776,6 +776,11 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 let answer = state.backup_request(&envelope).await;
                 write_envelope(&mut pipe, &answer).await
             }
+            // M7 T7.10: a bundle copies the run's payloads and artifacts.
+            Message::RunExport(_) => {
+                let answer = state.export_request(&envelope).await;
+                write_envelope(&mut pipe, &answer).await
+            }
             // M7 T7.8: copying and checking a package takes its time.
             Message::UpdateCheck(check) => {
                 let answer = reply(&envelope, state.check_update(check).await);
@@ -963,7 +968,7 @@ impl CoreState {
             Message::GrantRevoke(revoke) => {
                 crate::grants::revoke(&self.database, self.workspace, revoke, self.now())
             }
-            Message::EventsVerify(verify) => self.verify(&verify.stream),
+            Message::EventsVerify(verify) => self.verify(verify),
             Message::ProviderAdd(add) => self
                 .widening(&request.message, client)
                 .and_then(|()| self.add_provider(add)),
@@ -1332,6 +1337,40 @@ impl CoreState {
         if making {
             self.remember(request, &answer);
         }
+        answer
+    }
+
+    /// `run.export` (M7 T7.10): written and checked on a blocking thread, as it copies the run's
+    /// payloads and artifacts; Core goes on serving meanwhile. A bundle written is remembered as
+    /// any change, so a request sent again gets the same answer, not a second bundle.
+    async fn export_request(&self, request: &Envelope) -> Envelope {
+        if let Some(answer) = self.remembered(request.id) {
+            return answer;
+        }
+        let Message::RunExport(export) = request.message.clone() else {
+            return reply(
+                request,
+                Message::Error(ErrorBody {
+                    code: ErrorCode::Internal,
+                    message: "not an export".to_string(),
+                }),
+            );
+        };
+        let (database, workspace, data, now) = (
+            self.database.clone(),
+            self.workspace,
+            self.data.clone(),
+            self.now(),
+        );
+        let result = tokio::task::spawn_blocking(move || {
+            crate::bundle::export(&database, workspace, &data, &export, now)
+        })
+        .await
+        .unwrap_or_else(|error| Err(internal(error)));
+        let message =
+            result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
+        let answer = reply(request, message);
+        self.remember(request, &answer);
         answer
     }
 
@@ -3032,7 +3071,8 @@ impl CoreState {
         }))
     }
 
-    fn verify(&self, stream: &str) -> Result<Message, Refusal> {
+    fn verify(&self, verify: &delego_protocol::EventsVerify) -> Result<Message, Refusal> {
+        let stream = verify.stream.as_str();
         let reader = self.database.reader().map_err(internal)?;
         // M6 T6.1: a plan run of this workspace has a stream of its own; any other id is a run's.
         let plan_run = stream
@@ -3053,12 +3093,21 @@ impl CoreState {
                 format!("no events in stream `{stream}`"),
             ));
         }
+        let mut broken = check
+            .broken
+            .map(|link| format!("seq {}: {}", link.seq, link.reason));
+        // M7 T7.10: a head kept elsewhere (a run bundle exported earlier) reveals what the chain
+        // alone cannot, its newest events cut off; checked once the chain itself holds.
+        if let Some(head) = &verify.head
+            && broken.is_none()
+        {
+            broken = crate::bundle::head_problem(&self.database, &stream_id, head.seq, &head.hash)?;
+        }
         Ok(Message::EventsVerified(EventsVerified {
             stream: stream.to_string(),
             events: check.events as u64,
-            broken: check
-                .broken
-                .map(|link| format!("seq {}: {}", link.seq, link.reason)),
+            broken,
+            head_seq: verify.head.as_ref().map(|head| head.seq),
         }))
     }
 

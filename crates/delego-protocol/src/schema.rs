@@ -30,9 +30,9 @@ use crate::message::{
     PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, ProviderResume, ProviderResumed,
     RetentionGet, RetentionSet, RetentionState, RoutineAdd, RoutineAdded, RoutineDisable,
     RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet, RoutineList, RoutineListing,
-    RoutineShown, RoutineUpdate, RoutineUpdated, SkillTrial, SkillWrite, SkillWritten, ToolDisable,
-    ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall,
-    UpdateReady, UpdateState,
+    RoutineShown, RoutineUpdate, RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite,
+    SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked,
+    UpdateGet, UpdateInstall, UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -405,6 +405,10 @@ enum Kind {
     RetentionSet,
     #[serde(rename = "retention.state")]
     RetentionState,
+    #[serde(rename = "run.export")]
+    RunExport,
+    #[serde(rename = "run.exported")]
+    RunExported,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -623,5 +627,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("retention.get.json", value(schema_for!(RetentionGet))),
         ("retention.set.json", value(schema_for!(RetentionSet))),
         ("retention.state.json", value(schema_for!(RetentionState))),
+        ("run.export.json", value(schema_for!(RunExport))),
+        ("run.exported.json", value(schema_for!(RunExported))),
     ]
 }

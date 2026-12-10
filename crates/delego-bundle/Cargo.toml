@@ -1,0 +1,26 @@
+[package]
+name = "delego-bundle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Run bundles (M7 T7.10, architecture.md §15.1, gate Q21): one run's proof exported to a folder,
+# and the verifier that checks it with nothing else of Delego. Only the chain's hashing
+# (`delego_domain::chain`), RFC 8785 and SHA-256: no database, no Core, no network.
+[lib]
+path = "src/lib.rs"
+
+# The verifier (Silviu, 9 Dec 2026): built by ci/package.sh beside the installer, and installed
+# beside Delego.
+[[bin]]
+name = "delego-verify"
+path = "src/main.rs"
+
+[dependencies]
+delego-domain = { path = "../delego-domain" }
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

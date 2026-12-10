@@ -4,7 +4,7 @@
   "description": "Body of `events.verified`.",
   "properties": {
     "broken": {
-      "description": "Where the chain breaks, if it does.",
+      "description": "Where the chain breaks, if it does; or, when a head was given, how the stream differs\nfrom it.",
       "type": [
         "string",
         "null"
@@ -14,6 +14,14 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "head_seq": {
+      "description": "The `seq` of the head checked, when one was given.",
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "stream": {
       "type": "string"

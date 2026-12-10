@@ -464,6 +464,12 @@ pub enum RunCommand {
     Check {
         id: String,
     },
+    /// Writes the run's bundle, its proof (M7 T7.10): a new folder inside `folder`, which must be
+    /// outside the data folder. It holds the run's content in clear, at its data class.
+    Export {
+        id: String,
+        folder: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -669,8 +675,14 @@ pub enum Answer {
 
 #[derive(Debug, Subcommand)]
 pub enum EventsCommand {
-    /// Verifies the hash chain of a stream (a run id).
-    Verify { stream: String },
+    /// Verifies the hash chain of a stream (a run id). With `--head <bundle folder>` (M7
+    /// T7.10), also that the stream still holds the head a run bundle exported earlier recorded:
+    /// what the chain alone cannot see, its newest events cut off. The bundle is checked first.
+    Verify {
+        stream: String,
+        #[arg(long)]
+        head: Option<PathBuf>,
+    },
 }
 
 /// Opens the pipe and checks the server: the current user first, then this executable.
@@ -899,6 +911,48 @@ async fn update_probe(
     Ok(line)
 }
 
+/// The head a run bundle recorded of `stream` (M7 T7.10), once the bundle verifies.
+fn head_of(bundle: &std::path::Path, stream: &str) -> Result<delego_protocol::ChainHead, String> {
+    let verified = delego_bundle::verify(bundle)
+        .map_err(|problem| format!("the bundle {} does not verify: {problem}", bundle.display()))?;
+    let found = verified
+        .streams
+        .iter()
+        .find(|held| held.stream_id == stream)
+        .ok_or_else(|| {
+            format!(
+                "the bundle {} holds no stream `{stream}`; it holds the run {}",
+                bundle.display(),
+                verified.run_id
+            )
+        })?;
+    Ok(delego_protocol::ChainHead {
+        seq: found.head_seq,
+        hash: found.head_hash.clone(),
+    })
+}
+
+/// The data class `run show` gives the run, if Core knows the run.
+async fn data_class_of(paths: &Paths, run: &str) -> Result<Option<String>, String> {
+    let mut pipe = connect(paths).await?;
+    write_envelope(
+        &mut pipe,
+        &request(Message::RunGet(RunGet {
+            run_id: run.to_string(),
+        })),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let answer = read_envelope(&mut pipe)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Core closed the connection")?;
+    Ok(match answer.message {
+        Message::RunState(state) => state.pinned["data_class"].as_str().map(str::to_string),
+        _ => None,
+    })
+}
+
 fn absolute(path: &std::path::Path) -> Result<String, String> {
     std::path::absolute(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
@@ -936,6 +990,19 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }
         CtlCommand::Run(RunCommand::Cancel { id }) => {
             Message::RunCancel(RunCancel { run_id: id.clone() })
+        }
+        CtlCommand::Run(RunCommand::Export { id, folder }) => {
+            // Said before anything is written (M7 T7.10).
+            if let Some(class) = data_class_of(&paths, id).await? {
+                eprintln!(
+                    "The proof holds this task's content in clear, at its data class {class}: \
+                     anyone who can open the folder can read it."
+                );
+            }
+            Message::RunExport(delego_protocol::RunExport {
+                run_id: id.clone(),
+                to: absolute(folder)?,
+            })
         }
         CtlCommand::Run(RunCommand::Answer { id, step, answer }) => Message::RunAnswer(RunAnswer {
             run_id: id.clone(),
@@ -1136,9 +1203,13 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             description: description.clone(),
             confirmed: None,
         }),
-        CtlCommand::Events(EventsCommand::Verify { stream }) => {
+        CtlCommand::Events(EventsCommand::Verify { stream, head }) => {
             Message::EventsVerify(EventsVerify {
                 stream: stream.clone(),
+                head: head
+                    .as_deref()
+                    .map(|bundle| head_of(bundle, stream))
+                    .transpose()?,
             })
         }
         CtlCommand::Provider(ProviderCommand::Add {
@@ -1416,6 +1487,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::ProviderModelList(listed) if listed.error.is_some() => return Ok(1),
             Message::RunChecked(checked) if !checked.passed => return Ok(1),
             Message::BackupVerified(verified) if !verified.ok => return Ok(1),
+            Message::EventsVerified(verified) if verified.broken.is_some() => return Ok(1),
             Message::RunEvents(events) if watching && !events.finished => continue,
             _ => return Ok(0),
         }

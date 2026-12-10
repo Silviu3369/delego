@@ -22,6 +22,7 @@ members = [
     "crates/delego-win",
     "crates/delego-observability",
     "crates/delego-package",
+    "crates/delego-bundle",
     "crates/delego-testkit",
     "tests/architecture",
     "tools/package-signer",

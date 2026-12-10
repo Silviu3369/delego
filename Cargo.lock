@@ -729,6 +729,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "delego-bundle"
+version = "0.7.0"
+dependencies = [
+ "delego-domain",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "delego-client"
 version = "0.7.0"
 dependencies = [
@@ -768,6 +777,7 @@ version = "0.7.0"
 dependencies = [
  "proptest",
  "serde_json",
+ "sha2 0.11.1",
  "uuid",
 ]
 
@@ -777,6 +787,7 @@ version = "0.7.0"
 dependencies = [
  "clap",
  "delego-artifacts",
+ "delego-bundle",
  "delego-client",
  "delego-domain",
  "delego-ledger",

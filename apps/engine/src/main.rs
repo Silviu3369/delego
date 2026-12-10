@@ -7,6 +7,7 @@ mod agents;
 mod approvals;
 mod backup;
 mod brief;
+mod bundle;
 mod catalogue;
 mod clock;
 mod core;

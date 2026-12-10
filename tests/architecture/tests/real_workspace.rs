@@ -19,7 +19,8 @@ fn another_checkout(dir: &Path) -> bool {
 }
 
 /// The binaries whose release builds must not contain test code.
-const RELEASE_BINARIES: &[&str] = &["delego-engine", "delego-desktop"];
+/// `delego-bundle` builds `delego-verify`, installed beside them (M7 T7.10).
+const RELEASE_BINARIES: &[&str] = &["delego-engine", "delego-desktop", "delego-bundle"];
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 

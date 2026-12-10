@@ -622,6 +622,110 @@ fn a_run_with_nothing_to_delete_is_not_said_to_have_lost_any() {
     );
 }
 
+/// M7 T7.10 (Silviu, 10 Dec 2026): the receipt of an output's write holds no content, only what
+/// the output itself keeps, and it is what ties the output in a run bundle to the run's chain. It
+/// stays when the run's content goes, as long as the operation was the write tool's and its
+/// receipt names an output of the workspace exactly as the output's row records it. A receipt of
+/// the same shape from another tool, naming no such output, or naming it with another SHA-256,
+/// path, version or media type, and an output read back with its text, are content like any
+/// other (second independent review, finding 1).
+#[test]
+fn an_outputs_write_receipt_stays_when_the_runs_content_goes() {
+    let mut s = setup("outputs");
+    let artifact = "0190a000-0000-7000-8000-0000000000a1";
+    let (w, r) = (s.workspace.to_string(), s.run.to_string());
+    s.database
+        .writer()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO artifacts (id, workspace_id, run_id, version, sha256, media_type,
+                                        taint, path_id, created_at)
+                 VALUES (?1, ?2, ?3, 1, ?4, 'application/json', 0, 'reports/q3.json', 1)",
+                params![artifact, w, r, vec![0xab_u8; 32]],
+            )?;
+            Ok(())
+        })
+        .expect("artifact");
+    let written = |sha256: String, id: &str| {
+        json!({"artifact_id": id, "path": "reports/q3.json", "version": 1,
+               "media_type": "application/json", "sha256": sha256, "bytes": 44})
+    };
+    let write_tool = || tool("artifact.write", SideEffectClass::R2);
+    let read_tool = || tool("fake.read", SideEffectClass::R1);
+    let write = proposed(&s, "w1", OperationKind::Tool, write_tool());
+    succeed(
+        &s,
+        write,
+        Basis::ClassDefault,
+        written("ab".repeat(32), artifact),
+    );
+    let other_hash = proposed(&s, "w2", OperationKind::Tool, write_tool());
+    succeed(
+        &s,
+        other_hash,
+        Basis::ClassDefault,
+        written("cd".repeat(32), artifact),
+    );
+    let no_output = proposed(&s, "w3", OperationKind::Tool, write_tool());
+    succeed(
+        &s,
+        no_output,
+        Basis::ClassDefault,
+        written("ab".repeat(32), "0190a000-0000-7000-8000-0000000000ff"),
+    );
+    let mut renamed = written("ab".repeat(32), artifact);
+    renamed["path"] = json!("reports/q4.json");
+    let other_path = proposed(&s, "w4", OperationKind::Tool, write_tool());
+    succeed(&s, other_path, Basis::ClassDefault, renamed);
+    let mut later = written("ab".repeat(32), artifact);
+    later["version"] = json!(2);
+    let other_version = proposed(&s, "w5", OperationKind::Tool, write_tool());
+    succeed(&s, other_version, Basis::ClassDefault, later);
+    let mut html = written("ab".repeat(32), artifact);
+    html["media_type"] = json!("text/html");
+    let other_type = proposed(&s, "w6", OperationKind::Tool, write_tool());
+    succeed(&s, other_type, Basis::ClassDefault, html);
+    // Another tool's answer in the very shape of the write's receipt.
+    let look_alike = proposed(&s, "r0", OperationKind::Tool, read_tool());
+    succeed(
+        &s,
+        look_alike,
+        Basis::ClassDefault,
+        written("ab".repeat(32), artifact),
+    );
+    let read_back = proposed(&s, "r1", OperationKind::Tool, read_tool());
+    let mut with_text = written("ab".repeat(32), artifact);
+    with_text["text"] = json!("Revenue grew 12% in the secret quarter.");
+    succeed(&s, read_back, Basis::ClassDefault, with_text);
+    reclaim_and_finish(&mut s);
+
+    let at = days_after(91);
+    assert_eq!(sweep_run(&s, 90, at), Some(7));
+    assert_eq!(
+        receipt(&s, write),
+        Some(written("ab".repeat(32), artifact)),
+        "the output's write receipt stays"
+    );
+    for gone in [
+        other_hash,
+        no_output,
+        other_path,
+        other_version,
+        other_type,
+        look_alike,
+        read_back,
+    ] {
+        assert_eq!(receipt(&s, gone), None);
+    }
+    let reader = s.database.reader().expect("reader");
+    assert_eq!(
+        verify_chain(&reader, &StreamId::Run(s.run))
+            .expect("verify")
+            .broken,
+        None
+    );
+}
+
 /// The sweep's lookups read one stream by its index, never the whole events table (M7 T7.9
 /// review, findings 4 and 8): a deletion's transaction stays short, and the scheduler's look at
 /// the last sweep stays cheap, however long Delego has run.

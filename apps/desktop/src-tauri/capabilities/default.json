@@ -79,6 +79,7 @@
     "allow-backup-now",
     "allow-backup-choose",
     "allow-backup-verify",
+    "allow-run-export-choose",
     "allow-workspace-get",
     "allow-workspace-new",
     "allow-restore-choose",

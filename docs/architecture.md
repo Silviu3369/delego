@@ -331,6 +331,7 @@ delego/
 │   ├── delego-win/            # the ONLY crate allowed `unsafe`: pipe ACLs, process identity, DPAPI
 │   ├── delego-observability/  # tracing setup, redaction
 │   ├── delego-package/        # update packages: the signed manifest and its check (M7 T7.7)
+│   ├── delego-bundle/         # run bundles and delego-verify.exe (M7 T7.10)
 │   └── delego-testkit/        # scripted model double, fake tools, failpoints
 ├── schemas/                   # generated JSON Schemas (do not hand-edit; protocol: schemas/protocol/v1/)
 ├── fuzz/                      # cargo-fuzz targets, standalone, NOT a workspace member (needs nightly)
@@ -361,6 +362,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-client` | protocol, win | the pipe client of `ctl`, the worker and the desktop shell: the server check, the frames (Core uses them too), the shell's link to Core (T3.1) |
 | `delego-observability` | domain | tracing and redaction; no remote export |
 | `delego-package` | — | update packages (M7 T7.7): the signed manifest and the check of a package; reviewed independently like the security-critical crates |
+| `delego-bundle` | domain | run bundles (M7 T7.10): their format, how they are written and checked, and the `delego-verify` executable; only the chain's hashing and RFC 8785 from Delego |
 | `delego-signer` (`tools/package-signer`) | package, win | the developer's signer: the release key in Credential Manager; never part of Delego |
 | `delego-skills` | domain, storage | import, validation, digests |
 | `delego-memory` | domain, storage | |
@@ -936,6 +938,20 @@ The chain is tamper-evident, not tamper-proof: same-user code can rewrite the wh
 
 A **run bundle** (export, M7) is a directory or archive holding the run's events, context manifests, receipts, the artifacts it produced and their hashes, plus a small manifest with the chain head. A documented verification procedure (and a small verifier) checks it without Delego's database (Q21).
 
+**As built (M7 T7.10).** A bundle is a folder; `docs/bundle.md` gives its layout and the procedure to check one by hand with a SHA-256 tool and RFC 8785.
+
+- **Contents.**
+  - The run's stream: `run/events.jsonl`, and its payloads byte for byte as `run/payloads/<seq>.json`. Context manifests and receipts are payloads of the run's events.
+  - For a plan step, its plan run's stream too, in `plan/`, with its content except the notes other steps posted and the moves other steps made (Silviu, 9 and 10 Dec 2026).
+  - The outputs the run's write receipts name, as `artifacts/<sha256>` (`delego_domain::outputs` recognises a write receipt for the ledger and the verifier alike). An output whose write the chain does not record is not in it.
+  - `manifest.json`, written last: each stream's head, Delego's version, the export time, the run's status and data class, the payloads that are absent and why (deleted under retention with their tombstone's time and rule, or left out), and the artifacts with their SHA-256.
+- **Reading and writing.** `delego_ledger::run_export` reads it all in one read transaction. Core holds the content store for a copy meanwhile (§11.4), so neither retention nor reconciliation deletes anything during the export. Core writes the folder as `.partial-<name>`, checks it whole with the verifier's own code, renames it, and records `run.exported` on the workspace's stream. A bundle that cannot be renamed or recorded is removed and the export refused. Core's refusals of an export name no folder.
+- **The verifier.** `crates/delego-bundle` holds the format and the check. It depends only on `delego-domain`, whose `chain` module is the one definition of an event's hash, shared with the ledger. It reports the first thing that does not verify: the manifest; a stream's chain (an event changed, deleted, inserted or moved, or the global order broken); the head against the manifest; a payload missing, changed, present though listed absent, or listed absent though neither retention deletes it nor is it another step's note or move; a plan stream that does not start the run; the run's status against the status its chain's last status event leaves it in, and its data class below a context its chain records; an output missing, changed, named by no write receipt, named by one that says another path, version, media type or size, or named by one and not in the bundle; a write receipt said deleted; a file the bundle does not account for. So the manifest says nothing the chain does not tie down, except the exact class, why a payload is absent, and whether a plan step's plan stream was taken out (`docs/bundle.md`, "What a bundle proves"). `delego-verify` shows control characters and invisible formatting characters of a bundle as `\u{..}`, never to the terminal as they are.
+- **Delivery.** The `delego-verify.exe` binary is built by `ci/package.sh`, installed beside Delego and left beside the installer (Silviu, 9 Dec 2026).
+- **Requests.** `run.export` carries a run and a full path to an existing folder outside the data folder. The desktop's "Export proof…" asks Core for the run's data class (`run.get`), then gets that folder from the Windows folder dialog (`Pick::ProofFolder`), whose title names the class, never from the WebView, and the WebView sees the new folder by its own name only.
+- **Independent reviews** (10 Dec 2026, `docs/milestones/M7-daily-use-hardening.md`, T7.10): the first's eight findings, the second's five on the fixes, and what was done with each.
+- **Cut-off events.** `events.verify` accepts a head kept elsewhere (`ctl events verify <run> --head <bundle>`). The stream must still hold that event with that hash, which reveals the newest events cut off. Gate Q21: `crates/delego-bundle/tests/verify.rs` and `apps/engine/tests/bundle.rs` (`q21_bundle_*`).
+
 ---
 
 ## 16. Command Center
@@ -976,7 +992,7 @@ As built (M7 T7.9; Silviu, 9 Dec 2026, on what a run's content is):
   - the payload of each `operation.succeeded`: what a model answered (its text, its tool calls, its usage and its sealed provider state) and what a tool returned;
   - the agent's questions (`run.waiting` for `USER_INPUT`) and the person's answers (`run.input_provided`).
 
-  The receipt of an action outside the computer (an operation of class R3, such as W2's publication commit) is kept: it says what Delego did there. Its class comes from the tool recorded with the proposal (`operation.proposed`). For an operation proposed before tools were recorded, it comes from what authorised it: an approval's subject names its class, and a standing grant names its tool, whose class the run pinned. A tool operation whose class cannot be told keeps its receipt.
+  The receipt of an action outside the computer (an operation of class R3, such as W2's publication commit) is kept: it says what Delego did there. So is the receipt of an output's write (M7 T7.10, Silviu, 10 Dec 2026): the receipt of an operation proposed for `artifact.write` that names an output of the workspace with exactly the path, version, media type and SHA-256 its row records. It holds nothing the output does not keep, and ties the output in a run bundle to the run's chain (§15.1). Any other receipt, whatever its shape, is content like any other. Its class comes from the tool recorded with the proposal (`operation.proposed`). For an operation proposed before tools were recorded, it comes from what authorised it: an approval's subject names its class, and a standing grant names its tool, whose class the run pinned. A tool operation whose class cannot be told keeps its receipt.
 - **A plan run's notes** are its `plan_notes` rows and the payloads of its `plan.note_posted` events.
 - **Kept:**
   - the run and all its events;

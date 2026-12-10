@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+# The event chain's hashes (`chain`, M7 T7.10): one definition for the ledger and the bundle verifier.
+sha2.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
