@@ -795,6 +795,7 @@ Skills written in Agent Studio (M5 T5.13; Silviu, 23 Nov 2026; `apps/engine/src/
 | Run state | Ledger, events, checkpoints | Describes execution, not facts about the user |
 | Curated memory | `memory_items` | Explicitly approved; provenance; correction; supersession; expiry |
 | Knowledge | Versioned sources | Evidence; freshness and access rules apply |
+| Organizational knowledge (M8, ADR-035) | Entities and relations in three tiers | SOURCE imported by code, INFERRED proposed by a model, CONFIRMED by the person; each rests on a document version's row or passage; §13.5 |
 | Artifacts | Immutable versions | Outputs; not automatically verified knowledge |
 
 Working context is a per-call projection, not storage.
@@ -843,6 +844,17 @@ Since M7 T7.13 an item that is a tool's result also names the tool operation tha
 Order: authorised scope → workspace → structured filters → full-text search (SQLite FTS5; verify the bundled SQLite build enables it in M1) → bounded passages packed within a token budget. Authorisation is checked before search and again before materialisation. Forbidden data is excluded before retrieval, never filtered afterwards. Embeddings are added only if a labelled retrieval evaluation shows material misses; an embedding index is derived data, not memory.
 
 As built (M2 T2.13, `delego-retrieval`, migration 0006): every source carries a data class (`PUBLIC` … `SECRET`; sources stored earlier are `INTERNAL`). A source version's text is split once into passages (paragraphs, at most 1200 bytes, cut at a space) kept in `passages` and indexed by an FTS5 external-content table (`unicode61`, diacritics removed); the application keeps the index in step, and passages are never deleted for now. A `Scope` names the workspace, the highest data class the run may read (never above `CONFIDENTIAL`: secret data is not retrievable for a model) and optionally the allowed sources. The scope is part of the search query itself (workspace, class, latest version of each origin, allowed sources), so a forbidden document never matches and never takes a place in the result limit; the query text is reduced to quoted words joined with `OR`, so search syntax in it has no effect. Materialisation checks each hit against the scope again as its text is read (a source replaced by a newer version or no longer allowed is dropped) and packs passages in rank order (bm25) within a token budget estimated at four bytes a token, skipping one that does not fit. The tool that runs it is `workspace.search` (T2.14, §8.3). Not yet: the evidence slot of the context builder.
+
+### 13.5 The entity layer (ADR-035, M8)
+
+An organization's entities (its servers, applications, processes, departments, people, suppliers, contracts: kinds a knowledge schema declares, never code) and the relations between them, as records in the workspace. Each relation has a tier:
+- **SOURCE**: imported by code from a CSV document, with a column map the person confirms in the native confirmation. It rests on its row.
+- **INFERRED**: proposed by a model through `relation.propose` (R2, local), resting on a passage the run's own read tools returned to it. A hint only.
+- **CONFIRMED**: confirmed by the person, in batches, in the native confirmation, or corrected by the person.
+
+A run reads them through `graph.neighbours` (R1, local): up to 3 steps, at most 50, at most the run's data class, never SECRET. A chain of impact is computed by Core over SOURCE and CONFIRMED relations, in the directions the schema declares. The model explains the chain, lists INFERRED relations apart and names the gaps, and a check by code refuses an answer whose affected set differs. A relation whose document has a newer version needs a look and is marked so in answers. Only the person merges two entities. Every change is an event on the workspace stream. M7's retention never deletes them, and a backup holds them.
+
+Planned in M8 (`milestones/M8-organizational-knowledge.md`); built from T8.4.
 
 ---
 
@@ -1037,7 +1049,7 @@ As built (M7 T7.13; ADR-020):
   - *Entity belongs to workspace*: each record holds its workspace, and both its ends are of it.
 - **Bounded and filtered.** At most 2 steps and 50 relations, those of the start first, with `more` when there were more. An end whose data class is `SECRET` is never returned nor gone through, and a `SECRET` start is refused, as its outputs and passages are. Another workspace's records are never read.
 - **Named for a window by Core.** A document by its file name, never its folder. A run's task and a plan's name only when the person wrote them: words an agent proposed are not given, and the item says so (`by_agent`). An account or tool server by the name the person gave it.
-- **No model-proposed relation exists**, so none is shown and none is `INFERRED`.
+- **No model-proposed relation exists**, so none is shown and none is `INFERRED`. From M8 the organization's relations (§13.5, ADR-035) are kept apart from this view: they carry their tiers, and a document's "Related" list and a run's will gain one group for those that rest on it or that it proposed.
 - **The target, measured** (`t713_two_steps_on_ten_thousand_runs_take_at_most_200_ms`): 10,000 generated runs, each with a skill, a model, 4 tools, 3 of 2,000 documents retrieved and 2 included, and an output citing 2, about 140,000 relations. Each item's relations are read one relation at a time through an index that holds the relation, so many of one never push the others out. Two steps from a run took 5.3 ms, from an output 1.7 ms and from a document 12.2 ms on Silviu's computer (10 Dec 2026), against 200 ms. ADR-020 holds: no other storage is needed.
 - **Limits.**
   - A database a retention sweep had already passed before migration 0034 lost the receipts of those runs' reads: their *retrieved* and *included* relations are not found. Their outputs, and what those outputs cite, are.

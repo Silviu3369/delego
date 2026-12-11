@@ -137,6 +137,15 @@ The threat review goes into `security.md` in the same change. It covers a hostil
 
 Done when: Silviu has accepted ADR-035, and `security.md` and `architecture.md` (§17, and a new subsection for the entity layer) say what it decides.
 
+**Status (11 Dec 2026).** Done. Silviu accepted ADR-035 on 11 Dec 2026, with three choices beyond T8.0, each as recommended:
+- **Core computes a chain of impact.** From an entity, Core computes the affected set over SOURCE and CONFIRMED relations, in the directions the knowledge schema declares. The model explains the chain, lists INFERRED relations apart and names the gaps. The answer's check by code refuses an answer whose affected set differs from Core's, so a hostile document or a model's mistake cannot add or hide an affected process.
+- **A relation whose document changed stays in a chain, marked** "its source changed since", and the answer must say so. Another impact, flagged, is better than a hidden one. A re-import or the person's look clears the mark.
+- **An imported name matches** an entity of the same kind after Unicode NFC, trimming and case folding. Other spellings stay two entities until the person merges them.
+
+Written with it:
+- `security.md`: imports, batch confirmations and merges join §5.3's natively confirmed changes, and seven threats join §14's table, each with its control and gate.
+- `architecture.md`: a new §13.5 for the entity layer, a row in §13.1, and in §17 how the organization's relations stay apart from the relationship view.
+
 ## T8.3 — W5's synthetic company and its ground truth
 
 Written before the code it measures, in `fixtures/w5/`. All of it is synthetic: no real company and no real person.

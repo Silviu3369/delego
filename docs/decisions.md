@@ -44,6 +44,7 @@ Statuses: **Accepted** · **Proposed** (decision pending, with the trigger that 
 | 032 | Command Center as an agent platform; watchlist instead of a fixed layout | Accepted |
 | 033 | An operation that waits for its account | Accepted |
 | 034 | Plans: agents that work together under a plan Core runs | Accepted |
+| 035 | The entity layer: an organization's entities and relations, in three tiers | Accepted |
 
 ---
 
@@ -444,3 +445,71 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 - **The gate's workload** is W4 (M6 T6.9).
 
 **History.** 27 Nov 2026: accepted by Silviu, each choice as recommended. M6 started on its own branch while M5's gate waited only for Windows CI and his confirmation of the walkthrough. 28 Nov 2026, after the third independent review (each a narrowing): a plan version also records each step's tools as its task resolves them, with their classes, beside its agent's version; the confirmation (§3) shows those tools, with each step's accounts, their destinations and the version it is handed; a step whose task resolves to other tools when it starts is held, and `plan.start` of that version is refused, as for a changed agent. A step running while its plan waits for the person still moves and posts notes (§7, §8). `artifact.read` (§5) refuses what a coordinated step wrote, until its coordinator succeeded, to a step that does not wait for that coordinator, as the board (§6) hides it. 28 Nov 2026, after the fourth independent review (each a narrowing): a step's recorded tool is also bound by its version, whether it leaves this computer, and the account or server it acts on with that one's destination; once a coordinated step's work is checked, another step reads only the version it recorded; a run's notes, issues and moves are read one run at a time (`plan.run.get`); a failed check is told in Delego's words. 28 Nov 2026, after the fifth independent review (each a narrowing): a step's run started again (rework, its coordinator again, a retry), and a routine's retry, is checked as the first run was, and held on any change; every run pins its tools, and the dispatcher refuses another tool under the same id; a plan run records at most 400 moves and refuses one that changes nothing; `plan.get` and `plan.list` give the latest 20 versions and runs. 29 Nov 2026, after the sixth independent review (each a narrowing): a tool that changed never rewrites an operation that already exists, and a refused call is refused for good; a run started again takes the tools just checked, and one whose task cannot be made now is tried later, not held; a stop is never refused by the move bound; the list of plans names each plan by its summary, and the answers about plans stay within half of one message's limit, a version being at most 256 KiB of steps.
+
+## ADR-035 — The entity layer: an organization's entities and relations, in three tiers
+
+**Status.** Accepted (Silviu, 11 Dec 2026, M8 T8.2; from `ideas.md` I-15's step 1 and his decisions of the same day, M8 T8.0).
+**Problem.** Delego answers from documents one run at a time. It keeps no structure of what an organization is made of: which applications run on which server, which processes depend on them, who owns them, which supplier and contract stand behind them. A question such as "if server X fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?" needs that structure, several steps deep, with the source of every step. Letting a model "know" the structure would make Delego an oracle: its answers could not be checked, a hostile document could plant a dependency, and a confident mistake would look like a fact. The structure must be evidence, like curated memory (ADR-017): proposed by models, kept by the person, each piece resting on a source a person can open.
+**Decision.**
+1. **Records, not a database of their own.** Entities, their names and the relations between them are relational records in SQLite, in their workspace, beside the event log. No graph database (ADR-020) unless the measured traversals of `graph.neighbours` (7) miss their target.
+   - An **entity** has a kind, a name, the other names it is known by, and the sources that state it.
+   - A **relation** joins two entities with a kind. It has a tier (2), the sources it rests on (4), a data class (5), and a status: current, rejected or superseded.
+   - Every change is an event on the workspace stream, in the same transaction, as memory's are. So `events verify` covers them.
+   - A correction is a new version of the same relation. The old one keeps its text with the status superseded.
+   - They are curated records, not a run's content: M7's retention never deletes them, and a backup holds them. The person rejects what is wrong.
+2. **Three tiers, and the only ways into each.**
+   - **SOURCE** comes only from an import by code of a structured document (3). The person confirms the import in the native confirmation.
+   - **INFERRED** comes only from `relation.propose` (6), a model's proposal. It is a hint, never part of a chain of impact (8).
+   - **CONFIRMED** comes only from the person, in the native confirmation: a batch of proposals confirmed together, or the person's own correction.
+   - A tier never rises by itself. Nothing a model does makes a relation SOURCE or CONFIRMED. Rejecting narrows, so it needs no confirmation, as denying an approval does not.
+3. **The import by code.** The person chooses a CSV document of the workspace and a column map: which column names an entity and of which kind, which column names the other end and of which kind, and which relation kind joins them.
+   - Core reads that exact document version with no model. Every cell is text; nothing in it is evaluated.
+   - A name matches an existing entity of the same kind when the two are equal after Unicode NFC, trimming and case folding. Otherwise the import makes a new entity. Two different spellings stay two entities until the person merges them (9).
+   - The native confirmation shows, from Core's record, the document and its version, how many entities and relations the import makes, and the rows it refuses, with their reasons. Its digest binds the document version and the map.
+   - Importing a new version of the same document shows what is added, changed and gone, and is confirmed again. A relation the new version no longer states needs a look (10).
+4. **What a relation rests on.** Every relation rests on at least one source, and at most 10. A source is an exact document version and either a row (SOURCE) or a passage that one of the proposing run's own read tools returned to it (INFERRED), as citations are checked.
+   - A CONFIRMED relation keeps the sources of the proposal it was confirmed from, and records when the person confirmed it.
+   - A correction rests on the sources of what it corrects, and says the words are the person's.
+   - A relation never rests on an artifact, a note or another model's text.
+5. **Data classes.** An entity and a relation have the highest class of the sources they rest on, and an INFERRED one at least its proposing run's class. Nothing SECRET is ever an entity or a relation. A run reads only those at most its own data class, so its model's locality is respected as for retrieval (ADR-016).
+6. **`relation.propose`** (R2, local), like `memory.propose`. A run proposes an entity, a name, a relation, or a merge of two entities, with the passage each rests on. Core accepts a proposal only when all of these hold:
+   - each passage is one the run's own read tools returned to it;
+   - every kind is in the workspace's enabled knowledge schema (11), and a relation joins the kinds its kind allows;
+   - its ends exist, or are proposed in the same call.
+
+   A proposal from a run that read untrusted content is marked tainted, read from the run's record. The same operation's proposal sent again is the same proposal.
+7. **`graph.neighbours`** (R1, local). It starts from an entity and returns its relations up to 3 steps away, of the kinds and tiers asked for.
+   - At most 50, those nearest first, with `more` when there are more.
+   - Only items at most the run's data class, never SECRET, and only of the run's workspace.
+   - Each relation with its tier, its status, whether it needs a look, and its sources named as Delego names documents to models (by file name and version, with the row or passage).
+   - It reads only these records, never the relationship view's records of runs (13).
+   - Its target, measured: 3 steps on a generated workspace of 10,000 entities and 50,000 relations in at most 200 ms (ADR-020).
+8. **A chain of impact is computed by code, not by the model.** The knowledge schema says, for each relation kind, in which direction a dependency runs (11). From an entity, Core computes what depends on it over SOURCE and CONFIRMED relations the run may read. That is the affected set.
+   - The model's answer names its start, explains the chain, lists the INFERRED relations apart as not confirmed, and names the gaps the sources leave.
+   - The answer's check by code (`delego-skills`) refuses one whose affected set differs from what Core computes, one whose chain holds an INFERRED relation, or one that names a relation at a tier it does not have.
+   - So a hostile document, or a model's mistake, can add a hint but never an affected process.
+9. **Two names of one thing.** Only the person merges two entities, in the native confirmation. A model may propose a merge, never make one. Both records are kept and the merge is an event, so the person can undo it. After a merge, the relations of both are read as those of the one kept.
+10. **A changed source.** A relation records the document version it rests on. When that document gets a newer version, added after the relation was last decided, the relation needs a look (derived when it is read, as for memory). It stays in a chain of impact, marked "its source changed since", and the answer must say so. Re-importing the new version, or the person's look, clears it. Validity in the world ("valid from, valid until") is not modelled.
+11. **Knowledge schemas.** A versioned file declares the entity kinds and the relation kinds. For each relation kind it declares the entity kinds it may join and the direction its dependency runs.
+    - It is added and enabled in a workspace like a skill, by its digest. One version is enabled at a time. A record keeps the schema version it was made under.
+    - The core crates read kinds as data. No kind of a workload's schema appears in them: gate Q22 is extended with W5's kinds.
+12. **Unchanged.**
+    - The policy, approvals, grants, data classes, localities and taint.
+    - The native confirmations of ADR-012, to whose list of changes (`security.md` §5.3, item 6) two are added: an import, and a batch confirmation or a merge. Each binds the exact set from Core's record, and `ctl` makes them only in development builds.
+    - Curated memory (ADR-017): a relation is not a memory item, and runs are told relations only through `graph.neighbours`, as data, never as the person's statement.
+13. **Beside the relationship view (ADR-020, M7 T7.13).** The two stay apart. The relationship view projects Delego's own records of runs; these records are the organization's, proposed and confirmed. A document's "Related" list gains one group, the organization's relations that rest on it, and a run's the proposals it made, both within the same bounds. An entity's page shows its relations by tier.
+14. **Outside this ADR.** Teams, identities and permissions per source (I-15's step 2). Connectors that sync, embeddings, contradictions across sources, model-written summaries, and a company-wide edition (I-15's step 3 and research items).
+
+**Consequences.**
+- **Ledger.** Migration 0035 and a `knowledge` module in `delego-ledger`: schemas, entities, names, relations and their versions. Every change is an event on the workspace stream.
+- **Tools.** `relation.propose` and `graph.neighbours` among the built-in tools, behind the dispatcher.
+- **Skills.** `propose-relations` and `impact-analysis`, first-party, with their checks by code in `delego-skills`.
+- **Protocol and desktop.**
+  - The protocol gains knowledge messages, and `ctl knowledge …` commands.
+  - The shell renders two new native confirmations, an import and a batch, and Q8 covers them.
+  - Library gains Knowledge (`ux.md` §4.7).
+- **Gates.** Q25 (knowledge provenance) and Q26 (knowledge accuracy), `quality-gates.md`.
+- **The gate's workload** is W5 (`architecture.md` §1.5).
+- **Unchanged tests.** The policy tests and Q4 to Q6 still pass unchanged.
+
+**History.** 11 Dec 2026: proposed and accepted by Silviu (M8 T8.2), before any of M8's code. He chose, each as recommended: Core computes a chain of impact and the answer's check refuses any difference (8); a relation whose document has a newer version stays in a chain, marked (10); an imported name matches an entity after Unicode NFC, trimming and case folding (3).
