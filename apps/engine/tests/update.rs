@@ -396,7 +396,7 @@ fn q16_an_update_records_its_intent_makes_a_backup_and_stops_core_and_its_worker
     );
     assert_eq!(
         would_start["arguments"],
-        format!("/S /R /ARGS --data-dir \"{}\"", dir.display()),
+        format!("/S /R /UPDATE /ARGS --data-dir \"{}\"", dir.display()),
         "{would_start}"
     );
     assert_eq!(would_start["sha256"], sha256, "{would_start}");

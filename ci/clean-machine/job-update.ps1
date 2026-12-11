@@ -252,6 +252,28 @@ try {
     Open-Place $ui "Settings" { ((Get-WindowText $ui) -split "`n") -contains $running }
     $updated = "Updated from $versionN to $versionNext ("
     Wait-Until $ui $updated { @((Get-WindowText $ui) -split "`n" | Where-Object { $_.StartsWith($updated) }).Count -gt 0 }
+
+    # The update above was started by version N's desktop. From M7 T7.15 the desktop starts the
+    # installer in its update mode (`/UPDATE`), which leaves the shortcuts as the person left
+    # them; version N+1's installer is run here as N+1's desktop will start it for the next
+    # update: Core stopped first, the arguments of `delego_client::shell::installer_arguments`.
+    Step "the next update keeps the shortcuts as the person left them (T7.15)"
+    $desktopLink = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "Delego.lnk"
+    $startLink = Join-Path ([Environment]::GetFolderPath("Programs")) "Delego.lnk"
+    foreach ($link in @($desktopLink, $startLink)) {
+        if (-not (Test-Path -LiteralPath $link)) { Fail "no shortcut $link after the update from $versionN" }
+    }
+    Remove-Item -LiteralPath $desktopLink
+    Stop-From $install
+    $arguments = "/S /R /UPDATE /ARGS --data-dir `"$([IO.Path]::GetFullPath($data))`""
+    $again = Start-Process -FilePath (Join-Path $Work "Delego_N1_setup.exe") -ArgumentList $arguments -Wait -PassThru
+    if ($again.ExitCode -ne 0) { Fail "version N+1's installer in its update mode ended with $($again.ExitCode)" }
+    $ui = (Wait-Desktop $desktopExe 120).Id
+    $null = Wait-Ctl $engine $data @("health") { param($body) if ($body.version -eq $versionNext) { $body } else { $null } } "Core $versionNext did not answer after its installer ran again" 180
+    if (Test-Path -LiteralPath $desktopLink) { Fail "the installer made the removed desktop shortcut again" }
+    if (-not (Test-Path -LiteralPath $startLink)) { Fail "the installer removed the Start menu shortcut" }
+    Write-Host "the removed desktop shortcut stayed removed, the Start menu's is there, and Delego started again"
+
     Write-Json (Join-Path $Out "facts.json") $facts
     Step "job 1 passed"
 } finally {

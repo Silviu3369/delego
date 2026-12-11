@@ -3030,10 +3030,13 @@ pub struct Installer {
 pub type StartInstaller<'a> = dyn Fn(&Installer) -> Result<(), Rejection> + Sync + 'a;
 
 /// The installer's command line after the program: `/S`, NSIS's silent install (NSIS manual
-/// §3.2); `/R`, which Tauri's NSIS template reads to start Delego again once installed, with the
-/// arguments of `/ARGS`: the same data folder, quoted (Tauri's `installer.nsi`, `.onInstSuccess`;
-/// FileFunc's `GetOptions` keeps the quotes, which do not surround the whole value). A Windows
-/// path holds no `"`, and no `/` once made absolute. The Delego the installer starts reads its
+/// §3.2); `/R`, which Tauri's NSIS template reads to start Delego again once installed;
+/// `/UPDATE`, its update mode, which leaves the Start menu and desktop shortcuts as the person
+/// left them instead of making them again (M7 T7.14's rehearsal; Silviu, 11 Dec 2026), and
+/// does not install WebView2, which the version being updated already uses; then the
+/// arguments of `/ARGS`, last, as its value runs to the end: the same data folder, quoted
+/// (Tauri's `installer.nsi`, `.onInstSuccess`; FileFunc's `GetOptions` keeps the quotes, which
+/// do not surround the whole value). A Windows path holds no `"`, and no `/` once made absolute. The Delego the installer starts reads its
 /// arguments by Microsoft's rules, where backslashes right before a `"` escape it: those at the
 /// folder's end (`D:\`, or a folder named with a final `\`) are doubled, so the closing quote
 /// stays one (independent review of T7.8).
@@ -3042,7 +3045,7 @@ pub fn installer_arguments(data_dir: &std::path::Path) -> String {
     let folder = data_dir.display().to_string();
     let final_backslashes = folder.len() - folder.trim_end_matches('\\').len();
     format!(
-        "/S /R /ARGS --data-dir \"{folder}{}\"",
+        "/S /R /UPDATE /ARGS --data-dir \"{folder}{}\"",
         "\\".repeat(final_backslashes)
     )
 }
@@ -5977,30 +5980,33 @@ Returns  passages	with pages.
         }
     }
 
+    /// `/UPDATE` comes before `/ARGS`, whose value runs to the end of the command line: the
+    /// installer then leaves the shortcuts as the person left them (M7 T7.14's rehearsal found
+    /// a removed one put back; Silviu, 11 Dec 2026).
     #[test]
     fn the_installer_runs_silently_and_starts_delego_again_on_the_same_data_folder() {
         let dir = std::path::Path::new(r"C:\Users\me\Delego data");
         assert_eq!(
             installer_arguments(dir),
-            r#"/S /R /ARGS --data-dir "C:\Users\me\Delego data""#
+            r#"/S /R /UPDATE /ARGS --data-dir "C:\Users\me\Delego data""#
         );
         // A relative folder is made absolute, as the installer runs from another folder.
         let relative = installer_arguments(std::path::Path::new("data"));
         let absolute = std::path::absolute("data").expect("absolute");
         assert_eq!(
             relative,
-            format!(r#"/S /R /ARGS --data-dir "{}""#, absolute.display())
+            format!(r#"/S /R /UPDATE /ARGS --data-dir "{}""#, absolute.display())
         );
         // A folder named with a final `\`, or a drive's root: the backslashes before the closing
         // quote are doubled, or the last would make that quote part of the folder's name for the
         // Delego the installer starts (independent review of T7.8).
         assert_eq!(
             installer_arguments(std::path::Path::new(r"D:\DelegoData\")),
-            r#"/S /R /ARGS --data-dir "D:\DelegoData\\""#
+            r#"/S /R /UPDATE /ARGS --data-dir "D:\DelegoData\\""#
         );
         assert_eq!(
             installer_arguments(std::path::Path::new(r"D:\")),
-            r#"/S /R /ARGS --data-dir "D:\\""#
+            r#"/S /R /UPDATE /ARGS --data-dir "D:\\""#
         );
     }
 
