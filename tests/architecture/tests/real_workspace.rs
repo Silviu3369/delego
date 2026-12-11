@@ -214,6 +214,34 @@ fn t711_diagnostics_know_exactly_the_messages_delego_logs() {
     );
 }
 
+/// The workflows under `.github/workflows`.
+fn workflow_files() -> Vec<arch::SourceFile> {
+    let dir = workspace_root().join(arch::WORKFLOWS_DIR);
+    let mut files: Vec<arch::SourceFile> = std::fs::read_dir(&dir)
+        .expect("the workflows' folder")
+        .map(|entry| entry.expect("directory entry is readable").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "yml" || e == "yaml"))
+        .map(|path| read(&path))
+        .collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
+}
+
+#[test]
+fn t714_clean_machine_workflow_runs_only_by_hand() {
+    assert_clean(
+        "manual-only workflows",
+        arch::check_manual_only_workflows(&workflow_files()),
+    );
+}
+
+#[test]
+fn t714_workflow_actions_pinned_to_a_commit() {
+    let files = workflow_files();
+    assert!(files.len() >= 2, "ci.yml and clean-machine.yml are read");
+    assert_clean("pinned actions", arch::check_pinned_actions(&files));
+}
+
 #[test]
 fn no_row_of_spaces_inside_a_string_literal() {
     assert_clean(

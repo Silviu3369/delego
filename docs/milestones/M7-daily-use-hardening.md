@@ -1011,6 +1011,39 @@ Done when: the tests pass and `architecture.md` §17 says what was built.
 
 Done when: one run of the workflow passes on the gate's commit.
 
+**Status (11 Dec 2026).** Built and rehearsed; done once a run of the workflow passes (below). Silviu's decisions (10 Dec 2026):
+- **The pending approval on a clean runner** is made through the real window: a PowerShell script drives the installed release build through UI Automation and the native confirmation, as `ci/ui-suite.sh` does.
+- **The packages reach the runners** as assets of a draft release of the private repository: N's package, N+1's signed package and N+1's `delego-verify.exe`. The workflow downloads them (`ci/clean-machine/assets.ps1`) and refuses an N whose SHA-256 is not T7.8's.
+- **The gate's build is 0.7.1.**
+- **Up to 4 manual runs** of this workflow, though Actions usage is over 50%, after a local rehearsal.
+
+In short:
+- **The workflow** (`.github/workflows/clean-machine.yml`): `workflow_dispatch` only, its actions pinned to full commits; `tests/architecture` refuses another trigger and an action not pinned (`t714_*`). Its token has `contents: write`, the only way a workflow's token reads a draft release; nothing in it writes.
+- **The fake model** (`ci/clean-machine/fake-model.mjs`, Node only, on 127.0.0.1): speaks the first protocol family the window offers, answers the qualification's scenarios as a perfect model would, and three tasks by a marker in their goal. One of them gets opaque provider state with its first call, and its second call is held open while a file exists, so the task is in its model call during the backup and the update.
+- **Job 1** (`ci/clean-machine/job-update.ps1`):
+  - N's installer, taken out of its signed package (magic, size, SHA-256 checked), installed silently into a test folder;
+  - its window: a new workspace from the welcome page, the provider and the account added and confirmed natively, their key and token stored as test values and removed at the end;
+  - the model enabled and qualified (90 calls); a report task; its publication waiting for its approval; a task held in its model call;
+  - a backup to a folder outside the data folder;
+  - the update from N+1's package through Settings, the Windows open dialog and the native confirmation;
+  - then checked: `update show` says `INSTALLED` from 0.7.0 to 0.7.1; `BEFORE_UPDATE` and `BEFORE_MIGRATION` backups exist; the approval waits for the same digest; the held task goes on and ends, its opaque state sent back on the same computer; every chain verifies; the window says which version runs and how the update ended;
+  - N+1 exports the report task's bundle: version N has no export (T7.10 came after it).
+- **Job 2** (`ci/clean-machine/job-restore.ps1`):
+  - first the verifier alone, before anything is installed: the bundle verifies, and a copy with one byte changed is refused;
+  - then N installed, job 1's backup restored into an empty folder, Core started;
+  - then checked: every chain verifies; the artifact and the approval with its digest are there; the key and the token are listed `MISSING`; the held task waits for its provider, and once the key is entered again and the provider resumed, it ends `SUCCEEDED`, with one `model.segment_started` and no opaque state sent to the model;
+  - only N's commands: N has no `database check` and no `run export`.
+- **Rehearsed on Silviu's computer on 11 Dec 2026**, with his yes for the install. Both jobs passed:
+  - job 1 installed 0.7.0 into `target\cm-rehearsal` and updated it to 0.7.1 through the window, started through Explorer, outside any job;
+  - job 2 used N's own programs taken out of its installer, on the same computer (`-SameComputer`: there the sealed state opens, so the task goes on in the same segment).
+  - Delego was uninstalled afterwards; no key, shortcut or registry entry was left.
+- **What the rehearsal found:**
+  - An empty data folder opens on the welcome page (T7.4): Core starts after "Start a new workspace".
+  - The update's installer starts only from a desktop outside any job that forbids leaving it (T7.8, finding 6). A process the Task Scheduler starts is in such a job too, so a script that runs in a job starts the desktop through Explorer, as the Start menu does.
+  - **An update puts the shortcuts back. Not fixed; Silviu is asked.** The shell starts the installer with `/S /R /ARGS`, without the template's `/UPDATE`. A silent install then makes the Start-menu and desktop shortcuts again, even ones the person removed. Nothing else changes: Start with Windows is untouched, as only the uninstaller removes it.
+- **The gate's commit.** The workflow runs on this task's commit. If T7.15 changes Delego's code, it runs once more on the gate's commit.
+- **Its cost** is measured on its first run, below.
+
 ## T7.15 — Gate tests, suites, walkthrough
 
 - **Gate tests by id.** `q15_*`, `q16_*` and `q21_bundle_*` are listed in `quality-gates.md`, so `ci/check-gate-tests.sh` protects them.

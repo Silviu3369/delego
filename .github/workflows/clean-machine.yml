@@ -1,0 +1,107 @@
+# Delego on a clean Windows machine (M7 T7.14): gates Q15 (backup and restore), Q16 (update) and
+# Q21's bundle, with the real installer, the release builds and the real window, on GitHub's
+# fresh Windows runners. Run by hand only, for the gate (docs/milestones/M7-daily-use-hardening.md):
+#   gh workflow run clean-machine --ref main [-f release=<draft release's tag>]
+#
+# Version N (0.7.0, T7.8) and version N+1 (the gate's build) are signed with Delego's release key
+# on Silviu's computer; CI never holds it. Both packages and N+1's verifier are assets of a draft
+# release of this private repository (Silviu, 10 Dec 2026), which only people with push access
+# see: hence `contents: write`, the token's only way to read a draft. Nothing here writes to the
+# repository or the release.
+#
+# Cost: two jobs on fresh runners, measured on the first run (see the milestone).
+# Third-party actions are pinned to a full commit SHA; the tag is in the comment.
+name: clean-machine
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "The draft release holding Delego_<N>.delego-package, Delego_<N+1>.delego-package and delego-verify.exe"
+        required: true
+        default: "m7-clean-machine"
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: "24.20.0"
+  # Version N's package, fixed since T7.8 (9 Dec 2026): any other file is not version N.
+  N_PACKAGE: "Delego_0.7.0.delego-package"
+  N_PACKAGE_SHA256: "2c27234b6418cb01c9e4a27b0490a7b806af3b3638784ffd36859e64dcbf31c0"
+  # The fake model's fixed port: the provider's address is restored with the backup in job 2.
+  MODEL_PORT: "47321"
+
+jobs:
+  update:
+    name: install N, give it work, back up, update to N+1
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: The draft release's assets
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci\clean-machine\assets.ps1 -Repository "${{ github.repository }}" -Release "${{ inputs.release }}" -Into "$env:RUNNER_TEMP\assets"
+
+      - name: Job 1
+        shell: powershell
+        run: |
+          $next = Get-ChildItem "$env:RUNNER_TEMP\assets\Delego_*.delego-package" | Where-Object { $_.Name -ne $env:N_PACKAGE } | Select-Object -First 1
+          ci\clean-machine\job-update.ps1 -NPackage "$env:RUNNER_TEMP\assets\$env:N_PACKAGE" -UpdatePackage $next.FullName -Work "$env:RUNNER_TEMP\work" -Out "$env:RUNNER_TEMP\out" -Port $env:MODEL_PORT
+
+      - name: What job 2 needs, and what to look at
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job1
+          path: |
+            ${{ runner.temp }}/out
+            ${{ runner.temp }}/work/data/logs
+          retention-days: 7
+          if-no-files-found: error
+
+  restore:
+    name: verify the bundle, install N, restore the backup
+    needs: update
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: The draft release's assets
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci\clean-machine\assets.ps1 -Repository "${{ github.repository }}" -Release "${{ inputs.release }}" -Into "$env:RUNNER_TEMP\assets"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: job1
+          path: ${{ runner.temp }}/job1
+
+      - name: Job 2
+        shell: powershell
+        run: |
+          ci\clean-machine\job-restore.ps1 -NPackage "$env:RUNNER_TEMP\assets\$env:N_PACKAGE" -Verifier "$env:RUNNER_TEMP\assets\delego-verify.exe" -From "$env:RUNNER_TEMP\job1\out" -Work "$env:RUNNER_TEMP\work" -Port $env:MODEL_PORT
+
+      - name: What to look at
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job2
+          path: |
+            ${{ runner.temp }}/work/model-calls-job2.jsonl
+            ${{ runner.temp }}/work/data/logs
+          retention-days: 7
+          if-no-files-found: warn

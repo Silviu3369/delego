@@ -1270,6 +1270,105 @@ fn end_of_raw_string(chars: &[char], at: usize) -> Option<usize> {
 // Each rule must be able to fail: synthetic violations.
 // ---------------------------------------------------------------------------------------------
 
+/// The workflows' folder (M7 T7.14).
+pub const WORKFLOWS_DIR: &str = ".github/workflows/";
+
+/// The workflows that run only when someone starts them (`workflow_dispatch`), never on a push
+/// or a pull request: the clean-machine workflow uses about a run of CI's minutes for each of
+/// its two jobs, so it runs for a gate only (M7 T7.14; AGENTS.md's CI usage).
+pub const MANUAL_ONLY_WORKFLOWS: &[&str] = &[".github/workflows/clean-machine.yml"];
+
+/// The keys under a workflow's top-level `on:` block, each once, or `None` when the file has
+/// no `on:` block of its own lines (`on: [push]` written on one line counts as none).
+fn workflow_triggers(content: &str) -> Option<Vec<String>> {
+    let mut lines = content.lines().skip_while(|line| line.trim_end() != "on:");
+    lines.next()?;
+    let mut triggers = Vec::new();
+    for line in lines {
+        let starts_a_key = line
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace() && c != '#');
+        if starts_a_key {
+            break;
+        }
+        let indented = line.len() - line.trim_start().len();
+        let key = line.trim();
+        if indented == 2
+            && !key.starts_with('#')
+            && let Some((name, _)) = key.split_once(':')
+        {
+            triggers.push(name.to_string());
+        }
+    }
+    Some(triggers)
+}
+
+/// Each workflow of [`MANUAL_ONLY_WORKFLOWS`] exists and is started by `workflow_dispatch` only.
+pub fn check_manual_only_workflows(files: &[SourceFile]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for wanted in MANUAL_ONLY_WORKFLOWS {
+        let Some(file) = files.iter().find(|file| file.path == *wanted) else {
+            violations.push(format!("{wanted}: the workflow is missing"));
+            continue;
+        };
+        match workflow_triggers(&file.content) {
+            None => violations.push(format!("{wanted}: no `on:` block of its own lines")),
+            Some(triggers) if triggers == ["workflow_dispatch"] => {}
+            Some(triggers) => violations.push(format!(
+                "{wanted}: started by {triggers:?}; it must run only by hand (`workflow_dispatch` alone)"
+            )),
+        }
+    }
+    violations
+}
+
+/// Whether `reference` (what follows `uses:`) names a third-party action at a full commit:
+/// `owner/repository[/path]@` and 40 lowercase hexadecimal digits. A local action (`./`) is
+/// this repository's own code and needs no pin.
+fn pinned(reference: &str) -> bool {
+    if reference.starts_with("./") {
+        return true;
+    }
+    match reference.split_once('@') {
+        Some((action, commit)) => {
+            action.contains('/')
+                && commit.len() == 40
+                && commit
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        }
+        None => false,
+    }
+}
+
+/// Every action a workflow uses is pinned to a full commit, never to a tag or a branch that
+/// can be moved to other code (docs/security.md's supply chain).
+pub fn check_pinned_actions(files: &[SourceFile]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for file in files
+        .iter()
+        .filter(|file| file.path.starts_with(WORKFLOWS_DIR))
+    {
+        for (index, line) in file.content.lines().enumerate() {
+            let code = line.split(" #").next().unwrap_or(line).trim();
+            let code = code.strip_prefix("- ").unwrap_or(code);
+            let Some(reference) = code.strip_prefix("uses:") else {
+                continue;
+            };
+            let reference = reference.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !pinned(reference) {
+                violations.push(format!(
+                    "{}:{}: `{reference}` is not pinned to a full commit",
+                    file.path,
+                    index + 1
+                ));
+            }
+        }
+    }
+    violations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1281,6 +1380,52 @@ mod tests {
             path: path.to_string(),
             content: content.to_string(),
         }
+    }
+
+    fn workflow(path: &str, content: &str) -> SourceFile {
+        SourceFile {
+            path: path.to_string(),
+            content: content.to_string(),
+        }
+    }
+
+    #[test]
+    fn t714_a_manual_only_workflow_with_another_trigger_is_refused() {
+        let path = MANUAL_ONLY_WORKFLOWS[0];
+        let by_hand = "name: x\non:\n  workflow_dispatch:\n    inputs:\n      release:\n        default: \"a\"\n\npermissions:\n  contents: read\n";
+        assert!(check_manual_only_workflows(&[workflow(path, by_hand)]).is_empty());
+        let also_on_push =
+            "on:\n  # by hand\n  workflow_dispatch:\n  push:\n    branches: [main]\njobs:\n  a:\n";
+        let found = check_manual_only_workflows(&[workflow(path, also_on_push)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("push"), "{found:?}");
+        let inline = "on: [push, workflow_dispatch]\njobs:\n";
+        assert_eq!(
+            check_manual_only_workflows(&[workflow(path, inline)]).len(),
+            1
+        );
+        assert_eq!(
+            check_manual_only_workflows(&[]).len(),
+            1,
+            "a missing workflow is reported"
+        );
+    }
+
+    #[test]
+    fn t714_an_action_not_pinned_to_a_commit_is_refused() {
+        let pinned = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        uses: ./local/action\n";
+        assert!(check_pinned_actions(&[workflow(".github/workflows/a.yml", pinned)]).is_empty());
+        let moved = "      - uses: actions/checkout@v7\n        uses: \"owner/action@main\"\n      - uses: owner/action@3D3C42E5AAC5BA805825DA76410C181273BA90B1\n      - uses: owner/action@3d3c42e5\n";
+        let found = check_pinned_actions(&[workflow(".github/workflows/a.yml", moved)]);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found[0].starts_with(".github/workflows/a.yml:1:"),
+            "{found:?}"
+        );
+        assert!(
+            check_pinned_actions(&[workflow("docs/a.yml", moved)]).is_empty(),
+            "only the workflows' folder is read"
+        );
     }
 
     #[test]

@@ -148,6 +148,11 @@ bash ci/package.sh                               # M7 T7.6: the NSIS installer (
 powershell -NoProfile -ExecutionPolicy Bypass -File ci\package-install-test.ps1   # installs it into target\package-test, starts it on a test data folder, uninstalls; on Silviu's computer only with his yes
 cargo test -p delego-architecture-tests --test package   # the package's configuration: one version, NSIS for the current user, Tauri's template with one change (M7 T7.6)
 bash ci/sign-package.sh                          # M7 T7.7: signs target/release/bundle/nsis/Delego_<version>.delego-package with the key in Credential Manager (delego/signing/release), then the release engine checks it; after ci/package.sh
+# The clean-machine workflow (M7 T7.14, gates Q15, Q16 and Q21's bundle), on GitHub's fresh Windows runners, by hand and only for a gate:
+#   gh workflow run clean-machine --ref main -f release=<draft release's tag>   (the draft holds N's and N+1's signed packages and delego-verify.exe)
+powershell -NoProfile -ExecutionPolicy Bypass -File ci\clean-machine\job-update.ps1 -Programs target\release -Work <empty folder> -Out <empty folder> -Quiet   # job 1 rehearsed on a release build: installs nothing, drives the real window, stops before the update
+powershell -NoProfile -ExecutionPolicy Bypass -File ci\clean-machine\job-restore.ps1 -Programs target\release -Verifier target\release\delego-verify.exe -From <job 1's -Out> -Work <empty folder> -SameComputer   # job 2 rehearsed on the same computer
+node ci/clean-machine/fake-model.mjs --port 47321 --control <folder> --log <file>   # the workflow's fake model on 127.0.0.1
 cargo test -p delego-package                     # the update package check (M7 T7.7): a good package accepted; another key, a changed byte, not newer, another product, a signature over another manifest refused
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test package   # ctl package check with the test key (M7 T7.7)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test update   # updates from a file (M7 T7.8, gate Q16's part): refusals reach the window, the path up to the installer's start, a restart on a newer build

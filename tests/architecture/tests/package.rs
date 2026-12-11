@@ -51,10 +51,9 @@ fn workspace_version() -> String {
 #[test]
 fn one_version_everywhere() {
     let version = workspace_version();
-    assert_eq!(
-        version, "0.7.0",
-        "M7 T7.6 starts Delego's versions at 0.7.0"
-    );
+    // M7 T7.6 started Delego's versions at 0.7.0; M7's gate builds 0.7.1, the version N+1 the
+    // clean-machine workflow updates 0.7.0 to (Silviu, 10 Dec 2026, T7.14).
+    assert_eq!(version, "0.7.1", "M7's gate builds Delego 0.7.1");
     // The desktop takes its version from its crate, which takes the workspace's.
     let conf = json(TAURI_CONF);
     assert_eq!(conf.get("version"), None, "{TAURI_CONF} names no version");
