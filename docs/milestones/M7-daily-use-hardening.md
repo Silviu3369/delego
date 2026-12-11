@@ -1,6 +1,6 @@
 # M7 — Daily-use hardening
 
-Status: **task list written on 7 Dec 2026** (T7.0), the day M6's gate passed (Windows CI run 47703582321 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T7.1.
+Status: **gate passed on 11 Dec 2026** (Windows CI run 48836232362 and the clean-machine run 48836608958 on fc52fae, and Silviu's confirmation of the walkthrough); M8 is next. The task list was written on 7 Dec 2026 (T7.0), the day M6's gate passed (Windows CI run 47703582321 and Silviu's confirmation of the walkthrough).
 
 ## Goal
 
@@ -1068,7 +1068,8 @@ In short:
 
 Done when: the gate passes.
 
-**Status (11 Dec 2026).** Everything but the gate's own runs is done: the gate's commit with Windows CI, the clean-machine run on it, and Silviu's confirmation of the walkthrough. Silviu's decisions (11 Dec 2026): the flaky `q16_` test fixed in T7.14's last commit; an update keeps the shortcuts (`/UPDATE`, dce2442); the manual part after the suites, in a test install location; job 1 rehearsed again with its new step first; the notification-centre click documented now and proposed for M8 (`ideas.md` I-16); the watchlist fixed here.
+**Status (11 Dec 2026).** Done, and with it M7's gate: Silviu confirmed the walkthrough on 11 Dec 2026. The gate's commit is fc52fae. He chose not to install Delego for his daily use yet; his data folder stays as 0.7.0 migrated it, until he decides. Silviu's decisions (11 Dec 2026): the flaky `q16_` test fixed in T7.14's last commit; an update keeps the shortcuts (`/UPDATE`, dce2442); the manual part after the suites, in a test install location; job 1 rehearsed again with its new step first; the notification-centre click documented now and proposed for M8 (`ideas.md` I-16); the watchlist fixed here.
+- **The gate's runs, on fc52fae:** Windows CI run 48836232362 passed (gate protection, desktop, rust). The clean-machine run 48836608958 passed, both jobs (120 s and 68 s: 4 Windows minutes, about $0.04), with job 1's new shortcut step and N+1's package built and signed again from fc52fae (SHA-256 `e006edfb2d9a060f72b84c91ee442d49c88f5eedd797689b6391093df28a7947`; `delego-verify.exe` came out byte for byte as before); the draft release holds them, its notes updated. It was the third of the four manual runs allowed. Actions usage after both: since 2026-12-01: 896 Windows, 0 Linux, 0 other job minutes; $8.96 of $12.00 (74%).
 - **Gate tests by id.** `quality-gates.md` names `q15_*` (20 tests) in the Q15 row, `q16_*` (20) in the Q16 row and `q21_bundle_*` (27) in the Q21 row. `ci/check-gate-tests.sh` refuses any `fn qNN_` removed or ignored between two commits.
 - **The suites, 20 consecutive runs each, on dce2442** (`ci/ui-suite.sh`, `ci/recovery-suite.sh`, `ci/network-suite.sh`): UI, 22 tests a run, 13:11 to 14:45 UTC; recovery, 14:45 to 15:23 UTC; network, 15:23 to 15:38 UTC. The watchlist's fix came after them; its fast tests, check-all's run of every window test and the gate's CI cover it.
 - **Authority unchanged.** Nothing in `crates/delego-policy` or `tests/security` changed since M6's gate; Q4 to Q6 (`tests/security/m4.rs`) pass in every check-all. The independent reviews of M7's changes to `delego-ledger`, the dispatcher, `delego-win` and `delego-package` are recorded with their tasks: T7.2 (three), T7.7, T7.8 (with its `delego-ledger` change), T7.9, T7.10 (two), T7.12 (its CI fix reviewed with T7.13) and T7.13. T7.3 to T7.6, T7.11, T7.14 and T7.15 changed none of them, each saying so.
@@ -1103,13 +1104,13 @@ Done when: the gate passes.
 
 ## Exit gate
 
-- [ ] Q15, Q16 and Q21 (bundle) pass on a clean Windows machine: the clean-machine workflow's run (T7.14).
-- [ ] The manual part of Q15 and Q16 is done on Silviu's computer, in a test data folder (T7.15).
-- [ ] Every earlier gate still passes: Windows CI on the gate's commit.
-- [ ] The recovery, network and UI suites pass 20 consecutive runs each.
-- [ ] `q15_*`, `q16_*` and `q21_bundle_*` are protected by `ci/check-gate-tests.sh`.
-- [ ] Each change to `delego-ledger`, the dispatcher, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
-- [ ] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
-- [ ] Silviu confirms the walkthrough.
+- [x] Q15, Q16 and Q21 (bundle) pass on a clean Windows machine: the clean-machine workflow's run (T7.14).
+- [x] The manual part of Q15 and Q16 is done on Silviu's computer, in a test data folder (T7.15).
+- [x] Every earlier gate still passes: Windows CI on the gate's commit.
+- [x] The recovery, network and UI suites pass 20 consecutive runs each.
+- [x] `q15_*`, `q16_*` and `q21_bundle_*` are protected by `ci/check-gate-tests.sh`.
+- [x] Each change to `delego-ledger`, the dispatcher, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
+- [x] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
+- [x] Silviu confirms the walkthrough (11 Dec 2026).
 
 Then M8 (expansion by evidence) is planned with what M7 taught us, and `ideas.md` I-15 is decided.

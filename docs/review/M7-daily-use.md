@@ -189,7 +189,7 @@ The clean-machine workflow (`.github/workflows/clean-machine.yml`, run by hand o
 - **Job 1** installs Delego 0.7.0 from its signed package and, through its real window and native confirmations, adds a provider for a fake model and an account, starts a task that waits for your approval and one held in its model call, and makes a backup. Then it updates to 0.7.1 from its signed package through Settings, and checks that the update ended "installed" behind its two backups, that the approval still waits for the same action, that the held task went on and ended, and that every chain verifies. 0.7.1 then exports a proof.
 - **Job 2**, on another computer, first checks that proof with `delego-verify.exe` alone, before anything is installed, and that a copy with one changed byte is refused. Then it installs 0.7.0, restores job 1's backup, and checks the tasks, the approval, the keys listed as missing, and the held task going on in a new model segment once its key is entered again.
 
-Run 48764132473 passed on 11 December 2026, in 3 Windows minutes. It runs once more on the gate's commit.
+Run 48764132473 passed on 11 December 2026, in 3 Windows minutes. On the gate's commit (fc52fae), run 48836608958 passed too, in 4 Windows minutes, with one check more: a later update keeps the shortcuts as you left them.
 
 ---
 
