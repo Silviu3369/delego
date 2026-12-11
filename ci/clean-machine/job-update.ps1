@@ -266,7 +266,12 @@ try {
     Remove-Item -LiteralPath $desktopLink
     Stop-From $install
     $arguments = "/S /R /UPDATE /ARGS --data-dir `"$([IO.Path]::GetFullPath($data))`""
-    $again = Start-Process -FilePath (Join-Path $Work "Delego_N1_setup.exe") -ArgumentList $arguments -Wait -PassThru
+    # Not `-Wait`: Windows PowerShell's waits for every process the installer started too, and
+    # it starts Delego again (seen in the rehearsal, 11 Dec 2026). The handle is taken at once,
+    # so the exit code is kept.
+    $again = Start-Process -FilePath (Join-Path $Work "Delego_N1_setup.exe") -ArgumentList $arguments -PassThru
+    $null = $again.Handle
+    $again.WaitForExit()
     if ($again.ExitCode -ne 0) { Fail "version N+1's installer in its update mode ended with $($again.ExitCode)" }
     $ui = (Wait-Desktop $desktopExe 120).Id
     $null = Wait-Ctl $engine $data @("health") { param($body) if ($body.version -eq $versionNext) { $body } else { $null } } "Core $versionNext did not answer after its installer ran again" 180

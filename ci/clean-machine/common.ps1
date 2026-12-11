@@ -87,10 +87,8 @@ function Wait-Run([string]$Engine, [string]$Data, [string]$Run, [scriptblock]$Un
     return Wait-Ctl $Engine $Data @("run", "show", $Run) $check $What $Seconds
 }
 
-# Writes a test value as a generic credential named $Target, as save-key.ps1 stores a key
-# (UTF-16 text, persisted for this user on this computer). The value is made on the spot and
-# is a key to nothing: the fake model and the unused account never check it.
-function Set-TestCredential([string]$Target, [string]$Value) {
+# The calls that write and delete a generic credential, loaded once per process.
+function Use-CredentialCalls {
     if (-not ("CleanMachine.Cred" -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -125,11 +123,21 @@ public static class Cred {
 }
 '@
     }
+}
+
+# Writes a test value as a generic credential named $Target, as save-key.ps1 stores a key
+# (UTF-16 text, persisted for this user on this computer). The value is made on the spot and
+# is a key to nothing: the fake model and the unused account never check it.
+function Set-TestCredential([string]$Target, [string]$Value) {
+    Use-CredentialCalls
     [CleanMachine.Cred]::Write($Target, $Value)
 }
 
+# Deletes the test credential $Target, also from a process that did not write it (T7.15's
+# manual part left two behind when only the writer had the calls loaded).
 function Remove-TestCredential([string]$Target) {
-    if ("CleanMachine.Cred" -as [type]) { [void][CleanMachine.Cred]::Delete($Target) }
+    Use-CredentialCalls
+    [void][CleanMachine.Cred]::Delete($Target)
 }
 
 # A value that is a key to nothing, new each time.

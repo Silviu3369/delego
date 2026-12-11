@@ -53,6 +53,8 @@ export function useWatchlist() {
   return {
     items: known ?? [],
     problem,
+    /** Core's list was never read: its first read failed. */
+    unread: known === null && problem !== null,
     has: (item: WatchedItem) => (known ?? []).some((other) => same(other, item)),
     toggle,
   };
@@ -63,6 +65,15 @@ export function WatchlistRail({ go }: { go: (place: Place) => void }) {
   const watch = useWatchlist();
   const listed = usePolled<{ runs: RunSummary[] }>("run_list");
   const runs = listed.value?.runs ?? [];
+  // A first read that found no Core (a data folder with no workspace yet, M7 T7.4) is made again
+  // once Core answers the poll, after a new workspace or a restore; until M7 T7.15 the rail kept
+  // saying Core was not reachable until the window was started again.
+  const answered = listed.value;
+  useEffect(() => {
+    if (watch.unread && answered !== null) {
+      load();
+    }
+  }, [watch.unread, answered]);
   return (
     <section className="watchlist" aria-labelledby="watch-title">
       <p id="watch-title" className="nav-label">

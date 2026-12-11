@@ -23,6 +23,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-13 | The shared state of one piece of work, known to each of its agents | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams |
 | I-14 | Agents that work together without overlapping: who does what, how they talk, what they share | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams; its phases A to D are M6's tasks |
 | I-15 | Organizational knowledge: a governed intelligence layer for a team or a company | Kept as an idea (Silviu, 25 Nov 2026). Decide when the M7 gate has passed and an organizational use case gives a workload; its first step is a W5 prototype and an ADR for an entity layer |
+| I-16 | A notification clicked in the Windows notification centre opens Delego at its item | Proposed 11 Dec 2026 (M7 T7.15, Silviu: documented in M7, decided for M8). Decide at M8's first task |
 
 ---
 
@@ -275,3 +276,11 @@ Silviu's idea (25 Nov 2026), discussed and kept as an idea, to develop if the oc
   - security: no passage of a forbidden source in any context manifest; a hostile document that tries to add a relation or to escalate gains nothing; data-residency tests;
   - usefulness: time to an answer against doing it by hand; answers the person rates correct and actionable; decisions asked per 100 facts, kept low;
   - model independence: the same questions on two models, one local; the knowledge store unchanged, accuracy reported per model (I-4).
+
+## I-16 — Notification clicks from the notification centre
+
+Found in M7 T7.15's manual part on Silviu's computer (11 Dec 2026). Delego's notifications (M7 T7.12) handle a click through `ToastNotification.Activated`, which reaches a desktop app only while the notification pops up and the app runs. With Windows' Do not disturb on, nothing pops up: every notification goes straight to the notification centre, and a click there removes it and opens nothing. Microsoft documents that a desktop app receives such clicks through a COM activator: a local COM server implementing `INotificationActivationCallback`, whose CLSID the app's Start menu shortcut names (`System.AppUserModel.ToastActivatorCLSID`) and which is registered for the user under `HKCU\Software\Classes\CLSID\{…}\LocalServer32` (learn.microsoft.com, "Respond to toast activations"; to be checked against the current documentation before building).
+
+- **Requirements** (each checkable by a test): a click on a Delego notification in the notification centre brings the window of the data folder it came from forward at its item, whether that desktop runs or not; a click never starts Delego on another data folder (above all the default one); the activation's arguments are Delego's own (the item's kind and id, the data folder's identity), never text a model wrote, and are checked like any other input; an item that no longer waits opens its page and says so; the uninstaller removes the registration.
+- **Cost.** COM server code in `delego-win` (unsafe, reviewed by an independent reviewer), the installer's shortcut property and registry entries, and a desktop start that hands the activation to the running instance of that data folder (the single-instance link of T7.12).
+- **Until then.** The tray icon's count says what waits; clicking it opens Delego (`ux.md`).
