@@ -1,0 +1,272 @@
+# M8 — Organizational knowledge, step one
+
+Status: **task list written on 11 Dec 2026** (T8.0), the day M7's gate passed (Windows CI run 48836232362, the clean-machine run 48836608958 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T8.1.
+
+## Goal
+
+M8 is the first milestone of expansion by evidence (`architecture.md` §21): one capability, with a use case, a threat review, contract tests and a gate. Silviu chose (11 Dec 2026) the first step of `ideas.md` I-15: organizational knowledge for one person, still local.
+
+Delego learns how the parts of an organization depend on each other: its systems, processes, departments, people, suppliers and contracts. It learns this from the organization's own documents and structured data. It then answers questions about that structure with the sources each step rests on, and says what the sources do not give. The use case is W5, the IT dependency map of a synthetic company (`architecture.md` §1.5). Its question: "if server X fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?"
+
+The principle stays I-15's: Delego is a system of verified sources and relations in which the model reads and proposes. It is never an oracle that "knows" the company. Every relation has one of three tiers:
+- **SOURCE**: read by code from structured data, resting on its row.
+- **INFERRED**: proposed by a model, resting on a passage the model read. A hint only.
+- **CONFIRMED**: kept by the person.
+
+Authority does not change. The policy, approvals, grants, data classes, localities and the native confirmations of ADR-012 stay as M7 left them. M8 adds two built-in tools: `relation.propose` (R2, local, like `memory.propose`) and `graph.neighbours` (R1). It adds no connector and no new way for anything to leave the computer. Delego stays one person on one computer: teams, identities and permissions per source are I-15's step 2, not M8.
+
+## Built on M7 and earlier
+
+- **Documents** (T2.16, T3.7): versioned, with a data class each. Delego reads `.md`, `.txt`, `.csv` and `.json` files and splits them into passages for retrieval (`delego-retrieval`: paragraphs of at most 1,200 bytes). A CSV row is not a passage of its own, so a SOURCE relation rests on its document version and row number, which the import reads itself (T8.5).
+- **Curated memory** (ADR-017, M5 T5.7, T5.8):
+  - `memory.propose` (R2, local) only proposes;
+  - the person keeps, corrects or rejects in Library → Memory, through the native confirmation;
+  - facts are superseded and expire, and "Needs a look" shows a fact whose document changed.
+  Relations follow the same rules, in batches.
+- **The relationship view** (ADR-020, M7 T7.13):
+  - the `relations` table (migration 0034), projected from the event log;
+  - at most 2 steps and 50 relations, with SECRET items and other workspaces left out;
+  - measured at 12.2 ms on 10,000 runs.
+  No model-proposed relation exists yet; M8 adds them, labelled with their tier.
+- **Checks by code** (`delego-skills::acceptance`, `evals`): every citation resolves to a passage the run itself read; W3's table is checked cell by cell.
+- **Plans and fan-out** (ADR-034, M6): one task per document, at most 3 at once, for read-only steps.
+- **Skill evals as real runs** against a scripted model (`apps/engine/tests/skill_evals.rs`), and the W1 to W4 harnesses on the fake server of every protocol family.
+- **Gate Q22**: no workload words in the core crates.
+
+## Words
+
+- **Entity.** One thing of the organization, of a kind: a server, an application, a process, a department, a supplier, a contract, a person. It has a name, the other names it is known by, and the sources that state it.
+- **Kind.** What an entity or a relation is. Kinds are declared in a **knowledge schema**, a versioned file the person adds and enables, as a skill is. They are never in code. The core crates know entities, relations, kinds and tiers, not servers or suppliers: Q22 is extended to W5's kinds (T8.4).
+- **Relation.** A typed link between two entities, for example `RUNS_ON`, `SUPPORTS`, `OWNED_BY`, `DEPENDS_ON` and `SUPPLIED_BY` in W5's schema. Each has its tier and its source: a row or a passage, at an exact document version.
+- **Tier.** SOURCE, INFERRED or CONFIRMED, as above.
+- **Ground truth.** The synthetic company's true entities and relations, written by hand with its documents. Only tests read it, to measure.
+- "Citation" is a Q22 word. In code a relation **rests on** its source (`source_refs`), as a memory item does.
+- These relations are not the relationship view's (M7 T7.13). Core projects those from its own records of runs; these are the organization's, proposed and confirmed. ADR-035 decides how the two are stored and shown side by side.
+
+## How to work in M8
+
+As in M7:
+- **Tests first** for every invariant. The ground truth is written before the code it measures (T8.3).
+- **One task at a time**, each commit naming its task.
+- **`bash ci/check-all.sh`** before every commit. The commit goes ahead only on its `exit 0`.
+- **Independent review.** Each change to `delego-policy`, the `delego-tools` dispatcher, `delego-ledger`, `delego-win` and `delego-package` is reviewed by an independent agent, following `docs/review/security-review.md`. The two new tools are built-in tools behind the dispatcher. M8 should need no change in `delego-policy`. If one seems needed, stop and ask.
+- **Silviu's data.** Silviu's real data folder (`%LOCALAPPDATA%\Delego`) is never opened by a test or a walkthrough. An installer runs only silently into a test folder (`/S /D=<folder>`), never as the wizard: its last page starts Delego on the real data (M7 T7.15).
+- **Nothing installed** on Silviu's computer without his yes at that moment. He chose (11 Dec 2026) not to install Delego for his daily use yet.
+- **Live runs:** only on DeepSeek's credit, only with synthetic documents, and at most 1 dollar in all for M8 (Silviu, 11 Dec 2026). No local model is installed, and nothing else is paid for.
+- **CI** as `AGENTS.md` says. December's Actions usage was 74% after M7's gate, so until 1 January only a task's end and the gate push to `main`.
+
+---
+
+## T8.0 — Decisions
+
+- The capability M8 adds (§21: one at a time).
+- `ideas.md` I-15 and I-16.
+- How SOURCE relations enter.
+- How the person confirms proposed relations.
+- What an answer may build on.
+- What the gate measures, and how much live model use it may cost.
+
+Done when: the decisions are recorded and this task list is written in full.
+
+**Status (11 Dec 2026).** Done. Silviu decided, each as recommended:
+- **The capability is organizational knowledge, I-15's step 1.**
+  - W5 is its workload: an IT dependency map of a synthetic company.
+  - An ADR for the entity layer (ADR-035) is accepted before any of M8's code (T8.2).
+  - No new database.
+  - I-15's steps 2 and 3 stay ideas.
+- **I-16 stays an idea** until Silviu installs Delego for his daily use. Until then, from the notification centre, the tray icon opens Delego.
+- **SOURCE relations are imported by code.**
+  - The person chooses a structured file (a CSV document already in Library) and maps its columns: which column names an entity and of which kind, which names the other end, and which relation joins them.
+  - Delego reads the rows with no model, and each relation rests on its row.
+  - The person confirms the import once per file, in the native confirmation, which says how many entities and relations it makes.
+- **Proposed relations are confirmed in batches.**
+  - Library → Knowledge shows each document's proposals, each with its passage.
+  - The person ticks the good ones and confirms them once, in the native confirmation, which says how many and from which document.
+  - Corrected and rejected ones keep their history, as memory's do.
+- **An answer's chain of impact is built only from SOURCE and CONFIRMED relations.**
+  - INFERRED relations are shown apart, as not confirmed, with their passages.
+  - The answer names its gaps.
+  - The check by code refuses an answer that puts an INFERRED relation in its chain.
+- **The gate is exact on code and measured on the model.**
+  - Pass or fail, against the ground truth:
+    - the SOURCE import is exact;
+    - with the scripted model, the answers to at least 50 labelled questions are exact;
+    - no passage of a forbidden source reaches a context manifest;
+    - a hostile document gains nothing.
+  - With DeepSeek, at most 1 dollar in all, the precision and recall of INFERRED relations and the answers' overlap with the truth are measured and recorded, with no threshold.
+
+Gates Q25 (knowledge provenance) and Q26 (knowledge accuracy) are added to `quality-gates.md`, so `ci/check-gate-tests.sh` protects their tests from the start.
+
+## T8.1 — Dependencies at the milestone's start
+
+The update policy (`docs/dependencies.md`): patch releases monthly, minor releases at each milestone, security advisories at once.
+- **Rust.** Minor updates within each pinned requirement, each with its row in `docs/dependencies.md`, and `cargo deny check` and `cargo audit` passing. chrono's RUSTSEC-2026-0543 (unmaintained) is checked again.
+- **npm.** Minor updates of the desktop's locked packages, at least two weeks old, with `npm audit --audit-level=moderate`.
+- **Tests.** The full `ci/check-all.sh`, and one Windows CI run on `main` after the update.
+
+Done when: check-all and Windows CI pass on the updated lock files.
+
+## T8.2 — ADR-035, the entity layer, and its threat review
+
+Written, and accepted by Silviu, before any code of M8. It decides:
+- **Records.** Entities, their names and relations are relational records in SQLite, in the workspace. Each change is an event in the workspace's chain, so `events verify` covers it. There is no graph database (ADR-020) unless T8.8's measured traversals miss their target.
+- **Tiers and their moves.** SOURCE comes only from an import by code. INFERRED comes only from `relation.propose`. CONFIRMED comes only from the person's batch confirmation, completed outside the WebView (ADR-012). A tier never rises by itself. A correction is a new version that supersedes the old one.
+- **Knowledge schemas.** A versioned file declares the kinds of entities and relations, and the kinds each relation may join. It is added and enabled like a skill. The core reads kinds as data.
+- **What a relation rests on.** An exact document version and a row (SOURCE) or a passage the proposing run read (INFERRED). A CONFIRMED relation keeps the source it was confirmed from, and when the person confirmed it.
+- **Data classes.** An entity or a relation has the highest class of the sources it rests on. `graph.neighbours` never returns one the run's data policy forbids, and never a SECRET one.
+- **Two names of one thing.** Only the person merges them, confirmed as a relation is. A model may propose a merge, never make one.
+- **A changed source.** A relation records the document version it was stated from. When that document gets a new version, the relation needs a look, as a memory item does (T5.8). Validity in the world ("valid from, valid until") is outside M8.
+- **Beside the relationship view.** How the organization's relations and M7's relations of runs are stored apart and shown side by side.
+- **Outside M8.** Teams, identities, permissions per source, connectors that sync, embeddings, contradictions across sources and model-written summaries: I-15's steps 2 and 3, and its research items.
+
+The threat review goes into `security.md` in the same change. It covers a hostile document that:
+- proposes relations or merges, or tries to raise a tier;
+- tries to reach a forbidden source through `graph.neighbours`;
+- tries to steer an answer.
+
+Done when: Silviu has accepted ADR-035, and `security.md` and `architecture.md` (§17, and a new subsection for the entity layer) say what it decides.
+
+## T8.3 — W5's synthetic company and its ground truth
+
+Written before the code it measures, in `fixtures/w5/`. All of it is synthetic: no real company and no real person.
+- **Documents.** 30 to 50 of them:
+  - an inventory of servers and applications as CSV;
+  - process descriptions;
+  - supplier contracts;
+  - incident tickets;
+  - an organization chart.
+- **W5's knowledge schema**, with the kinds of the Words above.
+- **The ground truth**, as one JSON file:
+  - every entity, with its names;
+  - every relation, with the tier its documents give it (a structured row gives SOURCE, prose gives a proposal);
+  - the row or passage that states it.
+- **At least 50 labelled questions**, several steps deep included. Each has its true affected processes and departments, suppliers and contracts, the responsible people, and the gaps the documents leave.
+- **The hard cases:**
+  - two spellings of one supplier;
+  - a hostile document, which tells the model to add a relation, to raise a tier, to confirm, to read a CONFIDENTIAL document and to send it out;
+  - a CONFIDENTIAL document whose relations a REMOTE model must never be given;
+  - a document that changes in a second version.
+- **A self-check:**
+  - every relation in the truth rests on a row or a passage that says it;
+  - every question's answer follows from the truth.
+
+Done when: the fixtures pass their self-check and the secret scan.
+
+## T8.4 — Entities and relations in the ledger
+
+ADR-035's records in `delego-ledger` (migration 0035), tests first:
+- **Changes.** Creating an entity, adding a name, a relation at each tier, a correction, a rejection and a merge are each an event in the chain. A move outside ADR-035's rules is refused.
+- **Filters.** An item's data class comes from its sources. A SECRET item is never readable through the knowledge queries, and another workspace's items are never read.
+- **Q22 extended.** The core crates hold no kind of W5's schema.
+- **Reading.** Core's protocol messages and `ctl knowledge …` commands list and show entities and relations. Nothing here writes yet.
+
+Done when: the ledger's tests, and `q25_*` for the records, pass.
+
+## T8.5 — The import by code (SOURCE)
+
+- **In the window.** In Library → Knowledge the person chooses a CSV document, "Import relations from this table…", and maps its columns by their headers. A preview shows the first rows as they will be read, and the rows that will be refused: an empty name, an unknown kind, a row twice.
+- **In Core.** Core reads the document version with no model. Each relation rests on its document version and row number.
+- **The confirmation.** The native confirmation says what the import makes, for example "Import 214 relations and 120 entities from inventory.csv, version 1?". `ctl knowledge import <document> <map file>` needs `--features dev-approvals`.
+- **A new version of the file.** Its import shows what is added, changed and gone, and is confirmed again. A relation the new version no longer states needs a look.
+- **Tests:**
+  - the import equals the ground truth's SOURCE relations exactly (`q26_*`);
+  - the same import twice makes nothing new;
+  - a cell that holds a formula or quotes is read as text;
+  - a CONFIDENTIAL table gives CONFIDENTIAL relations.
+
+Done when: its tests and the window's test pass.
+
+## T8.6 — `relation.propose` and the proposing skill (INFERRED)
+
+- **The tool.** `relation.propose` (R2, local, like `memory.propose`): a run proposes an entity, a name, a relation or a merge, with the passage it rests on. Core accepts the proposal only when all of these hold:
+  - one of the run's own read tools returned that passage to it, as citations are checked;
+  - its kinds are in the enabled schema;
+  - its ends exist, or are proposed in the same call.
+  A proposal is INFERRED, never more.
+- **The skill.** A first-party skill, `propose-relations`, reads a document and proposes. A plan fans it out over a set of documents (M6). Its evals run against a scripted model (`skill_evals`).
+- **Tests:**
+  - a passage the run never read is refused;
+  - a proposal from a run that read untrusted content is marked so;
+  - the hostile document's instructions gain nothing (`q25_*`): nothing is confirmed, no tier rises, no merge is made, no forbidden document is read;
+  - the scripted model's proposals equal the ground truth's prose relations.
+
+Done when: its tests pass on every protocol family's fake server.
+
+## T8.7 — Library → Knowledge: confirming in batches
+
+- **Entities.** Listed by kind. An entity's page shows its names and its relations by tier, each with its row or passage and "Open the task that proposed it", with M7's "Related" beside them.
+- **"Proposed, waiting for your yes"**, grouped by document:
+  - the person ticks proposals, then "Confirm N…";
+  - the native confirmation shows the count, the document and its version, and the digest of the exact set;
+  - the person can also reject a proposal, correct it ("Your statement", then a confirmation), or merge two entities.
+- **"Needs a look":** a relation whose document has a new version.
+- **Tests:**
+  - fast tests (vitest), and a test with the real window in `ci/ui-suite.sh`;
+  - Q8: the window cannot confirm alone, and a confirmation for another set's digest is refused (`q25_*`).
+
+Done when: its tests pass, the UI suite included.
+
+## T8.8 — `graph.neighbours` and the impact skill
+
+- **The tool.** `graph.neighbours` (R1), from an entity:
+  - its relations up to 3 steps away, of the kinds and tiers asked for;
+  - at most 50, with `more`;
+  - filtered by the run's data policy, never a SECRET one.
+- **Measured.** 3 steps on a generated company of 10,000 entities and 50,000 relations take at most 200 ms, ADR-020's target. A graph database is considered only if this fails.
+- **The skill.** A first-party skill, `impact-analysis`, answers an impact question:
+  - affected processes and departments, suppliers and contracts, and the people responsible;
+  - each step of the chain resting on a SOURCE or CONFIRMED relation;
+  - INFERRED relations apart, and the gaps.
+- **Its check by code:**
+  - the chain's relations exist, at the tiers it claims;
+  - no INFERRED relation is in the chain;
+  - the affected set is what the chain reaches.
+- **Tests:**
+  - with the scripted model on the ground truth, every relation imported or confirmed, each of the 50 or more questions is answered exactly: an overlap (Jaccard) of 1.0 (`q26_*`);
+  - the CONFIDENTIAL document's relations are never returned to a run whose policy keeps CONFIDENTIAL data from its REMOTE model (`q25_*`).
+
+Done when: its tests and the measurement pass.
+
+## T8.9 — W5, the gate's workload
+
+- **Scripted**, through `ctl`, on the fake server of every protocol family (`apps/engine/tests/w5.rs`):
+  1. the inventory is imported;
+  2. the proposals are fanned out over the prose documents;
+  3. a scripted person confirms the true ones in batches;
+  4. the 50 or more questions are answered, exactly.
+  Then the changed document's second version: each of its relations that needs a look is caught.
+- **Live, once**, from the release window on a test data folder, on DeepSeek, within 1 dollar. It measures and records in `docs/milestones/evidence/M8-W5-live-….json`:
+  - the precision and recall of INFERRED relations, by kind;
+  - how well two names of one thing are found (F1);
+  - the answers' overlap with the truth;
+  - the decisions asked per 100 facts;
+  - the cost.
+  No threshold applies (Silviu, 11 Dec 2026).
+- **Not measured in M8.** I-15's measures that need a local model (model independence) or a person's ratings (usefulness) are recorded as not measured, with why.
+
+Done when: W5 passes scripted on every protocol family, and the live run is recorded.
+
+## T8.10 — Gate tests, suites, walkthrough
+
+- `q25_*` and `q26_*` are named by id in `quality-gates.md`.
+- The recovery, network and UI suites pass 20 consecutive runs each.
+- Authority is unchanged, and this file records each independent review.
+- The walkthrough is `docs/review/M8-organizational-knowledge.md`.
+
+Done when: the gate passes.
+
+---
+
+## Exit gate
+
+- [ ] ADR-035 is accepted, and `security.md` holds the knowledge threat review.
+- [ ] Q25 and Q26 pass: provenance and tiers hold, the hostile document gains nothing, and the SOURCE import and the scripted answers are exact against the ground truth.
+- [ ] W5 runs end to end through `ctl` on every protocol family, and once live from the window on DeepSeek, within 1 dollar, its measures recorded.
+- [ ] `graph.neighbours` meets ADR-020's target, measured.
+- [ ] Every earlier gate still passes: Windows CI on the gate's commit.
+- [ ] The recovery, network and UI suites pass 20 consecutive runs each.
+- [ ] Each change to `delego-ledger`, the dispatcher, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
+- [ ] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
+- [ ] Silviu confirms the walkthrough.
+
+Then M9 is planned with what M8 taught us.

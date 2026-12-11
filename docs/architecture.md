@@ -122,6 +122,12 @@ As decided (Silviu, 6 Dec 2026, M6 T6.9) and built:
   - The Editor's evals in `skill_evals` (2 positive, 7 negative) each run as a plan step given its inputs.
 - **Live** (6 Dec 2026, `deepseek-flash`, from the release window): passed, with the merged report published once to the disposable repository. The [evidence](milestones/evidence/M6-W4-live-deepseek-flash-anthropic-messages.json) and what was found on the way are in M6 T6.9.
 
+**W5 — Organizational knowledge.** M8's gate workload (Silviu, 11 Dec 2026; `ideas.md` I-15's step 1; `milestones/M8-organizational-knowledge.md`). The IT dependency map of a synthetic company: 30 to 50 documents (an inventory as CSV, process descriptions, supplier contracts, incident tickets, an organization chart) and a ground truth written by hand.
+- The inventory's relations are imported by code (SOURCE). A model proposes the relations the prose states (INFERRED). The person confirms them in batches (CONFIRMED).
+- At least 50 labelled questions ("if server X fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?") are answered from SOURCE and CONFIRMED relations only, with the INFERRED ones apart and the gaps named, and checked by code.
+- Scripted, the import and the answers must be exact. Live, on DeepSeek within 1 dollar, accuracy is measured and recorded with no threshold.
+- Its kinds (server, supplier, …) live in its knowledge schema and skills, never in the core crates (Q22).
+
 ---
 
 ## 2. Constraints
@@ -1155,7 +1161,8 @@ Each milestone ends with a gate. A milestone does not start until the previous g
 | **M5 Generality** | W3, curated memory, first routine, MCP client, broader skill import | Q14 passes; no report-specific logic in core |
 | **M6 Agent teams** | Agents working together on one piece of work (`ideas.md` I-12, I-13, I-14; Silviu, 21 Nov 2026): plans Core runs and the person approves, a coordinator agent with a closed list of moves, steps that own their outputs, a work board and typed notes, fan-out and merge for read-heavy steps, a planning agent, notes proposed as memory | W4 runs end to end: several agents on separate documents, checked by the coordinator, merged into one report, published through W2; the ownership, hostile-note, coordinator-move and plan-recovery tests pass |
 | **M7 Daily-use hardening** | Installer, signing, backup and restore, migrations, updates (ADR-030), retention, diagnostics, run bundle export, bounded relationship view | Q15, Q16 and Q21 (bundle) pass on a clean Windows machine |
-| **M8+ Expansion by evidence** | Sandbox, code execution, more connectors, remote workers, richer graph, cross-platform | One capability at a time, each with a use case, threat review, contract tests and a gate |
+| **M8 Organizational knowledge, step one** | The first capability of expansion by evidence (Silviu, 11 Dec 2026; `ideas.md` I-15's step 1): entities and relations in three tiers (SOURCE imported by code, INFERRED proposed by a model, CONFIRMED by the person), knowledge schemas, `relation.propose`, `graph.neighbours`, an impact skill checked by code; one person, still local | ADR-035 accepted; W5 runs end to end through `ctl` on every protocol family and once live; Q25 and Q26 pass |
+| **M9+ Expansion by evidence** | Sandbox, code execution, more connectors, remote workers, richer graph, cross-platform, I-15's later steps | One capability at a time, each with a use case, threat review, contract tests and a gate |
 
 Detailed task lists exist only for the current and next milestone. Later milestones are planned when the earlier gate passes, using what was learned.
 
