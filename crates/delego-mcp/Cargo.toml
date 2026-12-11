@@ -13,8 +13,9 @@ delego-models = { path = "../delego-models" }
 # The MCP client (ADR-014): client side only, over Delego's own HTTP client, never rmcp's
 # reqwest backend. Exact pin. 3.8.0 was the newest release two weeks old when T5.11 started;
 # 3.9.0 is taken instead, 12 days old, because it fixes RUSTSEC-2026-0462 (Silviu, 17 Nov 2026:
-# security advisories apply at once, docs/dependencies.md). Updated once per milestone.
-rmcp = { version = "=3.9.0", default-features = false, features = ["client", "transport-streamable-http-client"] }
+# security advisories apply at once, docs/dependencies.md). Updated once per milestone: 3.12.0 at
+# M8 T8.1, which leaves chrono out without its default features.
+rmcp = { version = "=3.12.0", default-features = false, features = ["client", "transport-streamable-http-client"] }
 # Types of rmcp's `StreamableHttpClient` trait: header names and values, the SSE event, the
 # boxed stream. Already in the build through rmcp (and reqwest for `http`).
 futures = "0.3"

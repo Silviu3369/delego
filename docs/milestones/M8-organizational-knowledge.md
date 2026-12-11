@@ -106,6 +106,17 @@ The update policy (`docs/dependencies.md`): patch releases monthly, minor releas
 
 Done when: check-all and Windows CI pass on the updated lock files.
 
+**Status (11 Dec 2026).** Done; Windows CI runs on its push to `main`. Every release taken is at least two weeks old (published by 27 Nov 2026). The details are in `docs/dependencies.md` ("M8's milestone update").
+- **Rust.** 15 new versions in Cargo.lock within their requirements, each chosen with `--precise` where cargo would take a newer one.
+- **rmcp 3.12.0.** It makes chrono optional, and Delego builds rmcp without its default features. chrono leaves the product graph, and RUSTSEC-2026-0543's exception leaves `deny.toml`: the ignore list is empty. Its release notes were read, and the MCP tests pass.
+- **serde 1.0.229 is yanked**, for a `rust-version` mismatch that misleads Cargo's resolver on old toolchains, not for a soundness or security fix. It stays until 1.0.230 is two weeks old. serde_json 1.0.157 is already patched for the advisories of 6 Dec 2026.
+- **npm.**
+  - @types/react 19.3.3, lucide-react 1.82.0, vite 8.4.0 and vitest 5.1.2.
+  - postcss and source-map-js are held at versions two weeks old.
+  - vite adds an optional development-only Windows package with a small prebuilt addon, recorded with its hash.
+  - Tauri's npm packages wait for the Rust crate. TypeScript stays on 6.x.
+  - `npm audit` finds nothing.
+
 ## T8.2 — ADR-035, the entity layer, and its threat review
 
 Written, and accepted by Silviu, before any code of M8. It decides:
