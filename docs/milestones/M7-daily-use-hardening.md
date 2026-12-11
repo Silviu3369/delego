@@ -1041,6 +1041,8 @@ In short:
   - An empty data folder opens on the welcome page (T7.4): Core starts after "Start a new workspace".
   - The update's installer starts only from a desktop outside any job that forbids leaving it (T7.8, finding 6). A process the Task Scheduler starts is in such a job too, so a script that runs in a job starts the desktop through Explorer, as the Start menu does.
   - **An update puts the shortcuts back. Not fixed; Silviu is asked.** The shell starts the installer with `/S /R /ARGS`, without the template's `/UPDATE`. A silent install then makes the Start-menu and desktop shortcuts again, even ones the person removed. Nothing else changes: Start with Windows is untouched, as only the uninstaller removes it.
+- **The runs:**
+  - **Run 1** (48757389411, on d298dc0, about a minute): job 1 passed up to the update, its desktop started through Explorer as the runner's job forbids leaving it. Then it stopped: while the installer replaced `delego-engine.exe`, the script started `ctl` from the install folder, and Windows refused to start a file being written. Job 2 was skipped. Fixed: nothing is started from the install folder until the installer has started the new desktop (`.onInstSuccess`, once every file is in place), as a `ctl` started there could also hold the file and stop the install. A `ctl` that cannot start counts as no answer yet. Rehearsed again on Silviu's computer: job 1 passed.
 - **The gate's commit.** The workflow runs on this task's commit. If T7.15 changes Delego's code, it runs once more on the gate's commit.
 - **Its cost** is measured on its first run, below.
 

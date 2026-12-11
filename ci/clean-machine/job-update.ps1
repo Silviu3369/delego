@@ -187,18 +187,23 @@ try {
     Open-Place $ui "Settings" { Invoke-Button $ui "Delego" "Install an update from a file$ellipsis" }
     Wait-Until $ui "the update's file dialog" { Select-File $ui "Delego: install an update from a file" ([IO.Path]::GetFullPath($UpdatePackage)) }
     Confirm-Natively $ui "Delego: confirm an update" "Install $versionNext"
+    # Nothing is started from the install folder while the installer replaces its files: Windows
+    # refuses to start a file being written, and a ctl started there could hold
+    # delego-engine.exe open and stop the install (seen on the first run, 11 Dec 2026). The old
+    # desktop closes; the installer starts the new one once every file is in place
+    # (`.onInstSuccess`); only then is Core asked.
     $deadline = (Get-Date).AddSeconds(120)
     while (Get-Process -Id $ui -ErrorAction SilentlyContinue) {
         if ((Get-Date) -gt $deadline) { Fail "the desktop of version N did not close for the update`n$(Get-Diagnosis $ui)" }
         Start-Sleep -Milliseconds 500
     }
-    $health = Wait-Ctl $engine $data @("health") { param($body) if ($body.version -eq $versionNext) { $body } else { $null } } "Core $versionNext did not answer after the update" 300
-    Remove-Item -LiteralPath (Join-Path $control "hold")
+    $newDesktop = Wait-Desktop $desktopExe 300
+    $ui = $newDesktop.Id
     $registered = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Delego"
     if ($registered.DisplayVersion -ne $versionNext) { Fail "Windows registered Delego $($registered.DisplayVersion) after the update" }
     if ($registered.InstallLocation.Trim('"').TrimEnd("\") -ne $install) { Fail "the update installed into $($registered.InstallLocation), not $install" }
-    $newDesktop = Wait-Desktop $desktopExe 60
-    $ui = $newDesktop.Id
+    $health = Wait-Ctl $engine $data @("health") { param($body) if ($body.version -eq $versionNext) { $body } else { $null } } "Core $versionNext did not answer after the update" 180
+    Remove-Item -LiteralPath (Join-Path $control "hold")
     Write-Host "Delego $versionNext runs from $install; its desktop is process $ui"
 
     Step "the update recorded, behind its backups"

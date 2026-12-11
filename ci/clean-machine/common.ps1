@@ -46,7 +46,8 @@ function Install-Delego([string]$Installer, [string]$Dir, [string]$Version) {
 # errors, which "Stop" would throw; ctl says there when Core is not there yet.
 function Invoke-Ctl([string]$Engine, [string]$Data, [string[]]$Arguments) {
     $ErrorActionPreference = "Continue"
-    $output = & $Engine --role ctl --data-dir $Data @Arguments 2>$null
+    # Windows refuses to start a program while something writes it (an installer): no answer yet.
+    try { $output = & $Engine --role ctl --data-dir $Data @Arguments 2>$null } catch { return $null }
     if ($LASTEXITCODE -ne 0) { return $null }
     return ($output | Select-Object -First 1 | ConvertFrom-Json)
 }
@@ -54,7 +55,7 @@ function Invoke-Ctl([string]$Engine, [string]$Data, [string[]]$Arguments) {
 # The same, failing with ctl's own words when it does not answer.
 function Ctl([string]$Engine, [string]$Data, [string[]]$Arguments) {
     $ErrorActionPreference = "Continue"
-    $output = & $Engine --role ctl --data-dir $Data @Arguments 2>&1
+    try { $output = & $Engine --role ctl --data-dir $Data @Arguments 2>&1 } catch { Fail "ctl $($Arguments -join ' ') did not start: $($_.Exception.Message)" }
     if ($LASTEXITCODE -ne 0) { Fail "ctl $($Arguments -join ' ') failed: $($output -join ' ')" }
     return ($output | Where-Object { $_ -is [string] -and $_.StartsWith("{") } | Select-Object -First 1 | ConvertFrom-Json)
 }
