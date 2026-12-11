@@ -219,6 +219,12 @@ struct WorkerSeen {
     version: String,
 }
 
+/// Failpoints of Core's start (recovery tests, development builds only).
+pub mod failpoints {
+    /// Core holds its pipe and has not opened its database yet.
+    pub const PIPE_HELD: &str = "core.pipe_held";
+}
+
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
     let other =
         |what: &str, error: &dyn std::fmt::Display| CoreError::Other(format!("{what}: {error}"));
@@ -246,6 +252,9 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         }
         Err(error) => return Err(other("pipe", &error)),
     };
+    // A link may connect from here on, before the database is opened (development builds:
+    // `ci/check-all.sh` saw it once, M7 T7.14).
+    delego_observability::failpoint::hit(failpoints::PIPE_HELD);
     // Where the user adds external files for `inbox.read`.
     std::fs::create_dir_all(paths.inbox()).map_err(|e| other("inbox", &e))?;
     // M7 T7.4: whether the database was there before this start; a restore leaves one.

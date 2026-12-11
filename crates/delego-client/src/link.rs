@@ -35,6 +35,9 @@ use tokio::sync::Mutex;
 const WAIT_FOR_CORE: Duration = Duration::from_secs(30);
 /// How long the shell waits for Core to stop once it is ready for an update (M7 T7.8).
 const WAIT_FOR_CORE_TO_STOP: Duration = Duration::from_secs(60);
+/// How long a broken connection waits for the Core this link started to end, to say why: Core
+/// drops its pipe as it stops, a moment before it exits.
+const WAIT_FOR_CORE_TO_END: Duration = Duration::from_secs(5);
 /// The first pause between attempts; it doubles up to `LONGEST_PAUSE`.
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
@@ -89,6 +92,8 @@ async fn exchange(pipe: &mut NamedPipeClient, message: Message) -> Result<Envelo
 struct StartedCore {
     child: Child,
     detachment: Detachment,
+    /// When it was started: within `WAIT_FOR_CORE` of it, it is still starting.
+    at: Instant,
 }
 
 /// The shell's link to the Core of one data directory, served by one engine executable.
@@ -344,7 +349,46 @@ impl CoreLink {
     /// Sends one request and returns the envelope that answers it.
     pub async fn request(&self, message: Message) -> Result<Envelope, LinkError> {
         let mut pipe = self.connect().await?;
-        exchange(&mut pipe, message).await
+        match exchange(&mut pipe, message).await {
+            // Core holds its pipe before it opens its database (T3.1): a link can reach a Core
+            // that then stops as it starts (seen in `ci/check-all.sh`, M7 T7.14). The window
+            // says Core's reason; the error stays a broken connection, as the request was sent.
+            Err(LinkError::Wire(reason)) => Err(LinkError::Wire(self.explain_broken(reason).await)),
+            answer => answer,
+        }
+    }
+
+    /// Why a connection broke: when the Core this link started was still starting and ends
+    /// within `WAIT_FOR_CORE_TO_END`, other than because another Core holds the pipe, how it
+    /// ended and the reason it gave; otherwise `reason` as it is.
+    async fn explain_broken(&self, reason: String) -> String {
+        let deadline = Instant::now() + WAIT_FOR_CORE_TO_END;
+        loop {
+            match self.started_core_ended_starting().await {
+                Some(true) => return self.explain(reason).await,
+                Some(false) if Instant::now() < deadline => {}
+                _ => return reason,
+            }
+            tokio::time::sleep(FIRST_PAUSE).await;
+        }
+    }
+
+    /// For a Core this link started less than `WAIT_FOR_CORE` ago: `Some(true)` once it ended
+    /// other than because another Core holds the pipe, `Some(false)` while it runs. `None` for
+    /// any other Core, one that ended because another holds the pipe, or one that cannot be
+    /// looked at: nothing to wait for.
+    async fn started_core_ended_starting(&self) -> Option<bool> {
+        let mut started = self.started.lock().await;
+        let core = started.as_mut()?;
+        if core.at.elapsed() > WAIT_FOR_CORE {
+            return None;
+        }
+        match core.child.try_wait() {
+            Ok(None) => Some(false),
+            Ok(Some(status)) if status.code() == Some(ALREADY_RUNNING) => None,
+            Ok(Some(_)) => Some(true),
+            Err(_) => None,
+        }
     }
 
     /// Starts Core unless a Core this link started is still running (it may still be setting
@@ -376,7 +420,11 @@ impl CoreLink {
                 self.engine.display()
             ))
         })?;
-        *started = Some(StartedCore { child, detachment });
+        *started = Some(StartedCore {
+            child,
+            detachment,
+            at: Instant::now(),
+        });
         Ok(true)
     }
 

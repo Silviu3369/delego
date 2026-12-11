@@ -32,7 +32,16 @@ struct Probe {
 
 impl Probe {
     fn start(dir: &Path) -> Probe {
-        let mut child = engine()
+        Probe::start_with(dir, &[])
+    }
+
+    /// The same, with `env` set for the probe and so for the Core its link starts.
+    fn start_with(dir: &Path, env: &[(&str, &Path)]) -> Probe {
+        let mut command = engine();
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let mut child = command
             .args(["--role", "ctl"])
             .args(dir_args(dir))
             .arg("link-probe")
@@ -547,4 +556,48 @@ fn q16_the_shell_says_why_the_core_it_started_did_not_start() {
         "said as soon as Core stopped, not after the link's 30 s: {:?}",
         asked.elapsed()
     );
+}
+
+/// The same when the link reached Core before Core refused its database: Core holds its pipe
+/// before it opens the database (T3.1), so a link can connect, send its request and see the
+/// connection close as Core stops. Seen once in `ci/check-all.sh` (11 Dec 2026, T7.14). The
+/// window still says Core's reason; the error stays a broken connection, as the request was
+/// sent. A failpoint holds Core between its pipe and its database until the link has connected.
+#[cfg(feature = "failpoints")]
+#[test]
+fn q16_the_shell_says_why_when_core_stopped_after_the_link_connected() {
+    let dir = fresh_dir("engine-link", "why-not-connected");
+    drop(Core::start(&dir));
+    delego_storage::rusqlite::Connection::open(dir.join("delego.db"))
+        .expect("database")
+        .execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (9999, '9999_future.sql', 1)",
+            [],
+        )
+        .expect("a newer migration");
+    let points = fresh_dir("engine-link", "why-not-connected-points");
+    std::fs::write(points.join("core.pipe_held.wait"), "").expect("hold");
+    let _started = Started(Vec::new());
+    let mut probe = Probe::start_with(
+        &dir,
+        &[
+            ("DELEGO_FAILPOINTS", Path::new("core.pipe_held=wait")),
+            ("DELEGO_FAILPOINTS_STATE", points.as_path()),
+        ],
+    );
+    writeln!(probe.stdin, "health").expect("the probe reads");
+    probe.stdin.flush().expect("flush");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !points.join("core.pipe_held.reached").exists() {
+        assert!(Instant::now() < deadline, "the link started no Core");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The link tries again at least once a second (`LONGEST_PAUSE`): by now it has connected.
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::remove_file(points.join("core.pipe_held.wait")).expect("let it go");
+    let answer = probe.next();
+    assert_eq!(answer["ok"], false, "{answer}");
+    let error = answer["error"].as_str().expect("error");
+    assert!(error.contains("newer"), "Core's own reason: {error}");
+    assert!(error.contains("9999"), "{error}");
 }
