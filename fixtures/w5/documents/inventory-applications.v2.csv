@@ -1,0 +1,22 @@
+application,server,owner,supplier
+FreightDesk,HFX-APP01,Milan Dorsey,Calder Software
+FreightDesk,HFX-DB01,Milan Dorsey,Calder Software
+Route Planner,HFX-APP01,Milan Dorsey,Calder Software
+Customer Portal,HFX-WEB01,Kofi Rasmussen,
+Customer Portal,HFX-APP02,Kofi Rasmussen,
+Ledgerline,HFX-ERP01,Sofia Marchetti,Merrow Systems
+Ledgerline,HFX-DB02,Sofia Marchetti,Merrow Systems
+StockPilot,HFX-WMS01,Nadia Corwin,
+StockPilot,hfx-db01,Nadia Corwin,
+PayRoller,HFX-APP03,Ada Prentiss,Quillon Payroll Services
+PayRoller,HFX-DB02,Ada Prentiss,Quillon Payroll Services
+Time Clock,HFX-APP03,,
+Identity Directory,HFX-DC01,Tomas Brekke,
+Document Archive,HFX-FILE01,Lena Okafor,
+Invoice Scanner,HFX-FILE01,Sofia Marchetti,
+Insight Dashboards,HFX-BI01,Elif Hartono,
+Backup Manager,HFX-BAK01,Tomas Brekke,Ambergate Storage
+Label Printing,HFX-PRN01,Nadia Corwin,Palisade Print
+Yard Manager,HFX-WMS01,Jonas Albescu,
+Fleet Tracker,,Dario Feld,Brisa Telematics
+Mailroom,,Irina Vahl,Tessell Networks

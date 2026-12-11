@@ -15,5 +15,9 @@ delego-tools = { path = "../delego-tools", features = ["dev-fakes"] }
 serde_json.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+# M8 T8.3: W5's self-check splits documents into passages as Core does.
+delego-retrieval = { path = "../delego-retrieval" }
+
 [lints]
 workspace = true

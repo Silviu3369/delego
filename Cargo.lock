@@ -970,6 +970,7 @@ dependencies = [
  "delego-mcp",
  "delego-models",
  "delego-observability",
+ "delego-retrieval",
  "delego-secrets",
  "delego-tools",
  "serde_json",

@@ -1,0 +1,14 @@
+server,role,location,supplier,managed_by,contract
+HFX-DC01,domain controller,head office,,Tomas Brekke,
+HFX-APP01,application server,Nordvik data centre,Nordvik Hosting,Tomas Brekke,HOST-2024-11
+HFX-APP02,application server,Nordvik data centre,Nordvik Hosting,Lena Okafor,HOST-2024-11
+HFX-APP03,application server,head office,,Lena Okafor,
+HFX-DB01,database server,Nordvik data centre,Nordvik Hosting,Tomas Brekke,HOST-2024-11
+HFX-DB02,database server,head office,,Lena Okafor,
+HFX-ERP01,ERP server,head office,Merrow Systems,Lena Okafor,MER-2022-12
+HFX-WEB01,web server,Nordvik data centre,nordvik hosting ,Tomas Brekke,HOST-2024-11
+HFX-WMS01,warehouse server,warehouse,,Lena Okafor,
+HFX-FILE01,file server,head office,,Tomas Brekke,
+HFX-BI01,analytics server,head office,,Lena Okafor,
+HFX-BAK01,backup server,head office,Ambergate Storage,Tomas Brekke,AMB-2024-05
+HFX-PRN01,print server,warehouse,Palisade Print,,

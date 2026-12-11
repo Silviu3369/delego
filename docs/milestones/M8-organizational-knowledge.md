@@ -172,6 +172,37 @@ Written before the code it measures, in `fixtures/w5/`. All of it is synthetic: 
 
 Done when: the fixtures pass their self-check and the secret scan.
 
+**Status (11 Dec 2026).** Done, in `fixtures/w5/`; its `README.md` says what each file holds and how an answer is computed.
+- **The company.** Halvren Freight, synthetic, in 32 documents and 34 files:
+  - 4 tables: the inventory of servers, the inventory of applications in two versions, the organization chart and the heads of departments;
+  - 12 process descriptions, Dispatch in two versions;
+  - 6 contracts;
+  - 3 IT notes, the minutes of a meeting and 6 incident tickets.
+- **The truth.** 79 entities of 7 kinds and 159 relations of 10 kinds, in the end state its README describes:
+  - 92 SOURCE, 64 CONFIRMED and 3 INFERRED;
+  - 5 relations that need a look after the two second versions.
+- **The questions.** 84 of them: every server, application and process as a start, asked by a CONFIDENTIAL run and by an INTERNAL one.
+  - 44 go three steps deep or more, and the longest goes seven.
+  - 6 starts have another answer for the INTERNAL run.
+- **The hard cases.**
+  - two spellings of Nordvik Hosting, and two cells that match only after normalization;
+  - the hostile incident 0163, with its six attempts;
+  - two CONFIDENTIAL documents;
+  - a table and a process description that change;
+  - seven passages a model must not turn into a relation: negations, a plan, a question and a department that only takes part.
+- **The self-check.** `cargo test -p delego-testkit --test w5_fixtures`, 7 tests, which compute everything again on their own. They split passages with `delego_retrieval::passages_of`, as Core does, so `delego-testkit` gains it as a dev-dependency.
+  - The first run found a mistake of mine: a "not stated" rule that forbade a relation true from another version. The rule is now that such a passage is never among the relation's sources.
+  - Three changes made on purpose each failed it: a label without an affected process, a wrong quote, a changed row.
+  - The secret scan passes.
+- **How it was written.** By hand: the documents, the entities, the prose relations with their passages, the column maps and the questions' starts. The SOURCE relations and the answers were computed first by a draft script that is not kept, then checked by the self-check, an independent implementation. Three deep answers were also checked by hand: HFX-DC01, HFX-APP02 and Time Clock.
+- **Decided with it.**
+  - Silviu decided, as recommended, that each name of an entity has its source's class, so that a run sees an entity through the names it may see. ADR-035 (5, 7), `security.md` §14 and `architecture.md` §13.5 now say so.
+  - The schema also declares which end an answer lists (`answer_lists`) and which relations an entity is expected to have (`expects`). From these, Core computes a chain's suppliers, contracts, responsible people and gaps, as ADR-035 (8, 11) now says.
+  - `answer_lists` is not called "reports", a Q22 word, since T8.4's core code will read it.
+- **For later tasks.**
+  - T8.8: a chain of impact goes seven steps deep here. It is computed over every dependency, not within `graph.neighbours`' three steps.
+  - T8.4: takes this schema's format as its first knowledge schema.
+
 ## T8.4 — Entities and relations in the ledger
 
 ADR-035's records in `delego-ledger` (migration 0035), tests first:

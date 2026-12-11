@@ -1,0 +1,26 @@
+{
+ "name": "it-dependency-map",
+ "version": 1,
+ "description": "The servers, applications, processes, departments, suppliers, contracts and people of a company, and how they depend on each other.",
+ "entity_kinds": [
+  {"kind": "SERVER", "expects": ["MANAGED_BY"]},
+  {"kind": "APPLICATION", "expects": ["MANAGED_BY"]},
+  {"kind": "PROCESS", "expects": ["OWNED_BY"]},
+  {"kind": "DEPARTMENT", "expects": ["HEADS"]},
+  {"kind": "SUPPLIER", "expects": []},
+  {"kind": "CONTRACT", "expects": []},
+  {"kind": "PERSON", "expects": []}
+ ],
+ "relation_kinds": [
+  {"kind": "RUNS_ON", "ends": [["APPLICATION", "SERVER"]], "impact": "to_affects_from", "says": "the application runs on the server"},
+  {"kind": "DEPENDS_ON", "ends": [["APPLICATION", "APPLICATION"], ["PROCESS", "PROCESS"]], "impact": "to_affects_from", "says": "the first needs the second to work"},
+  {"kind": "SUPPORTS", "ends": [["APPLICATION", "PROCESS"]], "impact": "from_affects_to", "says": "the process uses the application"},
+  {"kind": "OWNED_BY", "ends": [["PROCESS", "DEPARTMENT"]], "impact": "from_affects_to", "says": "the department runs the process"},
+  {"kind": "SUPPLIED_BY", "ends": [["SERVER", "SUPPLIER"], ["APPLICATION", "SUPPLIER"]], "answer_lists": "to", "says": "the supplier provides or hosts it"},
+  {"kind": "COVERED_BY", "ends": [["SERVER", "CONTRACT"], ["APPLICATION", "CONTRACT"]], "answer_lists": "to", "says": "the contract covers it"},
+  {"kind": "MANAGED_BY", "ends": [["SERVER", "PERSON"], ["APPLICATION", "PERSON"]], "answer_lists": "to", "says": "the person is responsible for it"},
+  {"kind": "HEADS", "ends": [["PERSON", "DEPARTMENT"]], "answer_lists": "from", "says": "the person heads the department"},
+  {"kind": "CONTRACT_WITH", "ends": [["CONTRACT", "SUPPLIER"]], "says": "the contract is made with the supplier"},
+  {"kind": "MEMBER_OF", "ends": [["PERSON", "DEPARTMENT"]], "says": "the person works in the department"}
+ ]
+}
