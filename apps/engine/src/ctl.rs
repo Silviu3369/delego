@@ -92,6 +92,10 @@ pub enum CtlCommand {
     /// The relationship view (M7 T7.13).
     #[command(subcommand)]
     Relations(RelationsCommand),
+    /// The entity layer (M8 T8.4, ADR-035): entities, relations and knowledge schemas, read only;
+    /// nothing secret.
+    #[command(subcommand)]
+    Knowledge(KnowledgeCommand),
     /// Development builds only: reads `health` and `call <command> <JSON>` lines from stdin and
     /// answers each, as one JSON line, through the desktop shell's link
     /// (`delego_client::CoreLink`, which starts Core when none runs) and its command surface
@@ -154,6 +158,23 @@ pub enum RelationsCommand {
         /// The run's or the output's id, or one of the document's versions' id.
         id: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KnowledgeCommand {
+    /// Every entity, with its names and the rows or passages they rest on.
+    Entities,
+    /// One entity (the one kept, if it was merged into another) and its current relations.
+    Entity { id: String },
+    /// The current relations; with `--entity`, only that entity's.
+    Relations {
+        #[arg(long)]
+        entity: Option<String>,
+    },
+    /// Every version of one relation, oldest first.
+    Relation { id: String },
+    /// The workspace's knowledge schemas; at most one is enabled.
+    Schemas,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1455,6 +1476,27 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }
         CtlCommand::Database(DatabaseCommand::Check) => {
             Message::DatabaseCheck(delego_protocol::DatabaseCheck {})
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Entities) => {
+            Message::KnowledgeEntityList(delego_protocol::KnowledgeEntityList {})
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Entity { id }) => {
+            Message::KnowledgeEntityShow(delego_protocol::KnowledgeEntityShow {
+                entity_id: id.clone(),
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Relations { entity }) => {
+            Message::KnowledgeRelationList(delego_protocol::KnowledgeRelationList {
+                entity_id: entity.clone(),
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Relation { id }) => {
+            Message::KnowledgeRelationShow(delego_protocol::KnowledgeRelationShow {
+                relation_id: id.clone(),
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Schemas) => {
+            Message::KnowledgeSchemaList(delego_protocol::KnowledgeSchemaList {})
         }
         CtlCommand::Relations(RelationsCommand::Show { kind, id }) => {
             Message::RelationsNeighbourhood(delego_protocol::RelationsNeighbourhood {

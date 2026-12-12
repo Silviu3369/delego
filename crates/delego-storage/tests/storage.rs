@@ -108,8 +108,16 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "data_policies",
             // Tools disabled in the catalogue (M5 T5.13).
             "disabled_tools",
+            // The entity layer (M8 T8.4, ADR-035): entities, their names, the relations between
+            // them and the rows or passages each version rests on, merges, knowledge schemas.
+            "entities",
+            "entity_merges",
+            "entity_names",
+            "entity_relation_sources",
+            "entity_relations",
             "events",
             "grants",
+            "knowledge_schemas",
             // Curated memory (M5 T5.7).
             "memory_items",
             "model_profiles",

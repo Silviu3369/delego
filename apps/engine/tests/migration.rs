@@ -4,9 +4,9 @@
 //! reason; an older Delego refused a newer database names the backup to go back to.
 //!
 //! The older database is the one M6's last build (migration 31) leaves: a test makes it from a
-//! database the current build wrote, by undoing migrations 34, 33 and 32, which only added
-//! tables (the relations' two, M7 T7.13, retention's four, M7 T7.9, and `backups`), and checks it
-//! against a database built from the migration files 1 to 31.
+//! database the current build wrote, by undoing migrations 35, 34, 33 and 32, which only added
+//! tables (the entity layer's six, M8 T8.4, the relations' two, M7 T7.13, retention's four, M7
+//! T7.9, and `backups`), and checks it against a database built from the migration files 1 to 31.
 //!
 //! A development build (`dev-approvals`, `dev-fakes`, `failpoints`): the scripted model and the
 //! fake tools; a failpoint stands in for a full disk.
@@ -128,22 +128,31 @@ fn built_from_files(dir: &Path, version: u32) -> Connection {
     connection
 }
 
-/// Makes the stopped Core's database the one M6's last build left: migration 34 added only the
-/// relations' two tables (M7 T7.13; read again from the events once it runs again), migration 33
+/// Makes the stopped Core's database the one M6's last build left: migration 35 added only the
+/// entity layer's six tables (M8 T8.4), empty until the person imports or a run proposes,
+/// migration 34 only the relations' two tables (M7 T7.13; read again from the events once it runs again), migration 33
 /// only retention's four (M7 T7.9), empty in a workspace less than a day old, and migration 32
 /// only the `backups` table (and its index), so dropping them and their history rows undoes them
 /// exactly. Checked against a database built from the migration files 1 to 31.
 fn as_m6_left_it(dir: &Path) {
     assert_eq!(
         known(),
-        34,
-        "this test undoes migrations 34, 33 and 32; extend it for the next one"
+        35,
+        "this test undoes migrations 35, 34, 33 and 32; extend it for the next one"
     );
     // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
     // holds the database, closing the connection below would leave the write-ahead log behind.
     released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
+        connection
+            .execute_batch(
+                "DROP TABLE entity_merges; DROP TABLE entity_relation_sources;
+                 DROP TABLE entity_relations; DROP TABLE entity_names; DROP TABLE entities;
+                 DROP TABLE knowledge_schemas;
+                 DELETE FROM schema_migrations WHERE version = 35;",
+            )
+            .expect("migration 35 undone");
         connection
             .execute_batch(
                 "DROP TABLE relations; DROP TABLE relations_progress;

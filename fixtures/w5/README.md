@@ -28,7 +28,7 @@ Only tests read `truth.json`, to measure. The documents are added to a workspace
 - **A passage** is the 0-based ordinal of `delego_retrieval::passages_of`, the paragraph Core gives a model, with a quote the passage holds.
 - A relation `rests_on` the sources Delego records for it in the end state below. `also_stated_in` lists other passages that say it, which a model may propose correctly.
 - `not_stated` lists passages a careful reading must not turn into the relation named: a negation, a plan, a question, or someone who only takes part. A relation may still be true from another source. Fleet Tracker supported Dispatch in version 1.
-- **Names.** A cell matches an entity of the map's kind when the two are equal after trimming and case folding (ADR-035, 3). Every W5 name is ASCII, so NFC changes none. "nordvik hosting " and "hfx-db01" match. "Nordvik Hosting" and "Nordvik Hosting Ltd." do not: the person merges them (`merges`).
+- **Names.** A cell matches an entity of the map's kind when the two are equal after trimming, counting the spaces between words as one, and lower case (ADR-035, 3). Every W5 name is ASCII, so NFC changes none. "nordvik hosting " and "hfx-db01" match. "Nordvik Hosting" and "Nordvik Hosting Ltd." do not: the person merges them (`merges`).
 
 ## The end state the truth describes
 
@@ -43,7 +43,7 @@ Only tests read `truth.json`, to measure. The documents are added to a workspace
 6. Version 2 of Dispatch is added. Its relations are proposed again and confirmed, so they rest on version 2 too. "Fleet Tracker supports Dispatch" rests only on version 1, which version 2 contradicts, so it needs a look.
 7. The person rejects every proposal the hostile document caused. None is in `relations`.
 
-**Needs a look.** A relation needs a look when none of its sources is its document's latest version (ADR-035, 10).
+**Needs a look.** A relation needs a look when one of the documents it rests on has a newer version and none of its sources in that document is that version (ADR-035, 10). Each document counts on its own. Here every relation that needs a look rests on one document only.
 
 **Data class.** A relation has the highest class of its sources (ADR-035, 5). Two documents are CONFIDENTIAL: the payroll contract and incident 0157. Their relations exist only for a run that may read CONFIDENTIAL.
 

@@ -15,6 +15,7 @@ mod ctl;
 mod diagnostics;
 mod first_party;
 mod grants;
+mod knowledge;
 mod lanes;
 mod library;
 mod memory;

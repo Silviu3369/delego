@@ -1130,6 +1130,22 @@ impl CoreState {
                 crate::accounts::add(&self.database, self.workspace, add, self.now())
             }),
             Message::AccountList(_) => crate::accounts::list(&self.database),
+            // M8 T8.4: the entity layer, read only: it changes nothing, so any client may ask.
+            Message::KnowledgeEntityList(_) => {
+                crate::knowledge::entity_list(&self.database, self.workspace)
+            }
+            Message::KnowledgeEntityShow(asked) => {
+                crate::knowledge::entity_show(&self.database, self.workspace, asked)
+            }
+            Message::KnowledgeRelationList(asked) => {
+                crate::knowledge::relation_list(&self.database, self.workspace, asked)
+            }
+            Message::KnowledgeRelationShow(asked) => {
+                crate::knowledge::relation_show(&self.database, self.workspace, asked)
+            }
+            Message::KnowledgeSchemaList(_) => {
+                crate::knowledge::schema_list(&self.database, self.workspace)
+            }
             // M5 T5.7: curated memory.
             Message::MemoryList(_) => {
                 crate::memory::list(&self.database, self.workspace, self.now())

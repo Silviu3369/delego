@@ -166,6 +166,22 @@ define_id!(
     /// One run of a plan version: its steps' tasks and its own event stream (M6 T6.1).
     PlanRunId
 );
+define_id!(
+    /// An entity of an organization's knowledge (M8 T8.4, ADR-035).
+    EntityId
+);
+define_id!(
+    /// One statement of an entity's name, by one source (M8 T8.4, ADR-035).
+    EntityNameId
+);
+define_id!(
+    /// One version of a relation between two entities (M8 T8.4, ADR-035).
+    EntityRelationId
+);
+define_id!(
+    /// The person's merge of one entity into another (M8 T8.4, ADR-035).
+    EntityMergeId
+);
 
 #[cfg(test)]
 mod tests {

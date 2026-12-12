@@ -13,14 +13,15 @@ mod ids;
 pub mod outputs;
 mod status;
 mod taint;
+pub mod text;
 mod time;
 
 pub use capability::ModelCapability;
 pub use classes::{DataClass, Locality, SideEffectClass};
 pub use ids::{
-    ApprovalId, ArtifactId, AttemptId, ConnectionId, EventId, GrantId, IdError, IdSource,
-    MemoryItemId, OperationId, PlanId, PlanRunId, ProviderId, RoutineId, RunId, SkillId, SourceId,
-    SystemIds, TaskId, WorkspaceId,
+    ApprovalId, ArtifactId, AttemptId, ConnectionId, EntityId, EntityMergeId, EntityNameId,
+    EntityRelationId, EventId, GrantId, IdError, IdSource, MemoryItemId, OperationId, PlanId,
+    PlanRunId, ProviderId, RoutineId, RunId, SkillId, SourceId, SystemIds, TaskId, WorkspaceId,
 };
 pub use status::{OperationStatus, Phase, RunStatus, TransitionError, WaitingReason};
 pub use taint::Taint;

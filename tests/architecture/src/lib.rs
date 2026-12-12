@@ -873,9 +873,86 @@ fn code_of(line: &str) -> &str {
     line
 }
 
+/// How many `{` and `}` a line's code holds outside string and character literals.
+fn braces(code: &str) -> (i64, i64) {
+    let bytes = code.as_bytes();
+    let (mut opens, mut closes) = (0, 0);
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+        } else if byte == b'\'' && bytes.get(index + 2) == Some(&b'\'') {
+            index += 3;
+            continue;
+        } else if byte == b'\''
+            && bytes.get(index + 1) == Some(&b'\\')
+            && bytes.get(index + 3) == Some(&b'\'')
+        {
+            index += 4;
+            continue;
+        } else if byte == b'{' {
+            opens += 1;
+        } else if byte == b'}' {
+            closes += 1;
+        }
+        index += 1;
+    }
+    (opens, closes)
+}
+
+/// The lines Q22 scans, numbered from 1: all of a file's lines but each `#[cfg(test)]`
+/// attribute and the item it marks, found by its braces (to its closing `}`) or, for an item
+/// with none, by its `;`. Code after a test item is scanned again (independent review of T8.4,
+/// finding 8a: stopping at the first `#[cfg(test)]` let the rest of a file go unscanned).
+fn scanned_lines(content: &str) -> Vec<(usize, &str)> {
+    const TEST: &str = "#[cfg(test)]";
+    let mut scanned = Vec::new();
+    let mut in_test = false;
+    let mut depth: i64 = 0;
+    let mut opened = false;
+    for (index, line) in content.lines().enumerate() {
+        let item = if in_test {
+            line
+        } else if let Some(rest) = line.trim_start().strip_prefix(TEST) {
+            (in_test, depth, opened) = (true, 0, false);
+            rest
+        } else {
+            scanned.push((index + 1, line));
+            continue;
+        };
+        let code = code_of(item);
+        let (opens, closes) = braces(code);
+        opened |= opens > 0;
+        depth += opens - closes;
+        let ended = if opened {
+            depth <= 0
+        } else {
+            code.trim_end().ends_with(';')
+        };
+        if ended {
+            in_test = false;
+        }
+    }
+    scanned
+}
+
 /// No workload word in the core crates' code (gate Q22): neither in identifiers nor in
-/// strings. Comments are prose, and a file's tests (from its `#[cfg(test)]` on) may use
-/// workload examples; neither is scanned.
+/// strings. Comments are prose, and a file's tests (each `#[cfg(test)]` item) may use workload
+/// examples; neither is scanned.
 pub fn check_workload_terms(files: &[SourceFile]) -> Vec<Violation> {
     let mut violations = Vec::new();
     let mut used = vec![false; WORKLOAD_TERM_EXCEPTIONS.len()];
@@ -885,10 +962,7 @@ pub fn check_workload_terms(files: &[SourceFile]) -> Vec<Violation> {
             && !CORE_EXEMPT_DIRS.iter().any(|dir| path.starts_with(dir))
     };
     for file in files.iter().filter(|file| core(&file.path)) {
-        for (index, line) in file.content.lines().enumerate() {
-            if line.trim_start().starts_with("#[cfg(test)]") {
-                break;
-            }
+        for (number, line) in scanned_lines(&file.content) {
             let code = code_of(line);
             let Some(term) = words(code)
                 .into_iter()
@@ -902,9 +976,8 @@ pub fn check_workload_terms(files: &[SourceFile]) -> Vec<Violation> {
             match excepted {
                 Some(position) => used[position] = true,
                 None => violations.push(format!(
-                    "{}:{}: workload word `{term}` in core code (gate Q22); it belongs in a skill, its check by code or the app",
+                    "{}:{number}: workload word `{term}` in core code (gate Q22); it belongs in a skill, its check by code or the app",
                     file.path,
-                    index + 1
                 )),
             }
         }
@@ -915,6 +988,149 @@ pub fn check_workload_terms(files: &[SourceFile]) -> Vec<Violation> {
         if !used && scanned(path) {
             violations.push(format!(
                 "{path}: the excepted line `{text}` no longer exists; remove it from WORKLOAD_TERM_EXCEPTIONS"
+            ));
+        }
+    }
+    violations
+}
+
+/// The kinds of the workloads' knowledge schemas (W5, `fixtures/w5/schema.json`; M8 T8.4): the
+/// core crates read kinds as data, from the schema the person enabled, never by name (ADR-035,
+/// 11). Kept equal to W5's schema by a test of the real workspace.
+pub const WORKLOAD_KINDS: &[&str] = &[
+    "SERVER",
+    "APPLICATION",
+    "PROCESS",
+    "DEPARTMENT",
+    "SUPPLIER",
+    "CONTRACT",
+    "PERSON",
+    "RUNS_ON",
+    "DEPENDS_ON",
+    "SUPPORTS",
+    "OWNED_BY",
+    "SUPPLIED_BY",
+    "COVERED_BY",
+    "MANAGED_BY",
+    "HEADS",
+    "CONTRACT_WITH",
+    "MEMBER_OF",
+];
+
+/// Lines of core code where a form of a workload kind means something else, each with why,
+/// matched as the whole line (trimmed), like the words' exceptions: the same form on another
+/// line is refused (independent review of T8.4, finding 8b). A line listed here that its file no
+/// longer holds is itself a violation, so the list stays exact.
+pub const WORKLOAD_KIND_EXCEPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "crates/delego-tools/src/mcp.rs",
+        "McpError::Server { .. } if failure.sent => ToolFailure::Definite(text),",
+        "`McpError::Server`: an MCP tool server's own error (M5 T5.11), not a kind of entity",
+    ),
+    (
+        "crates/delego-ledger/src/plans.rs",
+        "Person,",
+        "`PlanOrigin::Person`: the person who wrote a plan (M6 T6.7), Delego's word for its user",
+    ),
+    (
+        "crates/delego-ledger/src/plans.rs",
+        "PlanOrigin::Person => \"PERSON\",",
+        "a plan's stored origin `PERSON` since migration 0030, read back from stored plans",
+    ),
+    (
+        "crates/delego-ledger/src/plans.rs",
+        "PlanOrigin::Person => json!({\"by\": \"PERSON\"}),",
+        "the `by` of a plan's origin in its events since M6 T6.7; stored events keep it",
+    ),
+    (
+        "crates/delego-ledger/src/plans.rs",
+        "(\"PERSON\", None, None, None) => PlanOrigin::Person,",
+        "a plan's stored origin `PERSON` since migration 0030, read back from stored plans",
+    ),
+    (
+        "crates/delego-ledger/src/plans.rs",
+        "PlanOrigin::Person => (None, None, None),",
+        "`PlanOrigin::Person`: the person who wrote a plan (M6 T6.7), Delego's word for its user",
+    ),
+    (
+        "crates/delego-ledger/src/plans.rs",
+        "insert_plan(tx, workspace, &id, 1, &fields, &PlanOrigin::Person, now)?;",
+        "`PlanOrigin::Person`: the person who wrote a plan (M6 T6.7), Delego's word for its user",
+    ),
+    (
+        "crates/delego-ledger/src/plans.rs",
+        "&PlanOrigin::Person,",
+        "`PlanOrigin::Person`: the person who wrote a plan (M6 T6.7), Delego's word for its user",
+    ),
+];
+
+/// The forms of a kind that name it in code: as written (`RUNS_ON`), as a type or a variant
+/// (`RunsOn`), and, for a kind of two or more words, as an identifier (`runs_on`). A kind of one
+/// word in lower case (`server`, `process`) is an ordinary word, not the kind.
+fn kind_forms(kind: &str) -> Vec<String> {
+    let camel: String = kind
+        .split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_string() + &chars.as_str().to_lowercase(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    let mut forms = vec![kind.to_string(), camel];
+    if kind.contains('_') {
+        forms.push(kind.to_lowercase());
+    }
+    forms
+}
+
+/// The tokens of a piece of code: split at every character that is not a letter, a digit or `_`.
+fn tokens(code: &str) -> Vec<&str> {
+    code.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+/// No workload kind in the core crates' code (gate Q22, extended in M8 T8.4): neither in
+/// identifiers nor in strings. Comments and a file's test items are not scanned, as for the
+/// words.
+pub fn check_workload_kinds(files: &[SourceFile]) -> Vec<Violation> {
+    let forms: Vec<(String, &str)> = WORKLOAD_KINDS
+        .iter()
+        .flat_map(|kind| kind_forms(kind).into_iter().map(move |form| (form, *kind)))
+        .collect();
+    let mut violations = Vec::new();
+    let mut used = vec![false; WORKLOAD_KIND_EXCEPTIONS.len()];
+    let core = |path: &str| {
+        path.ends_with(".rs")
+            && CORE_DIRS.iter().any(|dir| path.starts_with(dir))
+            && !CORE_EXEMPT_DIRS.iter().any(|dir| path.starts_with(dir))
+    };
+    for file in files.iter().filter(|file| core(&file.path)) {
+        for (number, line) in scanned_lines(&file.content) {
+            for token in tokens(code_of(line)) {
+                let Some((_, kind)) = forms.iter().find(|(form, _)| form == token) else {
+                    continue;
+                };
+                let excepted = WORKLOAD_KIND_EXCEPTIONS
+                    .iter()
+                    .position(|(path, text, _)| *path == file.path && *text == line.trim());
+                match excepted {
+                    Some(position) => used[position] = true,
+                    None => violations.push(format!(
+                        "{}:{number}: `{token}` names the workload kind {kind} in core code (gate Q22); kinds are read from the enabled knowledge schema",
+                        file.path,
+                    )),
+                }
+            }
+        }
+    }
+    let scanned = |path: &str| files.iter().any(|file| file.path == path);
+    for ((path, text, _), used) in WORKLOAD_KIND_EXCEPTIONS.iter().zip(used) {
+        if !used && scanned(path) {
+            violations.push(format!(
+                "{path}: the excepted line `{text}` no longer exists; remove it from WORKLOAD_KIND_EXCEPTIONS"
             ));
         }
     }
@@ -1773,6 +1989,80 @@ disallowed-methods = [
     }
 
     #[test]
+    fn q22_rule_workload_kinds_in_core_code_are_refused() {
+        let core = "crates/delego-ledger/src/knowledge.rs";
+        let refused = [
+            "    if kind == \"RUNS_ON\" {}",
+            "pub enum Kind { Server }",
+            "let depends_on = 1;",
+            "match kind { \"SUPPLIED_BY\" => 1, _ => 0 }",
+            "struct ManagedBy;",
+        ];
+        for line in refused {
+            let violations = check_workload_kinds(&[file(core, line)]);
+            assert_eq!(violations.len(), 1, "{line}: {violations:?}");
+        }
+        let allowed = [
+            "// a SERVER kind is data",
+            "let server = ToolServer::new();",
+            "let process = std::process::id();",
+            "const PERSON_OWNER: &str = \"x\";",
+            "let once = \"RUNS_ONCE\";",
+            "let supporters = 2;",
+        ];
+        for line in allowed {
+            assert!(
+                check_workload_kinds(&[file(core, line)]).is_empty(),
+                "{line}"
+            );
+        }
+        // A file's tests and code outside the core are not scanned.
+        assert!(
+            check_workload_kinds(&[file(
+                core,
+                "fn a() {}\n#[cfg(test)]\nmod tests { const K: &str = \"SERVER\"; }"
+            )])
+            .is_empty()
+        );
+        assert!(
+            check_workload_kinds(&[file("apps/engine/src/knowledge.rs", "let k = \"SERVER\";")])
+                .is_empty()
+        );
+        // Only the test item is skipped: code after it is scanned (independent review of T8.4,
+        // finding 8a).
+        let after = check_workload_kinds(&[file(
+            core,
+            "fn a() {}\n#[cfg(test)]\nfn t() {\n    let k = \"{\";\n}\nconst K: &str = \"SERVER\";\n",
+        )]);
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert!(after[0].contains(":6:"), "{after:?}");
+        // An excepted line passes in its own file only, and only that line: the same form on
+        // another line of that file is refused (finding 8b). Once the file no longer has the
+        // line, the exception is a violation.
+        let (path, line, _) = WORKLOAD_KIND_EXCEPTIONS[0];
+        let excepted: Vec<&str> = WORKLOAD_KIND_EXCEPTIONS
+            .iter()
+            .filter(|(at, _, _)| *at == path)
+            .map(|(_, line, _)| *line)
+            .collect();
+        assert!(check_workload_kinds(&[file(path, &excepted.join("\n"))]).is_empty());
+        assert_eq!(check_workload_kinds(&[file(core, line)]).len(), 1);
+        let form = tokens(line)
+            .into_iter()
+            .find(|token| {
+                WORKLOAD_KINDS
+                    .iter()
+                    .any(|kind| kind_forms(kind).iter().any(|form| form == token))
+            })
+            .expect("an excepted line holds a form");
+        let elsewhere = format!("{}\nlet y = {form};", excepted.join("\n"));
+        assert_eq!(check_workload_kinds(&[file(path, &elsewhere)]).len(), 1);
+        let stale = check_workload_kinds(&[file(path, "let x = 1;")]);
+        assert_eq!(stale.len(), excepted.len(), "{stale:?}");
+        assert!(stale[0].contains("no longer exists"), "{stale:?}");
+    }
+
+    #[test]
     fn q22_rule_workload_words_in_core_code_are_refused() {
         let core = "crates/delego-runtime/src/engine.rs";
         let refused = [
@@ -1807,6 +2097,14 @@ disallowed-methods = [
             )])
             .is_empty()
         );
+        // Only the test item is skipped, however its braces fall: code after it is scanned
+        // (independent review of T8.4, finding 8a).
+        let after = check_workload_terms(&[file(
+            core,
+            "#[cfg(test)]\nuse std::fmt;\n#[cfg(test)]\nmod t {\n    fn a() { let c = '}'; }\n}\nfn write_report() {}\n",
+        )]);
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert!(after[0].contains(":7:"), "{after:?}");
         // An excepted line passes; once its file no longer has it, the exception is a violation.
         let (path, _, _) = WORKLOAD_TERM_EXCEPTIONS[0];
         let excepted: Vec<&str> = WORKLOAD_TERM_EXCEPTIONS

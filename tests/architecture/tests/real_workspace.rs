@@ -372,3 +372,32 @@ fn q20_workspace_service_names_only_in_their_connector() {
 fn q22_no_workload_words_in_the_core_crates() {
     assert_clean("workload words", arch::check_workload_terms(&rust_files()));
 }
+
+/// Gate Q22 extended (M8 T8.4): no kind of a workload's knowledge schema in the core crates; they
+/// read kinds from the schema the person enabled (ADR-035, 11).
+#[test]
+fn q22_no_workload_kinds_in_the_core_crates() {
+    assert_clean("workload kinds", arch::check_workload_kinds(&rust_files()));
+}
+
+/// The kinds Q22 looks for are W5's schema's, all of them and only them.
+#[test]
+fn q22_workload_kinds_are_w5_schemas() {
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(workspace_root().join("fixtures/w5/schema.json"))
+            .expect("W5's schema"),
+    )
+    .expect("json");
+    let mut declared: Vec<String> = ["entity_kinds", "relation_kinds"]
+        .iter()
+        .flat_map(|list| schema[*list].as_array().expect("a list").clone())
+        .map(|kind| kind["kind"].as_str().expect("a kind").to_string())
+        .collect();
+    declared.sort();
+    let mut listed: Vec<String> = arch::WORKLOAD_KINDS
+        .iter()
+        .map(|kind| kind.to_string())
+        .collect();
+    listed.sort();
+    assert_eq!(listed, declared);
+}

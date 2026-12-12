@@ -62,6 +62,9 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync"] }
 tauri-build = "=2.7.6"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
+# The entity layer (M8 T8.4): an entity's name in Unicode NFC. Already in the graph through rmcp;
+# an exact pin, so the text names are matched by changes only deliberately.
+unicode-normalization = { version = "=0.1.26", default-features = false, features = ["std"] }
 uuid = { version = "1.29.0", features = ["v7", "serde"] }
 
 # Debug and test builds keep file and line information (panics and backtraces still name

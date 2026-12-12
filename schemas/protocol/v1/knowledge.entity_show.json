@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.entity_show` (M8 T8.4): one entity and its current relations. An entity\nmerged into another is shown as the one kept. Answered with `knowledge.entity_shown`.",
+  "properties": {
+    "entity_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "entity_id"
+  ],
+  "title": "KnowledgeEntityShow",
+  "type": "object"
+}

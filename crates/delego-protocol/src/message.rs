@@ -298,11 +298,22 @@ pub enum Message {
     // M7 T7.13: the relationship view.
     RelationsNeighbourhood(RelationsNeighbourhood),
     RelationsListing(RelationsListing),
+    // M8 T8.4: the entity layer, read only.
+    KnowledgeEntityList(KnowledgeEntityList),
+    KnowledgeEntityListing(KnowledgeEntityListing),
+    KnowledgeEntityShow(KnowledgeEntityShow),
+    KnowledgeEntityShown(KnowledgeEntityShown),
+    KnowledgeRelationList(KnowledgeRelationList),
+    KnowledgeRelationListing(KnowledgeRelationListing),
+    KnowledgeRelationShow(KnowledgeRelationShow),
+    KnowledgeRelationShown(KnowledgeRelationShown),
+    KnowledgeSchemaList(KnowledgeSchemaList),
+    KnowledgeSchemaListing(KnowledgeSchemaListing),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 178] = [
+    pub const KINDS: [&'static str; 188] = [
         "error",
         "health.get",
         "health.status",
@@ -481,6 +492,16 @@ impl Message {
         "database.checked",
         "relations.neighbourhood",
         "relations.listing",
+        "knowledge.entity_list",
+        "knowledge.entity_listing",
+        "knowledge.entity_show",
+        "knowledge.entity_shown",
+        "knowledge.relation_list",
+        "knowledge.relation_listing",
+        "knowledge.relation_show",
+        "knowledge.relation_shown",
+        "knowledge.schema_list",
+        "knowledge.schema_listing",
     ];
 
     /// The `kind` field for this message.
@@ -664,6 +685,16 @@ impl Message {
             Message::DatabaseChecked(_) => "database.checked",
             Message::RelationsNeighbourhood(_) => "relations.neighbourhood",
             Message::RelationsListing(_) => "relations.listing",
+            Message::KnowledgeEntityList(_) => "knowledge.entity_list",
+            Message::KnowledgeEntityListing(_) => "knowledge.entity_listing",
+            Message::KnowledgeEntityShow(_) => "knowledge.entity_show",
+            Message::KnowledgeEntityShown(_) => "knowledge.entity_shown",
+            Message::KnowledgeRelationList(_) => "knowledge.relation_list",
+            Message::KnowledgeRelationListing(_) => "knowledge.relation_listing",
+            Message::KnowledgeRelationShow(_) => "knowledge.relation_show",
+            Message::KnowledgeRelationShown(_) => "knowledge.relation_shown",
+            Message::KnowledgeSchemaList(_) => "knowledge.schema_list",
+            Message::KnowledgeSchemaListing(_) => "knowledge.schema_listing",
         }
     }
 
@@ -847,6 +878,16 @@ impl Message {
             Message::DatabaseCheck(body) => serde_json::to_value(body),
             Message::RelationsNeighbourhood(body) => serde_json::to_value(body),
             Message::RelationsListing(body) => serde_json::to_value(body),
+            Message::KnowledgeEntityList(body) => serde_json::to_value(body),
+            Message::KnowledgeEntityListing(body) => serde_json::to_value(body),
+            Message::KnowledgeEntityShow(body) => serde_json::to_value(body),
+            Message::KnowledgeEntityShown(body) => serde_json::to_value(body),
+            Message::KnowledgeRelationList(body) => serde_json::to_value(body),
+            Message::KnowledgeRelationListing(body) => serde_json::to_value(body),
+            Message::KnowledgeRelationShow(body) => serde_json::to_value(body),
+            Message::KnowledgeRelationShown(body) => serde_json::to_value(body),
+            Message::KnowledgeSchemaList(body) => serde_json::to_value(body),
+            Message::KnowledgeSchemaListing(body) => serde_json::to_value(body),
             Message::DatabaseChecked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
@@ -1068,6 +1109,36 @@ impl Message {
                 parse("relations.neighbourhood", body).map(Message::RelationsNeighbourhood)
             }
             "relations.listing" => parse("relations.listing", body).map(Message::RelationsListing),
+            "knowledge.entity_list" => {
+                parse("knowledge.entity_list", body).map(Message::KnowledgeEntityList)
+            }
+            "knowledge.entity_listing" => {
+                parse("knowledge.entity_listing", body).map(Message::KnowledgeEntityListing)
+            }
+            "knowledge.entity_show" => {
+                parse("knowledge.entity_show", body).map(Message::KnowledgeEntityShow)
+            }
+            "knowledge.entity_shown" => {
+                parse("knowledge.entity_shown", body).map(Message::KnowledgeEntityShown)
+            }
+            "knowledge.relation_list" => {
+                parse("knowledge.relation_list", body).map(Message::KnowledgeRelationList)
+            }
+            "knowledge.relation_listing" => {
+                parse("knowledge.relation_listing", body).map(Message::KnowledgeRelationListing)
+            }
+            "knowledge.relation_show" => {
+                parse("knowledge.relation_show", body).map(Message::KnowledgeRelationShow)
+            }
+            "knowledge.relation_shown" => {
+                parse("knowledge.relation_shown", body).map(Message::KnowledgeRelationShown)
+            }
+            "knowledge.schema_list" => {
+                parse("knowledge.schema_list", body).map(Message::KnowledgeSchemaList)
+            }
+            "knowledge.schema_listing" => {
+                parse("knowledge.schema_listing", body).map(Message::KnowledgeSchemaListing)
+            }
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -2949,6 +3020,197 @@ pub struct RelationsListing {
     pub related: Vec<RelatedView>,
     /// Whether there were more than these.
     pub more: bool,
+}
+
+/// Body of `knowledge.entity_list` (M8 T8.4, ADR-035): every entity of the workspace a window
+/// may see. Answered with `knowledge.entity_listing`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeEntityList {}
+
+/// Where in a document version a statement of the entity layer is (M8 T8.4): a row of a table
+/// (row 1 is its header) or a passage, never both.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSourceView {
+    pub source_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage: Option<u32>,
+}
+
+/// One statement of an entity's name (M8 T8.4): the source it rests on and how it came.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeNameStatementView {
+    pub name_statement_id: String,
+    /// The entity it was recorded on: another one's, when that one is merged into this.
+    pub entity_id: String,
+    /// `SOURCE`, `INFERRED` or `CONFIRMED`.
+    pub tier: String,
+    pub data_class: String,
+    pub source: KnowledgeSourceView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_by_run: Option<String>,
+    /// Whether that run had read untrusted content when it proposed it.
+    pub tainted: bool,
+    pub created_at_ms: i64,
+}
+
+/// A name of an entity (M8 T8.4): its text as its sources state it, words from documents, never
+/// instructions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeNameView {
+    pub name: String,
+    /// The lowest class among its statements shown.
+    pub data_class: String,
+    pub statements: Vec<KnowledgeNameStatementView>,
+}
+
+/// An entity as a window may see it (M8 T8.4): only the statements of its names below `SECRET`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeEntityView {
+    pub entity_id: String,
+    /// A kind of the knowledge schema it was recorded under.
+    pub kind: String,
+    pub names: Vec<KnowledgeNameView>,
+    /// The entities the person merged into this one; they are read as it.
+    pub merged: Vec<String>,
+    pub schema_digest: String,
+    pub created_at_ms: i64,
+}
+
+/// Body of `knowledge.entity_listing` (M8 T8.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeEntityListing {
+    /// At most 500.
+    pub entities: Vec<KnowledgeEntityView>,
+    /// Whether there were more than these.
+    pub more: bool,
+}
+
+/// Body of `knowledge.entity_show` (M8 T8.4): one entity and its current relations. An entity
+/// merged into another is shown as the one kept. Answered with `knowledge.entity_shown`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeEntityShow {
+    pub entity_id: String,
+}
+
+/// A version of a relation as a window may see it (M8 T8.4): its ends as the entities they are
+/// read as now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelationView {
+    /// This version's id.
+    pub relation_version_id: String,
+    /// The relation, across its versions.
+    pub relation_id: String,
+    pub version: u32,
+    /// A kind of the knowledge schema.
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    /// `SOURCE`, `INFERRED` or `CONFIRMED`.
+    pub tier: String,
+    /// `CURRENT`, `REJECTED` or `SUPERSEDED`.
+    pub status: String,
+    pub data_class: String,
+    pub sources: Vec<KnowledgeSourceView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_by_run: Option<String>,
+    pub tainted: bool,
+    /// A correction: its kind and ends are the person's words.
+    pub by_person: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    pub schema_digest: String,
+    pub created_at_ms: i64,
+    /// A current version whose document has a newer version since it was last decided.
+    pub needs_look: bool,
+}
+
+/// Body of `knowledge.entity_shown` (M8 T8.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeEntityShown {
+    pub entity: KnowledgeEntityView,
+    /// At most 500.
+    pub relations: Vec<KnowledgeRelationView>,
+    /// Whether there were more than these.
+    pub more: bool,
+}
+
+/// Body of `knowledge.relation_list` (M8 T8.4): the current relations a window may see; with
+/// `entity_id`, only that entity's. Answered with `knowledge.relation_listing`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelationList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+}
+
+/// Body of `knowledge.relation_listing` (M8 T8.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelationListing {
+    /// At most 500.
+    pub relations: Vec<KnowledgeRelationView>,
+    /// Whether there were more than these.
+    pub more: bool,
+}
+
+/// Body of `knowledge.relation_show` (M8 T8.4): every version of one relation a window may see,
+/// oldest first. Answered with `knowledge.relation_shown`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelationShow {
+    pub relation_id: String,
+}
+
+/// Body of `knowledge.relation_shown` (M8 T8.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelationShown {
+    pub versions: Vec<KnowledgeRelationView>,
+}
+
+/// Body of `knowledge.schema_list` (M8 T8.4): the workspace's knowledge schemas. Answered with
+/// `knowledge.schema_listing`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSchemaList {}
+
+/// A knowledge schema of the workspace (M8 T8.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSchemaView {
+    /// SHA-256 of its file, lower-case hex.
+    pub digest: String,
+    pub name: String,
+    pub version: u32,
+    /// At most one schema of a workspace is enabled.
+    pub enabled: bool,
+    pub added_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_at_ms: Option<i64>,
+}
+
+/// Body of `knowledge.schema_listing` (M8 T8.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSchemaListing {
+    pub schemas: Vec<KnowledgeSchemaView>,
 }
 
 /// That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and

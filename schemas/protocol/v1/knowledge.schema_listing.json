@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "KnowledgeSchemaView": {
+      "additionalProperties": false,
+      "description": "A knowledge schema of the workspace (M8 T8.4).",
+      "properties": {
+        "added_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "digest": {
+          "description": "SHA-256 of its file, lower-case hex.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "At most one schema of a workspace is enabled.",
+          "type": "boolean"
+        },
+        "enabled_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "digest",
+        "name",
+        "version",
+        "enabled",
+        "added_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.schema_listing` (M8 T8.4).",
+  "properties": {
+    "schemas": {
+      "items": {
+        "$ref": "#/$defs/KnowledgeSchemaView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schemas"
+  ],
+  "title": "KnowledgeSchemaListing",
+  "type": "object"
+}

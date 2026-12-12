@@ -180,7 +180,17 @@
         "database.check",
         "database.checked",
         "relations.neighbourhood",
-        "relations.listing"
+        "relations.listing",
+        "knowledge.entity_list",
+        "knowledge.entity_listing",
+        "knowledge.entity_show",
+        "knowledge.entity_shown",
+        "knowledge.relation_list",
+        "knowledge.relation_listing",
+        "knowledge.relation_show",
+        "knowledge.relation_shown",
+        "knowledge.schema_list",
+        "knowledge.schema_listing"
       ],
       "type": "string"
     }

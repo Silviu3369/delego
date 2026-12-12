@@ -64,10 +64,16 @@ fn strings_of(value: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// How the import matches a cell to a name (ADR-035, 3), for ASCII names: trimmed, case folded.
-/// W5's names are all ASCII, which `w5_entities_have_schema_kinds_and_unambiguous_names` checks.
+/// How the import matches a cell to a name (ADR-035, 3), for ASCII names: trimmed, the spaces
+/// between words as one, in lower case. W5's names are all ASCII, which
+/// `w5_entities_have_schema_kinds_and_unambiguous_names` checks.
 fn normalize(name: &str) -> String {
-    name.trim().to_ascii_lowercase()
+    name.split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_ascii_lowercase()
 }
 
 /// Whether a passage mentions a name as a word of its own. A name in capitals only (HR,
@@ -371,12 +377,17 @@ impl W5 {
             .expect("a relation rests on a source")
     }
 
-    /// No source of the relation is its document's latest version (ADR-035, 10).
+    /// One of the documents the relation rests on has a newer version, and none of its sources
+    /// in that document is that version (ADR-035, 10): each document counts on its own, as the
+    /// ledger counts it since T8.4's independent review (finding 5).
     fn needs_look(&self, relation: &Relation) -> bool {
-        relation
-            .rests_on
-            .iter()
-            .all(|s| s.version < self.documents[&s.document].versions.len())
+        relation.rests_on.iter().any(|s| {
+            let latest = self.documents[&s.document].versions.len();
+            !relation
+                .rests_on
+                .iter()
+                .any(|t| t.document == s.document && t.version == latest)
+        })
     }
 }
 

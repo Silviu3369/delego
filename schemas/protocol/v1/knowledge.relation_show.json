@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.relation_show` (M8 T8.4): every version of one relation a window may see,\noldest first. Answered with `knowledge.relation_shown`.",
+  "properties": {
+    "relation_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "relation_id"
+  ],
+  "title": "KnowledgeRelationShow",
+  "type": "object"
+}

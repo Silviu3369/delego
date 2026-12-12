@@ -26,14 +26,17 @@ use crate::message::{
 use crate::message::{
     BackupList, BackupListing, BackupMade, BackupMake, BackupVerified, BackupVerify,
     CredentialList, CredentialListing, DatabaseCheck, DatabaseChecked, DiagnosticsGet,
-    DiagnosticsState, PlanAdd, PlanAdded, PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried,
-    PlanRetry, PlanRunGet, PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped,
-    PlanUpdate, PlanUpdated, ProviderResume, ProviderResumed, RelationsListing,
-    RelationsNeighbourhood, RetentionGet, RetentionSet, RetentionState, RoutineAdd, RoutineAdded,
-    RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet, RoutineList,
-    RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated, RunExport, RunExported,
-    SkillTrial, SkillWrite, SkillWritten, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
-    UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall, UpdateReady, UpdateState,
+    DiagnosticsState, KnowledgeEntityList, KnowledgeEntityListing, KnowledgeEntityShow,
+    KnowledgeEntityShown, KnowledgeRelationList, KnowledgeRelationListing, KnowledgeRelationShow,
+    KnowledgeRelationShown, KnowledgeSchemaList, KnowledgeSchemaListing, PlanAdd, PlanAdded,
+    PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown,
+    PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated,
+    ProviderResume, ProviderResumed, RelationsListing, RelationsNeighbourhood, RetentionGet,
+    RetentionSet, RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled,
+    RoutineEnable, RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown,
+    RoutineUpdate, RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten,
+    ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet,
+    UpdateInstall, UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -422,6 +425,26 @@ enum Kind {
     RelationsNeighbourhood,
     #[serde(rename = "relations.listing")]
     RelationsListing,
+    #[serde(rename = "knowledge.entity_list")]
+    KnowledgeEntityList,
+    #[serde(rename = "knowledge.entity_listing")]
+    KnowledgeEntityListing,
+    #[serde(rename = "knowledge.entity_show")]
+    KnowledgeEntityShow,
+    #[serde(rename = "knowledge.entity_shown")]
+    KnowledgeEntityShown,
+    #[serde(rename = "knowledge.relation_list")]
+    KnowledgeRelationList,
+    #[serde(rename = "knowledge.relation_listing")]
+    KnowledgeRelationListing,
+    #[serde(rename = "knowledge.relation_show")]
+    KnowledgeRelationShow,
+    #[serde(rename = "knowledge.relation_shown")]
+    KnowledgeRelationShown,
+    #[serde(rename = "knowledge.schema_list")]
+    KnowledgeSchemaList,
+    #[serde(rename = "knowledge.schema_listing")]
+    KnowledgeSchemaListing,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -656,6 +679,46 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         (
             "relations.listing.json",
             value(schema_for!(RelationsListing)),
+        ),
+        (
+            "knowledge.entity_list.json",
+            value(schema_for!(KnowledgeEntityList)),
+        ),
+        (
+            "knowledge.entity_listing.json",
+            value(schema_for!(KnowledgeEntityListing)),
+        ),
+        (
+            "knowledge.entity_show.json",
+            value(schema_for!(KnowledgeEntityShow)),
+        ),
+        (
+            "knowledge.entity_shown.json",
+            value(schema_for!(KnowledgeEntityShown)),
+        ),
+        (
+            "knowledge.relation_list.json",
+            value(schema_for!(KnowledgeRelationList)),
+        ),
+        (
+            "knowledge.relation_listing.json",
+            value(schema_for!(KnowledgeRelationListing)),
+        ),
+        (
+            "knowledge.relation_show.json",
+            value(schema_for!(KnowledgeRelationShow)),
+        ),
+        (
+            "knowledge.relation_shown.json",
+            value(schema_for!(KnowledgeRelationShown)),
+        ),
+        (
+            "knowledge.schema_list.json",
+            value(schema_for!(KnowledgeSchemaList)),
+        ),
+        (
+            "knowledge.schema_listing.json",
+            value(schema_for!(KnowledgeSchemaListing)),
         ),
     ]
 }

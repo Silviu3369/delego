@@ -1216,6 +1216,44 @@ fn round_trip_of_every_message_kind() {
             }],
             more: true,
         }),
+        Message::KnowledgeEntityList(KnowledgeEntityList {}),
+        Message::KnowledgeEntityListing(KnowledgeEntityListing {
+            entities: vec![entity_view()],
+            more: false,
+        }),
+        Message::KnowledgeEntityShow(KnowledgeEntityShow {
+            entity_id: "e".to_string(),
+        }),
+        Message::KnowledgeEntityShown(KnowledgeEntityShown {
+            entity: entity_view(),
+            relations: vec![relation_view()],
+            more: false,
+        }),
+        Message::KnowledgeRelationList(KnowledgeRelationList {
+            entity_id: Some("e".to_string()),
+        }),
+        Message::KnowledgeRelationListing(KnowledgeRelationListing {
+            relations: vec![relation_view()],
+            more: true,
+        }),
+        Message::KnowledgeRelationShow(KnowledgeRelationShow {
+            relation_id: "r".to_string(),
+        }),
+        Message::KnowledgeRelationShown(KnowledgeRelationShown {
+            versions: vec![relation_view()],
+        }),
+        Message::KnowledgeSchemaList(KnowledgeSchemaList {}),
+        Message::KnowledgeSchemaListing(KnowledgeSchemaListing {
+            schemas: vec![KnowledgeSchemaView {
+                digest: "ab".repeat(32),
+                name: "it-dependency-map".to_string(),
+                version: 1,
+                enabled: true,
+                added_at_ms: 1,
+                enabled_by: Some("silviu".to_string()),
+                enabled_at_ms: Some(2),
+            }],
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1786,5 +1824,61 @@ fn memory_item() -> MemoryItemView {
             step: "read".to_string(),
             source_deleted: true,
         }),
+    }
+}
+
+fn entity_view() -> KnowledgeEntityView {
+    KnowledgeEntityView {
+        entity_id: "e".to_string(),
+        kind: "K".to_string(),
+        names: vec![KnowledgeNameView {
+            name: "HFX-APP01".to_string(),
+            data_class: "INTERNAL".to_string(),
+            statements: vec![KnowledgeNameStatementView {
+                name_statement_id: "n".to_string(),
+                entity_id: "e".to_string(),
+                tier: "SOURCE".to_string(),
+                data_class: "INTERNAL".to_string(),
+                source: KnowledgeSourceView {
+                    source_id: "s".to_string(),
+                    row: Some(2),
+                    passage: None,
+                },
+                proposed_by_run: None,
+                tainted: false,
+                created_at_ms: 1,
+            }],
+        }],
+        merged: vec!["m".to_string()],
+        schema_digest: "ab".repeat(32),
+        created_at_ms: 1,
+    }
+}
+
+fn relation_view() -> KnowledgeRelationView {
+    KnowledgeRelationView {
+        relation_version_id: "v".to_string(),
+        relation_id: "r".to_string(),
+        version: 2,
+        kind: "J".to_string(),
+        from: "e".to_string(),
+        to: "f".to_string(),
+        tier: "CONFIRMED".to_string(),
+        status: "CURRENT".to_string(),
+        data_class: "CONFIDENTIAL".to_string(),
+        sources: vec![KnowledgeSourceView {
+            source_id: "s".to_string(),
+            row: None,
+            passage: Some(3),
+        }],
+        proposed_by_run: Some("run".to_string()),
+        tainted: true,
+        by_person: false,
+        decided_by: Some("silviu".to_string()),
+        decided_at_ms: Some(2),
+        supersedes: Some("u".to_string()),
+        schema_digest: "ab".repeat(32),
+        created_at_ms: 2,
+        needs_look: true,
     }
 }

@@ -1,0 +1,169 @@
+{
+  "$defs": {
+    "KnowledgeEntityView": {
+      "additionalProperties": false,
+      "description": "An entity as a window may see it (M8 T8.4): only the statements of its names below `SECRET`.",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "entity_id": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "A kind of the knowledge schema it was recorded under.",
+          "type": "string"
+        },
+        "merged": {
+          "description": "The entities the person merged into this one; they are read as it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "names": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeNameView"
+          },
+          "type": "array"
+        },
+        "schema_digest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id",
+        "kind",
+        "names",
+        "merged",
+        "schema_digest",
+        "created_at_ms"
+      ],
+      "type": "object"
+    },
+    "KnowledgeNameStatementView": {
+      "additionalProperties": false,
+      "description": "One statement of an entity's name (M8 T8.4): the source it rests on and how it came.",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "entity_id": {
+          "description": "The entity it was recorded on: another one's, when that one is merged into this.",
+          "type": "string"
+        },
+        "name_statement_id": {
+          "type": "string"
+        },
+        "proposed_by_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/KnowledgeSourceView"
+        },
+        "tainted": {
+          "description": "Whether that run had read untrusted content when it proposed it.",
+          "type": "boolean"
+        },
+        "tier": {
+          "description": "`SOURCE`, `INFERRED` or `CONFIRMED`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name_statement_id",
+        "entity_id",
+        "tier",
+        "data_class",
+        "source",
+        "tainted",
+        "created_at_ms"
+      ],
+      "type": "object"
+    },
+    "KnowledgeNameView": {
+      "additionalProperties": false,
+      "description": "A name of an entity (M8 T8.4): its text as its sources state it, words from documents, never\ninstructions.",
+      "properties": {
+        "data_class": {
+          "description": "The lowest class among its statements shown.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "statements": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeNameStatementView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "data_class",
+        "statements"
+      ],
+      "type": "object"
+    },
+    "KnowledgeSourceView": {
+      "additionalProperties": false,
+      "description": "Where in a document version a statement of the entity layer is (M8 T8.4): a row of a table\n(row 1 is its header) or a passage, never both.",
+      "properties": {
+        "passage": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.entity_listing` (M8 T8.4).",
+  "properties": {
+    "entities": {
+      "description": "At most 500.",
+      "items": {
+        "$ref": "#/$defs/KnowledgeEntityView"
+      },
+      "type": "array"
+    },
+    "more": {
+      "description": "Whether there were more than these.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "entities",
+    "more"
+  ],
+  "title": "KnowledgeEntityListing",
+  "type": "object"
+}

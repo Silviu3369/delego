@@ -99,6 +99,7 @@ cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <b
 # update packages (M7 T7.7): package check <file> (no Core needed; exit 1 and the reason when refused)
 # updates (M7 T7.8): update show (the version Core runs, the key it trusts, the package it checked, how the last update ended);
 #   an update is installed only from the desktop (Settings -> Engine -> Updates), through the Windows open dialog and the native confirmation
+# knowledge (M8 T8.4): knowledge entities | entity <id> | relations [--entity <id>] | relation <id> | schemas (read only; nothing secret; another workspace's ids not found)
 # memory (M5 T5.7): memory list | reject <id> | from-note <plan-run> <n> (M6 T6.8: a step's observation, proposed); memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
 #   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
@@ -133,6 +134,8 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test migration   # migrations behind a backup (M7 T7.5, gate Q16's part): as M6 left it, a failed migration, a full disk, an older Delego
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test retention   # retention (M7 T7.9): 91 days gone, 89 kept, a running run never swept, a backup waited for, never, a sweep cut off, logs
 cargo test -p delego-ledger --test retention     # what a run's content is, R3 receipts kept, tombstones that verify, plan notes, the rule (M7 T7.9)
+cargo test -p delego-ledger --test knowledge      # the entity layer's records (M8 T8.4, gate Q25's part): no tier rises by itself, sources and classes, nothing secret, another workspace never, merges undone, needs a look, schemas checked
+cargo test -p delego-engine --test knowledge      # the entity layer read through ctl (M8 T8.4): as recorded, a merged entity as the one kept, another workspace's ids not found
 cargo test -p delego-testkit --test w5_fixtures  # W5's synthetic company (M8 T8.3): every relation rests on a row or passage that says it, the imports give the SOURCE relations, every labelled answer follows from the truth
 cargo test -p delego-ledger --test relations     # the relationship view's records (M7 T7.13): each relation from its record, SECRET and another workspace left out, 50 and more, each event once, 200 ms on 10,000 runs
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test relations   # the relationship view through ctl (M7 T7.13): a W1 run's relations from the run, its output and its document; a secret run refused

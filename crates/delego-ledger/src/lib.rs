@@ -7,6 +7,9 @@ pub mod digest;
 pub mod dispatch;
 pub mod events;
 pub mod export;
+pub mod knowledge;
+pub mod knowledge_read;
+pub mod knowledge_schema;
 pub mod leases;
 pub mod memory;
 pub mod operations;
@@ -40,6 +43,21 @@ pub use events::{
     head_problem, verify_chain,
 };
 pub use export::{Absent, ExportedArtifact, ExportedStream, RunExport, run_export};
+pub use knowledge::{
+    At, CONFIRM_BATCH_MAX, ENTITY_NAME_MAX_CHARS, EntityMerge, EntityStated, EntityStatement,
+    KNOWLEDGE_SOURCES_MAX, KnowledgeSource, MergeRecord, RelationCorrection, RelationStatement,
+    RelationStatus, SchemaRecord, Statement, Tier, add_knowledge_schema, check_entity_name,
+    confirm_relations, correct_relation, enable_knowledge_schema, merge_entities,
+    normalize_entity_name, reject_relation, state_entity, state_relation, undo_merge,
+};
+pub use knowledge_read::{
+    EntityRecord, EntityRelationRecord, NameRecord, NameStatementRecord, knowledge_entities,
+    knowledge_entity, knowledge_relation_versions, knowledge_relations, knowledge_schemas,
+};
+pub use knowledge_schema::{
+    End, EntityKind, Impact, KNOWLEDGE_SCHEMA_MAX_BYTES, KnowledgeSchema, RelationKind,
+    parse_knowledge_schema,
+};
 pub use leases::{Lease, claim, lease_holder, release, renew};
 pub use memory::{
     MEMORY_SOURCES_MAX, MEMORY_STATEMENT_MAX_CHARS, MemoryNote, MemoryProposal, MemoryRecord,

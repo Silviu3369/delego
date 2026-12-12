@@ -1788,26 +1788,31 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     let before = pending_approvals(&dir);
     assert_eq!(before.len(), 1);
     drop(core);
-    // The database as M6's last build left it: migration 34 only added the relations' two
-    // tables (M7 T7.13), migration 33 retention's four (M7 T7.9), empty here, and migration 32
+    // The database as M6's last build left it: migration 35 only added the entity layer's six
+    // tables (M8 T8.4), empty here, migration 34 only the relations' two tables (M7 T7.13),
+    // migration 33 retention's four (M7 T7.9), empty here, and migration 32
     // only the `backups` table (apps/engine/tests/migration.rs checks this against the migration
     // files).
     let known = delego_storage::MIGRATIONS.last().expect("one").version;
     assert_eq!(
-        known, 34,
-        "this test undoes migrations 34, 33 and 32; extend it for the next one"
+        known, 35,
+        "this test undoes migrations 35, 34, 33 and 32; extend it for the next one"
     );
     Connection::open(dir.join("delego.db"))
         .expect("database")
         .execute_batch(
-            "DROP TABLE relations; DROP TABLE relations_progress;
+            "DROP TABLE entity_merges; DROP TABLE entity_relation_sources;
+             DROP TABLE entity_relations; DROP TABLE entity_names; DROP TABLE entities;
+             DROP TABLE knowledge_schemas;
+             DELETE FROM schema_migrations WHERE version = 35;
+             DROP TABLE relations; DROP TABLE relations_progress;
              DELETE FROM schema_migrations WHERE version = 34;
              DROP TABLE retention_settings; DROP TABLE content_deleted;
              DROP TABLE note_tombstones; DROP TABLE payload_tombstones;
              DELETE FROM schema_migrations WHERE version = 33;
              DROP TABLE backups; DELETE FROM schema_migrations WHERE version = 32;",
         )
-        .expect("migrations 34, 33 and 32 undone");
+        .expect("migrations 35, 34, 33 and 32 undone");
 
     let points = dir.join("failpoints");
     std::fs::create_dir_all(&points).expect("failpoints");

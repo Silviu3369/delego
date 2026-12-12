@@ -140,7 +140,7 @@ Done when: Silviu has accepted ADR-035, and `security.md` and `architecture.md` 
 **Status (11 Dec 2026).** Done. Silviu accepted ADR-035 on 11 Dec 2026, with three choices beyond T8.0, each as recommended:
 - **Core computes a chain of impact.** From an entity, Core computes the affected set over SOURCE and CONFIRMED relations, in the directions the knowledge schema declares. The model explains the chain, lists INFERRED relations apart and names the gaps. The answer's check by code refuses an answer whose affected set differs from Core's, so a hostile document or a model's mistake cannot add or hide an affected process.
 - **A relation whose document changed stays in a chain, marked** "its source changed since", and the answer must say so. Another impact, flagged, is better than a hidden one. A re-import or the person's look clears the mark.
-- **An imported name matches** an entity of the same kind after Unicode NFC, trimming and case folding. Other spellings stay two entities until the person merges them.
+- **An imported name matches** an entity of the same kind after Unicode NFC, trimming, counting the spaces between words as one, and Unicode lower case (Silviu, 12 Dec 2026, T8.4: lower case, not full case folding). Other spellings stay two entities until the person merges them.
 
 Written with it:
 - `security.md`: imports, batch confirmations and merges join §5.3's natively confirmed changes, and seven threats join §14's table, each with its control and gate.
@@ -212,6 +212,57 @@ ADR-035's records in `delego-ledger` (migration 0035), tests first:
 - **Reading.** Core's protocol messages and `ctl knowledge …` commands list and show entities and relations. Nothing here writes yet.
 
 Done when: the ledger's tests, and `q25_*` for the records, pass.
+
+**Status (12 Dec 2026).** Done. `architecture.md` §13.5 says what is built.
+- **The records.**
+  - **Storage:** migration 0035, with six tables; the database's own checks hold the tiers apart.
+  - **Code:** `delego_ledger::knowledge` (changes), `knowledge_read` (reads) and `knowledge_schema` (the schema file's check).
+  - **Events:** every change is an event on the workspace stream, in its transaction.
+  - **New dependency:** `unicode-normalization` (`dependencies.md`), already in the graph through `rmcp`.
+- **Reading.** Core answers ten new protocol messages (`knowledge.*`, five requests and their answers), at most CONFIDENTIAL and at most 500 items an answer, with `more`. `ctl knowledge entities | entity | relations | relation | schemas` prints them. Nothing writes through Core yet.
+- **Q22 extended.**
+  - The core crates name none of W5's 17 kinds, in any of their forms (`RUNS_ON`, `RunsOn`, `runs_on`), except eight exact lines listed with why: `PlanOrigin::Person`, a plan's stored origin `PERSON`, and `McpError::Server`.
+  - A test of the real workspace keeps the list equal to W5's schema.
+- **Tests.**
+  - `cargo test -p delego-ledger --test knowledge`: 18 tests, 16 of them `q25_*`.
+  - `cargo test -p delego-engine --test knowledge`: the records read through `ctl`, and a unit test of the 500 limit.
+  - Q22's rules in `delego-architecture-tests`, the protocol's schemas (blessed) and framing, and the storage's table list.
+  - Gate Q16's two tests that rebuild the database M6 left (`apps/engine/tests/migration.rs`, `tests/recovery`) now undo migration 35 too, as their own check asks for each new migration. The rebuilt schema still equals one built from the migration files 1 to 31.
+- **Broken on purpose.** Before the review, six rules were broken one at a time; five failed a test at once. The sixth, that only a newer version added after the relation was decided sends it back for a look, gained a case and now fails too. After the review, each new check was broken the same way and its test failed: the key of another run, the ends a run may not see, a decided relation brought back, a merge of joined entities, a confirmation under a schema that no longer joins its ends.
+- **Independent review** (`docs/review/security-review.md`).
+  - **Who and what:** an agent that did not write the change and started without its author's context, on the working tree over `fd93b2a`: the ledger's three knowledge modules, the migration, Core's read path, `ctl` and Q22.
+  - **Verdict:** transactions, tiers, SECRET, the workspace filters, merges without cycles and Core's read-only path are sound. It found 10 problems, 3 important and 7 minor, none critical.
+  - Each one was verified. Every real one was fixed with a test that failed before the fix:
+
+  | # | Severity | Finding | What became of it |
+  |---|---|---|---|
+  | 1 | Important | A chain of more than 64 merges, each made by the person, broke every read of its entities. | Fixed: merges are followed to the end, and only a cycle (damaged records) is an error. Test: 70 merges. |
+  | 2 | Important | Importing a table again brought back a SOURCE relation the person had rejected or corrected. | Fixed: rows stating it again answer the person's decision and make nothing. Test: rejected, corrected, and a newer version's rows. |
+  | 3 | Important | A name could hold a no-break, ideographic or Braille blank, or a line separator, and read as another name that reaches a different entity. | Fixed: a name holds no blank but spaces between words, and those count as one when matched. `is_blank` moved to `delego-domain`. Test: each character. |
+  | 4 | Minor | A proposal was confirmed under a schema that no longer declares its kind between its ends. | Fixed: confirmation checks the enabled schema. Test: a kind removed, a kind's ends moved. |
+  | 5 | Minor | "Needs a look" was hidden when a relation also rested on an unchanged document. | Fixed: each document counts on its own, as ADR-035 (10) says. W5's truth is unchanged (the same 5 relations); its self-check and README use the same rule. Test: the case changed, and a restated one. |
+  | 6 | Minor | Two entities a relation joins could be merged into a relation of one entity with itself; a row naming the kept spelling was folded into the merged one's relation, so an undo moved it. | Fixed: such a merge is refused; a SOURCE relation is restated only on its exact ends; `state_entity` answers the entity holding the name and the one it is read as. Test: both. |
+  | 7 | Minor | A proposal key from another run answered that run's proposal; a run could name an entity it may not see. Also `merged` ids and `created` are not filtered by class. | The first two fixed, with a test. The last part is for T8.6: the run's tools must not expose them (below). |
+  | 8 | Minor | Q22 stopped at a file's first `#[cfg(test)]`, leaving the rest unscanned; kind exceptions held for a whole file. | Fixed: only the test item is skipped, by its braces; kind exceptions are exact lines. Test: code after a test item, a form on another line. The real workspace passes. The SQL migrations are not core crates, as Q22 defines them: not a finding. |
+  | 9 | Minor | A schema's refusal echoed the file's text unchecked, at any length; `expects` could list a kind twice. | Fixed: a refusal shows hidden and control characters as `?`, at most 240 characters; a kind expected twice is refused. Test: both. |
+  | 10 | Minor | Listings grew with the workspace. | Fixed: at most 500 an answer, with `more`. Paging comes with the Knowledge page (T8.7). |
+- **Decided with it** (Silviu, 12 Dec 2026, each as recommended; ADR-035's history says so):
+  - a name a run proposed has at least that run's class, as an INFERRED relation does (5);
+  - names match by Unicode lower case, not full case folding, with the spaces between words as one (3);
+  - two entities a current relation joins are not merged, and a row naming the kept spelling makes a relation of its own (9).
+- **For later tasks.**
+  - **T8.5:**
+    - adding and enabling a schema through Core, likely in the native confirmation;
+    - the 10-source limit across a relation's versions;
+    - which documents are tables (the ledger takes rows of any document version);
+    - the same import twice.
+  - **T8.6:**
+    - checking that the run read the passage;
+    - filtering by class what a merge and a statement answer (`merged`, the entity ids, `created`) before a run sees it.
+  - **T8.7:**
+    - a CONFIRMED relation that repeats a SOURCE one;
+    - confirming and rejecting names;
+    - paging.
 
 ## T8.5 — The import by code (SOURCE)
 

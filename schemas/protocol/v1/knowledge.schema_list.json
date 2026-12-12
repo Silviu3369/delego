@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.schema_list` (M8 T8.4): the workspace's knowledge schemas. Answered with\n`knowledge.schema_listing`.",
+  "title": "KnowledgeSchemaList",
+  "type": "object"
+}
