@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.schema_enable` (M8 T8.5): enables the workspace's schema of `digest`, and\nno other. Answered with `knowledge.schema_listing`.",
+  "properties": {
+    "digest": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "digest"
+  ],
+  "title": "KnowledgeSchemaEnable",
+  "type": "object"
+}

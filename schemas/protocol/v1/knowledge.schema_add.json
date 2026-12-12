@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.schema_add` (M8 T8.5): a knowledge schema's file the person chose, which\nCore reads and records, not yet enabled (ADR-035, 11).",
+  "properties": {
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "KnowledgeSchemaAdd",
+  "type": "object"
+}

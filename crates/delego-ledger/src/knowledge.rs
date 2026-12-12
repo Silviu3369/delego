@@ -32,7 +32,7 @@ use delego_domain::{
     WorkspaceId,
 };
 use delego_storage::Database;
-use delego_storage::rusqlite::{Connection, OptionalExtension, params};
+use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -220,6 +220,9 @@ pub struct SchemaRecord {
     pub added_at: Timestamp,
     pub enabled_by: Option<String>,
     pub enabled_at: Option<Timestamp>,
+    /// What its file declares, checked again as it is read (M8 T8.5: a window maps an import's
+    /// columns to its relation kinds).
+    pub schema: KnowledgeSchema,
 }
 
 pub(crate) fn invalid(reason: impl Into<String>) -> LedgerError {
@@ -248,7 +251,52 @@ pub fn check_entity_name(name: &str) -> Result<String, String> {
             "an entity's name holds blank space other than spaces between its words".to_string(),
         );
     }
+    if mixes_alphabets(trimmed) {
+        return Err(
+            "an entity's name mixes letters of the Latin, Cyrillic or Greek alphabets".to_string(),
+        );
+    }
     Ok(trimmed.to_string())
+}
+
+/// The alphabets whose letters look alike: a name may use one of them, never two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alphabet {
+    Latin,
+    Cyrillic,
+    Greek,
+}
+
+/// The alphabet of letter `c`, by its Unicode block; `None` for anything else.
+fn alphabet_of(c: char) -> Option<Alphabet> {
+    if !c.is_alphabetic() {
+        return None;
+    }
+    match u32::from(c) {
+        0x0041..=0x005A | 0x0061..=0x007A | 0x00C0..=0x024F | 0x1E00..=0x1EFF => {
+            Some(Alphabet::Latin)
+        }
+        0x0400..=0x052F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => {
+            Some(Alphabet::Cyrillic)
+        }
+        0x0370..=0x03FF | 0x1F00..=0x1FFF => Some(Alphabet::Greek),
+        _ => None,
+    }
+}
+
+/// Whether `name` has letters of two of the Latin, Cyrillic and Greek alphabets, so that it can
+/// read as another name ("Nordv\u{456}k", with a Cyrillic "і"; Silviu, 12 Dec 2026, independent
+/// review of T8.5, finding 7; ADR-035, 3).
+fn mixes_alphabets(name: &str) -> bool {
+    let mut seen: Option<Alphabet> = None;
+    for alphabet in name.chars().filter_map(alphabet_of) {
+        match seen {
+            None => seen = Some(alphabet),
+            Some(first) if first != alphabet => return true,
+            Some(_) => {}
+        }
+    }
+    false
 }
 
 /// What a name is matched by (ADR-035, 3): trimmed, its spaces between words as one, in Unicode
@@ -264,7 +312,7 @@ pub fn normalize_entity_name(name: &str) -> String {
     composed.to_lowercase().nfc().collect()
 }
 
-fn class_of(text: &str) -> Result<DataClass, LedgerError> {
+pub(crate) fn class_of(text: &str) -> Result<DataClass, LedgerError> {
     DataClass::parse(text).ok_or_else(|| invalid(format!("stored data class `{text}`")))
 }
 
@@ -293,13 +341,17 @@ fn document(tx: &Connection, source_id: &str) -> Result<Option<(String, String)>
 }
 
 /// Checks the rows of an import: each a row of the data (not the header) of a document version
-/// of `workspace` that is not SECRET. Answers their highest class.
+/// of `workspace` that is not SECRET. Answers their highest class, and whether one of them came
+/// through the inbox, content Delego cannot vouch for: what they state is then tainted, as
+/// anything derived from it (security.md §2; Silviu, 12 Dec 2026, independent review of T8.5,
+/// finding 2).
 fn check_rows(
     tx: &Connection,
     workspace: WorkspaceId,
     sources: &[KnowledgeSource],
-) -> Result<DataClass, LedgerError> {
+) -> Result<(DataClass, bool), LedgerError> {
     let mut class = DataClass::Public;
+    let mut tainted = false;
     for source in sources {
         let At::Row(row) = source.at else {
             return Err(invalid(
@@ -331,8 +383,14 @@ fn check_rows(
             )));
         }
         class = class.max(stored);
+        let taint: i64 = tx.query_row(
+            "SELECT taint FROM sources WHERE id = ?1",
+            params![source.source_id],
+            |row| row.get(0),
+        )?;
+        tainted = tainted || taint == 1;
     }
-    Ok(class)
+    Ok((class, tainted))
 }
 
 /// The run's workspace, taint and data class.
@@ -429,13 +487,13 @@ fn check_statement(
             if by.trim().is_empty() {
                 return Err(invalid("an import names who confirmed it"));
             }
-            let class = check_rows(tx, workspace, sources)?;
+            let (class, tainted) = check_rows(tx, workspace, sources)?;
             Ok(Checked {
                 tier: Tier::Source,
                 class,
                 run_class: None,
                 run: None,
-                tainted: false,
+                tainted,
                 decided_by: Some(by.clone()),
                 sources: sources.clone(),
             })
@@ -530,11 +588,23 @@ pub fn state_entity(
     event_id: EventId,
     now: Timestamp,
 ) -> Result<EntityStated, LedgerError> {
+    database
+        .writer()
+        .transact(move |tx| state_entity_in(tx, &statement, event_id, now))
+}
+
+/// [`state_entity`] within the caller's transaction (an import states many in one).
+pub(crate) fn state_entity_in(
+    tx: &Transaction<'_>,
+    statement: &EntityStatement,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<EntityStated, LedgerError> {
     let name = check_entity_name(&statement.name).map_err(invalid)?;
     if statement.statement.sources().len() != 1 {
         return Err(invalid("a name rests on exactly one source"));
     }
-    database.writer().transact(move |tx| {
+    {
         let workspace = statement.workspace;
         let (digest, schema) = enabled_schema(tx, workspace)?;
         if schema.entity_kind(&statement.kind).is_none() {
@@ -653,7 +723,7 @@ pub fn state_entity(
             created,
             name_added: true,
         })
-    })
+    }
 }
 
 /// A relation version's stored fields that a new version carries on.
@@ -720,7 +790,10 @@ fn current_version(
     }
 }
 
-fn sources_of(tx: &Connection, version: &str) -> Result<Vec<KnowledgeSource>, LedgerError> {
+pub(crate) fn sources_of(
+    tx: &Connection,
+    version: &str,
+) -> Result<Vec<KnowledgeSource>, LedgerError> {
     crate::knowledge_read::relation_sources(tx, version)
 }
 
@@ -790,11 +863,62 @@ fn supersede(tx: &Connection, id: &str, by: &str, now: Timestamp) -> Result<(), 
     Ok(())
 }
 
+/// Whether two lists of sources hold the same sources, in any order.
+pub(crate) fn same_sources(one: &[KnowledgeSource], other: &[KnowledgeSource]) -> bool {
+    one.len() == other.len() && one.iter().all(|source| other.contains(source))
+}
+
+/// At most [`KNOWLEDGE_SOURCES_MAX`] of `sources` (Silviu, 12 Dec 2026, M8 T8.5). First the
+/// newest row of each document that states it, the newest documents first; then, in the places
+/// left, the newest rows. "Newest" is by the time their document version was added, then its id,
+/// then the row. A relation an eleventh version states again rests on the rows of its newest 10;
+/// the oldest row leaves its sources but stays in its earlier versions and in the chain of
+/// events. A document is never left out for another's rows while there is room for one of its
+/// own, so a new version of it that no longer states the relation still sends it for a look
+/// (independent review of T8.5, finding 3).
+pub(crate) fn newest_sources(
+    tx: &Connection,
+    sources: Vec<KnowledgeSource>,
+) -> Result<Vec<KnowledgeSource>, LedgerError> {
+    if sources.len() <= KNOWLEDGE_SOURCES_MAX {
+        return Ok(sources);
+    }
+    let mut dated: Vec<(i64, KnowledgeSource, String)> = Vec::with_capacity(sources.len());
+    for source in sources {
+        let (added, origin): (i64, String) = tx.query_row(
+            "SELECT fetched_at, origin FROM sources WHERE id = ?1",
+            params![source.source_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        dated.push((added, source, origin));
+    }
+    // Newest first.
+    dated.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    let mut kept: Vec<usize> = Vec::with_capacity(KNOWLEDGE_SOURCES_MAX);
+    let mut documents: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for (index, (_, _, origin)) in dated.iter().enumerate() {
+        if kept.len() < KNOWLEDGE_SOURCES_MAX && documents.insert(origin.as_str()) {
+            kept.push(index);
+        }
+    }
+    for index in 0..dated.len() {
+        if kept.len() < KNOWLEDGE_SOURCES_MAX && !kept.contains(&index) {
+            kept.push(index);
+        }
+    }
+    // Oldest first, as they are listed.
+    kept.sort_by(|a, b| b.cmp(a));
+    Ok(kept
+        .into_iter()
+        .map(|index| dated[index].1.clone())
+        .collect())
+}
+
 /// The current SOURCE version of a relation of `kind` from exactly entity `from` to exactly
 /// entity `to`, as stored, if any. Not through merges: a row that names the kept spelling makes
 /// a relation of its own, so that undoing a merge leaves each row on the entity it named
 /// (independent review of T8.4, finding 6b).
-fn current_source_version(
+pub(crate) fn current_source_version(
     tx: &Connection,
     workspace: WorkspaceId,
     kind: &str,
@@ -818,7 +942,7 @@ fn current_source_version(
 /// that was imported once and that the person decided on since: rejected, or corrected. Rows
 /// stating it again never bring it back (independent review of T8.4, finding 2): the person's
 /// decision stands until the person changes it.
-fn decided_source_version(
+pub(crate) fn decided_source_version(
     tx: &Connection,
     workspace: WorkspaceId,
     kind: &str,
@@ -862,6 +986,18 @@ pub fn state_relation(
     event_id: EventId,
     now: Timestamp,
 ) -> Result<crate::knowledge_read::EntityRelationRecord, LedgerError> {
+    database
+        .writer()
+        .transact(move |tx| state_relation_in(tx, &statement, event_id, now))
+}
+
+/// [`state_relation`] within the caller's transaction (an import states many in one).
+pub(crate) fn state_relation_in(
+    tx: &Transaction<'_>,
+    statement: &RelationStatement,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<crate::knowledge_read::EntityRelationRecord, LedgerError> {
     match (&statement.statement, &statement.key) {
         (Statement::Imported { .. }, Some(_)) => {
             return Err(invalid("an import has no proposal key"));
@@ -871,7 +1007,7 @@ pub fn state_relation(
         }
         _ => {}
     }
-    database.writer().transact(move |tx| {
+    {
         let workspace = statement.workspace;
         if let Some(key) = &statement.key {
             let earlier: Option<(String, String)> = tx
@@ -928,7 +1064,9 @@ pub fn state_relation(
             }
         }
         if from == to {
-            return Err(invalid("a relation joins two entities, not one with itself"));
+            return Err(invalid(
+                "a relation joins two entities, not one with itself",
+            ));
         }
         if !schema.joins(&statement.kind, &from_kind, &to_kind) {
             return Err(invalid(format!(
@@ -939,8 +1077,14 @@ pub fn state_relation(
         let id = statement.id.to_string();
         let stream = StreamId::Workspace(workspace);
         if checked.tier == Tier::Source
-            && current_source_version(tx, workspace, &statement.kind, &statement.from, &statement.to)?
-                .is_none()
+            && current_source_version(
+                tx,
+                workspace,
+                &statement.kind,
+                &statement.from,
+                &statement.to,
+            )?
+            .is_none()
             && let Some(decided) =
                 decided_source_version(tx, workspace, &statement.kind, &from, &to)?
         {
@@ -955,9 +1099,10 @@ pub fn state_relation(
                 &statement.to,
             )?
         {
-            let old = stored_version(tx, &existing)?
-                .ok_or_else(|| invalid("the relation is gone"))?;
-            let mut sources = sources_of(tx, &existing)?;
+            let old =
+                stored_version(tx, &existing)?.ok_or_else(|| invalid("the relation is gone"))?;
+            let known = sources_of(tx, &existing)?;
+            let mut sources = known.clone();
             let new: Vec<KnowledgeSource> = checked
                 .sources
                 .iter()
@@ -968,16 +1113,19 @@ pub fn state_relation(
                 return read_version(tx, &existing);
             }
             sources.extend(new);
-            if sources.len() > KNOWLEDGE_SOURCES_MAX {
-                return Err(invalid(format!(
-                    "a statement rests on at most {KNOWLEDGE_SOURCES_MAX} sources"
-                )));
+            let sources = newest_sources(tx, sources)?;
+            // Rows the 10 leave out again change nothing: no new version, no event (independent
+            // review of T8.5, finding 3).
+            if same_sources(&sources, &known) {
+                return read_version(tx, &existing);
             }
             let class = class_of(&old.class)?.max(checked.class);
             let by = checked.decided_by.clone().unwrap_or_default();
             supersede(tx, &existing, &by, now)?;
+            // Its class and its taint never fall: a row of the inbox it rested on still is.
             let carried = StoredVersion {
                 class: class.as_str().to_string(),
+                tainted: old.tainted.max(i64::from(checked.tainted)),
                 ..old
             };
             insert_version(
@@ -1004,10 +1152,18 @@ pub fn state_relation(
                 "from": carried.from,
                 "to": carried.to,
                 "data_class": carried.class,
+                "tainted": carried.tainted == 1,
                 "sources": sources_json(&sources),
                 "by": by,
             });
-            append_with_payload(tx, event_id, stream, "knowledge.relation_imported", &payload, now)?;
+            append_with_payload(
+                tx,
+                event_id,
+                stream,
+                "knowledge.relation_imported",
+                &payload,
+                now,
+            )?;
             return read_version(tx, &id);
         }
         let stored = StoredVersion {
@@ -1058,7 +1214,7 @@ pub fn state_relation(
         };
         append_with_payload(tx, event_id, stream, kind, &payload, now)?;
         read_version(tx, &id)
-    })
+    }
 }
 
 fn read_version(

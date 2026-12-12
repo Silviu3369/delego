@@ -1,0 +1,62 @@
+{
+  "$defs": {
+    "KnowledgeImportEnd": {
+      "additionalProperties": false,
+      "description": "One end of an import's map (M8 T8.5): the column whose cells name an entity, and its kind.",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportMap": {
+      "additionalProperties": false,
+      "description": "What each row of an import makes (M8 T8.5): a relation of kind `relation` from the entity\n`from` names to the one `to` names.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/KnowledgeImportEnd"
+        },
+        "relation": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/KnowledgeImportEnd"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "relation"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.import_preview` (M8 T8.5): what importing CSV document version\n`source_id` with `maps` would make. With no map, its header and first rows, to map.",
+  "properties": {
+    "maps": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/KnowledgeImportMap"
+      },
+      "type": "array"
+    },
+    "source_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_id"
+  ],
+  "title": "KnowledgeImportPreview",
+  "type": "object"
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-schema-list"
+description = "Enables the knowledge_schema_list command without any pre-configured scope."
+commands.allow = ["knowledge_schema_list"]
+
+[[permission]]
+identifier = "deny-knowledge-schema-list"
+description = "Denies the knowledge_schema_list command without any pre-configured scope."
+commands.deny = ["knowledge_schema_list"]

@@ -1252,7 +1252,48 @@ fn round_trip_of_every_message_kind() {
                 added_at_ms: 1,
                 enabled_by: Some("silviu".to_string()),
                 enabled_at_ms: Some(2),
+                relation_kinds: vec![KnowledgeRelationKindView {
+                    kind: "SUPPLIED_BY".to_string(),
+                    ends: vec![KnowledgeKindPairView {
+                        from: "SERVER".to_string(),
+                        to: "SUPPLIER".to_string(),
+                    }],
+                    says: "the supplier provides or hosts it".to_string(),
+                }],
             }],
+        }),
+        Message::KnowledgeSchemaAdd(KnowledgeSchemaAdd {
+            path: "C:\\schemas\\it.json".to_string(),
+        }),
+        Message::KnowledgeSchemaAdded(KnowledgeSchemaAdded {
+            schema: KnowledgeSchemaView {
+                digest: "ab".repeat(32),
+                name: "it-dependency-map".to_string(),
+                version: 1,
+                enabled: false,
+                added_at_ms: 1,
+                enabled_by: None,
+                enabled_at_ms: None,
+                relation_kinds: Vec::new(),
+            },
+        }),
+        Message::KnowledgeSchemaEnable(KnowledgeSchemaEnable {
+            digest: "ab".repeat(32),
+        }),
+        Message::KnowledgeImportPreview(KnowledgeImportPreview {
+            source_id: "s".to_string(),
+            maps: vec![import_map()],
+        }),
+        Message::KnowledgeImportPreviewed(KnowledgeImportPreviewed {
+            plan: import_plan(),
+        }),
+        Message::KnowledgeImport(KnowledgeImport {
+            source_id: "s".to_string(),
+            maps: vec![import_map()],
+            confirmed: Some(serde_json::json!({"change": "knowledge.import"})),
+        }),
+        Message::KnowledgeImported(KnowledgeImported {
+            plan: import_plan(),
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
@@ -1880,5 +1921,60 @@ fn relation_view() -> KnowledgeRelationView {
         schema_digest: "ab".repeat(32),
         created_at_ms: 2,
         needs_look: true,
+    }
+}
+
+fn import_map() -> KnowledgeImportMap {
+    KnowledgeImportMap {
+        from: KnowledgeImportEnd {
+            column: "server".to_string(),
+            kind: "SERVER".to_string(),
+        },
+        to: KnowledgeImportEnd {
+            column: "supplier".to_string(),
+            kind: "SUPPLIER".to_string(),
+        },
+        relation: "SUPPLIED_BY".to_string(),
+    }
+}
+
+fn import_plan() -> KnowledgeImportPlanView {
+    KnowledgeImportPlanView {
+        source_id: "s".to_string(),
+        name: "servers.csv".to_string(),
+        version: 2,
+        data_class: "INTERNAL".to_string(),
+        from_inbox: false,
+        header: vec!["server".to_string(), "supplier".to_string()],
+        rows: 2,
+        first_rows: vec![KnowledgeImportRowView {
+            row: 2,
+            cells: vec!["HFX-APP01".to_string(), "Nordvik Hosting".to_string()],
+        }],
+        entities_new: 2,
+        relations_new: 1,
+        relations_restated: 0,
+        relations_unchanged: 0,
+        relations_decided: 0,
+        refused_count: 1,
+        refused: vec![KnowledgeRefusedRowView {
+            row: 3,
+            reason: "SUPPLIED_BY: the cell `supplier` is empty".to_string(),
+        }],
+        added_count: 0,
+        added: vec![],
+        changed_count: 1,
+        changed: vec![KnowledgeChangedLineView {
+            kind: "SUPPLIED_BY".to_string(),
+            from: "HFX-APP01".to_string(),
+            was: "Merrow Systems".to_string(),
+            now: "Nordvik Hosting".to_string(),
+        }],
+        gone_count: 1,
+        gone: vec![KnowledgeImportLineView {
+            kind: "SUPPLIED_BY".to_string(),
+            from: "HFX-APP02".to_string(),
+            to: "Nordvik Hosting".to_string(),
+        }],
     }
 }

@@ -85,7 +85,7 @@ pub fn list(
 }
 
 /// As whom a keep or a correction is recorded; Core's `widening` let it through first.
-fn keeper(client: Client) -> &'static str {
+pub(crate) fn keeper(client: Client) -> &'static str {
     match client {
         Client::Engine => "ctl (dev-approvals)",
         Client::Desktop => "desktop (native confirmation)",

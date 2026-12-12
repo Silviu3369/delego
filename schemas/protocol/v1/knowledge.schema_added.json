@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "KnowledgeKindPairView": {
+      "additionalProperties": false,
+      "description": "One pair of entity kinds a relation kind joins.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "KnowledgeRelationKindView": {
+      "additionalProperties": false,
+      "description": "A relation kind a knowledge schema declares (M8 T8.5).",
+      "properties": {
+        "ends": {
+          "description": "The pairs of entity kinds it joins, from first.",
+          "items": {
+            "$ref": "#/$defs/KnowledgeKindPairView"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "says": {
+          "description": "What it means, in the schema's words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "ends",
+        "says"
+      ],
+      "type": "object"
+    },
+    "KnowledgeSchemaView": {
+      "additionalProperties": false,
+      "description": "A knowledge schema of the workspace (M8 T8.4).",
+      "properties": {
+        "added_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "digest": {
+          "description": "SHA-256 of its file, lower-case hex.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "At most one schema of a workspace is enabled.",
+          "type": "boolean"
+        },
+        "enabled_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "relation_kinds": {
+          "description": "The relation kinds it declares (M8 T8.5): what an import's maps may make.",
+          "items": {
+            "$ref": "#/$defs/KnowledgeRelationKindView"
+          },
+          "type": "array"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "digest",
+        "name",
+        "version",
+        "enabled",
+        "added_at_ms",
+        "relation_kinds"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.schema_added` (M8 T8.5).",
+  "properties": {
+    "schema": {
+      "$ref": "#/$defs/KnowledgeSchemaView"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "title": "KnowledgeSchemaAdded",
+  "type": "object"
+}

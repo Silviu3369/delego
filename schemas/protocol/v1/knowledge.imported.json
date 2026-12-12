@@ -1,0 +1,245 @@
+{
+  "$defs": {
+    "KnowledgeChangedLineView": {
+      "additionalProperties": false,
+      "description": "A relation an earlier version stated whose other end this version names differently.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "was": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "from",
+        "was",
+        "now"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportLineView": {
+      "additionalProperties": false,
+      "description": "A relation by the names of its ends.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportPlanView": {
+      "additionalProperties": false,
+      "description": "What an import of a CSV document version makes, refuses and no longer states (M8 T8.5).\nLists hold at most 100 items; the counts count them all.",
+      "properties": {
+        "added": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeImportLineView"
+          },
+          "type": "array"
+        },
+        "added_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changed": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeChangedLineView"
+          },
+          "type": "array"
+        },
+        "changed_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "data_class": {
+          "description": "`PUBLIC`, `INTERNAL` or `CONFIDENTIAL`: the class of what it makes.",
+          "type": "string"
+        },
+        "entities_new": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first_rows": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeImportRowView"
+          },
+          "type": "array"
+        },
+        "from_inbox": {
+          "description": "Added through the inbox: content Delego cannot vouch for. What the import makes from it\nis marked tainted (M8 T8.5).",
+          "type": "boolean"
+        },
+        "gone": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeImportLineView"
+          },
+          "type": "array"
+        },
+        "gone_count": {
+          "description": "What an earlier version of the document stated that this one does not.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "header": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The document's file name, without its folder.",
+          "type": "string"
+        },
+        "refused": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeRefusedRowView"
+          },
+          "type": "array"
+        },
+        "refused_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relations_decided": {
+          "description": "The person rejected or corrected them: they stay as decided.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relations_new": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relations_restated": {
+          "description": "Already known: they rest on these rows from now on too.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relations_unchanged": {
+          "description": "They rest on these rows already.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "description": "Rows of data read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_id",
+        "name",
+        "version",
+        "data_class",
+        "from_inbox",
+        "header",
+        "rows",
+        "first_rows",
+        "entities_new",
+        "relations_new",
+        "relations_restated",
+        "relations_unchanged",
+        "relations_decided",
+        "refused_count",
+        "refused",
+        "added_count",
+        "added",
+        "changed_count",
+        "changed",
+        "gone_count",
+        "gone"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportRowView": {
+      "additionalProperties": false,
+      "description": "A row of a CSV document as Core read it: its number (the header is 1) and its cells.",
+      "properties": {
+        "cells": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "row",
+        "cells"
+      ],
+      "type": "object"
+    },
+    "KnowledgeRefusedRowView": {
+      "additionalProperties": false,
+      "description": "A row, or one of its maps, an import refuses, and why.",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "row",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.imported` (M8 T8.5): what the import made.",
+  "properties": {
+    "plan": {
+      "$ref": "#/$defs/KnowledgeImportPlanView"
+    }
+  },
+  "required": [
+    "plan"
+  ],
+  "title": "KnowledgeImported",
+  "type": "object"
+}

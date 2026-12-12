@@ -580,8 +580,9 @@ fn w5_every_relation_rests_on_a_row_or_passage_that_says_it() {
 #[test]
 fn w5_source_relations_are_exactly_what_the_imports_give() {
     let w5 = load();
-    // What importing every version, oldest first, leaves: each relation rests on the rows of the
-    // last version that states it; one the newest version no longer states keeps its old rows.
+    // What importing every version, oldest first, leaves (ADR-035, 4): a relation a new version
+    // states again rests on its rows in every version that stated it; one the newest version no
+    // longer states keeps its old rows. A relation rests on at most 10 sources, the newest.
     let mut expected: BTreeMap<Key, Rows> = BTreeMap::new();
     for (map_id, map) in &w5.maps {
         assert_eq!(
@@ -590,18 +591,20 @@ fn w5_source_relations_are_exactly_what_the_imports_give() {
             "{map_id}: relation kind"
         );
         let versions = w5.documents[&map.document].versions.len();
-        let mut last: BTreeMap<(String, String, String), (usize, Vec<usize>)> = BTreeMap::new();
         for version in 1..=versions {
             for (key, rows) in w5.imported(map_id, version) {
-                last.insert(key, (version, rows));
+                let set = expected.entry(key).or_default();
+                for row in rows {
+                    set.insert((map_id.clone(), version, row));
+                }
             }
         }
-        for (key, (version, rows)) in last {
-            let set = expected.entry(key).or_default();
-            for row in rows {
-                set.insert((map_id.clone(), version, row));
-            }
-        }
+    }
+    for (key, rows) in &expected {
+        assert!(
+            rows.len() <= 10,
+            "{key:?}: W5 keeps every relation within 10 sources"
+        );
     }
     let mut actual: BTreeMap<Key, Rows> = BTreeMap::new();
     for r in w5.relations.iter().filter(|r| r.tier == "SOURCE") {

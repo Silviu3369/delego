@@ -4,6 +4,7 @@ import { call, type ArtifactSummary, type DocumentView, type RunSummary } from "
 import { usePolled } from "./poll";
 import { agentName, cap, useYourAgents } from "./presets";
 import { OutputView } from "./RunView";
+import { KnowledgePlace } from "./Knowledge";
 import { MemoryPlace } from "./Memory";
 import { RelatedCard } from "./Related";
 import { Glyph, PageHead, Untrusted } from "./ui";
@@ -18,7 +19,7 @@ import { dataClassText, describe, localTime, sizeText } from "./words";
 // T3.9: a file for the inbox, chosen in the same kind of dialog; an agent reads it only when the
 // task names it, and its text stays content Delego cannot vouch for.
 
-type Tab = "reports" | "documents" | "memory";
+type Tab = "reports" | "documents" | "memory" | "knowledge";
 
 function Reports({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const artifacts = usePolled<{ artifacts: ArtifactSummary[] }>("artifact_list");
@@ -225,6 +226,8 @@ export function LibraryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void
     ["reports", "Reports and tables"],
     ["documents", "Documents"],
     ["memory", "Memory"],
+    // M8 T8.5: knowledge schemas and the import by code (Knowledge.tsx).
+    ["knowledge", "Knowledge"],
   ];
   return (
     <section className="page" aria-labelledby="library-title">
@@ -239,6 +242,7 @@ export function LibraryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void
       {tab === "reports" && <Reports onOpenRun={onOpenRun} />}
       {tab === "documents" && <Documents onOpenRun={onOpenRun} />}
       {tab === "memory" && <MemoryPlace onOpenRun={onOpenRun} />}
+      {tab === "knowledge" && <KnowledgePlace />}
     </section>
   );
 }

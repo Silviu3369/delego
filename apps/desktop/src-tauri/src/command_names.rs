@@ -111,4 +111,11 @@ pub const COMMANDS: &[&str] = &[
     "notice_opened",
     // M7 T7.13: "Related" on a task's, an output's and a document's page.
     "relations_get",
+    // M8 T8.5: Library → Knowledge: schemas (the file from the shell's dialog) and the import
+    // by code, completed only by the native confirmation.
+    "knowledge_schema_list",
+    "knowledge_schema_choose",
+    "knowledge_schema_enable",
+    "knowledge_import_preview",
+    "knowledge_import",
 ];

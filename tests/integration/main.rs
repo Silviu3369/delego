@@ -520,6 +520,54 @@ exit 2
             .success()
     }
 
+    /// Chooses the option named `option` of the main window's list named `field` (a `<select>`;
+    /// M8 T8.5). The WebView exposes a list's options only while it is expanded, so the list is
+    /// expanded (ExpandCollapse pattern), the option is looked for only inside that list, as two
+    /// lists may offer the same option, selected (SelectionItem pattern, which the page receives
+    /// as a change) and the list collapsed again. It does not type: the keyboard focus is not
+    /// needed. False when either is not there (yet).
+    fn choose_option(&self, field: &str, option: &str) -> bool {
+        const SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]
+$process = Get-Process -Id $env:DELEGO_UI_PID -ErrorAction SilentlyContinue
+if (-not $process -or $process.MainWindowHandle -eq 0) { exit 2 }
+$root = $A::FromHandle($process.MainWindowHandle)
+$named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_FIELD)
+$option = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_OPTION)
+foreach ($list in @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named))) {
+  $expand = $null
+  if (-not $list.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) { continue }
+  $expand.Expand()
+  $chosen = $false
+  for ($i = 0; $i -lt 20 -and -not $chosen; $i++) {
+    foreach ($found in @($list.FindAll([System.Windows.Automation.TreeScope]::Descendants, $option))) {
+      $item = $null
+      if ($found.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$item)) {
+        $item.Select()
+        $chosen = $true
+        break
+      }
+    }
+    if (-not $chosen) { Start-Sleep -Milliseconds 100 }
+  }
+  try {
+    if ($expand.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $expand.Collapse() }
+  } catch {}
+  if ($chosen) { exit 0 }
+}
+exit 2
+"#;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DELEGO_UI_PID", self.0.id().to_string())
+            .env("DELEGO_UI_FIELD", field)
+            .env("DELEGO_UI_OPTION", option)
+            .status()
+            .expect("powershell runs")
+            .success()
+    }
+
     /// In the open file dialog titled `title`, puts `path` in its file-name box and sends the
     /// command its Open button sends (`IDOK`), or its Cancel button's (`IDCANCEL`) when `path`
     /// is `None`. The dialog's controls offer no UI Automation patterns, so this uses the
@@ -3576,4 +3624,128 @@ fn t712_an_approval_counts_in_the_tray_closing_keeps_delego_and_a_second_start_b
     assert!(ended.success(), "the second desktop ended with {ended}");
     window.wait_for(&[nothing]);
     assert!(window.running());
+}
+
+/// The relations `ctl knowledge relations` lists.
+fn knowledge_relations(dir: &Path) -> Vec<Value> {
+    answered(dir, &["knowledge", "relations"])["relations"]
+        .as_array()
+        .expect("relations")
+        .clone()
+}
+
+/// M8 T8.5 (ADR-035, 3): in Library → Knowledge, a knowledge schema is added through the Windows
+/// file dialog and enabled; a CSV document's columns are mapped by its header, the import is
+/// previewed with the rows it refuses, and made only in the native confirmation, which "Not now"
+/// leaves undone. The relations read back through `ctl` rest on the document's rows.
+#[test]
+fn t85_relations_are_imported_from_a_table_in_the_window() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "knowledge-import");
+    let _core = Core::start(&dir);
+    let w5 = repository().join("fixtures").join("w5");
+    let schema = dir.join("to-add").join("it-dependency-map.json");
+    std::fs::create_dir_all(schema.parent().expect("folder")).expect("folder");
+    std::fs::copy(w5.join("schema.json"), &schema).expect("schema");
+    let table = dir.join("inventory-servers.csv");
+    std::fs::copy(w5.join("documents").join("inventory-servers.csv"), &table).expect("table");
+    let source = answered(&dir, &["document", "add", table.to_str().expect("path")])["source_id"]
+        .as_str()
+        .expect("source")
+        .to_string();
+
+    let window = Desktop::open(&desktop, &dir);
+    window.open_place("Library", "the Knowledge tab", || {
+        window.select_tab("Knowledge")
+    });
+    window.wait_for(&[
+        "Enable a knowledge schema first: it says which relations an import may make.".to_string(),
+    ]);
+
+    // The schema's file from the Windows dialog; then enabled, as a skill is.
+    window.press_when_shown(MAIN_WINDOW, "Add a knowledge schema\u{2026}");
+    window.when_shown("the file dialog", || {
+        window.choose_in_file_dialog("Delego: add a knowledge schema", Some(&schema))
+    });
+    window.wait_for(&["Added it-dependency-map, version 1. Enable it to use it.".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Enable it-dependency-map, version 1");
+    window.wait_for(&["Enabled it-dependency-map, version 1.".to_string()]);
+    let schemas = answered(&dir, &["knowledge", "schemas"]);
+    assert_eq!(schemas["schemas"][0]["enabled"], true, "{schemas}");
+    assert_eq!(schemas["schemas"][0]["enabled_by"], "desktop", "{schemas}");
+
+    // The table's header and first rows, then its columns mapped.
+    window.press_when_shown(MAIN_WINDOW, "Import relations from this table\u{2026}");
+    window.wait_for(&["inventory-servers.csv, version 1: 13 rows of data".to_string()]);
+    window.when_shown("the relation's kind", || {
+        window.choose_option(
+            "Relation 1: kind",
+            "SUPPLIED_BY: the supplier provides or hosts it",
+        )
+    });
+    window.when_shown("the from column", || {
+        window.choose_option("Relation 1: from column", "server")
+    });
+    window.when_shown("the to column", || {
+        window.choose_option("Relation 1: to column", "supplier")
+    });
+
+    // What Core previews is what the window shows, and what the import makes.
+    let maps = dir.join("supplied-by.map.json");
+    std::fs::write(
+        &maps,
+        json!({"maps": [{
+            "from": {"column": "server", "kind": "SERVER"},
+            "to": {"column": "supplier", "kind": "SUPPLIER"},
+            "relation": "SUPPLIED_BY",
+        }]})
+        .to_string(),
+    )
+    .expect("maps");
+    let previewed = answered(
+        &dir,
+        &[
+            "knowledge",
+            "preview",
+            &source,
+            maps.to_str().expect("path"),
+        ],
+    )["plan"]
+        .clone();
+    let relations = previewed["relations_new"].as_u64().expect("relations");
+    let entities = previewed["entities_new"].as_u64().expect("entities");
+    assert!(relations > 0, "{previewed}");
+    window.press_when_shown(MAIN_WINDOW, "Preview");
+    window.wait_for(&["Row 2: SUPPLIED_BY: the cell `supplier` is empty".to_string()]);
+
+    // "Not now" imports nothing.
+    window.press_when_shown(MAIN_WINDOW, "Import\u{2026}");
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not imported: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    assert!(knowledge_relations(&dir).is_empty());
+
+    // Confirmed: the rows' relations, each on this document version and its row.
+    window.press_when_shown(MAIN_WINDOW, "Import\u{2026}");
+    window.confirm_change("Import");
+    window.wait_for(&[format!(
+        "Imported from inventory-servers.csv, version 1: {relations} new relations and {entities} new entities."
+    )]);
+    let imported = knowledge_relations(&dir);
+    assert_eq!(imported.len() as u64, relations, "{imported:?}");
+    for relation in &imported {
+        assert_eq!(relation["kind"], "SUPPLIED_BY", "{relation}");
+        assert_eq!(relation["tier"], "SOURCE", "{relation}");
+        assert_eq!(
+            relation["sources"][0]["source_id"],
+            source.as_str(),
+            "{relation}"
+        );
+    }
 }

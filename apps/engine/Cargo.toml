@@ -74,6 +74,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "memory"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# M8 T8.5: the import by code through ctl, which makes one only in development builds.
+[[test]]
+name = "knowledge_import"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Skills written in Agent Studio through ctl (M5 T5.13): trials with a scripted model.
 [[test]]
 name = "studio"

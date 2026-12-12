@@ -3,11 +3,13 @@
 pub mod accounts;
 pub mod agents;
 pub mod catalogue;
+pub mod csv;
 pub mod digest;
 pub mod dispatch;
 pub mod events;
 pub mod export;
 pub mod knowledge;
+pub mod knowledge_import;
 pub mod knowledge_read;
 pub mod knowledge_schema;
 pub mod leases;
@@ -31,6 +33,7 @@ pub use agents::{
     update_agent,
 };
 pub use catalogue::{disable_tool, disabled_tools, enable_tool, tool_disabled};
+pub use csv::{CsvLimits, CsvRow, csv_rows};
 pub use dispatch::{
     AttemptRecord, AttemptResult, GrantRecord, NewApproval, PendingApproval, Settlement,
     account_ready, approvals_of, attempts_of, begin_attempt, close_unapproved, decide_approval,
@@ -49,6 +52,10 @@ pub use knowledge::{
     RelationStatus, SchemaRecord, Statement, Tier, add_knowledge_schema, check_entity_name,
     confirm_relations, correct_relation, enable_knowledge_schema, merge_entities,
     normalize_entity_name, reject_relation, state_entity, state_relation, undo_merge,
+};
+pub use knowledge_import::{
+    ChangedLine, IMPORT_FIRST_ROWS, IMPORT_MAPS_MAX, IMPORT_ROWS_MAX, IMPORT_SHOWN_MAX, ImportEnd,
+    ImportLine, ImportMap, ImportPlan, ImportRequest, RefusedRow, import_rows, preview_import,
 };
 pub use knowledge_read::{
     EntityRecord, EntityRelationRecord, NameRecord, NameStatementRecord, knowledge_entities,

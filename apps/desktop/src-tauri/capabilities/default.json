@@ -95,6 +95,11 @@
     "allow-notifications-set",
     "allow-notice-opened",
     "allow-relations-get",
+    "allow-knowledge-schema-list",
+    "allow-knowledge-schema-choose",
+    "allow-knowledge-schema-enable",
+    "allow-knowledge-import-preview",
+    "allow-knowledge-import",
     "allow-key-enter",
     "allow-token-enter",
     "allow-inbox-choose"

@@ -165,6 +165,12 @@ pub fn native_chooser() -> ChoosePath {
                     "*.delego-package",
                 )],
             },
+            // M8 T8.5: a knowledge schema's file; Core reads and checks it, and does not enable
+            // it.
+            Pick::KnowledgeSchema => delego_win::files::Choice::File {
+                title: "Delego: add a knowledge schema",
+                filters: &[("Knowledge schemas, JSON (*.json)", "*.json")],
+            },
             // M7 T7.11: where to save the diagnostics file; the shell writes it.
             Pick::DiagnosticsFile(at_ms) => {
                 let file_name = delego_client::diagnostics::file_name(at_ms);
@@ -827,6 +833,45 @@ async fn relations_get(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "relations_get", args).await
 }
 
+// M8 T8.5: Library → Knowledge. A schema's file comes from the shell's dialog and is enabled as
+// asked; an import's preview only reads; the import is completed only by the native
+// confirmation, which shows Core's own preview (`delego_client::shell::change`).
+#[tauri::command]
+async fn knowledge_schema_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_schema_list", args).await
+}
+
+#[tauri::command]
+async fn knowledge_schema_choose<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    choosers: State<'_, Choosers>,
+    args: Value,
+) -> Answer {
+    let ask = |pick: Pick| ask_to_choose(&app, choosers.inner(), pick);
+    shell::add_knowledge_schema(link.inner(), args, &ask).await
+}
+
+#[tauri::command]
+async fn knowledge_schema_enable(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_schema_enable", args).await
+}
+
+#[tauri::command]
+async fn knowledge_import_preview(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_import_preview", args).await
+}
+
+#[tauri::command]
+async fn knowledge_import<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "knowledge_import", args).await
+}
+
 /// M7 T7.11: Settings → Engine's diagnostics: facts and error kinds only.
 #[tauri::command]
 async fn diagnostics_get(link: Link<'_>, args: Value) -> Answer {
@@ -1130,6 +1175,11 @@ pub fn build<R: Runtime>(
             notifications_set,
             notice_opened,
             relations_get,
+            knowledge_schema_list,
+            knowledge_schema_choose,
+            knowledge_schema_enable,
+            knowledge_import_preview,
+            knowledge_import,
         ])
         .build(tauri::generate_context!())
 }

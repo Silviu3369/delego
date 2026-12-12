@@ -309,11 +309,19 @@ pub enum Message {
     KnowledgeRelationShown(KnowledgeRelationShown),
     KnowledgeSchemaList(KnowledgeSchemaList),
     KnowledgeSchemaListing(KnowledgeSchemaListing),
+    // M8 T8.5: knowledge schemas added and enabled, and the import by code.
+    KnowledgeSchemaAdd(KnowledgeSchemaAdd),
+    KnowledgeSchemaAdded(KnowledgeSchemaAdded),
+    KnowledgeSchemaEnable(KnowledgeSchemaEnable),
+    KnowledgeImportPreview(KnowledgeImportPreview),
+    KnowledgeImportPreviewed(KnowledgeImportPreviewed),
+    KnowledgeImport(KnowledgeImport),
+    KnowledgeImported(KnowledgeImported),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 188] = [
+    pub const KINDS: [&'static str; 195] = [
         "error",
         "health.get",
         "health.status",
@@ -502,6 +510,13 @@ impl Message {
         "knowledge.relation_shown",
         "knowledge.schema_list",
         "knowledge.schema_listing",
+        "knowledge.schema_add",
+        "knowledge.schema_added",
+        "knowledge.schema_enable",
+        "knowledge.import_preview",
+        "knowledge.import_previewed",
+        "knowledge.import",
+        "knowledge.imported",
     ];
 
     /// The `kind` field for this message.
@@ -695,6 +710,13 @@ impl Message {
             Message::KnowledgeRelationShown(_) => "knowledge.relation_shown",
             Message::KnowledgeSchemaList(_) => "knowledge.schema_list",
             Message::KnowledgeSchemaListing(_) => "knowledge.schema_listing",
+            Message::KnowledgeSchemaAdd(_) => "knowledge.schema_add",
+            Message::KnowledgeSchemaAdded(_) => "knowledge.schema_added",
+            Message::KnowledgeSchemaEnable(_) => "knowledge.schema_enable",
+            Message::KnowledgeImportPreview(_) => "knowledge.import_preview",
+            Message::KnowledgeImportPreviewed(_) => "knowledge.import_previewed",
+            Message::KnowledgeImport(_) => "knowledge.import",
+            Message::KnowledgeImported(_) => "knowledge.imported",
         }
     }
 
@@ -888,6 +910,13 @@ impl Message {
             Message::KnowledgeRelationShown(body) => serde_json::to_value(body),
             Message::KnowledgeSchemaList(body) => serde_json::to_value(body),
             Message::KnowledgeSchemaListing(body) => serde_json::to_value(body),
+            Message::KnowledgeSchemaAdd(body) => serde_json::to_value(body),
+            Message::KnowledgeSchemaAdded(body) => serde_json::to_value(body),
+            Message::KnowledgeSchemaEnable(body) => serde_json::to_value(body),
+            Message::KnowledgeImportPreview(body) => serde_json::to_value(body),
+            Message::KnowledgeImportPreviewed(body) => serde_json::to_value(body),
+            Message::KnowledgeImport(body) => serde_json::to_value(body),
+            Message::KnowledgeImported(body) => serde_json::to_value(body),
             Message::DatabaseChecked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
@@ -1138,6 +1167,25 @@ impl Message {
             }
             "knowledge.schema_listing" => {
                 parse("knowledge.schema_listing", body).map(Message::KnowledgeSchemaListing)
+            }
+            "knowledge.schema_add" => {
+                parse("knowledge.schema_add", body).map(Message::KnowledgeSchemaAdd)
+            }
+            "knowledge.schema_added" => {
+                parse("knowledge.schema_added", body).map(Message::KnowledgeSchemaAdded)
+            }
+            "knowledge.schema_enable" => {
+                parse("knowledge.schema_enable", body).map(Message::KnowledgeSchemaEnable)
+            }
+            "knowledge.import_preview" => {
+                parse("knowledge.import_preview", body).map(Message::KnowledgeImportPreview)
+            }
+            "knowledge.import_previewed" => {
+                parse("knowledge.import_previewed", body).map(Message::KnowledgeImportPreviewed)
+            }
+            "knowledge.import" => parse("knowledge.import", body).map(Message::KnowledgeImport),
+            "knowledge.imported" => {
+                parse("knowledge.imported", body).map(Message::KnowledgeImported)
             }
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
@@ -3204,6 +3252,27 @@ pub struct KnowledgeSchemaView {
     pub enabled_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_at_ms: Option<i64>,
+    /// The relation kinds it declares (M8 T8.5): what an import's maps may make.
+    pub relation_kinds: Vec<KnowledgeRelationKindView>,
+}
+
+/// A relation kind a knowledge schema declares (M8 T8.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelationKindView {
+    pub kind: String,
+    /// The pairs of entity kinds it joins, from first.
+    pub ends: Vec<KnowledgeKindPairView>,
+    /// What it means, in the schema's words.
+    pub says: String,
+}
+
+/// One pair of entity kinds a relation kind joins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeKindPairView {
+    pub from: String,
+    pub to: String,
 }
 
 /// Body of `knowledge.schema_listing` (M8 T8.4).
@@ -3211,6 +3280,156 @@ pub struct KnowledgeSchemaView {
 #[serde(deny_unknown_fields)]
 pub struct KnowledgeSchemaListing {
     pub schemas: Vec<KnowledgeSchemaView>,
+}
+
+/// Body of `knowledge.schema_add` (M8 T8.5): a knowledge schema's file the person chose, which
+/// Core reads and records, not yet enabled (ADR-035, 11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSchemaAdd {
+    pub path: String,
+}
+
+/// Body of `knowledge.schema_added` (M8 T8.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSchemaAdded {
+    pub schema: KnowledgeSchemaView,
+}
+
+/// Body of `knowledge.schema_enable` (M8 T8.5): enables the workspace's schema of `digest`, and
+/// no other. Answered with `knowledge.schema_listing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSchemaEnable {
+    pub digest: String,
+}
+
+/// One end of an import's map (M8 T8.5): the column whose cells name an entity, and its kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportEnd {
+    pub column: String,
+    pub kind: String,
+}
+
+/// What each row of an import makes (M8 T8.5): a relation of kind `relation` from the entity
+/// `from` names to the one `to` names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportMap {
+    pub from: KnowledgeImportEnd,
+    pub to: KnowledgeImportEnd,
+    pub relation: String,
+}
+
+/// Body of `knowledge.import_preview` (M8 T8.5): what importing CSV document version
+/// `source_id` with `maps` would make. With no map, its header and first rows, to map.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportPreview {
+    pub source_id: String,
+    #[serde(default)]
+    pub maps: Vec<KnowledgeImportMap>,
+}
+
+/// Body of `knowledge.import` (M8 T8.5): imports CSV document version `source_id` with `maps`
+/// (ADR-035, 3). The desktop's native confirmation completes it; `ctl` makes it only in
+/// development builds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImport {
+    pub source_id: String,
+    pub maps: Vec<KnowledgeImportMap>,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// A row of a CSV document as Core read it: its number (the header is 1) and its cells.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportRowView {
+    pub row: u32,
+    pub cells: Vec<String>,
+}
+
+/// A row, or one of its maps, an import refuses, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRefusedRowView {
+    pub row: u32,
+    pub reason: String,
+}
+
+/// A relation by the names of its ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportLineView {
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// A relation an earlier version stated whose other end this version names differently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeChangedLineView {
+    pub kind: String,
+    pub from: String,
+    pub was: String,
+    pub now: String,
+}
+
+/// What an import of a CSV document version makes, refuses and no longer states (M8 T8.5).
+/// Lists hold at most 100 items; the counts count them all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportPlanView {
+    pub source_id: String,
+    /// The document's file name, without its folder.
+    pub name: String,
+    pub version: u32,
+    /// `PUBLIC`, `INTERNAL` or `CONFIDENTIAL`: the class of what it makes.
+    pub data_class: String,
+    /// Added through the inbox: content Delego cannot vouch for. What the import makes from it
+    /// is marked tainted (M8 T8.5).
+    pub from_inbox: bool,
+    pub header: Vec<String>,
+    /// Rows of data read.
+    pub rows: u32,
+    pub first_rows: Vec<KnowledgeImportRowView>,
+    pub entities_new: u32,
+    pub relations_new: u32,
+    /// Already known: they rest on these rows from now on too.
+    pub relations_restated: u32,
+    /// They rest on these rows already.
+    pub relations_unchanged: u32,
+    /// The person rejected or corrected them: they stay as decided.
+    pub relations_decided: u32,
+    pub refused_count: u32,
+    pub refused: Vec<KnowledgeRefusedRowView>,
+    pub added_count: u32,
+    pub added: Vec<KnowledgeImportLineView>,
+    pub changed_count: u32,
+    pub changed: Vec<KnowledgeChangedLineView>,
+    /// What an earlier version of the document stated that this one does not.
+    pub gone_count: u32,
+    pub gone: Vec<KnowledgeImportLineView>,
+}
+
+/// Body of `knowledge.import_previewed` (M8 T8.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportPreviewed {
+    pub plan: KnowledgeImportPlanView,
+}
+
+/// Body of `knowledge.imported` (M8 T8.5): what the import made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImported {
+    pub plan: KnowledgeImportPlanView,
 }
 
 /// That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and
@@ -4353,6 +4572,11 @@ pub fn change_subject(message: &Message) -> Option<Value> {
         }
         // M5 T5.8: what later runs are told as the person's statement. An item's version is
         // immutable, so its id names exactly the text kept.
+        Message::KnowledgeImport(import) => Some(serde_json::json!({
+            "change": "knowledge.import",
+            "source_id": import.source_id,
+            "maps": import.maps,
+        })),
         Message::MemoryKeep(keep) => Some(serde_json::json!({
             "change": "memory.keep",
             "memory_item_id": keep.memory_item_id,

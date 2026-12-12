@@ -1003,6 +1003,9 @@ impl CoreState {
                 | Message::PlanStop(_)
                 | Message::PlanRetry(_)
                 | Message::PlanPropose(_)
+                | Message::KnowledgeSchemaAdd(_)
+                | Message::KnowledgeSchemaEnable(_)
+                | Message::KnowledgeImport(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -1145,6 +1148,41 @@ impl CoreState {
             }
             Message::KnowledgeSchemaList(_) => {
                 crate::knowledge::schema_list(&self.database, self.workspace)
+            }
+            // M8 T8.5: knowledge schemas added and enabled, as skills are, and the import by
+            // code, completed only in the native confirmation (ADR-035, 3 and 12).
+            Message::KnowledgeSchemaAdd(add) => {
+                crate::knowledge::schema_add(&self.database, self.workspace, add, self.now())
+            }
+            Message::KnowledgeSchemaEnable(enable) => crate::knowledge::schema_enable(
+                &self.database,
+                self.workspace,
+                enable,
+                match client {
+                    Client::Desktop => "desktop",
+                    Client::Engine => "ctl",
+                },
+                self.now(),
+            ),
+            Message::KnowledgeImportPreview(preview) => crate::knowledge::import_preview(
+                &self.database,
+                self.workspace,
+                &self.data,
+                preview,
+            ),
+            Message::KnowledgeImport(import) => {
+                crate::knowledge::check_import(&self.database, self.workspace, &self.data, import)
+                    .and_then(|()| self.widening(&request.message, client))
+                    .and_then(|()| {
+                        crate::knowledge::import(
+                            &self.database,
+                            self.workspace,
+                            &self.data,
+                            import,
+                            crate::memory::keeper(client),
+                            self.now(),
+                        )
+                    })
             }
             // M5 T5.7: curated memory.
             Message::MemoryList(_) => {
@@ -2046,6 +2084,7 @@ impl CoreState {
             Message::ToolServerAdd(add) => add.confirmed.as_ref(),
             Message::ToolReview(review) => review.confirmed.as_ref(),
             Message::MemoryKeep(keep) => keep.confirmed.as_ref(),
+            Message::KnowledgeImport(import) => import.confirmed.as_ref(),
             Message::MemoryCorrect(correct) => correct.confirmed.as_ref(),
             Message::RoutineEnable(enable) => enable.confirmed.as_ref(),
             Message::ToolEnable(enable) => enable.confirmed.as_ref(),

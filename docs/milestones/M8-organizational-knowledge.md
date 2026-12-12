@@ -278,6 +278,48 @@ Done when: the ledger's tests, and `q25_*` for the records, pass.
 
 Done when: its tests and the window's test pass.
 
+**Status (12 Dec 2026).** Done. `architecture.md` §13.5 says what is built.
+- **Decided at the start** (Silviu, 12 Dec 2026, each as recommended):
+  - a knowledge schema is added from the Windows file dialog and enabled with "Enable", with no native confirmation, as a skill;
+  - one import of a document version may have several maps, under one native confirmation;
+  - Delego's own RFC 4180 reader, with no new dependency;
+  - past 10 sources a relation keeps the newest rows (refined after the review, below).
+- **Built.**
+  - **Ledger:** `csv` (the reader and its limits), `knowledge_import` (the preview and the import, one transaction), and in `knowledge` the import's statements, the 10 sources and the taint.
+  - **Protocol:** seven new kinds (`knowledge.schema_add`, `schema_added`, `schema_enable`, `import_preview`, `import_previewed`, `import`, `imported`); a schema's view lists its relation kinds.
+  - **Core:** the import is completed only in the native confirmation, drawn from Core's own preview; `ctl knowledge schema add | schema enable`, `knowledge preview`, and `knowledge import` in development builds.
+  - **Shell and window:** `knowledge_schema_list | choose | enable`, `knowledge_import_preview` and `knowledge_import`; the open dialog "Delego: add a knowledge schema"; Library → Knowledge (`Knowledge.tsx`).
+- **W5's truth corrected.** 38 relations of `applications.csv` rest on the rows of both its versions, as the ledger keeps them; T8.3 had them on version 1's rows only. Its self-check and README use the same rule.
+- **Tests.**
+  - `cargo test -p delego-ledger --test csv`: 9 tests (quotes, commas and line breaks in cells, a formula as text, a BOM, CR/LF, a malformed quote, the limits).
+  - `cargo test -p delego-ledger --test knowledge_import`: 19 tests, all `q26_*`, W5's imports equal to the truth's SOURCE relations among them.
+  - `cargo test -p delego-engine --features dev-approvals,dev-fakes --test knowledge_import`: 2 tests through `ctl`.
+  - The shell's tests of the commands and the confirmation, Q8, the protocol's schemas (blessed) and framing, `src/knowledge.test.tsx` (5), and the window test `t85_relations_are_imported_from_a_table_in_the_window` (a schema added through the Windows dialog and enabled, a table previewed, "Not now", then imported in the native confirmation).
+  - `cargo test -p delego-ledger --test knowledge`: T8.4's 18 tests still pass.
+- **Broken on purpose.** Before the review, 16 checks of the import were broken one at a time, and each failed a test. Every test the review added failed before its fix. After the fixes, the look of a SOURCE relation was put back to one time for the whole relation, on purpose: the new test failed at "applications.csv still no longer states it".
+- **Independent review** (`docs/review/security-review.md`).
+  - **Who and what:** an agent that did not write the change and started without its author's context, on the working tree over `0f3384c`: the CSV reader, the import, the ledger's changes, Core's write path, `ctl`, the shell's confirmation and the window.
+  - **Verdict:** tiers, provenance, workspace isolation, SECRET, classes, one transaction, the person's decisions, the CSV parsing, the confirmation flow and the preview equal to the import are sound. It found 7 problems, 3 important and 4 minor, none critical.
+  - Each one was verified, and each was real. Every one was fixed with a test that failed before the fix:
+
+  | # | Severity | Finding | What became of it |
+  |---|---|---|---|
+  | 1 | Important | "Needs a look" was lost: an import of an older version decided the relation after a newer one was added, and another document's import reset the one time all its documents counted from. | Fixed: only a document's latest version is imported; each document's look counts from when the relation first rested on that version of it, or the person's decision when later. Tests: the latest version, a look another document's import does not clear. |
+  | 2 | Important | Taint did not travel through an import: a CSV added through the inbox gave untainted names and relations. | Silviu decided: it is imported, the confirmation and the window say so, and everything it states is tainted, also a relation the person's own document states again. Test: the inbox. |
+  | 3 | Important | A relation at 10 sources, stated again by rows the 10 leave out, made a new version and an event at each import; one document could leave its sources wholly, so its new version sent nothing for a look. | Fixed: nothing new when the 10 are the same. Silviu decided the newest row of each document first, then the newest rows. Tests: both. |
+  | 4 | Minor | A hostile CSV could use a great deal of memory: no limit while reading, every refusal written, cells shown whole. | Fixed: the reader stops past 5,000 rows of data or 200 cells a row; the first 100 refusals keep their reasons, all are counted; a cell shown is cut at 200 characters; a map's column is at most 256 characters. Tests: the reader's limits, the header test. |
+  | 5 | Minor | The native confirmation counted the refused rows but did not list them, as ADR-035 (3) says. | Fixed: up to 10 with their reasons, then "and N more, listed in the window". Test: the shell's confirmation. |
+  | 6 | Minor | The header could name a column twice or hold an invisible character, so the confirmation named a column other than the one read. | Fixed: such a header is refused whole, as is a column's name over 256 characters. Test: each case. |
+  | 7 | Minor | From T8.4: a name with a letter of another alphabet ("Nordvіk", a Cyrillic "і") made a second entity that reads as the first. | Silviu decided: a name that mixes letters of the Latin, Cyrillic and Greek alphabets is refused. Test: mixed names refused, a name wholly in Cyrillic or Greek kept. |
+  - Also fixed on the way: a refusal names a document by its file name, never its folder.
+- **Decided with it** (Silviu, 12 Dec 2026, each as recommended; ADR-035's history says so): the inbox (3), a row of each document among the 10 (4), mixed alphabets (3).
+- **For later tasks.**
+  - **T8.6:** what T8.4 left for it (the run read the passage; filtering `merged`, the entity ids and `created` by class).
+  - **T8.7:**
+    - the person's look at a SOURCE relation must be recorded and cleared per document (a SOURCE relation's look counts only from its imports now);
+    - a CONFIRMED relation that repeats a SOURCE one; confirming and rejecting names; paging.
+  - **T8.8:** a run that reads a tainted name or relation is tainted, as for a document.
+
 ## T8.6 — `relation.propose` and the proposing skill (INFERRED)
 
 - **The tool.** `relation.propose` (R2, local, like `memory.propose`): a run proposes an entity, a name, a relation or a merge, with the passage it rests on. Core accepts the proposal only when all of these hold:

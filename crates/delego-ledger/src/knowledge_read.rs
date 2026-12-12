@@ -13,6 +13,7 @@
 
 use crate::events::LedgerError;
 use crate::knowledge::{At, KnowledgeSource, RelationStatus, SchemaRecord, Tier, invalid};
+use crate::knowledge_schema::parse_knowledge_schema;
 use delego_domain::{DataClass, Timestamp, WorkspaceId};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
@@ -163,29 +164,41 @@ pub(crate) fn relation_sources(
         .collect()
 }
 
-/// Whether version `version`, last decided at `since`, needs a look (ADR-035, 10): one of the
-/// documents it rests on got a newer version after `since`, and none of its sources in that
-/// document is that newer version. Each document counts on its own, so resting on an unchanged
-/// one too hides nothing (independent review of T8.4, finding 5).
-fn needs_look(connection: &Connection, version: &str, since: i64) -> Result<bool, LedgerError> {
+/// Whether relation version `version` (of relation `relation_id`) needs a look (ADR-035, 10): a
+/// document it rests on got a newer version, added after the relation was last decided for that
+/// document, than the newest version of it the relation rests on. Each document counts on its
+/// own (independent review of T8.4, finding 5), and so does its time (independent review of
+/// T8.5, finding 1): the time a document's rows were decided is when the relation first rested
+/// on that version of it, or `person_since`, the person's own decision on the relation, when that
+/// is later. An import of another document states the relation again but decides nothing about
+/// this one, so it clears no look this one owes.
+fn needs_look(
+    connection: &Connection,
+    version: &str,
+    relation_id: &str,
+    person_since: i64,
+) -> Result<bool, LedgerError> {
     let stale: bool = connection.query_row(
         "SELECT EXISTS (
            SELECT 1 FROM entity_relation_sources rs JOIN sources used ON used.id = rs.source_id
            WHERE rs.relation_version = ?1
+             -- `used` is the newest version of its document that this version rests on.
+             AND NOT EXISTS (
+               SELECT 1 FROM entity_relation_sources rs2 JOIN sources other
+                 ON other.id = rs2.source_id
+               WHERE rs2.relation_version = ?1
+                 AND other.workspace_id = used.workspace_id AND other.origin = used.origin
+                 AND other.version > used.version)
+             -- A newer version of that document, added after it was decided.
              AND EXISTS (
                SELECT 1 FROM sources later
                WHERE later.workspace_id = used.workspace_id AND later.origin = used.origin
-                 AND later.version > used.version AND later.fetched_at > ?2)
-             AND NOT EXISTS (
-               SELECT 1 FROM entity_relation_sources rs2 JOIN sources newer
-                 ON newer.id = rs2.source_id
-               WHERE rs2.relation_version = ?1
-                 AND newer.workspace_id = used.workspace_id AND newer.origin = used.origin
-                 AND NOT EXISTS (
-                   SELECT 1 FROM sources later
-                   WHERE later.workspace_id = newer.workspace_id AND later.origin = newer.origin
-                     AND later.version > newer.version AND later.fetched_at > ?2)))",
-        params![version, since],
+                 AND later.version > used.version
+                 AND later.fetched_at > MAX(?3, (
+                   SELECT MIN(first.created_at) FROM entity_relations first
+                   JOIN entity_relation_sources rs3 ON rs3.relation_version = first.id
+                   WHERE first.relation_id = ?2 AND rs3.source_id = used.id))))",
+        params![version, relation_id, person_since],
         |row| row.get(0),
     )?;
     Ok(stale)
@@ -253,14 +266,22 @@ pub(crate) fn read_relation(
         return Ok(None);
     };
     let status = RelationStatus::parse(&stored.status).ok_or_else(|| corrupt("status"))?;
-    let since = stored.decided_at.unwrap_or(stored.created_at);
-    let look = status == RelationStatus::Current && needs_look(connection, &stored.id, since)?;
+    let tier = Tier::parse(&stored.tier).ok_or_else(|| corrupt("tier"))?;
+    // A SOURCE version is decided by imports alone, each of a document's latest version: each
+    // document's own time counts (`needs_look`). Any other version by the run that proposed it
+    // or by the person, whose decision covers every document it rests on.
+    let person_since = match tier {
+        Tier::Source => i64::MIN,
+        Tier::Inferred | Tier::Confirmed => stored.decided_at.unwrap_or(stored.created_at),
+    };
+    let look = status == RelationStatus::Current
+        && needs_look(connection, &stored.id, &stored.relation_id, person_since)?;
     let record = EntityRelationRecord {
         sources: relation_sources(connection, &stored.id)?,
         from: resolve(connection, &stored.from)?,
         to: resolve(connection, &stored.to)?,
         version: u32::try_from(stored.version).map_err(|_| corrupt("version"))?,
-        tier: Tier::parse(&stored.tier).ok_or_else(|| corrupt("tier"))?,
+        tier,
         status,
         data_class: DataClass::parse(&stored.class).ok_or_else(|| corrupt("data class"))?,
         tainted: stored.tainted == 1,
@@ -550,7 +571,7 @@ pub(crate) fn schema_record(
 ) -> Result<Option<SchemaRecord>, LedgerError> {
     let found = connection
         .query_row(
-            "SELECT digest, name, version, enabled, added_at, enabled_by, enabled_at
+            "SELECT digest, name, version, enabled, added_at, enabled_by, enabled_at, content
              FROM knowledge_schemas WHERE workspace_id = ?1 AND digest = ?2",
             params![workspace.to_string(), digest],
             read_schema,
@@ -559,9 +580,19 @@ pub(crate) fn schema_record(
     Ok(found)
 }
 
+/// A schema's row. Its file was checked when it was added; it is checked again here, and a file
+/// that no longer reads as a schema is an error, never a schema with nothing in it.
 fn read_schema(
     row: &delego_storage::rusqlite::Row<'_>,
 ) -> Result<SchemaRecord, delego_storage::rusqlite::Error> {
+    let content: String = row.get(7)?;
+    let schema = parse_knowledge_schema(&content).map_err(|reason| {
+        delego_storage::rusqlite::Error::FromSqlConversionFailure(
+            7,
+            delego_storage::rusqlite::types::Type::Text,
+            reason.into(),
+        )
+    })?;
     Ok(SchemaRecord {
         digest: row.get(0)?,
         name: row.get(1)?,
@@ -572,6 +603,7 @@ fn read_schema(
         enabled_at: row
             .get::<_, Option<i64>>(6)?
             .map(Timestamp::from_unix_millis),
+        schema,
     })
 }
 
@@ -581,7 +613,7 @@ pub fn knowledge_schemas(
     workspace: WorkspaceId,
 ) -> Result<Vec<SchemaRecord>, LedgerError> {
     let mut statement = connection.prepare(
-        "SELECT digest, name, version, enabled, added_at, enabled_by, enabled_at
+        "SELECT digest, name, version, enabled, added_at, enabled_by, enabled_at, content
          FROM knowledge_schemas WHERE workspace_id = ?1 ORDER BY added_at, name, version",
     )?;
     let schemas = statement

@@ -190,7 +190,14 @@
         "knowledge.relation_show",
         "knowledge.relation_shown",
         "knowledge.schema_list",
-        "knowledge.schema_listing"
+        "knowledge.schema_listing",
+        "knowledge.schema_add",
+        "knowledge.schema_added",
+        "knowledge.schema_enable",
+        "knowledge.import_preview",
+        "knowledge.import_previewed",
+        "knowledge.import",
+        "knowledge.imported"
       ],
       "type": "string"
     }

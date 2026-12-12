@@ -108,7 +108,14 @@ export type Command =
   | "notifications_set"
   | "notice_opened"
   // M7 T7.13: "Related" on a task's, an output's and a document's page.
-  | "relations_get";
+  | "relations_get"
+  // M8 T8.5: Library → Knowledge: schemas (the file from the shell's dialog) and the import by
+  // code, completed only in the native confirmation.
+  | "knowledge_schema_list"
+  | "knowledge_schema_choose"
+  | "knowledge_schema_enable"
+  | "knowledge_import_preview"
+  | "knowledge_import";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -603,6 +610,58 @@ export type RelationsListing = {
 };
 
 /** One document of the workspace, at its latest version, by file name (T3.7). */
+/** A relation kind a knowledge schema declares, and the pairs of entity kinds it joins (M8 T8.5). */
+export type KnowledgeRelationKindView = {
+  kind: string;
+  ends: { from: string; to: string }[];
+  says: string;
+};
+
+/** A knowledge schema of the workspace (M8 T8.4, T8.5). */
+export type KnowledgeSchemaView = {
+  digest: string;
+  name: string;
+  version: number;
+  enabled: boolean;
+  added_at_ms: number;
+  enabled_by?: string;
+  enabled_at_ms?: number;
+  relation_kinds: KnowledgeRelationKindView[];
+};
+
+/** What one map of an import makes from each row: a relation between two columns' entities. */
+export type KnowledgeImportMap = {
+  from: { column: string; kind: string };
+  to: { column: string; kind: string };
+  relation: string;
+};
+
+/** What an import of a CSV document version makes, refuses and no longer states (M8 T8.5). */
+export type KnowledgeImportPlanView = {
+  source_id: string;
+  name: string;
+  version: number;
+  data_class: string;
+  /** Added through the inbox: what the import makes is marked as content Delego cannot vouch for. */
+  from_inbox: boolean;
+  header: string[];
+  rows: number;
+  first_rows: { row: number; cells: string[] }[];
+  entities_new: number;
+  relations_new: number;
+  relations_restated: number;
+  relations_unchanged: number;
+  relations_decided: number;
+  refused_count: number;
+  refused: { row: number; reason: string }[];
+  added_count: number;
+  added: { kind: string; from: string; to: string }[];
+  changed_count: number;
+  changed: { kind: string; from: string; was: string; now: string }[];
+  gone_count: number;
+  gone: { kind: string; from: string; to: string }[];
+};
+
 export type DocumentView = {
   source_id: string;
   name: string;

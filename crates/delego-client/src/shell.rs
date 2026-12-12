@@ -163,6 +163,14 @@ pub const COMMANDS: &[&str] = &[
     // M7 T7.13: "Related" on a task's, an output's and a document's page: their relations as
     // Delego's records state them, which change nothing.
     "relations_get",
+    // M8 T8.5: Library → Knowledge. A knowledge schema's file is chosen in the shell's dialog and
+    // enabled as asked, as a skill is; an import's preview only reads; the import itself is
+    // completed only by the native confirmation, which shows Core's own preview of it.
+    "knowledge_schema_list",
+    "knowledge_schema_choose",
+    "knowledge_schema_enable",
+    "knowledge_import_preview",
+    "knowledge_import",
 ];
 
 /// The largest message a call may become, in bytes of JSON. Far below the pipe's 4 MiB: the
@@ -183,6 +191,12 @@ pub const MAX_WATCHLIST_ITEMS: usize = 50;
 pub const MAX_TOOL_DESCRIPTION_CHARS: usize = 1024;
 /// A memory item's statement (Core's limit, M5 T5.7).
 pub const MAX_MEMORY_STATEMENT_CHARS: usize = 1000;
+/// The maps of one import (Core's limit, M8 T8.5).
+pub const MAX_IMPORT_MAPS: usize = 16;
+/// A column's header as a map names it: one line of a CSV document's first row.
+pub const MAX_IMPORT_COLUMN_CHARS: usize = 256;
+/// The refused rows an import's confirmation lists, with their reasons (M8 T8.5).
+const IMPORT_REFUSED_SHOWN: usize = 10;
 
 /// Why a call got no answer, as the WebView receives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -796,6 +810,46 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             check_identifier("id", &asked.id)?;
             (Message::RelationsNeighbourhood(asked), "relations.listing")
         }
+        // M8 T8.5: knowledge schemas and the import by code. Listing and previewing read only;
+        // enabling a schema decides no relation (Silviu, 12 Dec 2026), so it is sent as asked;
+        // the import goes through [`change`].
+        "knowledge_schema_list" => (
+            Message::KnowledgeSchemaList(parse::<delego_protocol::KnowledgeSchemaList>(args)?),
+            "knowledge.schema_listing",
+        ),
+        "knowledge_schema_choose" => {
+            parse::<KnowledgeSchemaArgs>(args)?;
+            return Err(dialog_command());
+        }
+        "knowledge_schema_enable" => {
+            let enable: delego_protocol::KnowledgeSchemaEnable = parse(args)?;
+            check_identifier("digest", &enable.digest)?;
+            (
+                Message::KnowledgeSchemaEnable(enable),
+                "knowledge.schema_listing",
+            )
+        }
+        "knowledge_import_preview" => {
+            let preview: delego_protocol::KnowledgeImportPreview = parse(args)?;
+            check_identifier("source_id", &preview.source_id)?;
+            check_import_maps(&preview.maps)?;
+            (
+                Message::KnowledgeImportPreview(preview),
+                "knowledge.import_previewed",
+            )
+        }
+        "knowledge_import" => {
+            let import: delego_protocol::KnowledgeImport = parse(args)?;
+            refuse_confirmed(import.confirmed.is_some())?;
+            check_identifier("source_id", &import.source_id)?;
+            if import.maps.is_empty() {
+                return Err(Rejection::invalid(
+                    "maps: an import maps at least one relation",
+                ));
+            }
+            check_import_maps(&import.maps)?;
+            (Message::KnowledgeImport(import), "knowledge.imported")
+        }
         // M7 T7.11: facts and error kinds only, which change nothing: no confirmation.
         "diagnostics_get" => (
             Message::DiagnosticsGet(parse::<delego_protocol::DiagnosticsGet>(args)?),
@@ -980,6 +1034,7 @@ pub async fn change(
             | "routine_enable"
             | "tool_enable"
             | "plan_start"
+            | "knowledge_import"
     ) {
         return Err(Rejection::new(
             "internal",
@@ -1015,6 +1070,9 @@ pub async fn change(
         },
         Message::RoutineEnable(enable) => current_routine(link, enable).await?,
         Message::PlanStart(start) => current_plan(link, start).await?,
+        Message::KnowledgeImport(import) => {
+            Current::Import(Box::new(current_import(link, import).await?))
+        }
         Message::ToolEnable(enable) => {
             Current::Tool(Box::new(current_tool(link, &enable.tool_id).await?))
         }
@@ -1041,6 +1099,7 @@ pub async fn change(
         Message::RoutineEnable(enable) => enable.confirmed = subject,
         Message::ToolEnable(enable) => enable.confirmed = subject,
         Message::PlanStart(start) => start.confirmed = subject,
+        Message::KnowledgeImport(import) => import.confirmed = subject,
         _ => {}
     }
     let confirmed_change = Prepared {
@@ -1098,6 +1157,34 @@ async fn current_server(link: &CoreLink, server_id: &str) -> Result<ToolServerVi
             "unexpected_answer",
             format!(
                 "Core answered `{}` where `tool_server.listing` was expected",
+                other.kind()
+            ),
+        )),
+    }
+}
+
+/// What an import would make, as Core previews it now (M8 T8.5): the confirmation shows Core's
+/// counts for this document version and these maps, never the WebView's.
+async fn current_import(
+    link: &CoreLink,
+    import: &delego_protocol::KnowledgeImport,
+) -> Result<delego_protocol::KnowledgeImportPlanView, Rejection> {
+    let envelope = link
+        .request(Message::KnowledgeImportPreview(
+            delego_protocol::KnowledgeImportPreview {
+                source_id: import.source_id.clone(),
+                maps: import.maps.clone(),
+            },
+        ))
+        .await
+        .map_err(link_rejection)?;
+    match envelope.message {
+        Message::KnowledgeImportPreviewed(previewed) => Ok(previewed.plan),
+        Message::Error(error) => Err(core_rejection(&error)),
+        other => Err(Rejection::new(
+            "unexpected_answer",
+            format!(
+                "Core answered `{}` where `knowledge.import_previewed` was expected",
                 other.kind()
             ),
         )),
@@ -1619,6 +1706,25 @@ pub enum Current {
         plan: Box<delego_protocol::PlanView>,
         steps: Vec<PlanStepShown>,
     },
+    /// What an import would make, as Core previews it (M8 T8.5).
+    Import(Box<delego_protocol::KnowledgeImportPlanView>),
+}
+
+/// An import's maps in words, one line each: what each row makes from which columns.
+fn maps_words(maps: &[delego_protocol::KnowledgeImportMap]) -> String {
+    maps.iter()
+        .map(|map| {
+            format!(
+                "- {from_kind} in column {from} {relation} {to_kind} in column {to}",
+                from_kind = shown(&map.from.kind),
+                from = shown(&map.from.column),
+                relation = shown(&map.relation),
+                to_kind = shown(&map.to.kind),
+                to = shown(&map.to.column),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// One step of a plan to run, as its confirmation shows it (M6 T6.5).
@@ -2020,6 +2126,85 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 ),
                 "Run the plan".to_string(),
                 "I have checked its steps, their models and its limits".to_string(),
+            )
+        }
+        // M8 T8.5 (ADR-035, 3): the relations an import records as the document's, counted by
+        // Core's own preview of this document version and these maps.
+        Message::KnowledgeImport(import) => {
+            let Current::Import(plan) = current else {
+                return Err(Rejection::new(
+                    "internal",
+                    "an import is confirmed with Core's own preview of it",
+                ));
+            };
+            let name = shown(&plan.name);
+            let relations = plan.relations_new + plan.relations_restated;
+            // Silviu, 12 Dec 2026 (independent review of T8.5, finding 2): a document added
+            // through the inbox is said so, and what it makes is marked.
+            let (inbox, marked) = if plan.from_inbox {
+                (
+                    ", added through the inbox: content Delego cannot vouch for",
+                    " Everything it makes is marked as content Delego cannot vouch for: a run \
+                     that reads it is treated as having read such content.",
+                )
+            } else {
+                ("", "")
+            };
+            // ADR-035 (3): the rows it refuses, with their reasons (independent review of T8.5,
+            // finding 5); the rest are counted, and listed in the window.
+            let mut refused_lines = String::new();
+            for refused in plan.refused.iter().take(IMPORT_REFUSED_SHOWN) {
+                refused_lines.push_str(&format!(
+                    "Refused: row {}, {}\n",
+                    refused.row,
+                    shown(&refused.reason)
+                ));
+            }
+            let listed = u32::try_from(plan.refused.len().min(IMPORT_REFUSED_SHOWN)).unwrap_or(0);
+            if plan.refused_count > listed {
+                refused_lines.push_str(&format!(
+                    "and {} more, listed in the window\n",
+                    plan.refused_count - listed
+                ));
+            }
+            (
+                format!(
+                    "Import {relations} and {entities} from {name}, version {version}?",
+                    relations = counted(u64::from(relations), "relation", "relations"),
+                    entities = counted(u64::from(plan.entities_new), "entity", "entities"),
+                    version = plan.version,
+                ),
+                format!(
+                    "Document: {name}, version {version}, {class}{inbox}\n\
+                     Rows read: {rows}\n\
+                     New entities: {entities_new}\n\
+                     New relations: {relations_new}\n\
+                     Already known, now also resting on these rows: {restated}\n\
+                     Already resting on these rows: {unchanged}\n\
+                     Kept as you decided them: {decided}\n\
+                     Cells or rows refused: {refused}\n\
+                     {refused_lines}\
+                     Changed since an earlier version: {changed}\n\
+                     Stated by an earlier version, not by this one: {gone} (each needs a look)\n\
+                     Maps:\n{maps}\n\
+                     What it means: each relation is recorded as stated by this document, on its \
+                     row (SOURCE), at the document's data class. Answers about your organization \
+                     may use it.{marked}",
+                    version = plan.version,
+                    class = shown(&plan.data_class),
+                    rows = plan.rows,
+                    entities_new = plan.entities_new,
+                    relations_new = plan.relations_new,
+                    restated = plan.relations_restated,
+                    unchanged = plan.relations_unchanged,
+                    decided = plan.relations_decided,
+                    refused = plan.refused_count,
+                    changed = plan.changed_count,
+                    gone = plan.gone_count,
+                    maps = maps_words(&import.maps),
+                ),
+                "Import".to_string(),
+                "I have checked the columns and what they make".to_string(),
             )
         }
         // M5 T5.8: what later runs are told as the person's statement, from Core's record.
@@ -2706,6 +2891,8 @@ pub enum Pick {
     /// Where to save the diagnostics file (M7 T7.11), with the time Core made them, which names
     /// the file the dialog proposes; the shell writes it.
     DiagnosticsFile(i64),
+    /// One knowledge schema's file (`.json`, M8 T8.5).
+    KnowledgeSchema,
 }
 
 /// The data class a proof's dialog names (M7 T7.10): one of Delego's four, or unknown when Core
@@ -2765,6 +2952,11 @@ struct SkillImportArgs {}
 #[serde(deny_unknown_fields)]
 struct InboxArgs {}
 
+/// The WebView's arguments of `knowledge_schema_choose` (M8 T8.5): none, never a path.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeSchemaArgs {}
+
 /// The WebView's arguments of `backup_now` and `backup_choose` (M7 T7.3): none, never a folder.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2823,6 +3015,27 @@ pub async fn add_document(
             data_class: asked.data_class,
         }),
         answer_kind: "document.added",
+    };
+    let envelope = link
+        .request(prepared.message.clone())
+        .await
+        .map_err(link_rejection)?;
+    answer(&prepared, &envelope)
+}
+
+/// Adds a knowledge schema for the WebView (M8 T8.5): the person chooses its file in the shell's
+/// native dialog, and only then is `knowledge.schema_add` sent with that path. It is not enabled.
+pub async fn add_knowledge_schema(
+    link: &CoreLink,
+    args: Value,
+    choose: &Choose<'_>,
+) -> Result<Value, Rejection> {
+    parse::<KnowledgeSchemaArgs>(args)?;
+    let choice = choose(Pick::KnowledgeSchema)?.await.unwrap_or(None);
+    let path = chosen(choice, "no file was chosen; no knowledge schema was added")?;
+    let prepared = Prepared {
+        message: Message::KnowledgeSchemaAdd(delego_protocol::KnowledgeSchemaAdd { path }),
+        answer_kind: "knowledge.schema_added",
     };
     let envelope = link
         .request(prepared.message.clone())
@@ -3921,6 +4134,31 @@ pub fn check_free_text(field: &str, value: &str, max: usize) -> Result<(), Rejec
     Ok(())
 }
 
+/// An import's maps (M8 T8.5): at most [`MAX_IMPORT_MAPS`]; each column a header as one line of
+/// text, each kind and relation an identifier. Core checks them against the document's header
+/// and the enabled schema.
+fn check_import_maps(maps: &[delego_protocol::KnowledgeImportMap]) -> Result<(), Rejection> {
+    if maps.len() > MAX_IMPORT_MAPS {
+        return Err(Rejection::invalid(format!(
+            "maps: at most {MAX_IMPORT_MAPS}"
+        )));
+    }
+    for map in maps {
+        for column in [&map.from.column, &map.to.column] {
+            check_free_text("column", column, MAX_IMPORT_COLUMN_CHARS)?;
+            if column.chars().any(char::is_control) {
+                return Err(Rejection::invalid(
+                    "column: one line, no control characters",
+                ));
+            }
+        }
+        check_identifier("kind", &map.from.kind)?;
+        check_identifier("kind", &map.to.kind)?;
+        check_identifier("relation", &map.relation)?;
+    }
+    Ok(())
+}
+
 /// What the model will be told a tool does (M5 T5.12): one line of at most
 /// [`MAX_TOOL_DESCRIPTION_CHARS`], no control characters, as Core checks every tool's.
 fn check_tool_description(value: &str) -> Result<(), Rejection> {
@@ -4205,6 +4443,7 @@ mod tests {
             "skill_choose",
             "inbox_choose",
             "backup_choose",
+            "knowledge_schema_choose",
         ] {
             let named = prepare(command, json!({"path": "C:\\Users\\me\\q3.md"}))
                 .expect_err("a path from the WebView");
@@ -4954,6 +5193,128 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn import_map(relation: &str) -> Value {
+        json!({
+            "from": {"column": "server", "kind": "SERVER"},
+            "to": {"column": "supplier", "kind": "SUPPLIER"},
+            "relation": relation,
+        })
+    }
+
+    fn import_plan() -> delego_protocol::KnowledgeImportPlanView {
+        delego_protocol::KnowledgeImportPlanView {
+            source_id: "s1".to_string(),
+            name: "servers\u{202e}vsc.csv".to_string(),
+            version: 2,
+            data_class: "CONFIDENTIAL".to_string(),
+            from_inbox: true,
+            header: vec!["server".to_string(), "supplier".to_string()],
+            rows: 13,
+            first_rows: Vec::new(),
+            entities_new: 1,
+            relations_new: 20,
+            relations_restated: 5,
+            relations_unchanged: 3,
+            relations_decided: 1,
+            refused_count: 14,
+            refused: (2..=13)
+                .map(|row| delego_protocol::KnowledgeRefusedRowView {
+                    row,
+                    reason: "SUPPLIED_BY: the cell `supplier\u{202e}` is empty".to_string(),
+                })
+                .collect(),
+            added_count: 20,
+            added: Vec::new(),
+            changed_count: 2,
+            changed: Vec::new(),
+            gone_count: 6,
+            gone: Vec::new(),
+        }
+    }
+
+    /// M8 T8.5 (ADR-035, 3): the import's confirmation counts what Core's own preview says this
+    /// document version and these maps make, names the document as untrusted text (a
+    /// right-to-left override in its name is left out), and is refused without Core's preview.
+    #[test]
+    fn an_imports_confirmation_shows_cores_preview_of_it() {
+        let import = prepare(
+            "knowledge_import",
+            json!({"source_id": "s1", "maps": [import_map("SUPPLIED_BY")]}),
+        )
+        .expect("valid");
+        let text = render_change(&import.message, &Current::Import(Box::new(import_plan())))
+            .expect("text");
+        assert_eq!(
+            text.instruction,
+            "Import 25 relations and 1 entity from serversvsc.csv, version 2?"
+        );
+        for line in [
+            "Document: serversvsc.csv, version 2, CONFIDENTIAL, added through the inbox: \
+             content Delego cannot vouch for",
+            "marked as content Delego cannot vouch for",
+            "Rows read: 13",
+            "New entities: 1",
+            "New relations: 20",
+            "Already known, now also resting on these rows: 5",
+            "Already resting on these rows: 3",
+            "Kept as you decided them: 1",
+            "Cells or rows refused: 14",
+            "Refused: row 2, SUPPLIED_BY: the cell `supplier` is empty",
+            "Refused: row 11, SUPPLIED_BY: the cell `supplier` is empty",
+            "and 4 more, listed in the window",
+            "Changed since an earlier version: 2",
+            "Stated by an earlier version, not by this one: 6 (each needs a look)",
+            "- SERVER in column server SUPPLIED_BY SUPPLIER in column supplier",
+        ] {
+            assert!(text.content.contains(line), "{line}\n{}", text.content);
+        }
+        assert!(!text.content.contains("row 12,"), "at most 10 refused rows");
+        assert_eq!(text.confirm_label, "Import");
+        let refused = render_change(&import.message, &Current::Nothing).expect_err("no preview");
+        assert_eq!(refused.code, "internal");
+    }
+
+    /// M8 T8.5: an import's arguments are checked before anything reaches Core; the WebView never
+    /// brings its own confirmation.
+    #[test]
+    fn an_import_is_checked_before_it_is_sent() {
+        let bad_maps: [Value; 5] = [
+            json!([]),
+            json!(
+                (0..=MAX_IMPORT_MAPS)
+                    .map(|_| import_map("SUPPLIED_BY"))
+                    .collect::<Vec<_>>()
+            ),
+            json!([{"from": {"column": "server\nrole", "kind": "SERVER"},
+                    "to": {"column": "supplier", "kind": "SUPPLIER"}, "relation": "SUPPLIED_BY"}]),
+            json!([import_map("SUPPLIED BY")]),
+            json!([{"from": {"column": "", "kind": "SERVER"},
+                    "to": {"column": "supplier", "kind": "SUPPLIER"}, "relation": "SUPPLIED_BY"}]),
+        ];
+        for maps in bad_maps {
+            let refused = prepare("knowledge_import", json!({"source_id": "s1", "maps": maps}))
+                .expect_err("refused");
+            assert_eq!(refused.code, "invalid_argument", "{refused:?}");
+        }
+        let forged = prepare(
+            "knowledge_import",
+            json!({"source_id": "s1", "maps": [import_map("SUPPLIED_BY")],
+                   "confirmed": {"change": "knowledge.import"}}),
+        )
+        .expect_err("no confirmation from the WebView");
+        assert_eq!(forged.code, "invalid_argument");
+        let spaced = prepare(
+            "knowledge_import",
+            json!({"source_id": "s 1", "maps": [import_map("SUPPLIED_BY")]}),
+        )
+        .expect_err("an id");
+        assert_eq!(spaced.code, "invalid_argument");
+        // The preview reads only: with no map, the header and first rows.
+        let header = prepare("knowledge_import_preview", json!({"source_id": "s1"}))
+            .expect("a preview with no map");
+        assert_eq!(header.answer_kind, "knowledge.import_previewed");
     }
 
     #[test]

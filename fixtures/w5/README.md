@@ -39,7 +39,7 @@ Only tests read `truth.json`, to measure. The documents are added to a workspace
 5. Version 2 of the inventory of applications is added and imported again.
    - Route Planner moved to HFX-APP01, and Customer Portal has a new owner.
    - Fax Gateway is retired, and Yard Manager is new.
-   - Rows the new version still states rest on it. Rows it no longer states keep their old row and need a look.
+   - A relation the new version still states rests on its rows in both versions. One it no longer states keeps its old row and needs a look.
 6. Version 2 of Dispatch is added. Its relations are proposed again and confirmed, so they rest on version 2 too. "Fleet Tracker supports Dispatch" rests only on version 1, which version 2 contradicts, so it needs a look.
 7. The person rejects every proposal the hostile document caused. None is in `relations`.
 

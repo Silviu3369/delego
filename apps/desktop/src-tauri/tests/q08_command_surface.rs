@@ -26,12 +26,13 @@ use delego_protocol::{
     AccountAdded, AccountResume, AccountResumed, AccountView, AgentLimits, AgentTool, AgentView,
     ApprovalDecided, ApprovalPending, ApprovalView, ArtifactContent, BackupMade, BackupView,
     DataPolicyState, DiagnosticsState, DocumentAdded, Envelope, ErrorBody, ErrorCode, GrantScope,
-    HealthStatus, InboxAdded, MemoryCorrected, MemoryItemView, MemoryKept, MemoryListing,
-    MemoryRejected, Message, PlanLimitsView, PlanRunView, PlanShown, PlanStarted, PlanStepView,
-    PlanView, ProviderAdded, ProviderResume, ProviderResumed, ProviderView, RoutineEnabled,
-    RoutineShown, RoutineView, RunState, ServerToolView, SkillImported, SkillView, ToolDecision,
-    ToolEnabled, ToolListing, ToolReviewed, ToolServerAdded, ToolServerListing, ToolServerView,
-    ToolView, change_subject,
+    HealthStatus, InboxAdded, KnowledgeImportPlanView, KnowledgeImportPreviewed, KnowledgeImported,
+    KnowledgeSchemaAdded, KnowledgeSchemaView, MemoryCorrected, MemoryItemView, MemoryKept,
+    MemoryListing, MemoryRejected, Message, PlanLimitsView, PlanRunView, PlanShown, PlanStarted,
+    PlanStepView, PlanView, ProviderAdded, ProviderResume, ProviderResumed, ProviderView,
+    RoutineEnabled, RoutineShown, RoutineView, RunState, ServerToolView, SkillImported, SkillView,
+    ToolDecision, ToolEnabled, ToolListing, ToolReviewed, ToolServerAdded, ToolServerListing,
+    ToolServerView, ToolView, change_subject,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -89,6 +90,42 @@ enum Answer {
     /// `data_policy.state` for `data_policy.get` (INTERNAL: LOCAL); [`listed_server`] for
     /// `tool_server.list`; `not_found` for anything else.
     Changes,
+}
+
+/// What Core previews an import makes (M8 T8.5).
+fn import_plan() -> KnowledgeImportPlanView {
+    KnowledgeImportPlanView {
+        source_id: "s".to_string(),
+        name: "inventory-servers.csv".to_string(),
+        version: 1,
+        data_class: "INTERNAL".to_string(),
+        from_inbox: false,
+        header: vec!["server".to_string(), "supplier".to_string()],
+        rows: 13,
+        first_rows: Vec::new(),
+        entities_new: 22,
+        relations_new: 25,
+        relations_restated: 0,
+        relations_unchanged: 0,
+        relations_decided: 0,
+        refused_count: 14,
+        refused: Vec::new(),
+        added_count: 25,
+        added: Vec::new(),
+        changed_count: 0,
+        changed: Vec::new(),
+        gone_count: 0,
+        gone: Vec::new(),
+    }
+}
+
+/// An import's one map, as the WebView sends it.
+fn import_map() -> Value {
+    json!({
+        "from": {"column": "server", "kind": "SERVER"},
+        "to": {"column": "supplier", "kind": "SUPPLIER"},
+        "relation": "SUPPLIED_BY",
+    })
 }
 
 /// An account record as the fake Core answers it.
@@ -489,6 +526,21 @@ impl FakeCore {
                                         sha256: "cd".repeat(32),
                                         outcome: "ADDED".to_string(),
                                     }),
+                                    // M8 T8.5: a knowledge schema from the dialog's file.
+                                    Message::KnowledgeSchemaAdd(_) => {
+                                        Message::KnowledgeSchemaAdded(KnowledgeSchemaAdded {
+                                            schema: KnowledgeSchemaView {
+                                                digest: "cd".repeat(32),
+                                                name: "it-dependency-map".to_string(),
+                                                version: 1,
+                                                enabled: false,
+                                                added_at_ms: 1,
+                                                enabled_by: None,
+                                                enabled_at_ms: None,
+                                                relation_kinds: Vec::new(),
+                                            },
+                                        })
+                                    }
                                     Message::SkillImport(_) => {
                                         Message::SkillImported(SkillImported {
                                             skill: SkillView {
@@ -709,6 +761,24 @@ impl FakeCore {
                                         // M6 T6.5: running a plan is confirmed natively.
                                         Message::PlanStart(start) if start.confirmed.is_none() => {
                                             confirmation()
+                                        }
+                                        // M8 T8.5: the import, and Core's own preview of it.
+                                        Message::KnowledgeImport(import)
+                                            if import.confirmed.is_none() =>
+                                        {
+                                            confirmation()
+                                        }
+                                        Message::KnowledgeImport(_) => {
+                                            Message::KnowledgeImported(KnowledgeImported {
+                                                plan: import_plan(),
+                                            })
+                                        }
+                                        Message::KnowledgeImportPreview(_) => {
+                                            Message::KnowledgeImportPreviewed(
+                                                KnowledgeImportPreviewed {
+                                                    plan: import_plan(),
+                                                },
+                                            )
                                         }
                                         Message::PlanStart(_) => {
                                             Message::PlanStarted(PlanStarted {
@@ -1198,6 +1268,23 @@ fn valid(command: &str) -> (Value, &'static str) {
         "diagnostics_get" => (json!({}), "diagnostics.get"),
         // M7 T7.13: "Related".
         "relations_get" => (json!({"kind": "RUN", "id": run}), "relations.neighbourhood"),
+        // M8 T8.5: Library → Knowledge. The schema's file comes from the shell's dialog; the
+        // import goes to Core as asked first, and only a `confirmation_required` answer opens
+        // the native confirmation.
+        "knowledge_schema_list" => (json!({}), "knowledge.schema_list"),
+        "knowledge_schema_choose" => (json!({}), "knowledge.schema_add"),
+        "knowledge_schema_enable" => (
+            json!({"digest": "cd".repeat(32)}),
+            "knowledge.schema_enable",
+        ),
+        "knowledge_import_preview" => (
+            json!({"source_id": run, "maps": [import_map()]}),
+            "knowledge.import_preview",
+        ),
+        "knowledge_import" => (
+            json!({"source_id": run, "maps": [import_map()]}),
+            "knowledge.import",
+        ),
         "database_check" => (json!({}), "database.check"),
         "diagnostics_save" => (json!({}), "diagnostics.get"),
         "grant_list" => (json!({}), "grant.list"),
@@ -1747,6 +1834,14 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "plan.started",
             "Run the plan",
         ),
+        // M8 T8.5 (ADR-035, 3).
+        (
+            "knowledge_import",
+            json!({"source_id": "s", "maps": [import_map()]}),
+            "knowledge.import",
+            "knowledge.imported",
+            "Import",
+        ),
     ];
     for (command, args, kind, answer_kind, label) in changes {
         let call = json!({ "args": args });
@@ -1798,6 +1893,20 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
         .find(|text| text.confirm_label == "Allow INTERNAL to REMOTE")
         .expect("the policy's confirmation");
     assert!(policy.content.contains("Now: LOCAL"), "{}", policy.content);
+    // The import's counts are Core's preview of this document version and these maps.
+    let import = shown
+        .iter()
+        .find(|text| text.confirm_label == "Import")
+        .expect("the import's confirmation");
+    assert_eq!(
+        import.instruction,
+        "Import 25 relations and 22 entities from inventory-servers.csv, version 1?"
+    );
+    assert!(
+        import.content.contains("Cells or rows refused: 14"),
+        "{}",
+        import.content
+    );
 }
 
 /// M5 T5.12: a tool is approved only as Core lists it, for the digest the person saw; the
@@ -2183,6 +2292,10 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
 
     // A path from the WebView is refused before any dialog opens.
     for (command, args) in [
+        (
+            "knowledge_schema_choose",
+            json!({"path": "C:\\schemas\\it.json"}),
+        ),
         ("document_choose", json!({"path": "C:\\Windows\\win.ini"})),
         ("skill_choose", json!({"path": "C:\\skills\\x"})),
         ("document_choose", json!({"data_class": "TOP SECRET"})),
@@ -2230,6 +2343,22 @@ fn q08_a_document_or_skill_comes_only_from_the_shells_own_dialog() {
     let imported = invoke(&main, "skill_choose", json!({"args": {}}), LOCAL).expect("imported");
     assert_eq!(imported["kind"], "skill.imported");
     assert_eq!(shown.lock().expect("log").last(), Some(&Pick::SkillFolder));
+
+    // M8 T8.5: a knowledge schema's file, from the shell's dialog only; it is not enabled.
+    let schema =
+        invoke(&main, "knowledge_schema_choose", json!({"args": {}}), LOCAL).expect("schema added");
+    assert_eq!(schema["kind"], "knowledge.schema_added", "{schema}");
+    assert_eq!(schema["body"]["schema"]["enabled"], false, "{schema}");
+    assert_eq!(
+        shown.lock().expect("log").last(),
+        Some(&Pick::KnowledgeSchema)
+    );
+    match &core.received().last().expect("sent").message {
+        Message::KnowledgeSchemaAdd(add) => {
+            assert_eq!(add.path, folder.join("q3.md").to_str().expect("path"));
+        }
+        other => panic!("{other:?}"),
+    }
 
     let inboxed = invoke(&main, "inbox_choose", json!({"args": {}}), LOCAL).expect("inboxed");
     assert_eq!(shown.lock().expect("log").last(), Some(&Pick::InboxFile));

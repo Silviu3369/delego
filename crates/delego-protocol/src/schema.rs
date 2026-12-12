@@ -27,16 +27,18 @@ use crate::message::{
     BackupList, BackupListing, BackupMade, BackupMake, BackupVerified, BackupVerify,
     CredentialList, CredentialListing, DatabaseCheck, DatabaseChecked, DiagnosticsGet,
     DiagnosticsState, KnowledgeEntityList, KnowledgeEntityListing, KnowledgeEntityShow,
-    KnowledgeEntityShown, KnowledgeRelationList, KnowledgeRelationListing, KnowledgeRelationShow,
-    KnowledgeRelationShown, KnowledgeSchemaList, KnowledgeSchemaListing, PlanAdd, PlanAdded,
-    PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown,
-    PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated,
-    ProviderResume, ProviderResumed, RelationsListing, RelationsNeighbourhood, RetentionGet,
-    RetentionSet, RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled,
-    RoutineEnable, RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown,
-    RoutineUpdate, RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten,
-    ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet,
-    UpdateInstall, UpdateReady, UpdateState,
+    KnowledgeEntityShown, KnowledgeImport, KnowledgeImportPreview, KnowledgeImportPreviewed,
+    KnowledgeImported, KnowledgeRelationList, KnowledgeRelationListing, KnowledgeRelationShow,
+    KnowledgeRelationShown, KnowledgeSchemaAdd, KnowledgeSchemaAdded, KnowledgeSchemaEnable,
+    KnowledgeSchemaList, KnowledgeSchemaListing, PlanAdd, PlanAdded, PlanGet, PlanList,
+    PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown, PlanShown,
+    PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, ProviderResume,
+    ProviderResumed, RelationsListing, RelationsNeighbourhood, RetentionGet, RetentionSet,
+    RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable,
+    RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate,
+    RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten, ToolDisable,
+    ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall,
+    UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -445,6 +447,20 @@ enum Kind {
     KnowledgeSchemaList,
     #[serde(rename = "knowledge.schema_listing")]
     KnowledgeSchemaListing,
+    #[serde(rename = "knowledge.schema_add")]
+    KnowledgeSchemaAdd,
+    #[serde(rename = "knowledge.schema_added")]
+    KnowledgeSchemaAdded,
+    #[serde(rename = "knowledge.schema_enable")]
+    KnowledgeSchemaEnable,
+    #[serde(rename = "knowledge.import_preview")]
+    KnowledgeImportPreview,
+    #[serde(rename = "knowledge.import_previewed")]
+    KnowledgeImportPreviewed,
+    #[serde(rename = "knowledge.import")]
+    KnowledgeImport,
+    #[serde(rename = "knowledge.imported")]
+    KnowledgeImported,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -719,6 +735,31 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.schema_listing.json",
             value(schema_for!(KnowledgeSchemaListing)),
+        ),
+        (
+            "knowledge.schema_add.json",
+            value(schema_for!(KnowledgeSchemaAdd)),
+        ),
+        (
+            "knowledge.schema_added.json",
+            value(schema_for!(KnowledgeSchemaAdded)),
+        ),
+        (
+            "knowledge.schema_enable.json",
+            value(schema_for!(KnowledgeSchemaEnable)),
+        ),
+        (
+            "knowledge.import_preview.json",
+            value(schema_for!(KnowledgeImportPreview)),
+        ),
+        (
+            "knowledge.import_previewed.json",
+            value(schema_for!(KnowledgeImportPreviewed)),
+        ),
+        ("knowledge.import.json", value(schema_for!(KnowledgeImport))),
+        (
+            "knowledge.imported.json",
+            value(schema_for!(KnowledgeImported)),
         ),
     ]
 }

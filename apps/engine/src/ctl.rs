@@ -175,6 +175,31 @@ pub enum KnowledgeCommand {
     Relation { id: String },
     /// The workspace's knowledge schemas; at most one is enabled.
     Schemas,
+    /// Adds or enables a knowledge schema (M8 T8.5).
+    #[command(subcommand)]
+    Schema(KnowledgeSchemaCommand),
+    /// What importing a CSV document with the maps in a JSON file would make, refuse and no
+    /// longer state (M8 T8.5); with no map file, its header and first rows. Writes nothing.
+    Preview {
+        source: String,
+        maps: Option<std::path::PathBuf>,
+    },
+    /// Imports a CSV document with the maps in a JSON file (`{"maps": [{"from": {"column",
+    /// "kind"}, "to": {...}, "relation"}]}`; M8 T8.5, ADR-035 3). Development builds only:
+    /// release builds import in the desktop's native confirmation.
+    #[cfg(feature = "dev-approvals")]
+    Import {
+        source: String,
+        maps: std::path::PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KnowledgeSchemaCommand {
+    /// Adds a knowledge schema from its JSON file, not yet enabled.
+    Add { file: std::path::PathBuf },
+    /// Enables the schema of this digest, and no other.
+    Enable { digest: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -674,6 +699,25 @@ pub enum MemoryCommand {
         #[arg(long)]
         expires_days: Option<u32>,
     },
+}
+
+/// An import's maps from a JSON file (M8 T8.5): `{"maps": [...]}` and nothing else.
+fn import_maps_in(
+    file: &std::path::Path,
+) -> Result<Vec<delego_protocol::KnowledgeImportMap>, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let only_maps = value
+        .as_object()
+        .is_some_and(|object| object.len() == 1 && object.contains_key("maps"));
+    if !only_maps {
+        return Err(format!(
+            "{}: a map file holds `{{\"maps\": [...]}}` and nothing else",
+            file.display()
+        ));
+    }
+    serde_json::from_value(value["maps"].clone()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// A routine's definition from a JSON file (M5 T5.9).
@@ -1497,6 +1541,33 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         }
         CtlCommand::Knowledge(KnowledgeCommand::Schemas) => {
             Message::KnowledgeSchemaList(delego_protocol::KnowledgeSchemaList {})
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Schema(KnowledgeSchemaCommand::Add { file })) => {
+            Message::KnowledgeSchemaAdd(delego_protocol::KnowledgeSchemaAdd {
+                path: absolute(file)?,
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Schema(KnowledgeSchemaCommand::Enable {
+            digest,
+        })) => Message::KnowledgeSchemaEnable(delego_protocol::KnowledgeSchemaEnable {
+            digest: digest.clone(),
+        }),
+        CtlCommand::Knowledge(KnowledgeCommand::Preview { source, maps }) => {
+            Message::KnowledgeImportPreview(delego_protocol::KnowledgeImportPreview {
+                source_id: source.clone(),
+                maps: match maps {
+                    Some(file) => import_maps_in(file)?,
+                    None => Vec::new(),
+                },
+            })
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Knowledge(KnowledgeCommand::Import { source, maps }) => {
+            Message::KnowledgeImport(delego_protocol::KnowledgeImport {
+                source_id: source.clone(),
+                maps: import_maps_in(maps)?,
+                confirmed: None,
+            })
         }
         CtlCommand::Relations(RelationsCommand::Show { kind, id }) => {
             Message::RelationsNeighbourhood(delego_protocol::RelationsNeighbourhood {
