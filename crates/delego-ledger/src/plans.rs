@@ -43,8 +43,9 @@ pub const PLAN_PARALLEL_MAX: usize = 3;
 pub const PLAN_FAN_OUT_ITEMS_MAX: usize = 12;
 
 /// The most outputs the items of all a plan's fan-out steps own together: each one's outputs
-/// times its limit of items (independent review of M6 T6.6). As each item owns an output, it
-/// also bounds a plan's items, so one plan run's record stays within half of one frame.
+/// times its limit of items (independent review of M6 T6.6), an item that owns none counting as
+/// one (M8 T8.9). So it also bounds a plan's items, and one plan run's record stays within half
+/// of one frame.
 pub const PLAN_FAN_OUT_OUTPUTS_MAX: usize = 16;
 
 /// The longest item of a fan-out, in characters.
@@ -431,8 +432,20 @@ fn check_key(key: &str) -> Result<(), LedgerError> {
             "a step's key is 1 to 40 lower-case letters, digits or `-`: `{key}`"
         )));
     }
+    // Invariant (M8 T8.9): an item records `plan` as who added it when it comes from the plan's
+    // own list, else the key of the coordinator step that added it. No step takes that name, so
+    // a coordinator's item (its model's text) is never read as one the person wrote.
+    if key == ITEMS_OF_THE_PLAN {
+        return Err(invalid(
+            "a step's key is never `plan`: `plan` names the plan's own list of items",
+        ));
+    }
     Ok(())
 }
+
+/// Who added an item of the plan's own list (`plan_run_items.added_by`); a coordinator's item
+/// names its step.
+pub const ITEMS_OF_THE_PLAN: &str = "plan";
 
 fn check_output_path(step: &str, path: &str) -> Result<(), LedgerError> {
     let checked = check_logical_path(path)
@@ -522,9 +535,10 @@ fn check_step_fields(step: &PlanStep) -> Result<(), LedgerError> {
 }
 
 /// A fan-out (M6 T6.6; ADR-034 §4): from 1 item to its limit, a limit of at most
-/// [`PLAN_FAN_OUT_ITEMS_MAX`]; each item plain text; outputs for each item to own. Invariant:
-/// its tools stay up to R2, as only such steps run beside others; it coordinates nothing, and
-/// takes no fan-out's items' outputs (only a step after a fan-out merges them).
+/// [`PLAN_FAN_OUT_ITEMS_MAX`]; each item plain text; outputs for each item to own, or none (M8
+/// T8.9). Invariant: its tools stay up to R2, as only such steps run beside others; it
+/// coordinates nothing, and takes no fan-out's items' outputs (only a step after a fan-out
+/// merges them).
 fn check_fan_out(step: &PlanStep, fan_out: &FanOut) -> Result<(), LedgerError> {
     if fan_out.max_items == 0 || fan_out.max_items as usize > PLAN_FAN_OUT_ITEMS_MAX {
         return Err(invalid(format!(
@@ -547,12 +561,9 @@ fn check_fan_out(step: &PlanStep, fan_out: &FanOut) -> Result<(), LedgerError> {
     for item in &fan_out.items {
         text_field("fan-out item", item, FAN_OUT_ITEM_MAX_CHARS, false)?;
     }
-    if step.outputs.is_empty() {
-        return Err(invalid(format!(
-            "step `{}` fans out: each item owns an output",
-            step.key
-        )));
-    }
+    // A fan-out may own no output (M8 T8.9; Silviu, 13 Dec 2026): its runs' work is then what
+    // they record, such as proposals for the person, and no later step can take anything from
+    // it, as a step takes only outputs another owns. Its items still count in the plan's bound.
     // Independent review of T6.6 (finding 1): two outputs can give two items, or one item
     // twice, the same path (`notes/{n}.md` and `notes/1{n}.md` both give `notes/11.md`).
     // Invariant: no path is owned twice in the step, compared without case as Windows does.
@@ -666,19 +677,22 @@ pub fn check_plan(fields: &PlanFields) -> Result<(), LedgerError> {
             return Err(invalid(format!("two steps named `{}`", step.key)));
         }
     }
+    // Invariant: one plan run's record stays bounded. Each item counts once for each output it
+    // owns, and once when it owns none (M8 T8.9), so the bound holds the items as before.
     let item_outputs: usize = fields
         .steps
         .iter()
         .filter_map(|step| {
             step.fan_out
                 .as_ref()
-                .map(|fan_out| step.outputs.len() * fan_out.max_items as usize)
+                .map(|fan_out| step.outputs.len().max(1) * fan_out.max_items as usize)
         })
         .sum();
     if item_outputs > PLAN_FAN_OUT_OUTPUTS_MAX {
         return Err(invalid(format!(
-            "a plan's fan-out items own at most {PLAN_FAN_OUT_OUTPUTS_MAX} outputs together \
-             (each fan-out step's outputs times its limit of items), not {item_outputs}"
+            "a plan's fan-out items own at most {PLAN_FAN_OUT_OUTPUTS_MAX} outputs together, \
+             an item that owns none counting as one (each fan-out step's outputs, at least 1, \
+             times its limit of items), not {item_outputs}"
         )));
     }
     let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -1698,8 +1712,14 @@ pub fn start_plan_run(
                 tx.execute(
                     "INSERT INTO plan_run_items (plan_run_id, step_key, item, text, added_by,
                                                  status)
-                     VALUES (?1, ?2, ?3, ?4, 'plan', 'PENDING')",
-                    params![run_text, step.key, index as i64 + 1, text],
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING')",
+                    params![
+                        run_text,
+                        step.key,
+                        index as i64 + 1,
+                        text,
+                        ITEMS_OF_THE_PLAN
+                    ],
                 )?;
             }
         }
@@ -3464,6 +3484,17 @@ fn apply_add_item(
     text: &str,
     data_class: &str,
 ) -> Result<u32, LedgerError> {
+    // Invariant (M8 T8.9; independent review, finding 1): an item a coordinator adds is
+    // recorded with its key, and an item recorded with `plan` is the plan's own, the text the
+    // person approved. No version written since has a step keyed `plan` (`check_key`), but one
+    // written before may, and it still runs: its coordinator adds nothing.
+    if coordinator.key == ITEMS_OF_THE_PLAN {
+        return Err(invalid(format!(
+            "step `{}` is keyed `plan`, which names the plan's own list of items: it adds no \
+             item (rename the step in a new version of the plan)",
+            coordinator.key
+        )));
+    }
     let definition = coordinated_fan_out(tx, workspace, run, coordinator, step)?;
     let limit = definition
         .fan_out

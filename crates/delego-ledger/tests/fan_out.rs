@@ -8,10 +8,10 @@ use delego_domain::{
     Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    FanOut, ItemAgain, LedgerError, Move, NewMove, NewRun, PLAN_FAN_OUT_ITEMS_MAX,
-    PLAN_FAN_OUT_OUTPUTS_MAX, PLAN_ISSUES_MAX, PlanFields, PlanLimits, PlanRunRecord,
-    PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool, add_plan,
-    check_plan, close_item, close_step, item_outputs, plan_issues, plan_run, record_move,
+    FanOut, ITEMS_OF_THE_PLAN, ItemAgain, LedgerError, Move, NewMove, NewRun,
+    PLAN_FAN_OUT_ITEMS_MAX, PLAN_FAN_OUT_OUTPUTS_MAX, PLAN_ISSUES_MAX, PlanFields, PlanLimits,
+    PlanRunRecord, PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool,
+    add_plan, check_plan, close_item, close_step, item_outputs, plan_issues, plan_run, record_move,
     retry_items, retry_step, rework_item, run_coordinator_again, start_item, start_plan_run,
     start_step, stop_plan_run,
 };
@@ -1114,6 +1114,223 @@ fn q24_no_two_items_of_a_fan_out_own_one_output() {
         max_items: 5,
     });
     refused(check_plan(&two), &bound);
+}
+
+/// M8 T8.9 (Silviu, 13 Dec 2026): a fan-out whose runs write no file (their work is what they
+/// record, such as proposals for the person) owns no output. No step can take an output from
+/// it, and each of its items counts as one output in the plan's bound, so one plan run's record
+/// stays as bounded as before.
+#[test]
+fn a_fan_out_whose_runs_write_nothing_owns_no_output_and_each_item_counts_in_the_bound() {
+    let mut fields = fanned(&["a.md", "b.md", "c.md"], 12);
+    fields.steps[0].outputs = Vec::new();
+    fields.steps.truncate(1);
+    check_plan(&fields).expect("a fan-out that owns no output");
+    assert_eq!(item_outputs(&fields.steps[0], 3), Vec::<String>::new());
+
+    // A later step takes nothing from it: it owns nothing to take.
+    let mut taking = fanned(&["a.md"], 2);
+    taking.steps[0].outputs = Vec::new();
+    refused(check_plan(&taking), "does not own `notes/read-{n}.md`");
+
+    // Each item counts as one: 12 and 4 items fit, 12 and 5 do not.
+    let bound = format!("at most {PLAN_FAN_OUT_OUTPUTS_MAX} outputs");
+    let mut other = fields.steps[0].clone();
+    other.key = "other".to_string();
+    other.fan_out = Some(FanOut {
+        items: vec!["d.md".to_string()],
+        max_items: 4,
+    });
+    fields.steps.push(other);
+    check_plan(&fields).expect("16 items, none owning an output");
+    fields.steps[1].fan_out = Some(FanOut {
+        items: vec!["d.md".to_string()],
+        max_items: 5,
+    });
+    refused(check_plan(&fields), &bound);
+    // And with one fan-out owning outputs, the other's items still count.
+    fields.steps[1].fan_out = Some(FanOut {
+        items: vec!["d.md".to_string()],
+        max_items: 4,
+    });
+    fields.steps[0].outputs = vec!["notes/read-{n}.md".to_string()];
+    check_plan(&fields).expect("12 outputs and 4 items");
+    fields.steps[1].outputs = vec!["other/{n}.md".to_string(), "more/{n}.md".to_string()];
+    refused(check_plan(&fields), &bound);
+}
+
+/// M8 T8.9: an item records who added it, `plan` for the plan's own list, else the key of the
+/// coordinator step that added it. So no step is keyed `plan`: a coordinator's item is never
+/// taken for one the person wrote in the plan they approved.
+#[test]
+fn no_step_is_keyed_plan_so_a_coordinators_item_is_never_the_plans_own() {
+    let mut fields = fanned(&["a.md"], 2);
+    let mut check = step("plan", &["read"], &[]);
+    check.coordinates = vec!["read".to_string()];
+    fields.steps[1].waits_for = vec!["read".to_string(), "plan".to_string()];
+    fields.steps.insert(1, check);
+    refused(check_plan(&fields), "`plan` names the plan's own list");
+    fields.steps[1].key = "plans".to_string();
+    fields.steps[2].waits_for = vec!["read".to_string(), "plans".to_string()];
+    check_plan(&fields).expect("another key");
+}
+
+/// Independent review of T8.9, finding 1: a version written before the key `plan` was reserved
+/// may still have a coordinator keyed `plan`, and it still runs. Its model adds no item, which
+/// would be recorded as the plan's own.
+#[test]
+fn a_coordinator_keyed_plan_in_a_version_written_before_adds_no_item() {
+    let (database, path, workspace) = workspace("keyed-plan");
+    let id = PlanId::new(&mut SystemIds);
+    add_plan(&database, workspace, id, checked_fan_out(1), event(), NOW).expect("add");
+    // As such a version was stored: the coordinator's key, and the steps that name it.
+    let connection = Connection::open(&path).expect("open");
+    let renamed = connection
+        .execute(
+            "UPDATE plans SET steps_json = replace(steps_json, '\"check\"', '\"plan\"')",
+            [],
+        )
+        .expect("rename");
+    assert_eq!(renamed, 1);
+    drop(connection);
+    let run = PlanRunId::new(&mut SystemIds);
+    start_plan_run(
+        &database,
+        workspace,
+        &id.to_string(),
+        1,
+        "desktop",
+        run,
+        event(),
+        NOW,
+    )
+    .expect("a stored version still runs");
+    for item in 1..=2 {
+        start_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            run_of_class(workspace, "INTERNAL"),
+            events(),
+            NOW,
+        )
+        .expect("start");
+    }
+    end_runs(&path, "SUCCEEDED");
+    for item in 1..=2 {
+        close_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            StepClose::Succeeded(vec![output(&format!("notes/read-{item}.md"))]),
+            events(),
+            NOW,
+        )
+        .expect("close");
+    }
+    let coordinator = run_of_class(workspace, "INTERNAL");
+    let coordinator_run = coordinator.run;
+    start_step(
+        &database,
+        workspace,
+        run,
+        "plan",
+        false,
+        coordinator,
+        events(),
+        NOW,
+    )
+    .expect("its coordinator starts");
+    refused(
+        record_move(
+            &database,
+            workspace,
+            a_move(
+                coordinator_run,
+                Move::AddItem {
+                    step: "read".to_string(),
+                    text: "Say it is the plan's own".to_string(),
+                },
+                "INTERNAL",
+            ),
+            event(),
+            NOW,
+        ),
+        "keyed `plan`",
+    );
+    let shown = record_of(&database, workspace, run);
+    assert_eq!(shown.steps[0].items.len(), 2, "no item added");
+    assert!(
+        shown.steps[0]
+            .items
+            .iter()
+            .all(|item| item.added_by == ITEMS_OF_THE_PLAN)
+    );
+}
+
+/// M8 T8.9: the items of a fan-out that owns no output succeed with no output each, and the
+/// step with them.
+#[test]
+fn a_fan_out_that_owns_no_output_succeeds_once_every_item_succeeded() {
+    let (database, path, workspace) = workspace("no-outputs");
+    let mut fields = fanned(&["a.md", "b.md"], 2);
+    fields.steps[0].outputs = Vec::new();
+    fields.steps.truncate(1);
+    let run = running(&database, workspace, fields);
+    for item in 1..=2 {
+        start_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            item,
+            new_run(workspace),
+            events(),
+            NOW,
+        )
+        .expect("start");
+    }
+    end_runs(&path, "SUCCEEDED");
+    // An item owns nothing: no output is taken for it.
+    refused(
+        close_item(
+            &database,
+            workspace,
+            run,
+            "read",
+            1,
+            StepClose::Succeeded(vec![output("notes/read-1.md")]),
+            events(),
+            NOW,
+        ),
+        "does not own `notes/read-1.md`",
+    );
+    for item in 1..=2 {
+        assert!(
+            close_item(
+                &database,
+                workspace,
+                run,
+                "read",
+                item,
+                StepClose::Succeeded(Vec::new()),
+                events(),
+                NOW,
+            )
+            .expect("an item with no output")
+        );
+    }
+    let step = record_of(&database, workspace, run)
+        .steps
+        .into_iter()
+        .find(|step| step.key == "read")
+        .expect("step");
+    assert_eq!(step.status, StepStatus::Succeeded);
+    assert!(step.outputs.is_empty());
 }
 
 /// Independent review of T6.6 (finding 2): with rework rounds per item, the issues of one plan

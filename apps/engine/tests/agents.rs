@@ -186,6 +186,9 @@ fn a_persons_agent_only_narrows_its_skill() {
     assert_eq!(
         names,
         [
+            // M8 T8.9: the first-party agents of W5.
+            "Analyst",
+            "Cartographer",
             "Collator",
             "Coordinator",
             "Courier",

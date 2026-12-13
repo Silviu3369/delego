@@ -271,19 +271,49 @@ pub fn recorded_relation(
         .map_err(|error| error.to_string())
 }
 
-/// M8 T8.8: an impact run's one JSON answer, judged by [`judge_impact`] against the run's
-/// `graph.impact` answers and the ledger's relations.
-/// The goal of the task run `run` belongs to: the question the person asked, as recorded.
-fn task_goal(connection: &Connection, run: &str) -> Result<String, String> {
-    connection
-        .query_row(
-            "SELECT t.goal FROM runs u JOIN tasks t ON t.id = u.task_id WHERE u.id = ?1",
-            params![run],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())
+/// Who added an item of a plan's own list, as the ledger records it (`ITEMS_OF_THE_PLAN` in
+/// `delego-ledger`, where no step may take this key): any other item a coordinator's model added.
+/// This crate does not depend on the ledger; a unit test of `apps/engine/src/first_party.rs`
+/// keeps the two equal (independent review of T8.9, note 4).
+pub const ITEMS_OF_THE_PLAN: &str = "plan";
+
+/// What stands between the goal and an item in [`question_of`]: no name runs across it, since a
+/// name is matched as words and none holds a full stop between spaces (independent review of
+/// T8.9, note 3).
+const BETWEEN_GOAL_AND_ITEM: &str = "\n.\n";
+
+/// The question an impact answer must start from (M8 T8.9): the task's `goal` and, for a run of
+/// an item of a fan-out from the plan's own list, that item's text, which reaches the run only as
+/// data. Both come from the plan version the person approved in the native confirmation,
+/// whoever first wrote them: a version a model proposed shows its goals and items as that
+/// model's words (`goal_by`, `items_by`; independent review of T8.9, finding 2), as the goal
+/// already could before T8.9. An item a coordinator added while the plan ran was never
+/// approved, and is left out. Either way the answer must equal the chain Core computed.
+pub fn question_of(goal: &str, pinned: &Value) -> String {
+    let item = &pinned["plan"]["item"];
+    match (item["added_by"].as_str(), item["text"].as_str()) {
+        (Some(ITEMS_OF_THE_PLAN), Some(text)) => format!("{goal}{BETWEEN_GOAL_AND_ITEM}{text}"),
+        _ => goal.to_string(),
+    }
 }
 
+/// The question run `run` answers, as Core recorded it: its task's goal, with its plan item's
+/// text when [`question_of`] takes it.
+fn run_question(connection: &Connection, run: &str) -> Result<String, String> {
+    let (goal, pinned): (String, String) = connection
+        .query_row(
+            "SELECT t.goal, u.pinned_config_json FROM runs u JOIN tasks t ON t.id = u.task_id
+             WHERE u.id = ?1",
+            params![run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| error.to_string())?;
+    let pinned: Value = serde_json::from_str(&pinned).map_err(|error| error.to_string())?;
+    Ok(question_of(&goal, &pinned))
+}
+
+/// M8 T8.8: an impact run's one JSON answer, judged by [`judge_impact`] against the run's
+/// `graph.impact` answers and the ledger's relations.
 fn impact_problems(
     connection: &Connection,
     data_dir: &Path,
@@ -305,7 +335,7 @@ fn impact_problems(
         None => None,
     };
     let computed = impact_receipts(connection, run)?;
-    let question = task_goal(connection, run)?;
+    let question = run_question(connection, run)?;
     let unreadable = std::cell::RefCell::new(None);
     let recorded = |id: &str| match recorded_relation(connection, run, id) {
         Ok(found) => found,
@@ -613,8 +643,41 @@ fn check_publication(
 
 #[cfg(test)]
 mod tests {
-    use super::handed_version;
+    use super::{handed_version, question_of};
     use serde_json::json;
+
+    /// M8 T8.9: an impact run's question is its task's goal and, for an item of a fan-out from
+    /// the plan's own list, the item's text: the person's words, in the plan they approved. An
+    /// item a coordinator added is its model's text and is never the question.
+    #[test]
+    fn an_impact_question_is_the_goal_and_an_item_of_the_plans_own_list() {
+        let goal = "Answer the impact question this run's item asks.";
+        let item = |added_by: &str| {
+            json!({"plan": {"step": "ask", "item": {
+                "n": 2, "text": "If server HFX-APP01 fails, what is affected?", "added_by": added_by
+            }}})
+        };
+        let asked = question_of(goal, &item("plan"));
+        assert!(asked.starts_with(goal) && asked.ends_with("what is affected?"));
+        assert!(crate::evals::names_the_start(&asked, &json!(["HFX-APP01"])));
+        assert_eq!(question_of(goal, &item("check")), goal);
+        // Independent review of T8.9, note 3: a name never runs from the goal into the item.
+        let joint = json!({"plan": {"item": {"n": 1, "text": "Corp fails: what is affected?",
+                                             "added_by": "plan"}}});
+        let asked = question_of("Answer about Acme", &joint);
+        assert!(
+            !crate::evals::names_the_start(&asked, &json!(["Acme Corp"])),
+            "{asked}"
+        );
+        assert!(
+            crate::evals::names_the_start(&asked, &json!(["Acme"])),
+            "{asked}"
+        );
+        assert_eq!(question_of(goal, &json!({})), goal);
+        assert_eq!(question_of(goal, &json!({"plan": {"step": "ask"}})), goal);
+        let no_text = json!({"plan": {"item": {"n": 1, "added_by": "plan"}}});
+        assert_eq!(question_of(goal, &no_text), goal);
+    }
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

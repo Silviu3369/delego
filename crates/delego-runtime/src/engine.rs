@@ -89,7 +89,7 @@ fn item_message(pinned: &Value) -> Option<Message> {
     let step = pinned["plan"]["step"].as_str()?;
     let item: crate::config::ItemPin =
         serde_json::from_value(pinned["plan"]["item"].clone()).ok()?;
-    let from = if item.added_by == "plan" {
+    let from = if item.added_by == delego_ledger::ITEMS_OF_THE_PLAN {
         "from the plan's list".to_string()
     } else {
         format!("added by step `{}` of this plan", item.added_by)

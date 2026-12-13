@@ -89,6 +89,12 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "knowledge_decide"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# W5 end to end through ctl on every protocol family's fake server (M8 T8.9, gates Q25 and Q26):
+# imports, confirmations and plan runs are made through ctl only in development builds.
+[[test]]
+name = "w5"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Skills written in Agent Studio through ctl (M5 T5.13): trials with a scripted model.
 [[test]]
 name = "studio"

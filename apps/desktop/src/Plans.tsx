@@ -395,6 +395,7 @@ function BoardItem({ step, item }: { step: string; item: PlanItemView }) {
     <section className="row" aria-label={`Step ${step}, item ${item.item} on the board`}>
       <span className="grow">{`${step}, item ${item.item}`}</span>
       <Pill tone={words.tone}>{words.words}</Pill>
+      {/* "plan": the ledger's ITEMS_OF_THE_PLAN, a key no step may take; any other is a coordinator's. */}
       {item.added_by === "plan" ? (
         <span className="small">{item.text}</span>
       ) : (
@@ -1094,7 +1095,7 @@ function PlanForm({
                   <span>{`Step ${index + 1} at most this many items, with those its coordinator adds`}</span>
                   <input type="number" min={1} max={12} value={step.maxItems ?? 3} onChange={(event) => change(index, { maxItems: Number(event.target.value) })} disabled={busy} />
                 </label>
-                <p className="small muted">Its output path names each item with {"{n}"}: item 2 owns the path with 2 in its place.</p>
+                <p className="small muted">Its output path names each item with {"{n}"}: item 2 owns the path with 2 in its place. Leave it empty when its runs write no file.</p>
               </>
             )}
             <label className="field">

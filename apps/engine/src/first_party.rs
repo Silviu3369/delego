@@ -155,6 +155,32 @@ pub const SKILLS: &[Bundled] = &[
             ),
         ],
     },
+    // M8 T8.9 (W5): the Analyst's, an impact answer written from the chain Core computes.
+    Bundled {
+        name: "impact-analysis",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/impact-analysis/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/impact-analysis/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/impact-analysis/delego.yaml"),
+            ),
+            (
+                "evals/cases.json",
+                include_bytes!("../../../skills/impact-analysis/evals/cases.json"),
+            ),
+            (
+                "schemas/output.json",
+                include_bytes!("../../../skills/impact-analysis/schemas/output.json"),
+            ),
+        ],
+    },
     // M6 T6.9 (W4): the Editor's, one report merged from the reports a plan step is given.
     Bundled {
         name: "merge-reports",
@@ -392,5 +418,16 @@ mod tests {
             );
             delego_skills::validate(&on_disk).expect("valid");
         }
+    }
+
+    /// M8 T8.9 (independent review, note 4): the impact check reads an item of the plan's own
+    /// list by the key the ledger records it with; `delego-skills` does not depend on the ledger,
+    /// so it keeps its own copy, kept equal here.
+    #[test]
+    fn the_impact_check_names_the_plans_own_items_as_the_ledger_does() {
+        assert_eq!(
+            delego_skills::acceptance::ITEMS_OF_THE_PLAN,
+            delego_ledger::ITEMS_OF_THE_PLAN
+        );
     }
 }

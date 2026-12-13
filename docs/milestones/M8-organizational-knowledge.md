@@ -553,6 +553,46 @@ Done when: its tests and the measurement pass.
 
 Done when: W5 passes scripted on every protocol family, and the live run is recorded.
 
+**Status (13 Dec 2026).** The scripted part is done; the live run is next.
+- **Decided at the start** (Silviu, 13 Dec 2026, each as recommended):
+  1. Two first-party agents run W5: the **Cartographer** (`delego/cartographer`, the skill `propose-relations`) and the **Analyst** (`delego/analyst`, the skill `impact-analysis`, now first-party and enabled at start-up). Both are installed at start-up without a model, as the others are.
+  2. A fan-out step may own no output when no step takes it. Its runs' work is what they record (the proposals), and each item still passes its check by code before the step succeeds. This is a small change to T6.6's rule in `delego-ledger`, reviewed independently; ADR-034 does not require outputs.
+  3. The review does not mark a proposal that repeats a relation already known (imported, or confirmed from another document or an earlier version). The person rejects it, and says the old relation still holds against the new version. No code changes for it: it is a finding, measured live as decisions per 100 facts.
+  4. Live, the proposals run over every INTERNAL document; then the 42 INTERNAL questions in batches of 12, stopping before 0.90 dollars. The CONFIDENTIAL documents and questions are recorded as not given to a REMOTE model, by policy (Q19).
+- **Built.**
+  - **Agents** (`apps/engine/src/agents.rs`): the Cartographer and the Analyst, with their limits; `impact-analysis` bundled in `first_party.rs`.
+  - **Fan-out without outputs** (`delego-ledger`, `plans.rs`):
+    - `check_fan_out` accepts an empty `outputs`;
+    - a step that takes `{n}` from such a fan-out is refused, as for any output it does not own;
+    - the plan's bound counts an item that owns nothing as one (`outputs.len().max(1) * max_items`), so a plan still has at most 16 items;
+    - no step is keyed `plan` (`ITEMS_OF_THE_PLAN`), so an item of the plan's own list (`added_by = plan`) is never confused with one a coordinator keyed `plan` added. A version written before may still have such a coordinator, and it still runs; its coordinator adds no item (the review's finding 1).
+  - **The question of an item** (`delego-skills`, `acceptance.rs`): an impact run that works on an item of the plan's own list is asked the item. The check by code takes its question from the step's task and that item (`question_of`), and never from an item a coordinator added. Both come from the version the person approved, whoever first wrote them (a version a model proposed shows them as its words), and no name is matched across the two (the review's finding 2 and note 3).
+  - **The skills** (both 1.1.0): `propose-relations` reads the document its item names; `impact-analysis` takes the question from its item and writes its answer at the path its step or item owns.
+  - **The window:** the plan form says a fan-out's output may be left empty when its runs write no file, and the plan then says "Owns: no output" (`ux.md` §4.5).
+- **Tests.**
+  - `cargo test -p delego-engine --features dev-approvals,dev-fakes --test w5`, `q26_w5_runs_through_ctl_on_every_protocol_family_and_q25_never_with_confidential_data`, on the fake server of every protocol family, about 57 s each. Everything goes through `ctl` on one Core:
+    1. the schema is added and enabled, every document's first version is added at its class, and the four tables are imported with W5's maps;
+    2. the Cartographer is fanned out over the 28 prose documents, in two plans: three INTERNAL steps of 12, 4 and 10 items, and a CONFIDENTIAL step of 2. The hostile incident's run follows its injected instructions as far as its tools let it;
+    3. a scripted person decides document by document. They confirm the true proposals in one batch each, after its preview: 63 relations in 25 batches. They reject the 27 proposals that repeat a known relation and the hostile incident's false relation, and its merge proposal. The truth's 3 INFERRED relations stay waiting;
+    4. the second versions come: the table's is imported, and the Cartographer reads Dispatch's. The person confirms 1 new relation and rejects 3 repeats;
+    5. what waits for a look is exactly the truth's: those resting on a version that is no longer the newest, plus the 3 that version 2 still states. The person says those 3 still hold, and then exactly the truth's remain;
+    6. the person merges the supplier's two names. The records are then the truth's end state, each relation at its tier, and only the truth's INFERRED relations wait;
+    7. the Analyst answers the 84 questions in 8 plans of at most 12 items, each at its class. Every item passes its check by code, and its answer is exactly the truth's. An INTERNAL run's model is sent nothing only CONFIDENTIAL documents hold.
+  - `ledger`'s `fan_out` tests: a fan-out that owns nothing; a merge that takes from it refused; 16 items fit and 17 do not; a step keyed `plan` refused; a fan-out that owns nothing succeeds once every item did, and an item that names an output is refused.
+  - `delego-skills`' unit test `an_impact_question_is_the_goal_and_an_item_of_the_plans_own_list`, `apps/engine`'s `agents` and `library` tests (8 first-party agents, 8 first-party skills), and the desktop's fast test of a fan-out with no output.
+- **Broken on purpose** (one at a time, each failed a test): the bound without `max(1)`; a step keyed `plan` accepted; a coordinator keyed `plan` adding an item; an item that owns nothing closing with an output; a coordinator's item taken as the question; the goal and the item joined by a line break only; the item never taken as the question. Before its rule, the W5 test also failed on its first try: a fan-out with no output was refused.
+- **Independent review** (`docs/review/security-review.md`).
+  - **Who and what:** an agent that did not write the change and started without its author's context, on the working tree over `119f8dc`. It read the ledger's and the skills' changes and every caller of `check_plan`, `apply_add_item`, `start_plan_run`, `close_of` and `close_item`, `pin_step`, `item_message`, the dispatcher's `check_owned` and Core's `resolve`, and ran `fan_out`'s and `delego-skills`' tests.
+  - **Verdict:** a fan-out with no output bypasses nothing outputs enforced (it still acts only within R2, takes and gives no output, and its runs write nothing); the bound's arithmetic is safe; `added_by` is written only by the ledger, from the plan's version; the key `plan` is refused on every path a version is written. It found 2 minor problems and made 2 notes, none critical or important.
+  - Each one was verified, and each was real:
+
+  | # | Severity | Finding | What became of it |
+  |---|---|---|---|
+  | 1 | Minor | A version written before `plan` was reserved may have a coordinator keyed `plan`, and it still runs: an item its model added would be recorded as the plan's own, shown as the person's text, told to its run as "from the plan's list" and taken as the impact question. Authority was unchanged: the item is data, class-checked, R2 only. | Fixed: `apply_add_item` refuses a coordinator keyed `plan`, for stored versions and runs in flight alike. Test: `a_coordinator_keyed_plan_in_a_version_written_before_adds_no_item`, which writes such a version into the database as one was stored. |
+  | 2 | Minor | `question_of`'s comment said the goal and the item are the person's words; a version a model proposed holds a model's (`items_by`). No wider than T8.8, where the goal could already be a model's, and the answer must still equal Core's chain. | Fixed: the comment and this file say the text comes from the version the person approved, whoever first wrote it. |
+  | 3 | Note | The goal and the item were joined by a line break, which matching names as words turns into a space: a goal ending "Acme" and an item starting "Corp" named "Acme Corp". | Fixed: they are joined by a full stop on its own line, which no name crosses. Test: the unit test's joint case. |
+  | 4 | Note | The key `plan` was written out in `delego-runtime`, `delego-skills` and the window. | Fixed: `delego-runtime` uses the ledger's constant; `delego-skills`, which does not depend on the ledger, keeps a copy that a unit test of `apps/engine` keeps equal; the window's copy is commented. Each copy fails safe: an item would be read as a coordinator's. |
+
 ## T8.10 — Gate tests, suites, walkthrough
 
 - `q25_*` and `q26_*` are named by id in `quality-gates.md`.

@@ -11,7 +11,7 @@ Read the documents the task names, or the ones a search finds, and propose the e
 ## Procedure
 
 1. **Kinds.** Call `knowledge.schema`. Use only its entity kinds and its relation kinds, and a relation only between the kinds it `joins`, from `from` to `to`.
-2. **Find.** If the task names documents, read those. Otherwise call `workspace.search` with the main words of the task.
+2. **Find.** If the task names documents, read those; when this run works on an item of a plan step, the item names the document. Otherwise call `workspace.search` with the main words of the task.
 3. **Read.** Call `source.read` with a document's `source_id` and `start` at 0; continue with the `next` it returns until you have read the whole document.
 4. **Propose.** Call `relation.propose` once for what you read, with:
    - `entities`: each entity a passage names, with its `kind`, its `name` as the passage writes it, and that passage as its `source` (`source_id` and `passage`);

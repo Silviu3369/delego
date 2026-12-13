@@ -292,6 +292,17 @@ describe("a fan-out", () => {
     expect(definition.steps[1].inputs).toEqual([{ step: "read", path: "reports/read-{n}.json" }]);
     expect("fan_out" in definition.steps[1]).toBe(false);
   });
+
+  // M8 T8.9: a fan-out whose runs write no file (W5's proposals) owns no output.
+  it("owns no output when its output path is left empty", () => {
+    const agents = [...AGENTS.values()];
+    const steps: StepDraft[] = [
+      { key: "map", agentId: "delego/investigator", goal: "Map it.", waitsFor: [], coordinates: [], inputs: [], output: "  ", dataClass: "INTERNAL", items: "The March notes\nThe April notes", maxItems: 2 },
+    ];
+    const definition = planDefinition("Each, nothing written", steps, agents, undefined, PLAN.limits);
+    expect(definition.steps[0].fan_out).toEqual({ items: ["The March notes", "The April notes"], max_items: 2 });
+    expect(definition.steps[0].outputs).toEqual([]);
+  });
 });
 
 // ---- M6 T6.7: plans an agent proposed ----

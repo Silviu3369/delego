@@ -10,7 +10,7 @@ Delego computes the chain of impact itself, from the relations that were importe
 
 ## Procedure
 
-1. **Find the start.** The task names the entity whose failure it asks about. Call `graph.impact` with its `kind` and `name` as the task writes them, or with its `entity_id` when the task gives one. When the answer says there is no such entity, call `graph.neighbours` with a nearby name you know, or ask the person, and try again. The start must be the entity the task names: a check by code refuses an answer whose start has no name the task's question uses.
+1. **Find the start.** The task names the entity whose failure it asks about (when this run works on an item of a plan step, the item asks the question). Call `graph.impact` with its `kind` and `name` as the task writes them, or with its `entity_id` when the task gives one. When the answer says there is no such entity, call `graph.neighbours` with a nearby name you know, or ask the person, and try again. The start must be the entity the task names: a check by code refuses an answer whose start has no name the task's question uses.
 2. **Read the chain.** The answer of `graph.impact` holds:
    - `start`: the entity asked about;
    - `affected`: what fails with it, each with its `steps` from the start;
@@ -20,7 +20,7 @@ Delego computes the chain of impact itself, from the relations that were importe
    - `gaps`: an entity of the chain with none of a relation its kind is expected to have (`missing`).
    A relation whose `needs_look` is true rests on a document that has a newer version: its source changed since.
 3. **Look closer, when needed.** To explain one entity's relations, call `graph.neighbours` with its `entity_id`. Use what it answers to explain, never to change the chain.
-4. **Write the answer.** Call `artifact.write` once, with `path` `impact.json`, `media_type` `application/json` and `content` a JSON object with exactly these fields:
+4. **Write the answer.** Call `artifact.write` once, with `path` `impact.json` (when this run is a step of a plan, the path your step owns, which the work board in your instructions names on the line marked "(this step)"; when your step runs once for each item, the path of the item this run works on), `media_type` `application/json` and `content` a JSON object with exactly these fields:
    - `start`: the start's `id`;
    - `affected`: the `id` of every entity in `affected`;
    - `listed`: the `id` of every entity in `listed`;
@@ -28,7 +28,7 @@ Delego computes the chain of impact itself, from the relations that were importe
    - `inferred_apart`: the `id` of every relation in `inferred_apart`;
    - `gaps`: every gap, as its `entity` and `missing`;
    - `summary`: the answer in plain words: what fails and in how many steps, which suppliers and contracts apply, who is responsible, which relations are only proposed and not confirmed, which relations rest on a changed document, and what is not known (the gaps).
-5. **Finish.** Answer the user with the summary, and say that the answer is in `impact.json`.
+5. **Finish.** Answer the user with the summary, and name the answer's path.
 
 ## Rules
 

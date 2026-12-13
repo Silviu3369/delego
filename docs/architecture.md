@@ -127,6 +127,7 @@ As decided (Silviu, 6 Dec 2026, M6 T6.9) and built:
 - At least 50 labelled questions ("if server X fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?") are answered from SOURCE and CONFIRMED relations only, with the INFERRED ones apart and the gaps named, and checked by code.
 - Scripted, the import and the answers must be exact. Live, on DeepSeek within 1 dollar, accuracy is measured and recorded with no threshold.
 - Its kinds (server, supplier, …) live in its knowledge schema and skills, never in the core crates (Q22).
+- **As built (M8 T8.9; Silviu, 13 Dec 2026).** Two first-party agents, installed at start-up without a model as the others: the **Cartographer** (`delego/cartographer`, the skill `delego/propose-relations`) reads a document and proposes what it states, and the **Analyst** (`delego/analyst`, the skill `delego/impact-analysis`, first-party and enabled at start-up since T8.9) answers an impact question from Core's chain. Both are fanned out by a plan: one item per document for the Cartographer, a step with no output, its runs' work being what they propose; one item per question for the Analyst, each item owning its answer. A run that works on an item of the plan's own list is asked the item: the impact check takes its question from the step's task and that item (`acceptance::question_of`), never from an item a coordinator added. Scripted end to end in `apps/engine/tests/w5.rs`, on every protocol family.
 
 ---
 
@@ -922,9 +923,11 @@ As built (M6 T6.1):
     - only a step whose tools stay up to R2 fans out (checked again when an item starts);
     - it coordinates nothing and takes no fan-out's outputs;
     - each output names its item with `{n}` once, and item n owns the path with n in its place;
+    - a fan-out may own no output (M8 T8.9; Silviu, 13 Dec 2026): its runs' work is then what they record (W5's proposals), each item still closed only once its check by code passed, and no step can take an output from it;
+    - no step is keyed `plan` (M8 T8.9): an item's `added_by` is `plan` for the plan's own list and the coordinator's key otherwise, so the two never meet (`ITEMS_OF_THE_PLAN`); a coordinator keyed `plan` in a version written before adds no item (independent review of T8.9);
     - every item's paths are compared with each other, without case: two outputs such as `notes/{n}.md` and `notes/1{n}.md` would give items 1 and 11 one path (independent review of T6.6);
     - the paths every item may own are compared with the other steps';
-    - the items of all a plan's fan-outs own at most 16 outputs together (each fan-out's outputs times its limit of items; `PLAN_FAN_OUT_OUTPUTS_MAX`), so a plan has at most 16 items.
+    - the items of all a plan's fan-outs own at most 16 outputs together (each fan-out's outputs, at least 1, times its limit of items; `PLAN_FAN_OUT_OUTPUTS_MAX`), so a plan has at most 16 items, an item that owns no output counting as one (M8 T8.9).
 
     These bounds and that of the issues keep one plan run's record within half of one frame.
   - **Rows:** the step's own row has no task (`plan_run_steps.fan_out`). Its items are rows of `plan_run_items` (migration 0028), and a view `plan_run_tasks` finds any run's step or item.

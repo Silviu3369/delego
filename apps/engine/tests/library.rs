@@ -81,12 +81,29 @@ fn documents_and_skills_are_managed_through_ctl() {
     let dir = fresh_dir("engine-library", "manage");
     let _core = Core::start(&dir);
 
-    // The first-party skills are installed and enabled at start-up: W1's, W3's (M5 T5.4), the
-    // Editor's merge (M6 T6.9), a plan's coordinator's (M6 T6.4), the planner's (M6 T6.7), W5's
-    // proposing one (M8 T8.6) and W2's (M4 T4.4), by name.
+    // The first-party skills are installed and enabled at start-up: W1's, W3's (M5 T5.4), W5's
+    // impact answers (M8 T8.9, the Analyst's), the Editor's merge (M6 T6.9), a plan's
+    // coordinator's (M6 T6.4), the planner's (M6 T6.7), W5's proposing one (M8 T8.6) and W2's
+    // (M4 T4.4), by name.
     let listing = ok(&dir, &["skill", "list"]);
-    let skills = listing["skills"].as_array().expect("skills");
-    assert_eq!(skills.len(), 7, "{listing}");
+    let all = listing["skills"].as_array().expect("skills");
+    assert_eq!(all.len(), 8, "{listing}");
+    assert_eq!(all[2]["skill_id"], "delego/impact-analysis");
+    // M8 T8.9: the impact skill reads Core's chain and writes one answer; nothing else.
+    assert_eq!(
+        all[2]["tools"],
+        json!(["graph.impact", "graph.neighbours", "artifact.write"])
+    );
+    assert_eq!(
+        (all[2]["trust"].as_str(), all[2]["status"].as_str()),
+        (Some("FIRST_PARTY"), Some("ENABLED"))
+    );
+    // The others, as before it.
+    let skills: Vec<Value> = all
+        .iter()
+        .filter(|skill| skill["skill_id"] != "delego/impact-analysis")
+        .cloned()
+        .collect();
     assert_eq!(skills[0]["skill_id"], "delego/evidence-report");
     assert_eq!(skills[1]["skill_id"], "delego/extract-table");
     assert_eq!(skills[2]["skill_id"], "delego/merge-reports");

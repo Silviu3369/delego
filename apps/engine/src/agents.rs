@@ -55,7 +55,7 @@ struct FirstParty {
     limits: AgentLimits,
 }
 
-fn first_party() -> [FirstParty; 6] {
+fn first_party() -> [FirstParty; 8] {
     [
         FirstParty {
             id: "delego/investigator",
@@ -144,6 +144,38 @@ fn first_party() -> [FirstParty; 6] {
                 tool_calls: 30,
                 total_tokens: 400_000,
                 max_output_tokens: 8_000,
+                model_attempts: 2,
+            },
+        },
+        // M8 T8.9 (W5; Silviu, 13 Dec 2026): proposes what a document states, for the person to
+        // confirm; a plan fans it out over documents. Nothing it proposes is known until then.
+        FirstParty {
+            id: "delego/cartographer",
+            name: "Cartographer",
+            role: "Maps what documents state",
+            purpose: "Reads a document and proposes the entities and relations it states, each with its passage. Nothing it proposes counts until you confirm it.",
+            skill_id: "delego/propose-relations",
+            limits: AgentLimits {
+                model_calls: 16,
+                tool_calls: 30,
+                total_tokens: 400_000,
+                max_output_tokens: 8_000,
+                model_attempts: 2,
+            },
+        },
+        // M8 T8.9 (W5; Silviu, 13 Dec 2026): answers what fails with an entity from the chain
+        // Core computes; a check by code refuses an answer that differs from it.
+        FirstParty {
+            id: "delego/analyst",
+            name: "Analyst",
+            role: "What a failure affects",
+            purpose: "Answers what fails when a server, an application or a process fails, from the relations you imported and confirmed, with the proposed ones apart and the gaps named.",
+            skill_id: "delego/impact-analysis",
+            limits: AgentLimits {
+                model_calls: 8,
+                tool_calls: 12,
+                total_tokens: 300_000,
+                max_output_tokens: 16_000,
                 model_attempts: 2,
             },
         },
