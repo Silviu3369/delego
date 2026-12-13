@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { call, isRejection, type RelatedItemView, type RelatedView, type RelationsListing } from "./core";
+import { call, isRejection, type KnowledgeRelatedListing, type RelatedItemView, type RelatedView, type RelationsListing } from "./core";
+import { relationText, tierWords } from "./KnowledgeReview";
 import { Glyph } from "./ui";
 import { describe } from "./words";
 
@@ -10,6 +11,19 @@ import { describe } from "./words";
 // keyboard and a screen reader walk; no drawn graph. "Retrieved", "given to its model" and
 // "cited" stay apart. A task an agent's plan wrote, or a plan an agent named, is never named by
 // those words here: the item says an agent proposed it.
+
+/** M8 T8.7 (ADR-035, 13): the group a document's or a run's "Related" gains from the
+ * organization's records, within the same bounds (50, nothing secret). */
+export function knowledgeTitle(kind: "RUN" | "DOCUMENT"): string {
+  return kind === "RUN" ? "Relations it proposed" : "The organization's relations resting on it";
+}
+
+/** A relation of the organization's records, as "Related" lists it: as it stands now. */
+export function knowledgeLine(listing: KnowledgeRelatedListing, index: number): string {
+  const relation = listing.relations[index];
+  const now = relation.status === "CURRENT" ? tierWords(relation.tier) : relation.status.toLowerCase();
+  return `${relationText(relation, listing.entities)} (${now})`;
+}
 
 /** Said under the heading. */
 export const RELATED_NOTE = "As Delego's records state them: at most two steps away, never anything with secret data.";
@@ -118,6 +132,7 @@ export function RelatedCard({
   const [problem, setProblem] = useState<string | null>(null);
   // Core refuses what is never shown, such as a task with secret data: said, not an error.
   const [withheld, setWithheld] = useState<string | null>(null);
+  const [knowledge, setKnowledge] = useState<KnowledgeRelatedListing | null>(null);
   const load = useCallback(() => {
     call<RelationsListing>("relations_get", { kind, id })
       .then((answer) => {
@@ -132,6 +147,13 @@ export function RelatedCard({
           setProblem(describe(error));
         }
       });
+    // M8 T8.7: the organization's relations resting on a document, or a run's proposals. Core
+    // leaves out what this window may not see; a refusal shows nothing more.
+    if (kind !== "ARTIFACT") {
+      call<KnowledgeRelatedListing>("knowledge_related", kind === "RUN" ? { run_id: id } : { source_id: id })
+        .then((answer) => setKnowledge(answer.body ?? null))
+        .catch(() => setKnowledge(null));
+    }
   }, [kind, id]);
   useEffect(load, [load]);
   const groups = listing ? groupsOf(listing) : [];
@@ -167,6 +189,21 @@ export function RelatedCard({
         </section>
       ))}
       {listing?.more && <p className="small">More are related than the 50 shown: those one step away come first.</p>}
+      {kind !== "ARTIFACT" && knowledge && knowledge.relations.length > 0 && (
+        <section aria-labelledby={`${titleId}-knowledge`}>
+          <h4 id={`${titleId}-knowledge`} className="small">
+            {knowledgeTitle(kind)}
+          </h4>
+          <ul className="rows" aria-label={knowledgeTitle(kind)}>
+            {knowledge.relations.map((relation, n) => (
+              <li key={relation.relation_version_id} className="row-item">
+                {knowledgeLine(knowledge, n)}
+              </li>
+            ))}
+          </ul>
+          {knowledge.more && <p className="small">More than the 50 shown: see them in Library → Knowledge.</p>}
+        </section>
+      )}
       <div className="row">
         <button type="button" className="btn btn-quiet" onClick={load}>
           <Glyph icon={RefreshCw} size={14} />

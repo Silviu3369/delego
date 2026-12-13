@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.review` (M8 T8.7): what waits for the person in Library → Knowledge.\nAnswered with `knowledge.review_listing`.",
+  "title": "KnowledgeReview",
+  "type": "object"
+}

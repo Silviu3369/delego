@@ -125,7 +125,7 @@ describe("Library → Knowledge", () => {
   it("adds a schema only through the shell's dialog and enables it by its digest", async () => {
     calls.answers.set("knowledge_schema_list", { schemas: [schema(false)] });
     calls.answers.set("knowledge_schema_choose", { schema: schema(false) });
-    render(<KnowledgePlace />);
+    render(<KnowledgePlace onOpenRun={() => {}} />);
     expect(await screen.findByText(/Enable a knowledge schema first/)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Import relations from a table" })).toBeNull();
 
@@ -143,7 +143,7 @@ describe("Library → Knowledge", () => {
     calls.answers.set("document_list", {
       documents: [document("notes.md", "text/markdown", "s0"), document("inventory-servers.csv", "text/csv", "s1")],
     });
-    render(<KnowledgePlace />);
+    render(<KnowledgePlace onOpenRun={() => {}} />);
     const card = await screen.findByRole("region", { name: "Import relations from a table" });
     const table = await within(card).findByRole("combobox", { name: "CSV document to import" });
     // Only a CSV document is offered.
@@ -193,7 +193,7 @@ describe("Library → Knowledge", () => {
   it("says when the person did not confirm, and a change of the maps asks for a new preview", async () => {
     calls.answers.set("knowledge_schema_list", { schemas: [schema(true)] });
     calls.answers.set("document_list", { documents: [document("inventory-servers.csv", "text/csv", "s1")] });
-    render(<KnowledgePlace />);
+    render(<KnowledgePlace onOpenRun={() => {}} />);
     const card = await screen.findByRole("region", { name: "Import relations from a table" });
     calls.answers.set("knowledge_import_preview", { plan: plan() });
     fireEvent.click(await within(card).findByRole("button", { name: "Import relations from this table…" }));

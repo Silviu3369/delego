@@ -84,6 +84,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "knowledge_propose"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# M8 T8.7: the person's review through ctl, which decides only in development builds.
+[[test]]
+name = "knowledge_decide"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Skills written in Agent Studio through ctl (M5 T5.13): trials with a scripted model.
 [[test]]
 name = "studio"

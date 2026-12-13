@@ -26,19 +26,23 @@ use crate::message::{
 use crate::message::{
     BackupList, BackupListing, BackupMade, BackupMake, BackupVerified, BackupVerify,
     CredentialList, CredentialListing, DatabaseCheck, DatabaseChecked, DiagnosticsGet,
-    DiagnosticsState, KnowledgeEntityList, KnowledgeEntityListing, KnowledgeEntityShow,
-    KnowledgeEntityShown, KnowledgeImport, KnowledgeImportPreview, KnowledgeImportPreviewed,
-    KnowledgeImported, KnowledgeRelationList, KnowledgeRelationListing, KnowledgeRelationShow,
-    KnowledgeRelationShown, KnowledgeSchemaAdd, KnowledgeSchemaAdded, KnowledgeSchemaEnable,
-    KnowledgeSchemaList, KnowledgeSchemaListing, PlanAdd, PlanAdded, PlanGet, PlanList,
-    PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown, PlanShown,
-    PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated, ProviderResume,
-    ProviderResumed, RelationsListing, RelationsNeighbourhood, RetentionGet, RetentionSet,
-    RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled, RoutineEnable,
-    RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown, RoutineUpdate,
-    RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten, ToolDisable,
-    ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall,
-    UpdateReady, UpdateState,
+    DiagnosticsState, KnowledgeConfirm, KnowledgeCorrect, KnowledgeDecided,
+    KnowledgeDecisionPreview, KnowledgeDecisionPreviewed, KnowledgeEntityList,
+    KnowledgeEntityListing, KnowledgeEntityShow, KnowledgeEntityShown, KnowledgeImport,
+    KnowledgeImportPreview, KnowledgeImportPreviewed, KnowledgeImported, KnowledgeLook,
+    KnowledgeMerge, KnowledgeMergeProposalRejected, KnowledgeMergeReject, KnowledgeMergeUndo,
+    KnowledgeMerged, KnowledgeReject, KnowledgeRelated, KnowledgeRelatedListing,
+    KnowledgeRelationList, KnowledgeRelationListing, KnowledgeRelationShow, KnowledgeRelationShown,
+    KnowledgeReview, KnowledgeReviewListing, KnowledgeSchemaAdd, KnowledgeSchemaAdded,
+    KnowledgeSchemaEnable, KnowledgeSchemaList, KnowledgeSchemaListing, PlanAdd, PlanAdded,
+    PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown,
+    PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated,
+    ProviderResume, ProviderResumed, RelationsListing, RelationsNeighbourhood, RetentionGet,
+    RetentionSet, RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled,
+    RoutineEnable, RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown,
+    RoutineUpdate, RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten,
+    ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet,
+    UpdateInstall, UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -461,6 +465,38 @@ enum Kind {
     KnowledgeImport,
     #[serde(rename = "knowledge.imported")]
     KnowledgeImported,
+    #[serde(rename = "knowledge.review")]
+    KnowledgeReview,
+    #[serde(rename = "knowledge.review_listing")]
+    KnowledgeReviewListing,
+    #[serde(rename = "knowledge.decision_preview")]
+    KnowledgeDecisionPreview,
+    #[serde(rename = "knowledge.decision_previewed")]
+    KnowledgeDecisionPreviewed,
+    #[serde(rename = "knowledge.confirm")]
+    KnowledgeConfirm,
+    #[serde(rename = "knowledge.look")]
+    KnowledgeLook,
+    #[serde(rename = "knowledge.correct")]
+    KnowledgeCorrect,
+    #[serde(rename = "knowledge.reject")]
+    KnowledgeReject,
+    #[serde(rename = "knowledge.decided")]
+    KnowledgeDecided,
+    #[serde(rename = "knowledge.merge")]
+    KnowledgeMerge,
+    #[serde(rename = "knowledge.merge_undo")]
+    KnowledgeMergeUndo,
+    #[serde(rename = "knowledge.merged")]
+    KnowledgeMerged,
+    #[serde(rename = "knowledge.merge_reject")]
+    KnowledgeMergeReject,
+    #[serde(rename = "knowledge.merge_proposal_rejected")]
+    KnowledgeMergeProposalRejected,
+    #[serde(rename = "knowledge.related")]
+    KnowledgeRelated,
+    #[serde(rename = "knowledge.related_listing")]
+    KnowledgeRelatedListing,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -760,6 +796,55 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.imported.json",
             value(schema_for!(KnowledgeImported)),
+        ),
+        ("knowledge.review.json", value(schema_for!(KnowledgeReview))),
+        (
+            "knowledge.review_listing.json",
+            value(schema_for!(KnowledgeReviewListing)),
+        ),
+        (
+            "knowledge.decision_preview.json",
+            value(schema_for!(KnowledgeDecisionPreview)),
+        ),
+        (
+            "knowledge.decision_previewed.json",
+            value(schema_for!(KnowledgeDecisionPreviewed)),
+        ),
+        (
+            "knowledge.confirm.json",
+            value(schema_for!(KnowledgeConfirm)),
+        ),
+        ("knowledge.look.json", value(schema_for!(KnowledgeLook))),
+        (
+            "knowledge.correct.json",
+            value(schema_for!(KnowledgeCorrect)),
+        ),
+        ("knowledge.reject.json", value(schema_for!(KnowledgeReject))),
+        (
+            "knowledge.decided.json",
+            value(schema_for!(KnowledgeDecided)),
+        ),
+        ("knowledge.merge.json", value(schema_for!(KnowledgeMerge))),
+        (
+            "knowledge.merge_undo.json",
+            value(schema_for!(KnowledgeMergeUndo)),
+        ),
+        ("knowledge.merged.json", value(schema_for!(KnowledgeMerged))),
+        (
+            "knowledge.merge_reject.json",
+            value(schema_for!(KnowledgeMergeReject)),
+        ),
+        (
+            "knowledge.merge_proposal_rejected.json",
+            value(schema_for!(KnowledgeMergeProposalRejected)),
+        ),
+        (
+            "knowledge.related.json",
+            value(schema_for!(KnowledgeRelated)),
+        ),
+        (
+            "knowledge.related_listing.json",
+            value(schema_for!(KnowledgeRelatedListing)),
         ),
     ]
 }

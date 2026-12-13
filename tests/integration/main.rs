@@ -3749,3 +3749,313 @@ fn t85_relations_are_imported_from_a_table_in_the_window() {
         );
     }
 }
+
+/// T8.7's note, one statement a paragraph: each paragraph is one passage.
+const IT_NOTE: &str = "# IT notes\n\n\
+FreightDesk runs on HFX-APP01.\n\n\
+FreightDesk also runs on HFX-APP02.\n\n\
+Pallet runs on HFX-APP03.\n\n\
+Nordvik Hosting, also written Nordvik AS, hosts the servers.\n\n\
+Palisade Print and Palisade appear in the old invoices.\n";
+
+/// The note's second version: one line more.
+const IT_NOTE_V2: &str = "# IT notes\n\n\
+FreightDesk runs on HFX-APP01.\n\n\
+FreightDesk also runs on HFX-APP02.\n\n\
+Pallet runs on HFX-APP03.\n\n\
+Nordvik Hosting, also written Nordvik AS, hosts the servers.\n\n\
+Palisade Print and Palisade appear in the old invoices.\n\n\
+HFX-APP04 was added in March.\n";
+
+/// The note's version added to the Library, INTERNAL, as `it-notes.md`.
+fn add_it_note(dir: &Path, text: &str) -> String {
+    let path = dir.join("it-notes.md");
+    std::fs::write(&path, text).expect("note");
+    answered(
+        dir,
+        &[
+            "document",
+            "add",
+            path.to_str().expect("path"),
+            "--class",
+            "INTERNAL",
+        ],
+    )["source_id"]
+        .as_str()
+        .expect("source")
+        .to_string()
+}
+
+/// The proposing skill's turns over the note's first version: the schema, the note read, one
+/// `relation.propose` call (9 entities, 3 relations, 2 merges), the answer.
+fn proposing_turns(family: &str, source: &str) -> Vec<FakeReply> {
+    let names = ToolNames::new([
+        "knowledge.schema",
+        "workspace.search",
+        "source.read",
+        "relation.propose",
+    ])
+    .expect("names");
+    let at = |words: &str| {
+        let passage = delego_retrieval::passages_of(IT_NOTE)
+            .iter()
+            .position(|passage| passage.contains(words))
+            .unwrap_or_else(|| panic!("no passage holds `{words}`"));
+        json!({"source_id": source, "passage": passage})
+    };
+    let entity = |kind: &str, name: &str, words: &str| json!({"kind": kind, "name": name, "source": at(words)});
+    let end = |kind: &str, name: &str| json!({"kind": kind, "name": name});
+    let runs_on = |app: &str, server: &str, words: &str| {
+        json!({"kind": "RUNS_ON", "from": end("APPLICATION", app), "to": end("SERVER", server),
+               "sources": [at(words)]})
+    };
+    let proposal = json!({
+        "entities": [
+            entity("APPLICATION", "FreightDesk", "runs on HFX-APP01"),
+            entity("SERVER", "HFX-APP01", "runs on HFX-APP01"),
+            entity("SERVER", "HFX-APP02", "HFX-APP02"),
+            entity("APPLICATION", "Pallet", "Pallet"),
+            entity("SERVER", "HFX-APP03", "Pallet"),
+            entity("SUPPLIER", "Nordvik Hosting", "Nordvik"),
+            entity("SUPPLIER", "Nordvik AS", "Nordvik"),
+            entity("SUPPLIER", "Palisade Print", "Palisade"),
+            entity("SUPPLIER", "Palisade", "Palisade"),
+        ],
+        "relations": [
+            runs_on("FreightDesk", "HFX-APP01", "runs on HFX-APP01"),
+            runs_on("FreightDesk", "HFX-APP02", "HFX-APP02"),
+            runs_on("Pallet", "HFX-APP03", "Pallet"),
+        ],
+        "merges": [
+            {"one": end("SUPPLIER", "Nordvik Hosting"), "other": end("SUPPLIER", "Nordvik AS"),
+             "sources": [at("Nordvik")]},
+            {"one": end("SUPPLIER", "Palisade Print"), "other": end("SUPPLIER", "Palisade"),
+             "sources": [at("Palisade")]},
+        ],
+    });
+    let call = |id: &str, tool: &str, arguments: Value| Script::ToolCall {
+        call_id: id.to_string(),
+        wire_name: names.to_wire(tool),
+        arguments,
+    };
+    [
+        call("call_schema", "knowledge.schema", json!({})),
+        call(
+            "call_read",
+            "source.read",
+            json!({"source_id": source, "start": 0}),
+        ),
+        call("call_propose", "relation.propose", proposal),
+        Script::Text("I proposed what it-notes.md states, for you to confirm.".to_string()),
+    ]
+    .iter()
+    .map(|script| render(family, script, true).expect("rendered"))
+    .collect()
+}
+
+/// The current relation `from kind to` as `ctl knowledge relations` lists it, by its ends' names.
+fn relation_named(dir: &Path, from: &str, kind: &str, to: &str) -> Option<Value> {
+    let entities = answered(dir, &["knowledge", "entities"])["entities"]
+        .as_array()
+        .expect("entities")
+        .clone();
+    let id = |name: &str| {
+        entities
+            .iter()
+            .find(|entity| {
+                entity["names"]
+                    .as_array()
+                    .expect("names")
+                    .iter()
+                    .any(|named| named["name"] == name)
+            })
+            .map(|entity| entity["entity_id"].as_str().expect("id").to_string())
+    };
+    let (from, to) = (id(from)?, id(to)?);
+    knowledge_relations(dir).into_iter().find(|relation| {
+        relation["kind"] == kind
+            && relation["from"] == from.as_str()
+            && relation["to"] == to.as_str()
+    })
+}
+
+/// M8 T8.7 (ADR-035, 2, 9, 10 and 12) in the real window: what a scripted task proposed from a
+/// note waits in Library → Knowledge, grouped by the note's version. Two ticked proposals are
+/// confirmed only in the native confirmation ("Not now" leaves them waiting), one is rejected
+/// with none; a merge a task proposed is made in the native confirmation, another rejected.
+/// The note's new version makes the confirmed relations need a look, cleared by "Still holds"
+/// in the native confirmation. On an entity's page a relation is corrected (confirmed
+/// natively) and a merge undone. What `ctl` reads back is what the window decided.
+#[test]
+fn t87_proposals_are_confirmed_in_batches_in_the_window() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "knowledge-review");
+    let _core = Core::start(&dir);
+    // Set up through ctl: the schema enabled, the note, a qualified model, the proposing task.
+    let schema = dir.join("schema.json");
+    std::fs::copy(
+        repository().join("fixtures").join("w5").join("schema.json"),
+        &schema,
+    )
+    .expect("schema");
+    let added = answered(
+        &dir,
+        &["knowledge", "schema", "add", schema.to_str().expect("path")],
+    );
+    answered(
+        &dir,
+        &[
+            "knowledge",
+            "schema",
+            "enable",
+            added["schema"]["digest"].as_str().expect("digest"),
+        ],
+    );
+    let v1 = add_it_note(&dir, IT_NOTE);
+    let family = FAMILIES[0];
+    let mut replies = qualification(family);
+    replies.extend(proposing_turns(family, &v1));
+    let provider = fake_provider(replies);
+    answered(
+        &dir,
+        &[
+            "provider",
+            "add",
+            "fake",
+            "--protocol",
+            family,
+            "--base-url",
+            &provider.base_url("/v1"),
+            "--auth",
+            "none",
+            "--locality",
+            "LOCAL",
+        ],
+    );
+    answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
+    answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
+    let run = submit(
+        &dir,
+        &json!({
+            "goal": "Propose the entities and relations that it-notes.md states.",
+            "acceptance": {},
+            "config": {
+                "system": [], "tools": [], "max_class": "R2", "data_class": "INTERNAL",
+                "budgets": {"model_calls": 16, "tool_calls": 30, "total_tokens": 400000,
+                            "max_output_tokens": 8000, "model_attempts": 1},
+                "skill": {"id": "delego/propose-relations"},
+                "model": {"provider": "fake", "model": FAKE_MODEL}
+            }
+        }),
+    );
+    let done = wait_for_run(&dir, &run, |body| {
+        !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
+    });
+    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+
+    let window = Desktop::open(&desktop, &dir);
+    window.open_place("Library", "the Knowledge tab", || {
+        window.select_tab("Knowledge")
+    });
+    window.wait_for(&[
+        "From it-notes.md, version 1".to_string(),
+        "Entities proposed to be one".to_string(),
+    ]);
+
+    // Two proposals ticked; "Not now" in the native confirmation leaves them waiting.
+    for relation in [
+        "FreightDesk RUNS_ON HFX-APP01",
+        "FreightDesk RUNS_ON HFX-APP02",
+    ] {
+        window.when_shown(relation, || window.toggle(&format!("Choose {relation}")));
+    }
+    window.press_when_shown(MAIN_WINDOW, "Confirm 2\u{2026}");
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not changed: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    let review = answered(&dir, &["knowledge", "review"]);
+    assert_eq!(review["proposals"].as_array().expect("proposals").len(), 3);
+
+    // Confirmed: exactly those two, CONFIRMED, with the names the task gave their ends.
+    window.press_when_shown(MAIN_WINDOW, "Confirm 2\u{2026}");
+    window.confirm_change("Confirm 2");
+    window.wait_for(&["2 relations confirmed.".to_string()]);
+    for server in ["HFX-APP01", "HFX-APP02"] {
+        let confirmed = relation_named(&dir, "FreightDesk", "RUNS_ON", server).expect("confirmed");
+        assert_eq!(confirmed["tier"], "CONFIRMED", "{confirmed}");
+        // Recorded as the person's, through the native confirmation.
+        assert_eq!(
+            confirmed["decided_by"], "desktop (native confirmation)",
+            "{confirmed}"
+        );
+    }
+
+    // Rejected, with no confirmation.
+    window.press_when_shown(MAIN_WINDOW, "Reject Pallet RUNS_ON HFX-APP03");
+    window.wait_for(&["Rejected: Pallet RUNS_ON HFX-APP03.".to_string()]);
+    assert!(relation_named(&dir, "Pallet", "RUNS_ON", "HFX-APP03").is_none());
+
+    // A merge a task proposed, made natively; the other proposal rejected.
+    window.press_when_shown(
+        MAIN_WINDOW,
+        "Merge Nordvik Hosting and Nordvik AS (SUPPLIER)\u{2026}",
+    );
+    window.confirm_change("Merge");
+    window.wait_for(&["Merged: Nordvik AS is read as Nordvik Hosting.".to_string()]);
+    window.press_when_shown(
+        MAIN_WINDOW,
+        "Reject the merge of Palisade Print and Palisade (SUPPLIER)",
+    );
+    window.wait_for(&[
+        "The proposal to merge Palisade Print and Palisade (SUPPLIER) is rejected.".to_string(),
+    ]);
+    let review = answered(&dir, &["knowledge", "review"]);
+    assert_eq!(review["proposals"], json!([]), "{review}");
+    assert_eq!(review["merges"], json!([]), "{review}");
+
+    // The note's new version: the confirmed relations need a look, until "Still holds".
+    add_it_note(&dir, IT_NOTE_V2);
+    window.wait_for(&["it-notes.md, version 2 is newer".to_string()]);
+    window.when_shown("the look's group", || window.toggle("Choose all"));
+    window.press_when_shown(MAIN_WINDOW, "Still holds 2\u{2026}");
+    window.confirm_change("Still holds");
+    window.wait_for(&["2 relations still hold.".to_string()]);
+    let review = answered(&dir, &["knowledge", "review"]);
+    assert_eq!(review["to_look_at"], json!([]), "{review}");
+
+    // FreightDesk's page: a relation corrected to an entity Delego records, natively.
+    window.press_when_shown(MAIN_WINDOW, "Open FreightDesk");
+    window.wait_for(&["Entity FreightDesk".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Correct FreightDesk RUNS_ON HFX-APP02\u{2026}");
+    window.when_shown("the corrected end", || {
+        window.choose_option("Your statement: SERVER", "HFX-APP03")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Confirm my statement\u{2026}");
+    window.confirm_change("Correct");
+    window.wait_for(&["Corrected: your statement is confirmed.".to_string()]);
+    let corrected = relation_named(&dir, "FreightDesk", "RUNS_ON", "HFX-APP03").expect("corrected");
+    assert_eq!(corrected["tier"], "CONFIRMED", "{corrected}");
+    assert_eq!(corrected["by_person"], true, "{corrected}");
+    assert!(relation_named(&dir, "FreightDesk", "RUNS_ON", "HFX-APP02").is_none());
+
+    // Nordvik Hosting's page: the merge undone, with no confirmation.
+    window.press_when_shown(MAIN_WINDOW, "Back to the entities");
+    window.press_when_shown(MAIN_WINDOW, "Open Nordvik Hosting");
+    window.press_when_shown(MAIN_WINDOW, "Undo the merge of Nordvik AS");
+    window
+        .wait_for(&["The merge is undone: Nordvik AS is an entity of its own again.".to_string()]);
+    let suppliers = answered(&dir, &["knowledge", "entities", "--kind", "SUPPLIER"])["entities"]
+        .as_array()
+        .expect("entities")
+        .clone();
+    assert!(
+        suppliers.iter().all(|entity| entity["merged"] == json!([])),
+        "{suppliers:?}"
+    );
+}

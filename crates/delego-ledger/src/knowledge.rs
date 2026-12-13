@@ -29,8 +29,8 @@ use crate::knowledge_schema::{KnowledgeSchema, parse_knowledge_schema};
 use crate::relations::{PassagesRead, passages_returned};
 use delego_domain::text::{is_blank, is_invisible};
 use delego_domain::{
-    DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId, RunId, Timestamp,
-    WorkspaceId,
+    DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId, IdSource, RunId,
+    Timestamp, WorkspaceId,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -198,6 +198,9 @@ pub struct EntityMerge {
     pub kept: String,
     pub merged: String,
     pub by: String,
+    /// The run's merge proposal the person decides with it (M8 T8.7): its two entities must be
+    /// the two merged, and it is marked MERGED in the same transaction.
+    pub proposal: Option<String>,
 }
 
 /// A merge as recorded.
@@ -1297,17 +1300,23 @@ fn read_version(
 }
 
 /// The person confirms proposals (ADR-035, 2): each current INFERRED version of `versions`
-/// becomes a CONFIRMED version `new_ids[i]` of the same relation, resting on the same sources,
-/// and the proposal is SUPERSEDED. One `knowledge.relations_confirmed` event for the batch.
-pub fn confirm_relations(
+/// becomes a CONFIRMED version of the same relation, resting on the same sources, and the
+/// proposal is SUPERSEDED. The names of its two ends that the proposing run stated from a
+/// document version the relation rests on are confirmed with it (Silviu, 13 Dec 2026, M8 T8.7):
+/// each gets a CONFIRMED statement on the same passage. One `knowledge.relations_confirmed`
+/// event for the batch.
+pub fn confirm_relations<I>(
     database: &Database,
     workspace: WorkspaceId,
     versions: &[String],
-    new_ids: Vec<EntityRelationId>,
+    mut ids: I,
     by: &str,
     event_id: EventId,
     now: Timestamp,
-) -> Result<Vec<crate::knowledge_read::EntityRelationRecord>, LedgerError> {
+) -> Result<Vec<crate::knowledge_read::EntityRelationRecord>, LedgerError>
+where
+    I: IdSource + Send + 'static,
+{
     if versions.is_empty() {
         return Err(invalid("a confirmation decides on at least one proposal"));
     }
@@ -1315,11 +1324,6 @@ pub fn confirm_relations(
         return Err(invalid(format!(
             "a confirmation decides on at most {CONFIRM_BATCH_MAX} proposals"
         )));
-    }
-    if new_ids.len() != versions.len() {
-        return Err(invalid(
-            "each confirmed proposal needs its new version's id",
-        ));
     }
     for (index, version) in versions.iter().enumerate() {
         if versions[..index].contains(version) {
@@ -1334,7 +1338,7 @@ pub fn confirm_relations(
         let (digest, schema) = enabled_schema(tx, workspace)?;
         let mut confirmed = Vec::new();
         let mut made = Vec::new();
-        for (version, new_id) in versions.iter().zip(&new_ids) {
+        for version in &versions {
             let stored = stored_version(tx, version)?
                 .filter(|stored| stored.workspace == workspace.to_string())
                 .ok_or_else(|| invalid(format!("no relation `{version}` in this workspace")))?;
@@ -1363,7 +1367,7 @@ pub fn confirm_relations(
             }
             let sources = sources_of(tx, version)?;
             supersede(tx, version, &by, now)?;
-            let id = new_id.to_string();
+            let id = EntityRelationId::new(&mut ids).to_string();
             insert_version(
                 tx,
                 &id,
@@ -1378,11 +1382,16 @@ pub fn confirm_relations(
                 &sources,
                 now,
             )?;
+            let names = match &stored.run {
+                Some(run) => confirm_names(tx, &stored, run, &sources, &mut ids, now)?,
+                None => Vec::new(),
+            };
             confirmed.push(json!({
                 "relation_id": stored.relation_id,
                 "proposal": version,
                 "relation_version": id,
                 "version": stored.version + 1,
+                "names": names,
             }));
             made.push(id);
         }
@@ -1417,6 +1426,14 @@ pub fn correct_relation(
         }
         let (from, from_kind) = entity_of(tx, workspace, &correction.from)?;
         let (to, to_kind) = entity_of(tx, workspace, &correction.to)?;
+        // The person states ends as they are read: never an entity already merged into another,
+        // which the confirmation would show as the one kept (independent review of T8.7,
+        // finding 3).
+        if from != correction.from || to != correction.to {
+            return Err(invalid(
+                "this entity is merged into another: state the relation with the one kept",
+            ));
+        }
         if from == to {
             return Err(invalid(
                 "a relation joins two entities, not one with itself",
@@ -1602,6 +1619,9 @@ pub fn merge_entities(
                 "a current relation joins them: reject or correct it before merging them",
             ));
         }
+        if let Some(proposal) = &merge.proposal {
+            decide_merge_proposal(tx, workspace, proposal, &merge, now)?;
+        }
         let id = merge.id.to_string();
         tx.execute(
             "INSERT INTO entity_merges (id, workspace_id, kept, merged, merged_by, merged_at)
@@ -1620,6 +1640,7 @@ pub fn merge_entities(
             "kept": merge.kept,
             "merged": merge.merged,
             "by": merge.by,
+            "proposal": merge.proposal,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(
@@ -1632,6 +1653,137 @@ pub fn merge_entities(
         )?;
         merge_record(tx, &id)
     })
+}
+
+/// Marks merge proposal `proposal` MERGED with `merge` (M8 T8.7): it must be a PROPOSED one of
+/// `workspace` whose two entities, as read before the merge, are the two merged.
+fn decide_merge_proposal(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    proposal: &str,
+    merge: &EntityMerge,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let Some(record) = crate::knowledge_review::knowledge_merge_proposal(tx, workspace, proposal)?
+    else {
+        return Err(invalid(format!(
+            "no merge proposal `{proposal}` in this workspace"
+        )));
+    };
+    if record.status != "PROPOSED" {
+        return Err(invalid("this merge proposal was already decided"));
+    }
+    let proposed = [record.one_now.as_str(), record.other_now.as_str()];
+    let merged = [merge.kept.as_str(), merge.merged.as_str()];
+    if !(proposed == merged || proposed == [merged[1], merged[0]]) {
+        return Err(invalid("this merge proposal is about two other entities"));
+    }
+    tx.execute(
+        "UPDATE merge_proposals SET status = 'MERGED', decided_by = ?2, decided_at = ?3
+         WHERE id = ?1",
+        params![proposal, merge.by, now.unix_millis()],
+    )?;
+    Ok(())
+}
+
+/// The statements of names that confirming `stored`, a proposal of run `run` resting on
+/// `sources`, confirms with it (Silviu, 13 Dec 2026, M8 T8.7): the run's own INFERRED statements
+/// of its two ends' names from a document version the relation rests on, not confirmed yet. A
+/// name the run stated from another document, or another run's statement, is not among them. As
+/// (statement id, the entity it was recorded on).
+fn names_to_confirm(
+    tx: &Connection,
+    stored: &StoredVersion,
+    run: &str,
+    sources: &[KnowledgeSource],
+) -> Result<Vec<(String, String)>, LedgerError> {
+    let mut documents: Vec<&str> = sources.iter().map(|s| s.source_id.as_str()).collect();
+    documents.sort_unstable();
+    documents.dedup();
+    let mut chosen = Vec::new();
+    for end in [&stored.from, &stored.to] {
+        let statements: Vec<(String, String)> = {
+            let mut statement = tx.prepare_cached(
+                "SELECT n.id, n.source_id FROM entity_names n
+                 WHERE n.entity_id = ?1 AND n.tier = 'INFERRED' AND n.proposed_by_run = ?2
+                   AND NOT EXISTS (
+                     SELECT 1 FROM entity_names c
+                     WHERE c.entity_id = n.entity_id AND c.name = n.name AND c.tier = 'CONFIRMED'
+                       AND c.source_id = n.source_id AND c.passage IS n.passage
+                       AND c.proposed_by_run IS n.proposed_by_run)
+                 ORDER BY n.created_at, n.id",
+            )?;
+            statement
+                .query_map(params![end, run], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        for (statement, source_id) in statements {
+            if documents.binary_search(&source_id.as_str()).is_err() {
+                continue;
+            }
+            chosen.push((statement, end.clone()));
+        }
+    }
+    Ok(chosen)
+}
+
+/// Confirms, with a relation the person confirms, the names `names_to_confirm` chooses: each
+/// such INFERRED statement gets a CONFIRMED one on the same passage, of the same class and
+/// taint. Answers each statement confirmed and its CONFIRMED statement's id.
+fn confirm_names<I: IdSource>(
+    tx: &Connection,
+    stored: &StoredVersion,
+    run: &str,
+    sources: &[KnowledgeSource],
+    ids: &mut I,
+    now: Timestamp,
+) -> Result<Vec<Value>, LedgerError> {
+    let mut confirmed = Vec::new();
+    for (statement, _) in names_to_confirm(tx, stored, run, sources)? {
+        let id = EntityNameId::new(ids).to_string();
+        tx.execute(
+            "INSERT INTO entity_names (id, entity_id, name, tier, data_class, source_id,
+                                       source_row, passage, proposed_by_run, tainted,
+                                       created_at)
+             SELECT ?2, entity_id, name, 'CONFIRMED', data_class, source_id, source_row,
+                    passage, proposed_by_run, tainted, ?3
+             FROM entity_names WHERE id = ?1",
+            params![statement, id, now.unix_millis()],
+        )?;
+        confirmed.push(json!({"statement": statement, "confirmed_as": id}));
+    }
+    Ok(confirmed)
+}
+
+/// The entities, each read as the kept one of its merges, one of whose names confirming the
+/// proposal `version` of `workspace` would confirm (`names_to_confirm`); none for a version that
+/// is not a current proposal of the workspace. What a batch confirmation shows as new (M8 T8.7).
+pub(crate) fn entities_confirmed_with(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    version: &str,
+) -> Result<Vec<String>, LedgerError> {
+    let Some(stored) = stored_version(connection, version)? else {
+        return Ok(Vec::new());
+    };
+    if stored.workspace != workspace.to_string()
+        || stored.status != "CURRENT"
+        || stored.tier != Tier::Inferred.as_str()
+    {
+        return Ok(Vec::new());
+    }
+    let Some(run) = &stored.run else {
+        return Ok(Vec::new());
+    };
+    let sources = sources_of(connection, version)?;
+    let mut entities = Vec::new();
+    for (_, entity) in names_to_confirm(connection, &stored, run, &sources)? {
+        let read_as = crate::knowledge_read::resolve(connection, &entity)?;
+        if !entities.contains(&read_as) {
+            entities.push(read_as);
+        }
+    }
+    Ok(entities)
 }
 
 /// The person undoes a merge: both entities are read apart again. `knowledge.merge_undone`.

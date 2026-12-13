@@ -7,6 +7,7 @@ import {
   type KnowledgeImportPlanView,
   type KnowledgeSchemaView,
 } from "./core";
+import { EntitiesCard, EntityPage, ReviewCard } from "./KnowledgeReview";
 import { usePolled } from "./poll";
 import { Facts, Glyph, Pill } from "./ui";
 import { dataClassText, describe, localTime, plural } from "./words";
@@ -17,7 +18,8 @@ import { dataClassText, describe, localTime, plural } from "./words";
 // them" (SOURCE): the person maps its columns by their headers, previews what the rows make and
 // which they refuse, and imports. Core reads the document, with no model; the import is completed
 // only in the native confirmation, which shows Core's own preview. Every count shown is Core's
-// answer; a cell's text is the document's.
+// answer; a cell's text is the document's. Since M8 T8.7 the page starts with what waits for the
+// person (KnowledgeReview.tsx) and lists the entities, each with its page.
 
 /** The most maps of one import (Core's limit). */
 export const MAX_MAPS = 16;
@@ -399,12 +401,20 @@ function ImportCard({ schema }: { schema: KnowledgeSchemaView }) {
   );
 }
 
-export function KnowledgePlace() {
+export function KnowledgePlace({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const schemas = usePolled<{ schemas: KnowledgeSchemaView[] }>("knowledge_schema_list");
   const enabled = (schemas.value?.schemas ?? []).find((schema) => schema.enabled);
+  // M8 T8.7: the entity whose page is open, if any.
+  const [entity, setEntity] = useState<string | null>(null);
   return (
     <div className="stack">
       {schemas.problem && <p role="alert">{`The knowledge schemas could not be read: ${schemas.problem}`}</p>}
+      <ReviewCard schema={enabled} onOpenRun={onOpenRun} />
+      {entity ? (
+        <EntityPage key={entity} id={entity} schema={enabled} onOpenRun={onOpenRun} onOpenEntity={setEntity} onClose={() => setEntity(null)} />
+      ) : (
+        <EntitiesCard schema={enabled} onOpen={setEntity} />
+      )}
       <Schemas listing={schemas.value?.schemas ?? null} onChanged={schemas.reload} />
       {enabled ? (
         <ImportCard key={enabled.digest} schema={enabled} />

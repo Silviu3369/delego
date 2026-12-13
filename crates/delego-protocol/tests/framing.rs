@@ -1216,7 +1216,10 @@ fn round_trip_of_every_message_kind() {
             }],
             more: true,
         }),
-        Message::KnowledgeEntityList(KnowledgeEntityList {}),
+        Message::KnowledgeEntityList(KnowledgeEntityList {
+            kind: Some("SERVER".to_string()),
+            offset: 500,
+        }),
         Message::KnowledgeEntityListing(KnowledgeEntityListing {
             entities: vec![entity_view()],
             more: false,
@@ -1228,6 +1231,8 @@ fn round_trip_of_every_message_kind() {
             entity: entity_view(),
             relations: vec![relation_view()],
             more: false,
+            entities: vec![entity_brief()],
+            documents: vec![document_view()],
         }),
         Message::KnowledgeRelationList(KnowledgeRelationList {
             entity_id: Some("e".to_string()),
@@ -1294,6 +1299,115 @@ fn round_trip_of_every_message_kind() {
         }),
         Message::KnowledgeImported(KnowledgeImported {
             plan: import_plan(),
+        }),
+        Message::KnowledgeReview(KnowledgeReview {}),
+        Message::KnowledgeReviewListing(KnowledgeReviewListing {
+            proposals: vec![relation_view()],
+            proposals_more: false,
+            to_look_at: vec![relation_view()],
+            to_look_at_more: true,
+            merges: vec![KnowledgeMergeProposalView {
+                merge_proposal_id: "m".to_string(),
+                one: "e1".to_string(),
+                other: "e2".to_string(),
+                data_class: "INTERNAL".to_string(),
+                sources: vec![KnowledgeSourceView {
+                    source_id: "s".to_string(),
+                    row: None,
+                    passage: Some(2),
+                }],
+                proposed_by_run: "r".to_string(),
+                tainted: true,
+                status: "PROPOSED".to_string(),
+                already_one: false,
+                created_at_ms: 1,
+            }],
+            merges_more: false,
+            entities: vec![entity_brief()],
+            documents: vec![document_view()],
+        }),
+        Message::KnowledgeDecisionPreview(KnowledgeDecisionPreview {
+            action: "CORRECT".to_string(),
+            relation_version_ids: vec!["v".to_string()],
+            newer_versions: Vec::new(),
+            kind: Some("RUNS_ON".to_string()),
+            from: Some("e1".to_string()),
+            to: Some("e2".to_string()),
+            kept: None,
+            merged: None,
+            merge_proposal_id: None,
+        }),
+        Message::KnowledgeDecisionPreviewed(KnowledgeDecisionPreviewed {
+            decision: KnowledgeDecisionView {
+                action: "CONFIRM".to_string(),
+                count: 2,
+                documents: vec![document_view()],
+                new_entities: vec![entity_brief()],
+                lines: vec![KnowledgeImportLineView {
+                    kind: "RUNS_ON".to_string(),
+                    from: "FreightDesk".to_string(),
+                    to: "HFX-APP01".to_string(),
+                }],
+                corrected: None,
+                kept: None,
+                merged: Some(entity_brief()),
+                tainted: 1,
+                data_class: "INTERNAL".to_string(),
+                digest: "ab".repeat(32),
+            },
+        }),
+        Message::KnowledgeConfirm(KnowledgeConfirm {
+            relation_version_ids: vec!["v1".to_string(), "v2".to_string()],
+            confirmed: Some(serde_json::json!({"change": "knowledge.confirm"})),
+        }),
+        Message::KnowledgeLook(KnowledgeLook {
+            relation_version_ids: vec!["v1".to_string()],
+            newer_versions: vec!["d2".to_string()],
+            confirmed: None,
+        }),
+        Message::KnowledgeCorrect(KnowledgeCorrect {
+            relation_version_id: "v".to_string(),
+            kind: "RUNS_ON".to_string(),
+            from: "e1".to_string(),
+            to: "e2".to_string(),
+            confirmed: None,
+        }),
+        Message::KnowledgeReject(KnowledgeReject {
+            relation_version_id: "v".to_string(),
+        }),
+        Message::KnowledgeDecided(KnowledgeDecided {
+            relations: vec![relation_view()],
+        }),
+        Message::KnowledgeMerge(KnowledgeMerge {
+            kept: "e1".to_string(),
+            merged: "e2".to_string(),
+            merge_proposal_id: Some("m".to_string()),
+            confirmed: None,
+        }),
+        Message::KnowledgeMergeUndo(KnowledgeMergeUndo {
+            merged: "e2".to_string(),
+        }),
+        Message::KnowledgeMerged(KnowledgeMerged {
+            merge_id: "g".to_string(),
+            kept: "e1".to_string(),
+            merged: "e2".to_string(),
+            undone: true,
+        }),
+        Message::KnowledgeMergeReject(KnowledgeMergeReject {
+            merge_proposal_id: "m".to_string(),
+        }),
+        Message::KnowledgeMergeProposalRejected(KnowledgeMergeProposalRejected {
+            merge_proposal_id: "m".to_string(),
+        }),
+        Message::KnowledgeRelated(KnowledgeRelated {
+            source_id: Some("s".to_string()),
+            run_id: None,
+        }),
+        Message::KnowledgeRelatedListing(KnowledgeRelatedListing {
+            relations: vec![relation_view()],
+            more: true,
+            entities: vec![entity_brief()],
+            documents: vec![document_view()],
         }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
@@ -1921,6 +2035,25 @@ fn relation_view() -> KnowledgeRelationView {
         schema_digest: "ab".repeat(32),
         created_at_ms: 2,
         needs_look: true,
+        newer_versions: vec!["s2".to_string()],
+    }
+}
+
+fn entity_brief() -> KnowledgeEntityBriefView {
+    KnowledgeEntityBriefView {
+        entity_id: "e2".to_string(),
+        kind: "SERVER".to_string(),
+        name: "HFX-APP01".to_string(),
+        proposed_only: true,
+    }
+}
+
+fn document_view() -> KnowledgeDocumentView {
+    KnowledgeDocumentView {
+        source_id: "s".to_string(),
+        name: "it-notes.md".to_string(),
+        version: 2,
+        data_class: "INTERNAL".to_string(),
     }
 }
 

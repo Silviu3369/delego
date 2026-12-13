@@ -12,6 +12,7 @@ pub mod knowledge;
 pub mod knowledge_import;
 pub mod knowledge_propose;
 pub mod knowledge_read;
+pub mod knowledge_review;
 pub mod knowledge_schema;
 pub mod leases;
 pub mod memory;
@@ -66,6 +67,13 @@ pub use knowledge_read::{
     EntityRecord, EntityRelationRecord, NameRecord, NameStatementRecord, enabled_knowledge_schema,
     knowledge_entities, knowledge_entity, knowledge_relation_versions, knowledge_relations,
     knowledge_schemas,
+};
+pub use knowledge_review::{
+    Listed, MergeProposalRecord, RELATED_KNOWLEDGE_MAX, REVIEW_MAX, RelationLook,
+    knowledge_entities_confirmed_with, knowledge_merge_of, knowledge_merge_proposal,
+    knowledge_merge_proposals, knowledge_proposed_by, knowledge_relation_version,
+    knowledge_resting_on, knowledge_to_look_at, knowledge_waiting, look_at_relations,
+    reject_merge_proposal,
 };
 pub use knowledge_schema::{
     End, EntityKind, Impact, KNOWLEDGE_SCHEMA_MAX_BYTES, KnowledgeSchema, RelationKind,

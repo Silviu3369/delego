@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-entity-list"
+description = "Enables the knowledge_entity_list command without any pre-configured scope."
+commands.allow = ["knowledge_entity_list"]
+
+[[permission]]
+identifier = "deny-knowledge-entity-list"
+description = "Denies the knowledge_entity_list command without any pre-configured scope."
+commands.deny = ["knowledge_entity_list"]

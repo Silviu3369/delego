@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.merge_undo` (M8 T8.7): the person undoes the merge that made entity\n`merged` read as another. Both are read apart again: it narrows, so any client may send it.",
+  "properties": {
+    "merged": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "merged"
+  ],
+  "title": "KnowledgeMergeUndo",
+  "type": "object"
+}

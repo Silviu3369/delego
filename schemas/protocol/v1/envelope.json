@@ -197,7 +197,23 @@
         "knowledge.import_preview",
         "knowledge.import_previewed",
         "knowledge.import",
-        "knowledge.imported"
+        "knowledge.imported",
+        "knowledge.review",
+        "knowledge.review_listing",
+        "knowledge.decision_preview",
+        "knowledge.decision_previewed",
+        "knowledge.confirm",
+        "knowledge.look",
+        "knowledge.correct",
+        "knowledge.reject",
+        "knowledge.decided",
+        "knowledge.merge",
+        "knowledge.merge_undo",
+        "knowledge.merged",
+        "knowledge.merge_reject",
+        "knowledge.merge_proposal_rejected",
+        "knowledge.related",
+        "knowledge.related_listing"
       ],
       "type": "string"
     }

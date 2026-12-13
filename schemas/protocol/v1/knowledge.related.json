@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.related` (M8 T8.7; ADR-035, 13): the organization's relations resting on\ndocument version `source_id`, or those run `run_id` proposed, as they stand now; exactly one\nof the two. Answered with `knowledge.related_listing`.",
+  "properties": {
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "KnowledgeRelated",
+  "type": "object"
+}

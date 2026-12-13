@@ -16,6 +16,7 @@ mod diagnostics;
 mod first_party;
 mod grants;
 mod knowledge;
+mod knowledge_decide;
 mod lanes;
 mod library;
 mod memory;

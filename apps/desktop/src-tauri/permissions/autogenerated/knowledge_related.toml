@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-related"
+description = "Enables the knowledge_related command without any pre-configured scope."
+commands.allow = ["knowledge_related"]
+
+[[permission]]
+identifier = "deny-knowledge-related"
+description = "Denies the knowledge_related command without any pre-configured scope."
+commands.deny = ["knowledge_related"]

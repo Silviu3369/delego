@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-reject"
+description = "Enables the knowledge_reject command without any pre-configured scope."
+commands.allow = ["knowledge_reject"]
+
+[[permission]]
+identifier = "deny-knowledge-reject"
+description = "Denies the knowledge_reject command without any pre-configured scope."
+commands.deny = ["knowledge_reject"]

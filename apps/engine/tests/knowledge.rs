@@ -232,6 +232,7 @@ fn q25_entities_and_relations_read_through_ctl_as_recorded() {
             kept: app01.clone(),
             merged: spelled.clone(),
             by: "silviu".to_string(),
+            proposal: None,
         },
         event(),
         now(),

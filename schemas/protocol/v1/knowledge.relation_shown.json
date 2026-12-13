@@ -39,6 +39,13 @@
           "description": "A current version whose document has a newer version since it was last decided.",
           "type": "boolean"
         },
+        "newer_versions": {
+          "description": "The newest version of each such document (M8 T8.7): what a look is against.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "proposed_by_run": {
           "type": [
             "string",

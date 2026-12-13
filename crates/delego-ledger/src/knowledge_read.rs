@@ -76,6 +76,9 @@ pub struct EntityRelationRecord {
     pub created_at: Timestamp,
     /// A current version whose document changed since it was last decided (ADR-035, 10).
     pub needs_look: bool,
+    /// For each document it needs a look for, that document's newest version (a source id),
+    /// by the document's origin (M8 T8.7). Empty when it needs none.
+    pub newer_versions: Vec<String>,
 }
 
 fn corrupt(what: &str) -> LedgerError {
@@ -164,44 +167,62 @@ pub(crate) fn relation_sources(
         .collect()
 }
 
-/// Whether relation version `version` (of relation `relation_id`) needs a look (ADR-035, 10): a
+/// The documents relation version `version` (of relation `relation_id`) needs a look for
+/// (ADR-035, 10), each as its newest version's source id, in the order of their origins: a
 /// document it rests on got a newer version, added after the relation was last decided for that
 /// document, than the newest version of it the relation rests on. Each document counts on its
 /// own (independent review of T8.4, finding 5), and so does its time (independent review of
 /// T8.5, finding 1): the time a document's rows were decided is when the relation first rested
-/// on that version of it, or `person_since`, the person's own decision on the relation, when that
-/// is later. An import of another document states the relation again but decides nothing about
-/// this one, so it clears no look this one owes.
-fn needs_look(
+/// on that version of it or `person_since` (the person's own decision on the relation),
+/// whichever is later. The person's look at the relation for that document (M8 T8.7) clears
+/// the versions up to the newest one it was shown, compared by version, not by time, so a clock
+/// that went back hides no later version (independent review of T8.7, finding 1). An import of
+/// another document states the relation again but decides nothing about this one, so it clears
+/// no look this one owes.
+pub(crate) fn stale_documents(
     connection: &Connection,
     version: &str,
     relation_id: &str,
     person_since: i64,
-) -> Result<bool, LedgerError> {
-    let stale: bool = connection.query_row(
-        "SELECT EXISTS (
-           SELECT 1 FROM entity_relation_sources rs JOIN sources used ON used.id = rs.source_id
-           WHERE rs.relation_version = ?1
-             -- `used` is the newest version of its document that this version rests on.
-             AND NOT EXISTS (
-               SELECT 1 FROM entity_relation_sources rs2 JOIN sources other
-                 ON other.id = rs2.source_id
-               WHERE rs2.relation_version = ?1
-                 AND other.workspace_id = used.workspace_id AND other.origin = used.origin
-                 AND other.version > used.version)
-             -- A newer version of that document, added after it was decided.
-             AND EXISTS (
-               SELECT 1 FROM sources later
-               WHERE later.workspace_id = used.workspace_id AND later.origin = used.origin
-                 AND later.version > used.version
-                 AND later.fetched_at > MAX(?3, (
-                   SELECT MIN(first.created_at) FROM entity_relations first
-                   JOIN entity_relation_sources rs3 ON rs3.relation_version = first.id
-                   WHERE first.relation_id = ?2 AND rs3.source_id = used.id))))",
-        params![version, relation_id, person_since],
-        |row| row.get(0),
+) -> Result<Vec<String>, LedgerError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT used.origin, (
+           SELECT newest.id FROM sources newest
+           WHERE newest.workspace_id = used.workspace_id AND newest.origin = used.origin
+           ORDER BY newest.version DESC LIMIT 1)
+         FROM entity_relation_sources rs JOIN sources used ON used.id = rs.source_id
+         WHERE rs.relation_version = ?1
+           -- `used` is the newest version of its document that this version rests on.
+           AND NOT EXISTS (
+             SELECT 1 FROM entity_relation_sources rs2 JOIN sources other
+               ON other.id = rs2.source_id
+             WHERE rs2.relation_version = ?1
+               AND other.workspace_id = used.workspace_id AND other.origin = used.origin
+               AND other.version > used.version)
+           -- A newer version of that document, added after it was decided, and newer than the
+           -- newest version of it the person was shown when they last looked.
+           AND EXISTS (
+             SELECT 1 FROM sources later
+             WHERE later.workspace_id = used.workspace_id AND later.origin = used.origin
+               AND later.version > used.version
+               AND later.fetched_at > MAX(?3, (
+                 SELECT MIN(first.created_at) FROM entity_relations first
+                 JOIN entity_relation_sources rs3 ON rs3.relation_version = first.id
+                 WHERE first.relation_id = ?2 AND rs3.source_id = used.id))
+               AND later.version > COALESCE((
+                 SELECT MAX(seen.version) FROM entity_relation_looks look
+                 JOIN sources seen ON seen.id = look.source_id
+                 WHERE look.relation_id = ?2 AND look.workspace_id = used.workspace_id
+                   AND look.origin = used.origin), 0))
+         GROUP BY used.origin
+         ORDER BY used.origin",
     )?;
-    Ok(stale)
+    let newest = statement
+        .query_map(params![version, relation_id, person_since], |row| {
+            row.get::<_, String>(1)
+        })?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(newest)
 }
 
 /// A relation version as stored: named fields, so no two columns can be swapped silently.
@@ -274,8 +295,11 @@ pub(crate) fn read_relation(
         Tier::Source => i64::MIN,
         Tier::Inferred | Tier::Confirmed => stored.decided_at.unwrap_or(stored.created_at),
     };
-    let look = status == RelationStatus::Current
-        && needs_look(connection, &stored.id, &stored.relation_id, person_since)?;
+    let newer_versions = if status == RelationStatus::Current {
+        stale_documents(connection, &stored.id, &stored.relation_id, person_since)?
+    } else {
+        Vec::new()
+    };
     let record = EntityRelationRecord {
         sources: relation_sources(connection, &stored.id)?,
         from: resolve(connection, &stored.from)?,
@@ -288,7 +312,8 @@ pub(crate) fn read_relation(
         by_person: stored.by_person == 1,
         decided_at: stored.decided_at.map(Timestamp::from_unix_millis),
         created_at: Timestamp::from_unix_millis(stored.created_at),
-        needs_look: look,
+        needs_look: !newer_versions.is_empty(),
+        newer_versions,
         id: stored.id,
         relation_id: stored.relation_id,
         kind: stored.kind,
@@ -403,7 +428,7 @@ fn entity_record(
 }
 
 /// Whether entity `id` belongs to `workspace`.
-fn of_workspace(
+pub(crate) fn of_workspace(
     connection: &Connection,
     workspace: WorkspaceId,
     id: &str,
@@ -485,7 +510,7 @@ pub fn knowledge_entity(
 }
 
 /// Whether a reader of `ceiling` in `workspace` may see `record`: its class and both its ends.
-fn relation_visible(
+pub(crate) fn relation_visible(
     connection: &Connection,
     record: &EntityRelationRecord,
     ceiling: DataClass,

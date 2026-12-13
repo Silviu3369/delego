@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "KnowledgeDecisionView": {
+      "additionalProperties": false,
+      "description": "What a decision would do (M8 T8.7), as the native confirmation shows it.",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "corrected": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeImportLineView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`CORRECT`: the person's statement, in place of `lines[0]`."
+        },
+        "count": {
+          "description": "The relations decided (`MERGE`: those of the two entities).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "data_class": {
+          "description": "The highest class among them (`MERGE`: and its run's proposal).",
+          "type": "string"
+        },
+        "digest": {
+          "description": "SHA-256 of the decision's [`crate::change_subject`] as JSON, lower-case hex: the exact\nset the confirmation binds.",
+          "type": "string"
+        },
+        "documents": {
+          "description": "The document versions they rest on; for `LOOK`, the newer versions the person says they\nstill hold against; for `MERGE`, those its run's proposal rests on.",
+          "items": {
+            "$ref": "#/$defs/KnowledgeDocumentView"
+          },
+          "type": "array"
+        },
+        "kept": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeEntityBriefView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`MERGE`: the entity kept and the one read as it from then on."
+        },
+        "lines": {
+          "description": "At most 10 of the relations, by the names of their ends, in Core's order: those a run\nthat had read untrusted content proposed first.",
+          "items": {
+            "$ref": "#/$defs/KnowledgeImportLineView"
+          },
+          "type": "array"
+        },
+        "merged": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeEntityBriefView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "new_entities": {
+          "description": "`CONFIRM`: the entities only proposals name, whose names are confirmed with them.",
+          "items": {
+            "$ref": "#/$defs/KnowledgeEntityBriefView"
+          },
+          "type": "array"
+        },
+        "tainted": {
+          "description": "How many of them a run that had read untrusted content proposed; for `MERGE`, 1 when\nits run's proposal is such a run's.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "count",
+        "documents",
+        "new_entities",
+        "lines",
+        "tainted",
+        "data_class",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "KnowledgeDocumentView": {
+      "additionalProperties": false,
+      "description": "A document version a knowledge record rests on, as a window names it (M8 T8.7).",
+      "properties": {
+        "data_class": {
+          "type": "string"
+        },
+        "name": {
+          "description": "Its file name, without its folder.",
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_id",
+        "name",
+        "version",
+        "data_class"
+      ],
+      "type": "object"
+    },
+    "KnowledgeEntityBriefView": {
+      "additionalProperties": false,
+      "description": "An entity as a list names it (M8 T8.7): its kind and the first of its names a window may\nsee, words from documents.",
+      "properties": {
+        "entity_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "proposed_only": {
+          "description": "Only proposals name it: no import and no decision of the person yet.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entity_id",
+        "kind",
+        "name",
+        "proposed_only"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportLineView": {
+      "additionalProperties": false,
+      "description": "A relation by the names of its ends.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.decision_previewed` (M8 T8.7).",
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/KnowledgeDecisionView"
+    }
+  },
+  "required": [
+    "decision"
+  ],
+  "title": "KnowledgeDecisionPreviewed",
+  "type": "object"
+}

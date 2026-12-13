@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.merged` (M8 T8.7): a merge made or undone.",
+  "properties": {
+    "kept": {
+      "type": "string"
+    },
+    "merge_id": {
+      "type": "string"
+    },
+    "merged": {
+      "type": "string"
+    },
+    "undone": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "merge_id",
+    "kept",
+    "merged",
+    "undone"
+  ],
+  "title": "KnowledgeMerged",
+  "type": "object"
+}

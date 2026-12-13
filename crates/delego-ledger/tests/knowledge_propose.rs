@@ -1211,6 +1211,7 @@ fn q25_a_merge_proposal_answers_alike_whether_the_person_merged_entities_the_run
                     kept: ids["HFX-DB01"].clone(),
                     merged: ids["HFX-SQL01"].clone(),
                     by: "silviu".to_string(),
+                    proposal: None,
                 },
                 event(),
                 NOW,

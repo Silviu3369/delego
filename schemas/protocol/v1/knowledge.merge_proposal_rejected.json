@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.merge_proposal_rejected` (M8 T8.7).",
+  "properties": {
+    "merge_proposal_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "merge_proposal_id"
+  ],
+  "title": "KnowledgeMergeProposalRejected",
+  "type": "object"
+}

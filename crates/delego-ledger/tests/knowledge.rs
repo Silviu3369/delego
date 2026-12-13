@@ -421,7 +421,7 @@ fn q25_every_change_is_an_event_on_the_workspace_chain() {
         &f.database,
         f.workspace,
         std::slice::from_ref(&inferred.id),
-        vec![EntityRelationId::new(&mut SystemIds)],
+        SystemIds,
         "silviu",
         event(),
         NOW,
@@ -459,6 +459,7 @@ fn q25_every_change_is_an_event_on_the_workspace_chain() {
             kept: server.clone(),
             merged: other_server.clone(),
             by: "silviu".to_string(),
+            proposal: None,
         },
         event(),
         NOW,
@@ -710,10 +711,7 @@ fn q25_no_tier_rises_by_itself() {
             &f.database,
             f.workspace,
             versions,
-            versions
-                .iter()
-                .map(|_| EntityRelationId::new(&mut SystemIds))
-                .collect(),
+            SystemIds,
             "silviu",
             event(),
             NOW,
@@ -1326,6 +1324,38 @@ fn q25_a_correction_supersedes_and_the_words_are_the_persons() {
         ),
         "does not join",
     );
+    // An entity already read as another is never an end the person states: the confirmation
+    // names the one kept (independent review of T8.7, finding 3).
+    let twin = entity(
+        &f,
+        f.workspace,
+        "SERVER",
+        "HFX-APP02B",
+        imported(vec![row("servers-v1", 5)]),
+    );
+    merge_entities(
+        &f.database,
+        EntityMerge {
+            workspace: f.workspace,
+            id: EntityMergeId::new(&mut SystemIds),
+            kept: other.clone(),
+            merged: twin.clone(),
+            by: "silviu".to_string(),
+            proposal: None,
+        },
+        event(),
+        NOW,
+    )
+    .expect("merged");
+    refused(
+        correct_relation(
+            &f.database,
+            correction(&made.id, "RUNS_ON", &application, &twin),
+            event(),
+            NOW,
+        ),
+        "merged into another",
+    );
     let corrected = correct_relation(
         &f.database,
         correction(&made.id, "RUNS_ON", &application, &other),
@@ -1430,6 +1460,7 @@ fn q25_only_the_person_merges_and_a_merge_can_be_undone() {
                 kept: kept.to_string(),
                 merged: merged.to_string(),
                 by: "silviu".to_string(),
+                proposal: None,
             },
             event(),
             NOW,
@@ -1625,6 +1656,7 @@ fn q25_a_long_chain_of_merges_reads_as_its_last_entity() {
                 kept: pair[1].clone(),
                 merged: pair[0].clone(),
                 by: "silviu".to_string(),
+                proposal: None,
             },
             event(),
             NOW,
@@ -1864,7 +1896,7 @@ fn q25_a_confirmation_needs_its_kind_in_the_enabled_schema() {
             &f.database,
             f.workspace,
             std::slice::from_ref(&proposal.id),
-            vec![EntityRelationId::new(&mut SystemIds)],
+            SystemIds,
             "silviu",
             event(),
             NOW,
@@ -1898,7 +1930,7 @@ fn q25_a_confirmation_needs_its_kind_in_the_enabled_schema() {
             &f.database,
             f.workspace,
             std::slice::from_ref(&proposal.id),
-            vec![EntityRelationId::new(&mut SystemIds)],
+            SystemIds,
             "silviu",
             event(),
             NOW,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-correct"
+description = "Enables the knowledge_correct command without any pre-configured scope."
+commands.allow = ["knowledge_correct"]
+
+[[permission]]
+identifier = "deny-knowledge-correct"
+description = "Denies the knowledge_correct command without any pre-configured scope."
+commands.deny = ["knowledge_correct"]

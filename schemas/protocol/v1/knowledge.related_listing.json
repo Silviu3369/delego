@@ -1,0 +1,236 @@
+{
+  "$defs": {
+    "KnowledgeDocumentView": {
+      "additionalProperties": false,
+      "description": "A document version a knowledge record rests on, as a window names it (M8 T8.7).",
+      "properties": {
+        "data_class": {
+          "type": "string"
+        },
+        "name": {
+          "description": "Its file name, without its folder.",
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_id",
+        "name",
+        "version",
+        "data_class"
+      ],
+      "type": "object"
+    },
+    "KnowledgeEntityBriefView": {
+      "additionalProperties": false,
+      "description": "An entity as a list names it (M8 T8.7): its kind and the first of its names a window may\nsee, words from documents.",
+      "properties": {
+        "entity_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "proposed_only": {
+          "description": "Only proposals name it: no import and no decision of the person yet.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entity_id",
+        "kind",
+        "name",
+        "proposed_only"
+      ],
+      "type": "object"
+    },
+    "KnowledgeRelationView": {
+      "additionalProperties": false,
+      "description": "A version of a relation as a window may see it (M8 T8.4): its ends as the entities they are\nread as now.",
+      "properties": {
+        "by_person": {
+          "description": "A correction: its kind and ends are the person's words.",
+          "type": "boolean"
+        },
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "decided_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "A kind of the knowledge schema.",
+          "type": "string"
+        },
+        "needs_look": {
+          "description": "A current version whose document has a newer version since it was last decided.",
+          "type": "boolean"
+        },
+        "newer_versions": {
+          "description": "The newest version of each such document (M8 T8.7): what a look is against.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "proposed_by_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relation_id": {
+          "description": "The relation, across its versions.",
+          "type": "string"
+        },
+        "relation_version_id": {
+          "description": "This version's id.",
+          "type": "string"
+        },
+        "schema_digest": {
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeSourceView"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "`CURRENT`, `REJECTED` or `SUPERSEDED`.",
+          "type": "string"
+        },
+        "supersedes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tainted": {
+          "type": "boolean"
+        },
+        "tier": {
+          "description": "`SOURCE`, `INFERRED` or `CONFIRMED`.",
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "relation_version_id",
+        "relation_id",
+        "version",
+        "kind",
+        "from",
+        "to",
+        "tier",
+        "status",
+        "data_class",
+        "sources",
+        "tainted",
+        "by_person",
+        "schema_digest",
+        "created_at_ms",
+        "needs_look"
+      ],
+      "type": "object"
+    },
+    "KnowledgeSourceView": {
+      "additionalProperties": false,
+      "description": "Where in a document version a statement of the entity layer is (M8 T8.4): a row of a table\n(row 1 is its header) or a passage, never both.",
+      "properties": {
+        "passage": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.related_listing` (M8 T8.7): at most 50 relations, as the relationship\nview's lists, none above what a window may show.",
+  "properties": {
+    "documents": {
+      "items": {
+        "$ref": "#/$defs/KnowledgeDocumentView"
+      },
+      "type": "array"
+    },
+    "entities": {
+      "items": {
+        "$ref": "#/$defs/KnowledgeEntityBriefView"
+      },
+      "type": "array"
+    },
+    "more": {
+      "description": "Whether there were more than these.",
+      "type": "boolean"
+    },
+    "relations": {
+      "items": {
+        "$ref": "#/$defs/KnowledgeRelationView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "relations",
+    "more",
+    "entities",
+    "documents"
+  ],
+  "title": "KnowledgeRelatedListing",
+  "type": "object"
+}

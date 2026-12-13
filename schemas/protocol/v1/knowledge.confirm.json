@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.confirm` (M8 T8.7; ADR-035, 2): the person confirms the proposals\n`relation_version_ids`, and with them the names their runs stated from the same documents.\nThe desktop's native confirmation completes it; `ctl` only in development builds.",
+  "properties": {
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
+    },
+    "relation_version_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "relation_version_ids"
+  ],
+  "title": "KnowledgeConfirm",
+  "type": "object"
+}

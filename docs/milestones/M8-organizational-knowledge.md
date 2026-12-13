@@ -427,6 +427,55 @@ Done when: its tests pass on every protocol family's fake server.
 
 Done when: its tests pass, the UI suite included.
 
+**Status (13 Dec 2026).** Done. `architecture.md` §13.5 says what is built, `ux.md` §4.7 the page and `security.md` §5.3 the confirmations.
+- **Decided at the start** (Silviu, 13 Dec 2026, each as recommended; ADR-035's history says so):
+  - a correction changes a relation's kind and its two ends, chosen among the entities Delego records; when the right entity does not exist, the person rejects the proposal;
+  - the names only a task stated are confirmed with the relation, and the batch's confirmation lists these new entities;
+  - "Needs a look" is cleared by "Still holds N…" in the native confirmation, in batches per document;
+  - ADR-035 (13)'s Related groups are built now: a document's "Related" gains the organization's relations resting on it, a run's the relations it proposed, at most 50, nothing SECRET.
+- **Built.**
+  - **Ledger:**
+    - `knowledge_review` (new): what waits for the person (proposals, relations that need a look, merge proposals), each at most 500 with `more`; the person's look (`look_at_relations`, `RelationLook`); a merge proposal rejected; Related's two groups, at most 50.
+    - In `knowledge`: confirming a batch (`confirm_relations`) with the names its run stated from the same documents; deciding a merge proposal with the merge; a correction's ends as they are read.
+    - In `knowledge_read`: a relation's newer versions, per document, compared with the person's last look by version.
+    - Migration 0037: `entity_relation_looks`, the person's look per relation and document.
+  - **Protocol:** 16 kinds (211 in all): the review, the entity list with `kind` and `offset`, Related's knowledge, the decision preview, and the decisions. A look names the newer versions it was shown.
+  - **Core:** `knowledge_decide`. Its own gate, `may_decide`: the decision is checked through its preview first, a confirmation of another decision is refused, from the desktop only with the native confirmation, from `ctl` only in development builds. `ctl knowledge entities|review|related|decision|confirm|look|correct|reject|merge|merge-undo|merge-reject`.
+  - **Shell and desktop:** 12 commands. Confirming, a look, a correction and a merge open the native confirmation, drawn from Core's preview of the exact set with its digest; rejecting and undoing do not.
+  - **Window:** Library → Knowledge (`KnowledgeReview.tsx`): "Proposed, waiting for your yes" grouped by document, "Entities proposed to be one", "Needs a look", the entities by kind (500 a page) and an entity's page with its names, its relations by tier, their rows or passages, "Open the task that proposed it", "Related", "Merge with…" and "Undo the merge of …". A document's and a run's "Related" gain their knowledge.
+- **Tests.**
+  - `cargo test -p delego-ledger --test knowledge_review`: 8 tests, all `q25_*`:
+    - confirming confirms the names its run stated from its document, and only those;
+    - a CONFIRMED relation that repeats a SOURCE one stands beside it;
+    - a look clears each document the person saw and changes nothing else; it holds only for the versions shown; only for a decided relation of the workspace that needs one;
+    - merge proposals decided only by the person, and one whose entities are already one said so;
+    - Related's groups, bounded.
+  - Core's unit tests in `knowledge_decide` (8, Q8's part): the window alone never decides; a confirmation of another set is refused; a decision its preview refuses is refused before anyone is asked; a look whose document changed while it was shown is refused; a correction to an entity merged into another is refused; the preview's new entities, documents, order and a merge's proposal.
+  - `cargo test -p delego-engine --features dev-approvals,dev-fakes --test knowledge_decide`: the review through `ctl`, end to end on a fake model's proposals: previews and digests, a batch confirmed, a rejection, a correction, merges and their undoing, Related, a new version looked at.
+  - The shell's rendering and refusals (3 tests), the desktop's commands through Tauri's IPC (`q08_command_surface`, 23 tests), 8 fast tests (`knowledgeReview.test.tsx`), and the real window (`t87_proposals_are_confirmed_in_batches_in_the_window`, in `ci/ui-suite.sh`): two proposals confirmed after "Not now", one rejected, two entities merged and a merge proposal rejected, a new version looked at, a correction, a merge undone.
+  - Also: `delego-ledger`'s `knowledge` tests (18, with a correction to an entity merged into another refused), Q16's migration tests up to 0037, and T8.4's to T8.6's tests, which still pass.
+- **Broken on purpose.**
+  - **Ledger: 14 rules broken one at a time; 13 failed a test.** The one that failed none: a list's own check of the workspace, since every query that feeds it already keeps to the workspace; it stays as a second guard.
+  - **Core: 7 rules, all 7 failed a test:** no check before asking; another decision's confirmation taken; the window alone decides; `ctl` decides in a release build; the ids in the order ticked; a SOURCE relation confirmed; new entities not only proposed.
+  - **The review's fixes: 10 broken one at a time, all 10 failed a test** (one, a merge proposal's class, only after its test gave the proposal a higher class than the relations'), plus the ledger's two (a look's versions not checked; looks compared by time).
+- **Independent review** (`docs/review/security-review.md`).
+  - **Who and what:** an agent that did not write the change and started without its author's context, on the working tree over `10d1f7b`. It read the ledger's review, confirmations, looks and merges, migration 0037, Core's gate and previews, the change subjects, the shell's confirmation and the desktop's commands.
+  - **Verdict:** the binding of a confirmation to its exact set, the confirmation's words from Core only, workspace isolation and classes, one transaction per decision, the names confirmed with a batch, looks and merge proposals are sound. It found 5 problems, 1 important and 4 minor, none critical.
+  - Each one was verified, and each was real:
+
+  | # | Severity | Finding | What became of it |
+  |---|---|---|---|
+  | 1 | Important | "Still holds" was bound to the relations only. The ledger recorded the newest version at the time of writing and cleared by time, so a version added while the confirmation was open was cleared without being shown; a clock that went back could hide one too. | Fixed: a look names the newer versions it was shown, in its message and its confirmation's subject; Core's preview and the ledger refuse it unless they are exactly those needed then; looks are compared by version. Tests: a version added while it was shown, through the ledger, Core and `ctl`; a version added with the clock gone back. |
+  | 2 | Minor | A merge's confirmation hid its run's proposal: no taint, the class PUBLIC, no documents. | Fixed: the proposal's taint, class and documents, shown as the others show theirs. Test: a tainted CONFIDENTIAL proposal. |
+  | 3 | Minor | A correction to an entity merged into another showed the kept one but recorded the other. | Fixed: refused in Core's preview and in the ledger, as a merge already was. Tests: both. |
+  | 4 | Minor | The confirmation's text was unbounded (1,000 names, every document), the taint and class came after the lists, and the window's order chose which relations were named. | Fixed: at most 10 entities and 10 documents, then how many more; the question names "N documents" when there are several; the taint and class first; Core orders the relations, those of a run that had read untrusted content first. Tests: 1,000 entities and 50 documents; the same set in two orders. |
+  | 5 | Minor | `decision_preview` was one long function, which hid finding 2. | Fixed: one function per decision, and a shared one for what a confirmation shows. |
+
+  - **Noted, not a finding:** rejecting a relation (also a SOURCE or CONFIRMED one) and undoing a merge complete from the window alone, as narrowing (ADR-035, 2): a compromised window could quietly take relations out of answers, and a rejected SOURCE relation stays rejected when its table is imported again (T8.5's finding 2). This is as ADR-035 decided; Silviu was told.
+- **For later tasks.**
+  - **T8.8:** `graph.neighbours` reads relations as merges make them read, and a run that reads a tainted name or relation is tainted (from T8.5 and T8.6).
+  - **T8.9:** W5's scripted person confirms the true proposals in batches through `ctl`, as `knowledge_decide`'s test does for one document; a look names the versions `knowledge review` shows.
+
 ## T8.8 — `graph.neighbours` and the impact skill
 
 - **The tool.** `graph.neighbours` (R1), from an entity:

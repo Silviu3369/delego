@@ -25,14 +25,15 @@ use delego_ledger::{
     ImportRequest, KnowledgeSource, LedgerError, SchemaRecord,
 };
 use delego_protocol::{
-    ErrorCode, KnowledgeChangedLineView, KnowledgeEntityListing, KnowledgeEntityShow,
-    KnowledgeEntityShown, KnowledgeEntityView, KnowledgeImport, KnowledgeImportLineView,
-    KnowledgeImportMap, KnowledgeImportPlanView, KnowledgeImportPreview, KnowledgeImportPreviewed,
-    KnowledgeImportRowView, KnowledgeImported, KnowledgeKindPairView, KnowledgeNameStatementView,
-    KnowledgeNameView, KnowledgeRefusedRowView, KnowledgeRelationKindView, KnowledgeRelationList,
-    KnowledgeRelationListing, KnowledgeRelationShow, KnowledgeRelationShown, KnowledgeRelationView,
-    KnowledgeSchemaAdd, KnowledgeSchemaAdded, KnowledgeSchemaEnable, KnowledgeSchemaListing,
-    KnowledgeSchemaView, KnowledgeSourceView, Message,
+    ErrorCode, KnowledgeChangedLineView, KnowledgeEntityList, KnowledgeEntityListing,
+    KnowledgeEntityShow, KnowledgeEntityShown, KnowledgeEntityView, KnowledgeImport,
+    KnowledgeImportLineView, KnowledgeImportMap, KnowledgeImportPlanView, KnowledgeImportPreview,
+    KnowledgeImportPreviewed, KnowledgeImportRowView, KnowledgeImported, KnowledgeKindPairView,
+    KnowledgeNameStatementView, KnowledgeNameView, KnowledgeRefusedRowView,
+    KnowledgeRelationKindView, KnowledgeRelationList, KnowledgeRelationListing,
+    KnowledgeRelationShow, KnowledgeRelationShown, KnowledgeRelationView, KnowledgeSchemaAdd,
+    KnowledgeSchemaAdded, KnowledgeSchemaEnable, KnowledgeSchemaListing, KnowledgeSchemaView,
+    KnowledgeSourceView, Message,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{OptionalExtension, params};
@@ -41,7 +42,7 @@ use std::path::Path;
 pub type Refusal = (ErrorCode, String);
 
 /// The highest class a client of Core is shown: never `SECRET`.
-const CLIENT_CEILING: DataClass = DataClass::Confidential;
+pub(crate) const CLIENT_CEILING: DataClass = DataClass::Confidential;
 
 /// The most entities or relations one answer lists; `more` says there were others
 /// (independent review of T8.4, finding 10: an answer never grows with the workspace). Paging
@@ -60,26 +61,26 @@ const SCHEMA_MAX_BYTES: u64 = 64 * 1024;
 /// The largest document an import reads: Library's own limit for a document.
 const IMPORT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-fn internal(error: impl std::fmt::Display) -> Refusal {
+pub(crate) fn internal(error: impl std::fmt::Display) -> Refusal {
     (ErrorCode::Internal, error.to_string())
 }
 
-fn invalid(reason: impl Into<String>) -> Refusal {
+pub(crate) fn invalid(reason: impl Into<String>) -> Refusal {
     (ErrorCode::InvalidBody, reason.into())
 }
 
-fn event() -> EventId {
+pub(crate) fn event() -> EventId {
     EventId::new(&mut SystemIds)
 }
 
-fn refusal(error: LedgerError) -> Refusal {
+pub(crate) fn refusal(error: LedgerError) -> Refusal {
     match error {
         LedgerError::InvalidOperation(reason) => (ErrorCode::InvalidBody, reason),
         other => internal(other),
     }
 }
 
-fn source_view(source: &KnowledgeSource) -> KnowledgeSourceView {
+pub(crate) fn source_view(source: &KnowledgeSource) -> KnowledgeSourceView {
     let (row, passage) = match source.at {
         At::Row(row) => (Some(row), None),
         At::Passage(passage) => (None, Some(passage)),
@@ -146,6 +147,7 @@ pub fn relation_view(record: &EntityRelationRecord) -> KnowledgeRelationView {
         schema_digest: record.schema_digest.clone(),
         created_at_ms: record.created_at.unix_millis(),
         needs_look: record.needs_look,
+        newer_versions: record.newer_versions.clone(),
     }
 }
 
@@ -178,11 +180,21 @@ fn schema_view(record: &SchemaRecord) -> KnowledgeSchemaView {
     }
 }
 
-/// `knowledge.entity_list`: every entity of the workspace a client may see.
-pub fn entity_list(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {
+/// `knowledge.entity_list`: the entities of the workspace a client may see; since M8 T8.7 only
+/// those of a kind, from an offset, in pages of at most 500.
+pub fn entity_list(
+    database: &Database,
+    workspace: WorkspaceId,
+    asked: &KnowledgeEntityList,
+) -> Result<Message, Refusal> {
     let reader = database.reader().map_err(internal)?;
-    let entities =
-        ledger::knowledge_entities(&reader, workspace, CLIENT_CEILING).map_err(refusal)?;
+    let entities: Vec<EntityRecord> =
+        ledger::knowledge_entities(&reader, workspace, CLIENT_CEILING)
+            .map_err(refusal)?
+            .into_iter()
+            .filter(|entity| asked.kind.as_ref().is_none_or(|kind| &entity.kind == kind))
+            .skip(usize::try_from(asked.offset).unwrap_or(usize::MAX))
+            .collect();
     let (entities, more) = capped(entities);
     Ok(Message::KnowledgeEntityListing(KnowledgeEntityListing {
         entities: entities.iter().map(entity_view).collect(),
@@ -211,10 +223,14 @@ pub fn entity_show(
         ledger::knowledge_relations(&reader, workspace, CLIENT_CEILING, Some(&entity.id))
             .map_err(refusal)?;
     let (relations, more) = capped(relations);
+    let (entities, documents) =
+        crate::knowledge_decide::named_by(&reader, workspace, &entity, &relations)?;
     Ok(Message::KnowledgeEntityShown(KnowledgeEntityShown {
         entity: entity_view(&entity),
         relations: relations.iter().map(relation_view).collect(),
         more,
+        entities,
+        documents,
     }))
 }
 
@@ -374,7 +390,7 @@ fn map_of(map: &KnowledgeImportMap) -> ImportMap {
 }
 
 /// A document's file name, from its recorded origin (`file:<path>`): a window is shown no path.
-fn file_name(origin: &str) -> String {
+pub(crate) fn file_name(origin: &str) -> String {
     let path = origin.strip_prefix("file:").unwrap_or(origin);
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }

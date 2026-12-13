@@ -113,7 +113,11 @@ describe("the Related list", () => {
     calls.answers.set("relations_get", listing());
     render(<RelatedCard kind="RUN" id="r1" />);
     const region = await screen.findByRole("region", { name: "Related" });
-    expect(calls.sent).toEqual([["relations_get", { kind: "RUN", id: "r1" }]]);
+    // M8 T8.7: a run's Related also asks for the relations it proposed.
+    expect(calls.sent).toEqual([
+      ["relations_get", { kind: "RUN", id: "r1" }],
+      ["knowledge_related", { run_id: "r1" }],
+    ]);
     await waitFor(() => expect(within(region).getByRole("heading", { name: "Documents it retrieved" })).toBeTruthy());
     const retrieved = within(region).getByRole("list", { name: "Documents it retrieved" });
     expect(within(retrieved).getAllByRole("listitem").map((li) => li.textContent)).toEqual([

@@ -1,7 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Body of `knowledge.entity_list` (M8 T8.4, ADR-035): every entity of the workspace a window\nmay see. Answered with `knowledge.entity_listing`.",
+  "description": "Body of `knowledge.entity_list` (M8 T8.4, ADR-035): every entity of the workspace a window\nmay see; since M8 T8.7 only those of `kind`, from the `offset`-th, in pages of at most 500.\nAnswered with `knowledge.entity_listing`.",
+  "properties": {
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "offset": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
   "title": "KnowledgeEntityList",
   "type": "object"
 }

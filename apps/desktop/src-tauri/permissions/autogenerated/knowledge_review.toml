@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-review"
+description = "Enables the knowledge_review command without any pre-configured scope."
+commands.allow = ["knowledge_review"]
+
+[[permission]]
+identifier = "deny-knowledge-review"
+description = "Denies the knowledge_review command without any pre-configured scope."
+commands.deny = ["knowledge_review"]

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.reject` (M8 T8.7): the person rejects a relation's current version. It\nnarrows, so any client may send it.",
+  "properties": {
+    "relation_version_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "relation_version_id"
+  ],
+  "title": "KnowledgeReject",
+  "type": "object"
+}

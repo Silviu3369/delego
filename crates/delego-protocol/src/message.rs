@@ -317,11 +317,27 @@ pub enum Message {
     KnowledgeImportPreviewed(KnowledgeImportPreviewed),
     KnowledgeImport(KnowledgeImport),
     KnowledgeImported(KnowledgeImported),
+    KnowledgeReview(KnowledgeReview),
+    KnowledgeReviewListing(KnowledgeReviewListing),
+    KnowledgeDecisionPreview(KnowledgeDecisionPreview),
+    KnowledgeDecisionPreviewed(KnowledgeDecisionPreviewed),
+    KnowledgeConfirm(KnowledgeConfirm),
+    KnowledgeLook(KnowledgeLook),
+    KnowledgeCorrect(KnowledgeCorrect),
+    KnowledgeReject(KnowledgeReject),
+    KnowledgeDecided(KnowledgeDecided),
+    KnowledgeMerge(KnowledgeMerge),
+    KnowledgeMergeUndo(KnowledgeMergeUndo),
+    KnowledgeMerged(KnowledgeMerged),
+    KnowledgeMergeReject(KnowledgeMergeReject),
+    KnowledgeMergeProposalRejected(KnowledgeMergeProposalRejected),
+    KnowledgeRelated(KnowledgeRelated),
+    KnowledgeRelatedListing(KnowledgeRelatedListing),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 195] = [
+    pub const KINDS: [&'static str; 211] = [
         "error",
         "health.get",
         "health.status",
@@ -517,6 +533,22 @@ impl Message {
         "knowledge.import_previewed",
         "knowledge.import",
         "knowledge.imported",
+        "knowledge.review",
+        "knowledge.review_listing",
+        "knowledge.decision_preview",
+        "knowledge.decision_previewed",
+        "knowledge.confirm",
+        "knowledge.look",
+        "knowledge.correct",
+        "knowledge.reject",
+        "knowledge.decided",
+        "knowledge.merge",
+        "knowledge.merge_undo",
+        "knowledge.merged",
+        "knowledge.merge_reject",
+        "knowledge.merge_proposal_rejected",
+        "knowledge.related",
+        "knowledge.related_listing",
     ];
 
     /// The `kind` field for this message.
@@ -717,6 +749,22 @@ impl Message {
             Message::KnowledgeImportPreviewed(_) => "knowledge.import_previewed",
             Message::KnowledgeImport(_) => "knowledge.import",
             Message::KnowledgeImported(_) => "knowledge.imported",
+            Message::KnowledgeReview(_) => "knowledge.review",
+            Message::KnowledgeReviewListing(_) => "knowledge.review_listing",
+            Message::KnowledgeDecisionPreview(_) => "knowledge.decision_preview",
+            Message::KnowledgeDecisionPreviewed(_) => "knowledge.decision_previewed",
+            Message::KnowledgeConfirm(_) => "knowledge.confirm",
+            Message::KnowledgeLook(_) => "knowledge.look",
+            Message::KnowledgeCorrect(_) => "knowledge.correct",
+            Message::KnowledgeReject(_) => "knowledge.reject",
+            Message::KnowledgeDecided(_) => "knowledge.decided",
+            Message::KnowledgeMerge(_) => "knowledge.merge",
+            Message::KnowledgeMergeUndo(_) => "knowledge.merge_undo",
+            Message::KnowledgeMerged(_) => "knowledge.merged",
+            Message::KnowledgeMergeReject(_) => "knowledge.merge_reject",
+            Message::KnowledgeMergeProposalRejected(_) => "knowledge.merge_proposal_rejected",
+            Message::KnowledgeRelated(_) => "knowledge.related",
+            Message::KnowledgeRelatedListing(_) => "knowledge.related_listing",
         }
     }
 
@@ -917,6 +965,22 @@ impl Message {
             Message::KnowledgeImportPreviewed(body) => serde_json::to_value(body),
             Message::KnowledgeImport(body) => serde_json::to_value(body),
             Message::KnowledgeImported(body) => serde_json::to_value(body),
+            Message::KnowledgeReview(body) => serde_json::to_value(body),
+            Message::KnowledgeReviewListing(body) => serde_json::to_value(body),
+            Message::KnowledgeDecisionPreview(body) => serde_json::to_value(body),
+            Message::KnowledgeDecisionPreviewed(body) => serde_json::to_value(body),
+            Message::KnowledgeConfirm(body) => serde_json::to_value(body),
+            Message::KnowledgeLook(body) => serde_json::to_value(body),
+            Message::KnowledgeCorrect(body) => serde_json::to_value(body),
+            Message::KnowledgeReject(body) => serde_json::to_value(body),
+            Message::KnowledgeDecided(body) => serde_json::to_value(body),
+            Message::KnowledgeMerge(body) => serde_json::to_value(body),
+            Message::KnowledgeMergeUndo(body) => serde_json::to_value(body),
+            Message::KnowledgeMerged(body) => serde_json::to_value(body),
+            Message::KnowledgeMergeReject(body) => serde_json::to_value(body),
+            Message::KnowledgeMergeProposalRejected(body) => serde_json::to_value(body),
+            Message::KnowledgeRelated(body) => serde_json::to_value(body),
+            Message::KnowledgeRelatedListing(body) => serde_json::to_value(body),
             Message::DatabaseChecked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
@@ -1186,6 +1250,35 @@ impl Message {
             "knowledge.import" => parse("knowledge.import", body).map(Message::KnowledgeImport),
             "knowledge.imported" => {
                 parse("knowledge.imported", body).map(Message::KnowledgeImported)
+            }
+            "knowledge.review" => parse("knowledge.review", body).map(Message::KnowledgeReview),
+            "knowledge.review_listing" => {
+                parse("knowledge.review_listing", body).map(Message::KnowledgeReviewListing)
+            }
+            "knowledge.decision_preview" => {
+                parse("knowledge.decision_preview", body).map(Message::KnowledgeDecisionPreview)
+            }
+            "knowledge.decision_previewed" => {
+                parse("knowledge.decision_previewed", body).map(Message::KnowledgeDecisionPreviewed)
+            }
+            "knowledge.confirm" => parse("knowledge.confirm", body).map(Message::KnowledgeConfirm),
+            "knowledge.look" => parse("knowledge.look", body).map(Message::KnowledgeLook),
+            "knowledge.correct" => parse("knowledge.correct", body).map(Message::KnowledgeCorrect),
+            "knowledge.reject" => parse("knowledge.reject", body).map(Message::KnowledgeReject),
+            "knowledge.decided" => parse("knowledge.decided", body).map(Message::KnowledgeDecided),
+            "knowledge.merge" => parse("knowledge.merge", body).map(Message::KnowledgeMerge),
+            "knowledge.merge_undo" => {
+                parse("knowledge.merge_undo", body).map(Message::KnowledgeMergeUndo)
+            }
+            "knowledge.merged" => parse("knowledge.merged", body).map(Message::KnowledgeMerged),
+            "knowledge.merge_reject" => {
+                parse("knowledge.merge_reject", body).map(Message::KnowledgeMergeReject)
+            }
+            "knowledge.merge_proposal_rejected" => parse("knowledge.merge_proposal_rejected", body)
+                .map(Message::KnowledgeMergeProposalRejected),
+            "knowledge.related" => parse("knowledge.related", body).map(Message::KnowledgeRelated),
+            "knowledge.related_listing" => {
+                parse("knowledge.related_listing", body).map(Message::KnowledgeRelatedListing)
             }
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
@@ -3071,10 +3164,20 @@ pub struct RelationsListing {
 }
 
 /// Body of `knowledge.entity_list` (M8 T8.4, ADR-035): every entity of the workspace a window
-/// may see. Answered with `knowledge.entity_listing`.
+/// may see; since M8 T8.7 only those of `kind`, from the `offset`-th, in pages of at most 500.
+/// Answered with `knowledge.entity_listing`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct KnowledgeEntityList {}
+pub struct KnowledgeEntityList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "offset_is_zero")]
+    pub offset: u32,
+}
+
+fn offset_is_zero(offset: &u32) -> bool {
+    *offset == 0
+}
 
 /// Where in a document version a statement of the entity layer is (M8 T8.4): a row of a table
 /// (row 1 is its header) or a passage, never both.
@@ -3184,6 +3287,9 @@ pub struct KnowledgeRelationView {
     pub created_at_ms: i64,
     /// A current version whose document has a newer version since it was last decided.
     pub needs_look: bool,
+    /// The newest version of each such document (M8 T8.7): what a look is against.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer_versions: Vec<String>,
 }
 
 /// Body of `knowledge.entity_shown` (M8 T8.4).
@@ -3195,6 +3301,12 @@ pub struct KnowledgeEntityShown {
     pub relations: Vec<KnowledgeRelationView>,
     /// Whether there were more than these.
     pub more: bool,
+    /// The entities its relations join it to, and the document versions they rest on, once
+    /// each (M8 T8.7).
+    #[serde(default)]
+    pub entities: Vec<KnowledgeEntityBriefView>,
+    #[serde(default)]
+    pub documents: Vec<KnowledgeDocumentView>,
 }
 
 /// Body of `knowledge.relation_list` (M8 T8.4): the current relations a window may see; with
@@ -3430,6 +3542,270 @@ pub struct KnowledgeImportPreviewed {
 #[serde(deny_unknown_fields)]
 pub struct KnowledgeImported {
     pub plan: KnowledgeImportPlanView,
+}
+
+/// A document version a knowledge record rests on, as a window names it (M8 T8.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeDocumentView {
+    pub source_id: String,
+    /// Its file name, without its folder.
+    pub name: String,
+    pub version: u32,
+    pub data_class: String,
+}
+
+/// An entity as a list names it (M8 T8.7): its kind and the first of its names a window may
+/// see, words from documents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeEntityBriefView {
+    pub entity_id: String,
+    pub kind: String,
+    pub name: String,
+    /// Only proposals name it: no import and no decision of the person yet.
+    pub proposed_only: bool,
+}
+
+/// A merge a run proposed (M8 T8.7; ADR-035, 9): its two entities as they are read now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeMergeProposalView {
+    pub merge_proposal_id: String,
+    pub one: String,
+    pub other: String,
+    pub data_class: String,
+    pub sources: Vec<KnowledgeSourceView>,
+    pub proposed_by_run: String,
+    /// Whether that run had read untrusted content when it proposed it.
+    pub tainted: bool,
+    /// `PROPOSED`, `MERGED` or `REJECTED`.
+    pub status: String,
+    /// The person already merged the two: there is nothing left to merge.
+    pub already_one: bool,
+    pub created_at_ms: i64,
+}
+
+/// Body of `knowledge.review` (M8 T8.7): what waits for the person in Library → Knowledge.
+/// Answered with `knowledge.review_listing`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeReview {}
+
+/// Body of `knowledge.review_listing` (M8 T8.7). Each list holds at most 500, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeReviewListing {
+    /// Proposals waiting for the person's yes.
+    pub proposals: Vec<KnowledgeRelationView>,
+    pub proposals_more: bool,
+    /// Decided relations whose document has a newer version since (`newer_versions`).
+    pub to_look_at: Vec<KnowledgeRelationView>,
+    pub to_look_at_more: bool,
+    /// Merges runs proposed that the person has not decided.
+    pub merges: Vec<KnowledgeMergeProposalView>,
+    pub merges_more: bool,
+    /// The entities these name, once each.
+    pub entities: Vec<KnowledgeEntityBriefView>,
+    /// The document versions they rest on, and the newer ones, once each.
+    pub documents: Vec<KnowledgeDocumentView>,
+}
+
+/// Body of `knowledge.decision_preview` (M8 T8.7): what a decision completed in the native
+/// confirmation would do, from Core's record. It writes nothing; a decision it refuses is
+/// refused the same way. Answered with `knowledge.decision_previewed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeDecisionPreview {
+    /// `CONFIRM` (proposals), `LOOK` (decided relations still hold), `CORRECT` (one relation)
+    /// or `MERGE` (two entities).
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relation_version_ids: Vec<String>,
+    /// `LOOK`: the newer document versions the person is shown them against.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer_versions: Vec<String>,
+    /// `CORRECT`: the person's statement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// `MERGE`: the entity kept, the one read as it from then on, and the run's proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_proposal_id: Option<String>,
+}
+
+/// What a decision would do (M8 T8.7), as the native confirmation shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeDecisionView {
+    pub action: String,
+    /// The relations decided (`MERGE`: those of the two entities).
+    pub count: u32,
+    /// The document versions they rest on; for `LOOK`, the newer versions the person says they
+    /// still hold against; for `MERGE`, those its run's proposal rests on.
+    pub documents: Vec<KnowledgeDocumentView>,
+    /// `CONFIRM`: the entities only proposals name, whose names are confirmed with them.
+    pub new_entities: Vec<KnowledgeEntityBriefView>,
+    /// At most 10 of the relations, by the names of their ends, in Core's order: those a run
+    /// that had read untrusted content proposed first.
+    pub lines: Vec<KnowledgeImportLineView>,
+    /// `CORRECT`: the person's statement, in place of `lines[0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrected: Option<KnowledgeImportLineView>,
+    /// `MERGE`: the entity kept and the one read as it from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<KnowledgeEntityBriefView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<KnowledgeEntityBriefView>,
+    /// How many of them a run that had read untrusted content proposed; for `MERGE`, 1 when
+    /// its run's proposal is such a run's.
+    pub tainted: u32,
+    /// The highest class among them (`MERGE`: and its run's proposal).
+    pub data_class: String,
+    /// SHA-256 of the decision's [`crate::change_subject`] as JSON, lower-case hex: the exact
+    /// set the confirmation binds.
+    pub digest: String,
+}
+
+/// Body of `knowledge.decision_previewed` (M8 T8.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeDecisionPreviewed {
+    pub decision: KnowledgeDecisionView,
+}
+
+/// Body of `knowledge.confirm` (M8 T8.7; ADR-035, 2): the person confirms the proposals
+/// `relation_version_ids`, and with them the names their runs stated from the same documents.
+/// The desktop's native confirmation completes it; `ctl` only in development builds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeConfirm {
+    pub relation_version_ids: Vec<String>,
+    /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `knowledge.look` (M8 T8.7; ADR-035, 10): the person says the decided relations
+/// `relation_version_ids` still hold against their documents' newer versions. Completed as
+/// `knowledge.confirm` is (Silviu, 13 Dec 2026).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeLook {
+    pub relation_version_ids: Vec<String>,
+    /// The newer document versions the person was shown them against: for each document they
+    /// need a look for, its newest version. The look holds for these only (independent review
+    /// of T8.7, finding 1).
+    pub newer_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `knowledge.correct` (M8 T8.7; ADR-035, 2): the person's own statement in place of
+/// relation version `relation_version_id`: a kind of the enabled schema between two existing
+/// entities (Silviu, 13 Dec 2026). Completed as `knowledge.confirm` is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeCorrect {
+    pub relation_version_id: String,
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `knowledge.reject` (M8 T8.7): the person rejects a relation's current version. It
+/// narrows, so any client may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeReject {
+    pub relation_version_id: String,
+}
+
+/// Body of `knowledge.decided` (M8 T8.7): the relation versions a decision made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeDecided {
+    pub relations: Vec<KnowledgeRelationView>,
+}
+
+/// Body of `knowledge.merge` (M8 T8.7; ADR-035, 9): the person merges entity `merged` into
+/// `kept`, perhaps as run proposal `merge_proposal_id` said. Completed as `knowledge.confirm`
+/// is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeMerge {
+    pub kept: String,
+    pub merged: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_proposal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `knowledge.merge_undo` (M8 T8.7): the person undoes the merge that made entity
+/// `merged` read as another. Both are read apart again: it narrows, so any client may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeMergeUndo {
+    pub merged: String,
+}
+
+/// Body of `knowledge.merged` (M8 T8.7): a merge made or undone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeMerged {
+    pub merge_id: String,
+    pub kept: String,
+    pub merged: String,
+    pub undone: bool,
+}
+
+/// Body of `knowledge.merge_reject` (M8 T8.7): the person rejects a run's merge proposal. It
+/// narrows, so any client may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeMergeReject {
+    pub merge_proposal_id: String,
+}
+
+/// Body of `knowledge.merge_proposal_rejected` (M8 T8.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeMergeProposalRejected {
+    pub merge_proposal_id: String,
+}
+
+/// Body of `knowledge.related` (M8 T8.7; ADR-035, 13): the organization's relations resting on
+/// document version `source_id`, or those run `run_id` proposed, as they stand now; exactly one
+/// of the two. Answered with `knowledge.related_listing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelated {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+/// Body of `knowledge.related_listing` (M8 T8.7): at most 50 relations, as the relationship
+/// view's lists, none above what a window may show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRelatedListing {
+    pub relations: Vec<KnowledgeRelationView>,
+    /// Whether there were more than these.
+    pub more: bool,
+    pub entities: Vec<KnowledgeEntityBriefView>,
+    pub documents: Vec<KnowledgeDocumentView>,
 }
 
 /// That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and
@@ -4533,6 +4909,11 @@ pub struct RunListing {
 /// message. The shell sends it as `confirmed` after the person confirmed; Core applies the
 /// change only when the two are equal.
 pub fn change_subject(message: &Message) -> Option<Value> {
+    fn sorted(ids: &[String]) -> Vec<String> {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids
+    }
     match message {
         Message::ProviderAdd(add) => Some(serde_json::json!({
             "change": "provider.add",
@@ -4576,6 +4957,30 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "change": "knowledge.import",
             "source_id": import.source_id,
             "maps": import.maps,
+        })),
+        // M8 T8.7 (ADR-035, 2, 9, 10 and 12): the person's decisions on the entity layer. The
+        // ids are sorted, so the subject names the set, not the order it was ticked in.
+        Message::KnowledgeConfirm(confirm) => Some(serde_json::json!({
+            "change": "knowledge.confirm",
+            "relation_version_ids": sorted(&confirm.relation_version_ids),
+        })),
+        Message::KnowledgeLook(look) => Some(serde_json::json!({
+            "change": "knowledge.look",
+            "relation_version_ids": sorted(&look.relation_version_ids),
+            "newer_versions": sorted(&look.newer_versions),
+        })),
+        Message::KnowledgeCorrect(correct) => Some(serde_json::json!({
+            "change": "knowledge.correct",
+            "relation_version_id": correct.relation_version_id,
+            "kind": correct.kind,
+            "from": correct.from,
+            "to": correct.to,
+        })),
+        Message::KnowledgeMerge(merge) => Some(serde_json::json!({
+            "change": "knowledge.merge",
+            "kept": merge.kept,
+            "merged": merge.merged,
+            "merge_proposal_id": merge.merge_proposal_id,
         })),
         Message::MemoryKeep(keep) => Some(serde_json::json!({
             "change": "memory.keep",

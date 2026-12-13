@@ -1006,6 +1006,13 @@ impl CoreState {
                 | Message::KnowledgeSchemaAdd(_)
                 | Message::KnowledgeSchemaEnable(_)
                 | Message::KnowledgeImport(_)
+                | Message::KnowledgeConfirm(_)
+                | Message::KnowledgeLook(_)
+                | Message::KnowledgeCorrect(_)
+                | Message::KnowledgeReject(_)
+                | Message::KnowledgeMerge(_)
+                | Message::KnowledgeMergeUndo(_)
+                | Message::KnowledgeMergeReject(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -1134,8 +1141,8 @@ impl CoreState {
             }),
             Message::AccountList(_) => crate::accounts::list(&self.database),
             // M8 T8.4: the entity layer, read only: it changes nothing, so any client may ask.
-            Message::KnowledgeEntityList(_) => {
-                crate::knowledge::entity_list(&self.database, self.workspace)
+            Message::KnowledgeEntityList(asked) => {
+                crate::knowledge::entity_list(&self.database, self.workspace, asked)
             }
             Message::KnowledgeEntityShow(asked) => {
                 crate::knowledge::entity_show(&self.database, self.workspace, asked)
@@ -1184,6 +1191,88 @@ impl CoreState {
                         )
                     })
             }
+            // M8 T8.7: the person's review. Reads and previews change nothing; confirming,
+            // looking, correcting and merging are checked by their preview, then completed only
+            // in the native confirmation (ADR-035, 12); rejecting and undoing narrow.
+            Message::KnowledgeReview(_) => {
+                crate::knowledge_decide::review(&self.database, self.workspace)
+            }
+            Message::KnowledgeRelated(asked) => {
+                crate::knowledge_decide::related(&self.database, self.workspace, asked)
+            }
+            Message::KnowledgeDecisionPreview(preview) => {
+                crate::knowledge_decide::decision_preview(&self.database, self.workspace, preview)
+                    .map(|decision| {
+                        Message::KnowledgeDecisionPreviewed(
+                            delego_protocol::KnowledgeDecisionPreviewed { decision },
+                        )
+                    })
+            }
+            Message::KnowledgeConfirm(confirm) => self
+                .knowledge_decision(&request.message, client)
+                .and_then(|by| {
+                    crate::knowledge_decide::confirm(
+                        &self.database,
+                        self.workspace,
+                        confirm,
+                        by,
+                        self.now(),
+                    )
+                }),
+            Message::KnowledgeLook(look) => self
+                .knowledge_decision(&request.message, client)
+                .and_then(|by| {
+                    crate::knowledge_decide::look(
+                        &self.database,
+                        self.workspace,
+                        look,
+                        by,
+                        self.now(),
+                    )
+                }),
+            Message::KnowledgeCorrect(correct) => self
+                .knowledge_decision(&request.message, client)
+                .and_then(|by| {
+                    crate::knowledge_decide::correct(
+                        &self.database,
+                        self.workspace,
+                        correct,
+                        by,
+                        self.now(),
+                    )
+                }),
+            Message::KnowledgeMerge(merge) => self
+                .knowledge_decision(&request.message, client)
+                .and_then(|by| {
+                    crate::knowledge_decide::merge(
+                        &self.database,
+                        self.workspace,
+                        merge,
+                        by,
+                        self.now(),
+                    )
+                }),
+            Message::KnowledgeReject(reject) => crate::knowledge_decide::reject(
+                &self.database,
+                self.workspace,
+                reject,
+                crate::memory::keeper(client),
+                self.now(),
+            ),
+            Message::KnowledgeMergeUndo(undo) => crate::knowledge_decide::merge_undo(
+                &self.database,
+                self.workspace,
+                undo,
+                crate::memory::keeper(client),
+                self.now(),
+            ),
+            Message::KnowledgeMergeReject(reject) => crate::knowledge_decide::merge_reject(
+                &self.database,
+                self.workspace,
+                reject,
+                crate::memory::keeper(client),
+                self.now(),
+            ),
             // M5 T5.7: curated memory.
             Message::MemoryList(_) => {
                 crate::memory::list(&self.database, self.workspace, self.now())
@@ -2068,6 +2157,23 @@ impl CoreState {
                  is {status}): look at it, correct the skill or try again"
             ),
         ))
+    }
+
+    /// A decision of the person on the entity layer (M8 T8.7): checked by the preview the
+    /// confirmation shows, then made only as its native confirmation showed it
+    /// (`knowledge_decide::may_decide`). Answers who made it.
+    fn knowledge_decision(
+        &self,
+        message: &Message,
+        client: Client,
+    ) -> Result<&'static str, Refusal> {
+        crate::knowledge_decide::may_decide(
+            &self.database,
+            self.workspace,
+            message,
+            client,
+            cfg!(feature = "dev-approvals"),
+        )
     }
 
     /// Whether a change that widens where workspace data may go may be applied (ADR-012

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.merge_reject` (M8 T8.7): the person rejects a run's merge proposal. It\nnarrows, so any client may send it.",
+  "properties": {
+    "merge_proposal_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "merge_proposal_id"
+  ],
+  "title": "KnowledgeMergeReject",
+  "type": "object"
+}

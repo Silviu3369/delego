@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.correct` (M8 T8.7; ADR-035, 2): the person's own statement in place of\nrelation version `relation_version_id`: a kind of the enabled schema between two existing\nentities (Silviu, 13 Dec 2026). Completed as `knowledge.confirm` is.",
+  "properties": {
+    "confirmed": true,
+    "from": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "relation_version_id": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "relation_version_id",
+    "kind",
+    "from",
+    "to"
+  ],
+  "title": "KnowledgeCorrect",
+  "type": "object"
+}

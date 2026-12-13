@@ -872,6 +872,87 @@ async fn knowledge_import<R: Runtime>(
     confirmed_change(app, link, confirmations, "knowledge_import", args).await
 }
 
+/// M8 T8.7: Library → Knowledge's review.
+#[tauri::command]
+async fn knowledge_entity_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_entity_list", args).await
+}
+
+#[tauri::command]
+async fn knowledge_entity_show(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_entity_show", args).await
+}
+
+#[tauri::command]
+async fn knowledge_review(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_review", args).await
+}
+
+#[tauri::command]
+async fn knowledge_related(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_related", args).await
+}
+
+#[tauri::command]
+async fn knowledge_decision_preview(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_decision_preview", args).await
+}
+
+#[tauri::command]
+async fn knowledge_confirm<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "knowledge_confirm", args).await
+}
+
+#[tauri::command]
+async fn knowledge_look<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "knowledge_look", args).await
+}
+
+#[tauri::command]
+async fn knowledge_correct<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "knowledge_correct", args).await
+}
+
+#[tauri::command]
+async fn knowledge_reject(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_reject", args).await
+}
+
+#[tauri::command]
+async fn knowledge_merge<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "knowledge_merge", args).await
+}
+
+#[tauri::command]
+async fn knowledge_merge_undo(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_merge_undo", args).await
+}
+
+#[tauri::command]
+async fn knowledge_merge_reject(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "knowledge_merge_reject", args).await
+}
+
 /// M7 T7.11: Settings → Engine's diagnostics: facts and error kinds only.
 #[tauri::command]
 async fn diagnostics_get(link: Link<'_>, args: Value) -> Answer {
@@ -1180,6 +1261,18 @@ pub fn build<R: Runtime>(
             knowledge_schema_enable,
             knowledge_import_preview,
             knowledge_import,
+            knowledge_entity_list,
+            knowledge_entity_show,
+            knowledge_review,
+            knowledge_related,
+            knowledge_decision_preview,
+            knowledge_confirm,
+            knowledge_look,
+            knowledge_correct,
+            knowledge_reject,
+            knowledge_merge,
+            knowledge_merge_undo,
+            knowledge_merge_reject,
         ])
         .build(tauri::generate_context!())
 }

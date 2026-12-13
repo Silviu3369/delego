@@ -13,7 +13,9 @@
 # version in Workflows (M7 T7.2), Settings → Engine's diagnostics, the database checked and
 # the file saved through the Windows save dialog (M7 T7.11), and the tray icon's count of an
 # approval, the window closed to the tray and brought back by a second start (M7 T7.12; the
-# windows notify quietly, so nothing reaches the notification centre), with the real desktop window
+# windows notify quietly, so nothing reaches the notification centre), a table's relations imported
+# in Library → Knowledge (M8 T8.5), and proposals confirmed in batches, corrected, merged and
+# looked at again there (M8 T8.7), with the real desktop window
 # (tests/integration/main.rs), one
 # window at a time. Builds what it needs first: the frontend (apps/desktop/dist), the development
 # desktop and the development engine.

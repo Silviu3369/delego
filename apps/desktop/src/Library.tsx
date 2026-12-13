@@ -242,7 +242,7 @@ export function LibraryPlace({ onOpenRun }: { onOpenRun: (runId: string) => void
       {tab === "reports" && <Reports onOpenRun={onOpenRun} />}
       {tab === "documents" && <Documents onOpenRun={onOpenRun} />}
       {tab === "memory" && <MemoryPlace onOpenRun={onOpenRun} />}
-      {tab === "knowledge" && <KnowledgePlace />}
+      {tab === "knowledge" && <KnowledgePlace onOpenRun={onOpenRun} />}
     </section>
   );
 }

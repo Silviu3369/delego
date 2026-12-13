@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.decision_preview` (M8 T8.7): what a decision completed in the native\nconfirmation would do, from Core's record. It writes nothing; a decision it refuses is\nrefused the same way. Answered with `knowledge.decision_previewed`.",
+  "properties": {
+    "action": {
+      "description": "`CONFIRM` (proposals), `LOOK` (decided relations still hold), `CORRECT` (one relation)\nor `MERGE` (two entities).",
+      "type": "string"
+    },
+    "from": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kept": {
+      "description": "`MERGE`: the entity kept, the one read as it from then on, and the run's proposal.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "description": "`CORRECT`: the person's statement.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "merge_proposal_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "merged": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "newer_versions": {
+      "description": "`LOOK`: the newer document versions the person is shown them against.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "relation_version_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "title": "KnowledgeDecisionPreview",
+  "type": "object"
+}

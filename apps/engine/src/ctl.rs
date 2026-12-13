@@ -162,8 +162,14 @@ pub enum RelationsCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum KnowledgeCommand {
-    /// Every entity, with its names and the rows or passages they rest on.
-    Entities,
+    /// The entities, with their names and the rows or passages they rest on; with `--kind`,
+    /// only those of a kind; 500 at most, from `--offset` (M8 T8.7).
+    Entities {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
     /// One entity (the one kept, if it was merged into another) and its current relations.
     Entity { id: String },
     /// The current relations; with `--entity`, only that entity's.
@@ -192,6 +198,75 @@ pub enum KnowledgeCommand {
         source: String,
         maps: std::path::PathBuf,
     },
+    /// What waits for the person (M8 T8.7): proposals, relations whose document changed, merges
+    /// runs proposed.
+    Review,
+    /// The organization's relations resting on a document version, or those a run proposed, as
+    /// they stand now; at most 50 (M8 T8.7).
+    Related {
+        #[arg(long, conflicts_with = "run", required_unless_present = "run")]
+        document: Option<String>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// What a decision would do, as its native confirmation shows it: CONFIRM the relation
+    /// versions given, LOOK at them (`--newer <document version>`, each newer version shown),
+    /// CORRECT one (`--kind --from --to`), MERGE two entities (`--kept --merged [--proposal]`).
+    /// Writes nothing (M8 T8.7).
+    Decision {
+        action: String,
+        ids: Vec<String>,
+        #[arg(long)]
+        newer: Vec<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        kept: Option<String>,
+        #[arg(long)]
+        merged: Option<String>,
+        #[arg(long)]
+        proposal: Option<String>,
+    },
+    /// Confirms proposals, and the names their runs stated from the same documents (M8 T8.7).
+    /// Development builds only: release builds confirm in the desktop's native confirmation.
+    #[cfg(feature = "dev-approvals")]
+    Confirm { ids: Vec<String> },
+    /// Says decided relations still hold against their documents' newer versions, each named
+    /// with `--newer` as the review shows them (M8 T8.7). Development builds only.
+    #[cfg(feature = "dev-approvals")]
+    Look {
+        ids: Vec<String>,
+        #[arg(long, required = true)]
+        newer: Vec<String>,
+    },
+    /// The person's statement in place of a relation version: a kind between two existing
+    /// entities (M8 T8.7). Development builds only.
+    #[cfg(feature = "dev-approvals")]
+    Correct {
+        id: String,
+        kind: String,
+        from: String,
+        to: String,
+    },
+    /// Rejects a relation's current version; it needs no confirmation (M8 T8.7).
+    Reject { id: String },
+    /// Merges entity `merged` into `kept`, perhaps as a run's proposal said (M8 T8.7).
+    /// Development builds only.
+    #[cfg(feature = "dev-approvals")]
+    Merge {
+        kept: String,
+        merged: String,
+        #[arg(long)]
+        proposal: Option<String>,
+    },
+    /// Undoes the merge that made an entity read as another; it needs no confirmation.
+    MergeUndo { merged: String },
+    /// Rejects a run's merge proposal; it needs no confirmation.
+    MergeReject { proposal: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1521,8 +1596,92 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
         CtlCommand::Database(DatabaseCommand::Check) => {
             Message::DatabaseCheck(delego_protocol::DatabaseCheck {})
         }
-        CtlCommand::Knowledge(KnowledgeCommand::Entities) => {
-            Message::KnowledgeEntityList(delego_protocol::KnowledgeEntityList {})
+        CtlCommand::Knowledge(KnowledgeCommand::Entities { kind, offset }) => {
+            Message::KnowledgeEntityList(delego_protocol::KnowledgeEntityList {
+                kind: kind.clone(),
+                offset: *offset,
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Review) => {
+            Message::KnowledgeReview(delego_protocol::KnowledgeReview {})
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Related { document, run }) => {
+            Message::KnowledgeRelated(delego_protocol::KnowledgeRelated {
+                source_id: document.clone(),
+                run_id: run.clone(),
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Decision {
+            action,
+            ids,
+            newer,
+            kind,
+            from,
+            to,
+            kept,
+            merged,
+            proposal,
+        }) => Message::KnowledgeDecisionPreview(delego_protocol::KnowledgeDecisionPreview {
+            action: action.to_uppercase(),
+            relation_version_ids: ids.clone(),
+            newer_versions: newer.clone(),
+            kind: kind.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            kept: kept.clone(),
+            merged: merged.clone(),
+            merge_proposal_id: proposal.clone(),
+        }),
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Knowledge(KnowledgeCommand::Confirm { ids }) => {
+            Message::KnowledgeConfirm(delego_protocol::KnowledgeConfirm {
+                relation_version_ids: ids.clone(),
+                confirmed: None,
+            })
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Knowledge(KnowledgeCommand::Look { ids, newer }) => {
+            Message::KnowledgeLook(delego_protocol::KnowledgeLook {
+                relation_version_ids: ids.clone(),
+                newer_versions: newer.clone(),
+                confirmed: None,
+            })
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Knowledge(KnowledgeCommand::Correct { id, kind, from, to }) => {
+            Message::KnowledgeCorrect(delego_protocol::KnowledgeCorrect {
+                relation_version_id: id.clone(),
+                kind: kind.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                confirmed: None,
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::Reject { id }) => {
+            Message::KnowledgeReject(delego_protocol::KnowledgeReject {
+                relation_version_id: id.clone(),
+            })
+        }
+        #[cfg(feature = "dev-approvals")]
+        CtlCommand::Knowledge(KnowledgeCommand::Merge {
+            kept,
+            merged,
+            proposal,
+        }) => Message::KnowledgeMerge(delego_protocol::KnowledgeMerge {
+            kept: kept.clone(),
+            merged: merged.clone(),
+            merge_proposal_id: proposal.clone(),
+            confirmed: None,
+        }),
+        CtlCommand::Knowledge(KnowledgeCommand::MergeUndo { merged }) => {
+            Message::KnowledgeMergeUndo(delego_protocol::KnowledgeMergeUndo {
+                merged: merged.clone(),
+            })
+        }
+        CtlCommand::Knowledge(KnowledgeCommand::MergeReject { proposal }) => {
+            Message::KnowledgeMergeReject(delego_protocol::KnowledgeMergeReject {
+                merge_proposal_id: proposal.clone(),
+            })
         }
         CtlCommand::Knowledge(KnowledgeCommand::Entity { id }) => {
             Message::KnowledgeEntityShow(delego_protocol::KnowledgeEntityShow {

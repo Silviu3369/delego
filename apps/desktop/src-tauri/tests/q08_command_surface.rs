@@ -119,6 +119,45 @@ fn import_plan() -> KnowledgeImportPlanView {
     }
 }
 
+/// What a decision would do, as the fake Core previews it (M8 T8.7).
+fn decision_view(action: &str) -> delego_protocol::KnowledgeDecisionView {
+    let brief = |name: &str, kind: &str| delego_protocol::KnowledgeEntityBriefView {
+        entity_id: format!("id-{name}"),
+        kind: kind.to_string(),
+        name: name.to_string(),
+        proposed_only: true,
+    };
+    let line = |from: &str, to: &str| delego_protocol::KnowledgeImportLineView {
+        kind: "RUNS_ON".to_string(),
+        from: from.to_string(),
+        to: to.to_string(),
+    };
+    delego_protocol::KnowledgeDecisionView {
+        action: action.to_string(),
+        count: 2,
+        documents: vec![delego_protocol::KnowledgeDocumentView {
+            source_id: "s".to_string(),
+            name: "it-notes.md".to_string(),
+            version: 3,
+            data_class: "INTERNAL".to_string(),
+        }],
+        new_entities: vec![
+            brief("HFX-APP09", "SERVER"),
+            brief("Nordvik AS", "SUPPLIER"),
+        ],
+        lines: vec![
+            line("FreightDesk", "HFX-APP01"),
+            line("FreightDesk", "HFX-APP09"),
+        ],
+        corrected: Some(line("FreightDesk", "HFX-APP02")),
+        kept: Some(brief("Nordvik Hosting", "SUPPLIER")),
+        merged: Some(brief("Nordvik AS", "SUPPLIER")),
+        tainted: 2,
+        data_class: "INTERNAL".to_string(),
+        digest: "d1".repeat(32),
+    }
+}
+
 /// An import's one map, as the WebView sends it.
 fn import_map() -> Value {
     json!({
@@ -780,6 +819,45 @@ impl FakeCore {
                                                 },
                                             )
                                         }
+                                        // M8 T8.7: the decisions, and Core's own preview.
+                                        Message::KnowledgeConfirm(m) if m.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::KnowledgeLook(m) if m.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::KnowledgeCorrect(m) if m.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::KnowledgeMerge(m) if m.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::KnowledgeConfirm(_)
+                                        | Message::KnowledgeLook(_)
+                                        | Message::KnowledgeCorrect(_) => {
+                                            Message::KnowledgeDecided(
+                                                delego_protocol::KnowledgeDecided {
+                                                    relations: Vec::new(),
+                                                },
+                                            )
+                                        }
+                                        Message::KnowledgeMerge(merge) => {
+                                            Message::KnowledgeMerged(
+                                                delego_protocol::KnowledgeMerged {
+                                                    merge_id: "g".to_string(),
+                                                    kept: merge.kept.clone(),
+                                                    merged: merge.merged.clone(),
+                                                    undone: false,
+                                                },
+                                            )
+                                        }
+                                        Message::KnowledgeDecisionPreview(preview) => {
+                                            Message::KnowledgeDecisionPreviewed(
+                                                delego_protocol::KnowledgeDecisionPreviewed {
+                                                    decision: decision_view(&preview.action),
+                                                },
+                                            )
+                                        }
                                         Message::PlanStart(_) => {
                                             Message::PlanStarted(PlanStarted {
                                                 run: started_plan(),
@@ -1285,6 +1363,29 @@ fn valid(command: &str) -> (Value, &'static str) {
             json!({"source_id": run, "maps": [import_map()]}),
             "knowledge.import",
         ),
+        // M8 T8.7: the review. Confirming, "Still holds", correcting and merging go to Core as
+        // asked first; only a `confirmation_required` answer opens the native confirmation.
+        "knowledge_entity_list" => (json!({"kind": "SERVER"}), "knowledge.entity_list"),
+        "knowledge_entity_show" => (json!({"entity_id": run}), "knowledge.entity_show"),
+        "knowledge_review" => (json!({}), "knowledge.review"),
+        "knowledge_related" => (json!({"run_id": run}), "knowledge.related"),
+        "knowledge_decision_preview" => (
+            json!({"action": "CONFIRM", "relation_version_ids": [run]}),
+            "knowledge.decision_preview",
+        ),
+        "knowledge_confirm" => (json!({"relation_version_ids": [run]}), "knowledge.confirm"),
+        "knowledge_look" => (
+            json!({"relation_version_ids": [run], "newer_versions": ["s3"]}),
+            "knowledge.look",
+        ),
+        "knowledge_correct" => (
+            json!({"relation_version_id": run, "kind": "RUNS_ON", "from": "e1", "to": "e2"}),
+            "knowledge.correct",
+        ),
+        "knowledge_reject" => (json!({"relation_version_id": run}), "knowledge.reject"),
+        "knowledge_merge" => (json!({"kept": "e1", "merged": "e2"}), "knowledge.merge"),
+        "knowledge_merge_undo" => (json!({"merged": "e2"}), "knowledge.merge_undo"),
+        "knowledge_merge_reject" => (json!({"merge_proposal_id": run}), "knowledge.merge_reject"),
         "database_check" => (json!({}), "database.check"),
         "diagnostics_save" => (json!({}), "diagnostics.get"),
         "grant_list" => (json!({}), "grant.list"),
@@ -1842,6 +1943,35 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "knowledge.imported",
             "Import",
         ),
+        // M8 T8.7 (ADR-035, 2, 9, 10 and 12).
+        (
+            "knowledge_confirm",
+            json!({"relation_version_ids": ["v1", "v2"]}),
+            "knowledge.confirm",
+            "knowledge.decided",
+            "Confirm 2",
+        ),
+        (
+            "knowledge_look",
+            json!({"relation_version_ids": ["v1", "v2"], "newer_versions": ["s3"]}),
+            "knowledge.look",
+            "knowledge.decided",
+            "Still holds",
+        ),
+        (
+            "knowledge_correct",
+            json!({"relation_version_id": "v1", "kind": "RUNS_ON", "from": "e1", "to": "e2"}),
+            "knowledge.correct",
+            "knowledge.decided",
+            "Correct",
+        ),
+        (
+            "knowledge_merge",
+            json!({"kept": "e1", "merged": "e2", "merge_proposal_id": "m1"}),
+            "knowledge.merge",
+            "knowledge.merged",
+            "Merge",
+        ),
     ];
     for (command, args, kind, answer_kind, label) in changes {
         let call = json!({ "args": args });
@@ -1906,6 +2036,52 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
         import.content.contains("Cells or rows refused: 14"),
         "{}",
         import.content
+    );
+    // M8 T8.7: a batch's confirmation shows Core's count, document and version, the entities
+    // confirmed with it, and the digest of the exact set, never the WebView's words.
+    let batch = shown
+        .iter()
+        .find(|text| text.confirm_label == "Confirm 2")
+        .expect("the batch's confirmation");
+    assert_eq!(
+        batch.instruction,
+        "Confirm 2 relations from it-notes.md, version 3?"
+    );
+    for words in [
+        "FreightDesk RUNS_ON HFX-APP09",
+        "New entities, confirmed with them: 2: HFX-APP09 (SERVER), Nordvik AS (SUPPLIER)",
+        "content Delego cannot vouch for: 2",
+    ] {
+        assert!(batch.content.contains(words), "{words}: {}", batch.content);
+    }
+    assert_eq!(batch.digest, "d1".repeat(32));
+    let look = shown
+        .iter()
+        .find(|text| text.confirm_label == "Still holds")
+        .expect("the look's confirmation");
+    assert!(
+        look.content.contains("New version: it-notes.md, version 3"),
+        "{}",
+        look.content
+    );
+    let correction = shown
+        .iter()
+        .find(|text| text.confirm_label == "Correct")
+        .expect("the correction's confirmation");
+    assert!(
+        correction
+            .content
+            .contains("Your statement: FreightDesk RUNS_ON HFX-APP02"),
+        "{}",
+        correction.content
+    );
+    let merge = shown
+        .iter()
+        .find(|text| text.confirm_label == "Merge")
+        .expect("the merge's confirmation");
+    assert_eq!(
+        merge.instruction,
+        "Merge Nordvik AS (SUPPLIER) into Nordvik Hosting (SUPPLIER)?"
     );
 }
 

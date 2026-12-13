@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.look` (M8 T8.7; ADR-035, 10): the person says the decided relations\n`relation_version_ids` still hold against their documents' newer versions. Completed as\n`knowledge.confirm` is (Silviu, 13 Dec 2026).",
+  "properties": {
+    "confirmed": true,
+    "newer_versions": {
+      "description": "The newer document versions the person was shown them against: for each document they\nneed a look for, its newest version. The look holds for these only (independent review\nof T8.7, finding 1).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "relation_version_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "relation_version_ids",
+    "newer_versions"
+  ],
+  "title": "KnowledgeLook",
+  "type": "object"
+}

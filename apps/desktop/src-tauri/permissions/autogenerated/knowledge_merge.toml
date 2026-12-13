@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-merge"
+description = "Enables the knowledge_merge command without any pre-configured scope."
+commands.allow = ["knowledge_merge"]
+
+[[permission]]
+identifier = "deny-knowledge-merge"
+description = "Denies the knowledge_merge command without any pre-configured scope."
+commands.deny = ["knowledge_merge"]

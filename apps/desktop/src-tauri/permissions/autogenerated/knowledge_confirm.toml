@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-confirm"
+description = "Enables the knowledge_confirm command without any pre-configured scope."
+commands.allow = ["knowledge_confirm"]
+
+[[permission]]
+identifier = "deny-knowledge-confirm"
+description = "Denies the knowledge_confirm command without any pre-configured scope."
+commands.deny = ["knowledge_confirm"]

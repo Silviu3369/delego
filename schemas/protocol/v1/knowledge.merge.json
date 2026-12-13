@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `knowledge.merge` (M8 T8.7; ADR-035, 9): the person merges entity `merged` into\n`kept`, perhaps as run proposal `merge_proposal_id` said. Completed as `knowledge.confirm`\nis.",
+  "properties": {
+    "confirmed": true,
+    "kept": {
+      "type": "string"
+    },
+    "merge_proposal_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "merged": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kept",
+    "merged"
+  ],
+  "title": "KnowledgeMerge",
+  "type": "object"
+}

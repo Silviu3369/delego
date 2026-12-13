@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-entity-show"
+description = "Enables the knowledge_entity_show command without any pre-configured scope."
+commands.allow = ["knowledge_entity_show"]
+
+[[permission]]
+identifier = "deny-knowledge-entity-show"
+description = "Denies the knowledge_entity_show command without any pre-configured scope."
+commands.deny = ["knowledge_entity_show"]

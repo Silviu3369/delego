@@ -115,7 +115,21 @@ export type Command =
   | "knowledge_schema_choose"
   | "knowledge_schema_enable"
   | "knowledge_import_preview"
-  | "knowledge_import";
+  | "knowledge_import"
+  // M8 T8.7: Library → Knowledge's review. Lists, previews and "Related" read only; confirming,
+  // "Still holds", correcting and merging are completed only in the native confirmation.
+  | "knowledge_entity_list"
+  | "knowledge_entity_show"
+  | "knowledge_review"
+  | "knowledge_related"
+  | "knowledge_decision_preview"
+  | "knowledge_confirm"
+  | "knowledge_look"
+  | "knowledge_correct"
+  | "knowledge_reject"
+  | "knowledge_merge"
+  | "knowledge_merge_undo"
+  | "knowledge_merge_reject";
 
 export type Answer<Body> = { kind: string; body: Body };
 
@@ -634,6 +648,112 @@ export type KnowledgeImportMap = {
   from: { column: string; kind: string };
   to: { column: string; kind: string };
   relation: string;
+};
+
+/** Where a knowledge record rests (M8 T8.4): a row of a table (row 1 is its header) or a
+ * passage of a document version, never both. */
+export type KnowledgeSourceView = { source_id: string; row?: number; passage?: number };
+
+/** One statement of an entity's name (M8 T8.4): the source it rests on and how it came. */
+export type KnowledgeNameStatementView = {
+  name_statement_id: string;
+  entity_id: string;
+  tier: "SOURCE" | "INFERRED" | "CONFIRMED";
+  data_class: string;
+  source: KnowledgeSourceView;
+  proposed_by_run?: string | null;
+  tainted: boolean;
+  created_at_ms: number;
+};
+
+export type KnowledgeNameView = { name: string; data_class: string; statements: KnowledgeNameStatementView[] };
+
+/** An entity (M8 T8.4): its kind, its names, and the entities the person merged into it. */
+export type KnowledgeEntityView = {
+  entity_id: string;
+  kind: string;
+  names: KnowledgeNameView[];
+  merged: string[];
+  schema_digest: string;
+  created_at_ms: number;
+};
+
+/** A relation's version (M8 T8.4, T8.7). `from` and `to` are entity ids; Core names them in the
+ * answer's `entities`. */
+export type KnowledgeRelationView = {
+  relation_version_id: string;
+  relation_id: string;
+  version: number;
+  kind: string;
+  from: string;
+  to: string;
+  tier: "SOURCE" | "INFERRED" | "CONFIRMED";
+  status: string;
+  data_class: string;
+  sources: KnowledgeSourceView[];
+  proposed_by_run?: string | null;
+  tainted: boolean;
+  by_person: boolean;
+  decided_by?: string | null;
+  decided_at_ms?: number | null;
+  supersedes?: string | null;
+  schema_digest: string;
+  created_at_ms: number;
+  needs_look: boolean;
+  /** The newer versions of the documents it rests on, since the person last looked; Core leaves
+   * it out when there are none. */
+  newer_versions?: string[];
+};
+
+/** An entity as a list names it (M8 T8.7): the first of its names a window may see. */
+export type KnowledgeEntityBriefView = { entity_id: string; kind: string; name: string; proposed_only: boolean };
+
+/** A document version a knowledge record rests on, by its file name (M8 T8.7). */
+export type KnowledgeDocumentView = { source_id: string; name: string; version: number; data_class: string };
+
+/** A merge a run proposed (M8 T8.7): its two entities as they are read now. */
+export type KnowledgeMergeProposalView = {
+  merge_proposal_id: string;
+  one: string;
+  other: string;
+  data_class: string;
+  sources: KnowledgeSourceView[];
+  proposed_by_run: string;
+  tainted: boolean;
+  status: string;
+  /** The person already merged the two: nothing is left to merge. */
+  already_one: boolean;
+  created_at_ms: number;
+};
+
+/** Body of `knowledge.review_listing` (M8 T8.7): each list at most 500, oldest first. */
+export type KnowledgeReviewListing = {
+  proposals: KnowledgeRelationView[];
+  proposals_more: boolean;
+  to_look_at: KnowledgeRelationView[];
+  to_look_at_more: boolean;
+  merges: KnowledgeMergeProposalView[];
+  merges_more: boolean;
+  entities: KnowledgeEntityBriefView[];
+  documents: KnowledgeDocumentView[];
+};
+
+export type KnowledgeEntityListing = { entities: KnowledgeEntityView[]; more: boolean };
+
+export type KnowledgeEntityShown = {
+  entity: KnowledgeEntityView;
+  relations: KnowledgeRelationView[];
+  more: boolean;
+  entities: KnowledgeEntityBriefView[];
+  documents: KnowledgeDocumentView[];
+};
+
+/** Body of `knowledge.related_listing` (M8 T8.7): the organization's relations beside "Related". */
+export type KnowledgeRelatedListing = {
+  relations: KnowledgeRelationView[];
+  more: boolean;
+  entities: KnowledgeEntityBriefView[];
+  documents: KnowledgeDocumentView[];
 };
 
 /** What an import of a CSV document version makes, refuses and no longer states (M8 T8.5). */

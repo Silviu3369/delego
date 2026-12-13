@@ -113,6 +113,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "entities",
             "entity_merges",
             "entity_names",
+            // The person's looks at relations whose document has a newer version (M8 T8.7).
+            "entity_relation_looks",
             "entity_relation_sources",
             "entity_relations",
             "events",

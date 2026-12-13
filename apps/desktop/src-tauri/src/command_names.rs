@@ -118,4 +118,18 @@ pub const COMMANDS: &[&str] = &[
     "knowledge_schema_enable",
     "knowledge_import_preview",
     "knowledge_import",
+    // M8 T8.7: Library → Knowledge's review: lists, previews and "Related" read only;
+    // confirming, "Still holds", correcting and merging only by the native confirmation.
+    "knowledge_entity_list",
+    "knowledge_entity_show",
+    "knowledge_review",
+    "knowledge_related",
+    "knowledge_decision_preview",
+    "knowledge_confirm",
+    "knowledge_look",
+    "knowledge_correct",
+    "knowledge_reject",
+    "knowledge_merge",
+    "knowledge_merge_undo",
+    "knowledge_merge_reject",
 ];
