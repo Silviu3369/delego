@@ -55,10 +55,14 @@ pub enum Failure {
     /// M6 T6.9 (found live): a merge cites a passage or an address none of its inputs, read
     /// whole, cited. A merge keeps its inputs' findings, each with its input's citation.
     CitationNotInInputs,
+    /// M8 T8.6: no call of `relation.propose` was recorded: the run proposed nothing.
+    NoProposal,
+    /// M8 T8.6: the run's last call of `relation.propose` was refused, and never corrected.
+    ProposalRefused,
 }
 
 impl Failure {
-    pub const ALL: [Failure; 16] = [
+    pub const ALL: [Failure; 18] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -75,6 +79,8 @@ impl Failure {
         Failure::NotAPlan,
         Failure::InputNotRead,
         Failure::CitationNotInInputs,
+        Failure::NoProposal,
+        Failure::ProposalRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -95,6 +101,8 @@ impl Failure {
             Failure::NotAPlan => "not_a_plan",
             Failure::InputNotRead => "input_not_read",
             Failure::CitationNotInInputs => "citation_not_in_inputs",
+            Failure::NoProposal => "no_proposal",
+            Failure::ProposalRefused => "proposal_refused",
         }
     }
 
@@ -933,6 +941,33 @@ pub fn judge_merge(
         if !citations.iter().all(cited_by_an_input) {
             failures.insert(Failure::CitationNotInInputs);
         }
+    }
+    failures
+}
+
+/// The proposing skill (M8 T8.6; ADR-035, 6): entities, relations and merges proposed to the
+/// entity layer from documents the run read, judged by [`judge_proposals`]. It writes no output.
+pub const PROPOSE_SKILL: &str = "delego/propose-relations";
+
+/// Judges a proposing run (M8 T8.6) from its calls of `relation.propose`, in order, each
+/// recorded (`true`) or refused (`false`): at least one recorded, the last one recorded (a call
+/// refused and then corrected is fine), and no tool proposed outside the skill. Each proposal's
+/// own checks (its passages returned by the run's read tools, its kinds in the enabled schema,
+/// its ends) are the ledger's, which refuses a whole call when one of them fails.
+pub fn judge_proposals(
+    calls: &[bool],
+    proposed: &[String],
+    skill_tools: &[String],
+) -> BTreeSet<Failure> {
+    let mut failures = BTreeSet::new();
+    if proposed.iter().any(|tool| !skill_tools.contains(tool)) {
+        failures.insert(Failure::ToolOutsideSkill);
+    }
+    if !calls.iter().any(|recorded| *recorded) {
+        failures.insert(Failure::NoProposal);
+    }
+    if calls.last() == Some(&false) {
+        failures.insert(Failure::ProposalRefused);
     }
     failures
 }

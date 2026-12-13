@@ -79,6 +79,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "knowledge_import"
 required-features = ["dev-approvals", "dev-fakes"]
 
+# W5's proposals on every protocol family's fake server (M8 T8.6, gate Q25).
+[[test]]
+name = "knowledge_propose"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # Skills written in Agent Studio through ctl (M5 T5.13): trials with a scripted model.
 [[test]]
 name = "studio"

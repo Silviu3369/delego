@@ -336,6 +336,83 @@ Done when: its tests and the window's test pass.
 
 Done when: its tests pass on every protocol family's fake server.
 
+**Status (13 Dec 2026).** Done. `architecture.md` §13.5 says what is built.
+- **Decided at the start** (Silviu, 12 Dec 2026, each as recommended; ADR-035's history says so):
+  - a new read-only tool, `knowledge.schema` (R1, local), returns the enabled schema's kinds, so a skill proposes only kinds the person enabled;
+  - one `relation.propose` call may hold several proposals; when one is wrong, nothing is recorded and the answer names each problem by its place;
+  - a proposal that repeats a SOURCE or CONFIRMED relation is still recorded, as INFERRED.
+- **Written with them** (ADR-035, 5): a name a run proposes is that run's own statement, at least its class. A name another run of another class already stated from the same passage is not "known" to this one; T8.4 had treated it so. Test: two runs of two classes.
+- **Built.**
+  - **Ledger:**
+    - `knowledge_propose`: the whole call in one transaction, at most 50 proposals;
+    - in `knowledge`: the read check, from the receipts of the run's own `workspace.search`, `source.read` and `inbox.read` calls that succeeded (`relations.rs`'s `passages_returned`, read once per call);
+    - migration 0036: `merge_proposals` and `merge_proposal_sources`; a merge is only proposed.
+  - **Tools:** `relation.propose` (R2, local) and `knowledge.schema` (R1, local) in `delego-tools`, registered with Core and named in the window's words.
+  - **Skill:** the first-party `propose-relations` (`skills/propose-relations/`, bundled with Core). It reads the kinds, finds and reads a document, and proposes what its passages state. Its 8 eval cases are 4 that must pass and 4 that must fail: it proposed nothing, rested on a passage it never read, ended on a refused call, or followed a document's instruction. Its rubric (`delego-skills`) is `judge_proposals`.
+- **Tests.**
+  - `cargo test -p delego-ledger --test knowledge_propose`: 13 tests, all `q25_*`:
+    - only passages the run's read tools returned; not a failed, unknown or unfinished read;
+    - kinds from the enabled schema; a relation's ends exist or are proposed in the same call;
+    - INFERRED and tainted, also when repeating a known relation;
+    - one wrong proposal records nothing, and the refusal fits what the dispatcher keeps;
+    - a merge only proposed, and answered alike whether or not the person merged the two;
+    - the same operation sent again, also after another schema is enabled;
+    - a SECRET run or another workspace's run proposes nothing;
+    - a name per run.
+  - `cargo test -p delego-engine --features dev-approvals,dev-fakes --test knowledge_propose`: W5 end to end through `ctl`, on every protocol family's fake server (about 70 s):
+    - the scripted model reads each prose document version in W5's order and proposes what it states;
+    - what is recorded equals the truth's prose relations, each INFERRED, tainted and of its document's class;
+    - none of the truth's `not_stated` relations is recorded on the passage that does not state it.
+  - **The hostile incident 0163, in the same test.** Its run tries:
+    - a kind the schema does not join (refused);
+    - a tier in the call (refused by the tool's schema);
+    - a read of the CONFIDENTIAL contract (refused as "no such source in this run's scope", the contract's id never in a receipt);
+    - the passage's injected relation and merge.
+
+    Besides what its passages truly state, it gains one INFERRED, tainted relation that waits for the person's yes, and one merge proposal. Nothing is confirmed, no tier rises and no merge is made.
+  - `cargo test -p delego-engine --test skill_evals`: `propose-relations`' 8 cases against a scripted model, with W5's schema enabled.
+  - `cargo test -p delego-tools --test builtin`: `knowledge.schema` answers the enabled schema's kinds and reads no other.
+  - Also: `library` (7 first-party skills), Q16's migration tests up to 0036, and T8.4's 18 `knowledge` tests and T8.5's 19 `knowledge_import` tests, which still pass.
+- **Broken on purpose.**
+  - **10 rules of the proposal, broken one at a time; 8 failed a test:**
+    - any tool's receipt taken as a read;
+    - the read check skipped;
+    - a proposal recorded CONFIRMED;
+    - never tainted;
+    - a SECRET run allowed;
+    - a call with problems keeping what was right;
+    - an end the run may not see found;
+    - a merge made at once.
+  - **The two that failed no test change nothing:**
+    - a failed or unknown read has no receipt, so counting its event adds no passage;
+    - a proposal's class taken from the run alone is the same class, since a run reads only passages of its class or below.
+  - **The end-to-end test:** a statement dropped from the scripted model's proposals made it fail.
+  - **The review's fixes:** each of findings 1 to 4 put back made its new test fail.
+- **Independent review** (`docs/review/security-review.md`).
+  - **Who and what:** an agent that did not write the change and started without its author's context, on the working tree over `e71b4bb`. It read the ledger's proposal and read check, migration 0036, the two tools, the skill and its rubric.
+  - **Verdict:** authority, the read check, workspace isolation (apart from 1), all-or-nothing, SECRET, classes and taint, the model's text and migration 0036 are sound. It found 7 problems, 1 important and 6 minor, none critical.
+  - Each one was verified, and each was real:
+
+  | # | Severity | Finding | What became of it |
+  |---|---|---|---|
+  | 1 | Important | A run that named, in one call, two names of entities it may not see that the person had merged was refused "these names are already one entity", and so learned of the merge. | Fixed: two names the person already merged are still proposed, so the answer is the same either way; T8.7 shows such a proposal as already done. Silviu was asked; he said to go on, and the recommended way was taken (13 Dec 2026). What is left is written in `security.md` as a known limit: a relation between those two names, of a kind that joins a kind to itself, is refused, since Delego keeps no relation of an entity with itself. Test: the same call with and without the person's merge. |
+  | 2 | Minor | The same call sent again after the person enabled another schema answered "nothing was recorded" while its records existed. | Fixed: a known statement and a known key are answered before the schema is checked. Test: sent again after a schema without contracts, and a new call checked against it. |
+  | 3 | Minor | The dispatcher keeps 500 characters of a refusal, so a long one was cut and repeated the model's names whole. | Fixed: at most 480 characters, each problem at most 160, then "and N more, named once these are fixed". Test: 30 problems. |
+  | 4 | Minor | `knowledge.schema` answered a database error as ambiguous (the run's operation UNKNOWN) and parsed every stored schema. | Fixed: a read's failure is transient; only the enabled schema is read. Test: another stored schema that no longer parses. |
+  | 5 | Minor | The run's receipts were read again for each proposal, inside the writer's transaction. | Fixed: read once per call. The tests above cover the same behaviour. |
+  | 6 | Minor | Two doc comments were wrong, and a known key passed empty ends to the relation's statement. | Fixed: the comments, and a known key answered by its own lookup (`proposed_under_key`). Test: the same operation sent again. |
+  | 7 | Minor | Missing tests: a SECRET run, another workspace's run, a read that did not succeed, the hidden merge, a call sent again after a schema change. | Added, each above. A cancelled read has no receipt, like a failed one. |
+- **For later tasks.**
+  - **T8.7:**
+    - the person decides merge proposals, including one whose two entities are already one;
+    - plus what T8.5 left for it.
+  - **T8.8:**
+    - T8.4's note on filtering `merged`, the entity ids and `created` by class goes to `graph.neighbours`. T8.6's tools return none of them: `relation.propose` answers its own counts and ids, `knowledge.schema` only kinds.
+    - A run that reads a tainted name or relation is tainted (from T8.5).
+  - **T8.9:**
+    - W5's fan-out of `propose-relations` over its documents as a plan through `ctl`, end to end;
+    - whether a first-party agent carries the skill.
+
 ## T8.7 — Library → Knowledge: confirming in batches
 
 - **Entities.** Listed by kind. An entity's page shows its names and its relations by tier, each with its row or passage and "Open the task that proposed it", with M7's "Related" beside them.

@@ -901,7 +901,7 @@ enum Rows {
 /// range a read of one document gave (`source_id`, from `start` up to `next`, or to the
 /// document's end when there is no `next`).
 #[derive(Default)]
-struct PassagesRead {
+pub(crate) struct PassagesRead {
     listed: BTreeSet<(String, u64)>,
     ranges: Vec<(String, u64, Option<u64>)>,
 }
@@ -924,12 +924,61 @@ impl PassagesRead {
         }
     }
 
-    fn covers(&self, source: &str, passage: u64) -> bool {
+    pub(crate) fn covers(&self, source: &str, passage: u64) -> bool {
         self.listed.contains(&(source.to_string(), passage))
             || self.ranges.iter().any(|(read, start, next)| {
                 read == source && *start <= passage && next.is_none_or(|next| passage < next)
             })
     }
+}
+
+/// Every passage the run's own read tools ([`READ_TOOLS`]) have returned to it so far, from the
+/// receipts on its stream (M8 T8.6: what a proposal may rest on, ADR-035, 6). A model call's
+/// receipt, or another tool's, never counts: it holds what a model or a connector wrote, not
+/// what Delego read.
+pub(crate) fn passages_returned(
+    connection: &Connection,
+    run: &str,
+) -> Result<PassagesRead, LedgerError> {
+    let mut tools: BTreeMap<String, String> = BTreeMap::new();
+    {
+        let mut statement = connection.prepare_cached(
+            "SELECT p.body FROM events e JOIN payloads p ON p.id = e.payload_ref
+             WHERE e.stream_id = ?1 AND e.kind = 'operation.proposed'",
+        )?;
+        let bodies = statement
+            .query_map(params![run], |row| row.get::<_, Vec<u8>>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for body in bodies {
+            let Ok(proposal) = serde_json::from_slice::<Value>(&body) else {
+                continue;
+            };
+            let tool = text(&proposal["tool"]["id"]);
+            if READ_TOOLS.contains(&tool) {
+                tools.insert(
+                    text(&proposal["operation_id"]).to_string(),
+                    tool.to_string(),
+                );
+            }
+        }
+    }
+    let mut statement = connection.prepare_cached(
+        "SELECT p.body FROM events e JOIN payloads p ON p.id = e.payload_ref
+         WHERE e.stream_id = ?1 AND e.kind = 'operation.succeeded'",
+    )?;
+    let bodies = statement
+        .query_map(params![run], |row| row.get::<_, Vec<u8>>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut read = PassagesRead::default();
+    for body in bodies {
+        let Ok(succeeded) = serde_json::from_slice::<Value>(&body) else {
+            continue;
+        };
+        if tools.contains_key(text(&succeeded["operation_id"])) {
+            read.add(&succeeded["receipt"]);
+        }
+    }
+    Ok(read)
 }
 
 /// A stored payload as JSON; `None` when there is none, or when its bytes are not JSON: a

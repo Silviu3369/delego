@@ -133,6 +133,28 @@ pub const SKILLS: &[Bundled] = &[
             ),
         ],
     },
+    // M8 T8.6 (W5): entities, relations and merges proposed from documents the run read.
+    Bundled {
+        name: "propose-relations",
+        files: &[
+            (
+                "LICENSE",
+                include_bytes!("../../../skills/propose-relations/LICENSE"),
+            ),
+            (
+                "SKILL.md",
+                include_bytes!("../../../skills/propose-relations/SKILL.md"),
+            ),
+            (
+                "delego.yaml",
+                include_bytes!("../../../skills/propose-relations/delego.yaml"),
+            ),
+            (
+                "evals/cases.json",
+                include_bytes!("../../../skills/propose-relations/evals/cases.json"),
+            ),
+        ],
+    },
     // M6 T6.9 (W4): the Editor's, one report merged from the reports a plan step is given.
     Bundled {
         name: "merge-reports",

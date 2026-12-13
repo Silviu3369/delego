@@ -9,21 +9,25 @@
 //! enabled. The core crates hold none of them (gate Q22).
 
 use delego_domain::{
-    Clock, DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId, RunId,
-    SystemIds, TaskId, Timestamp, WorkspaceId,
+    AttemptId, Clock, DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId,
+    OperationId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    At, EntityMerge, EntityRelationRecord, EntityStatement, KnowledgeSource, LedgerError, NewRun,
-    RelationCorrection, RelationStatement, RelationStatus, Statement, StreamId, Tier,
-    add_knowledge_schema, check_entity_name, claim, confirm_relations, correct_relation,
-    create_run, create_workspace, enable_knowledge_schema, knowledge_entities, knowledge_entity,
+    At, AttemptResult, EntityMerge, EntityRelationRecord, EntityStatement, Fence, KnowledgeSource,
+    LedgerError, NewOperation, NewRun, OperationKind, RelationCorrection, RelationStatement,
+    RelationStatus, Statement, StreamId, Tier, ToolIdentity, activate, add_knowledge_schema,
+    begin_attempt, check_entity_name, claim, confirm_relations, correct_relation, create_run,
+    create_workspace, enable_knowledge_schema, end_attempt, knowledge_entities, knowledge_entity,
     knowledge_relation_versions, knowledge_relations, knowledge_schemas, merge_entities,
-    normalize_entity_name, parse_knowledge_schema, reject_relation, state_entity, state_relation,
-    stream_events, taint, undo_merge, verify_chain,
+    normalize_entity_name, parse_knowledge_schema, propose, reject_relation, state_entity,
+    state_relation, stream_events, taint, undo_merge, verify_chain,
 };
+use delego_policy::{Basis, Decision, POLICY_VERSION};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -55,11 +59,74 @@ struct Fixture {
     confidential_run: RunId,
     secret_run: RunId,
     other_run: RunId,
+    /// Each run's fence: the runs are claimed and active, as a worker holds them.
+    fences: BTreeMap<RunId, Fence>,
+    steps: AtomicUsize,
 }
 
 impl Fixture {
     fn reader(&self) -> Connection {
         self.database.reader().expect("reader")
+    }
+
+    /// Records that `source.read` returned each passage of `sources` to `run`, as a run's own
+    /// read tool does before it proposes (ADR-035, 6; M8 T8.6). Rows are left alone.
+    fn read(&self, run: RunId, sources: &[KnowledgeSource]) {
+        let fence = self.fences[&run];
+        for source in sources {
+            let At::Passage(passage) = source.at else {
+                continue;
+            };
+            let step = format!("read-{}", self.steps.fetch_add(1, Ordering::SeqCst));
+            let op = OperationId::new(&mut SystemIds);
+            propose(
+                &self.database,
+                fence,
+                NewOperation {
+                    id: op,
+                    step_key: step.clone(),
+                    kind: OperationKind::Tool,
+                    digest: Some(Sha256::digest(step.as_bytes()).into()),
+                    tool: Some(ToolIdentity {
+                        id: "source.read".to_string(),
+                        version: "1".to_string(),
+                        class: delego_domain::SideEffectClass::R1,
+                    }),
+                },
+                event(),
+                NOW,
+            )
+            .expect("propose");
+            let attempt = begin_attempt(
+                &self.database,
+                fence,
+                op,
+                Decision::Allow {
+                    basis: Basis::ClassDefault,
+                    policy_version: POLICY_VERSION,
+                },
+                AttemptId::new(&mut SystemIds),
+                event(),
+                NOW,
+            )
+            .expect("dispatch");
+            end_attempt(
+                &self.database,
+                fence,
+                op,
+                attempt.id.parse().expect("attempt"),
+                AttemptResult::Succeeded {
+                    receipt: json!({
+                        "source_id": source.source_id,
+                        "start": passage,
+                        "next": passage + 1
+                    }),
+                },
+                event(),
+                NOW,
+            )
+            .expect("receipt");
+        }
     }
 }
 
@@ -95,10 +162,16 @@ fn fixture(name: &str) -> Fixture {
     for (owner, id, origin, class) in documents {
         add_source(&database, owner, id, origin, 1, class, NOW);
     }
-    let internal_run = new_run(&database, workspace, "INTERNAL");
-    let confidential_run = new_run(&database, workspace, "CONFIDENTIAL");
-    let secret_run = new_run(&database, workspace, "SECRET");
-    let other_run = new_run(&database, other, "INTERNAL");
+    let mut fences = BTreeMap::new();
+    let mut run_of = |owner: WorkspaceId, class: &str| {
+        let fence = new_run(&database, owner, class);
+        fences.insert(fence.run, fence);
+        fence.run
+    };
+    let internal_run = run_of(workspace, "INTERNAL");
+    let confidential_run = run_of(workspace, "CONFIDENTIAL");
+    let secret_run = run_of(workspace, "SECRET");
+    let other_run = run_of(other, "INTERNAL");
     for owner in [workspace, other] {
         let schema =
             add_knowledge_schema(&database, owner, W5_SCHEMA, event(), NOW).expect("schema added");
@@ -113,10 +186,13 @@ fn fixture(name: &str) -> Fixture {
         confidential_run,
         secret_run,
         other_run,
+        fences,
+        steps: AtomicUsize::new(0),
     }
 }
 
-fn new_run(database: &Database, workspace: WorkspaceId, class: &str) -> RunId {
+/// A run of `workspace` with data class `class`, claimed and active; its fence.
+fn new_run(database: &Database, workspace: WorkspaceId, class: &str) -> Fence {
     let run = RunId::new(&mut SystemIds);
     create_run(
         database,
@@ -135,7 +211,12 @@ fn new_run(database: &Database, workspace: WorkspaceId, class: &str) -> RunId {
         NOW,
     )
     .expect("run");
-    run
+    let lease = claim(database, run, "worker", NOW, 3_600_000, event())
+        .expect("claim")
+        .expect("free");
+    let fence = lease.fence();
+    activate(database, fence, event(), NOW).expect("active");
+    fence
 }
 
 /// A document version with four passages, as retrieval stores them.
@@ -203,7 +284,9 @@ fn imported(sources: Vec<KnowledgeSource>) -> Statement {
     }
 }
 
-fn proposed(run: RunId, sources: Vec<KnowledgeSource>) -> Statement {
+/// A proposal by `run` on `sources`, each of which the run's `source.read` returned to it first.
+fn proposed(f: &Fixture, run: RunId, sources: Vec<KnowledgeSource>) -> Statement {
+    f.read(run, &sources);
     Statement::Proposed { run, sources }
 }
 
@@ -323,14 +406,14 @@ fn q25_every_change_is_an_event_on_the_workspace_chain() {
         f.workspace,
         "SERVER",
         "HFX-APP02",
-        proposed(f.internal_run, vec![passage("notes-v1", 1)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 1)]),
     );
     let inferred = relation(
         &f,
         "RUNS_ON",
         &application,
         &other_server,
-        proposed(f.internal_run, vec![passage("notes-v1", 1)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 1)]),
         Some("op-1:0"),
     )
     .expect("INFERRED relation");
@@ -504,7 +587,7 @@ fn q25_an_inferred_relation_rests_only_on_passages_its_run_could_read() {
         "RUNS_ON",
         &application,
         &server,
-        proposed(f.internal_run, vec![passage("notes-v1", 2)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 2)]),
         Some("op-2:0"),
     )
     .expect("INFERRED");
@@ -520,7 +603,7 @@ fn q25_an_inferred_relation_rests_only_on_passages_its_run_could_read() {
         "RUNS_ON",
         &application,
         &server,
-        proposed(f.internal_run, vec![passage("notes-v1", 2)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 2)]),
         Some("op-2:0"),
     )
     .expect("again");
@@ -561,7 +644,7 @@ fn q25_an_inferred_relation_rests_only_on_passages_its_run_could_read() {
                 "RUNS_ON",
                 &application,
                 &server,
-                proposed(run, sources),
+                proposed(&f, run, sources),
                 Some(&format!("op-3:{n}")),
             ),
             words,
@@ -573,22 +656,26 @@ fn q25_an_inferred_relation_rests_only_on_passages_its_run_could_read() {
             "RUNS_ON",
             &application,
             &server,
-            proposed(f.internal_run, vec![passage("notes-v1", 0)]),
+            proposed(&f, f.internal_run, vec![passage("notes-v1", 0)]),
             None,
         ),
         "proposal key",
     );
     // A run that read untrusted content makes tainted proposals, read from its record.
-    let lease = claim(&f.database, f.internal_run, "worker", NOW, 30_000, event())
-        .expect("claim")
-        .expect("free");
-    taint(&f.database, lease.fence(), "a tool result", event(), NOW).expect("taint");
+    taint(
+        &f.database,
+        f.fences[&f.internal_run],
+        "a tool result",
+        event(),
+        NOW,
+    )
+    .expect("taint");
     let tainted = relation(
         &f,
         "RUNS_ON",
         &application,
         &server,
-        proposed(f.internal_run, vec![passage("notes-v1", 3)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 3)]),
         Some("op-4:0"),
     )
     .expect("tainted");
@@ -614,7 +701,7 @@ fn q25_no_tier_rises_by_itself() {
         "RUNS_ON",
         &application,
         &server,
-        proposed(f.confidential_run, vec![passage("notes-v1", 1)]),
+        proposed(&f, f.confidential_run, vec![passage("notes-v1", 1)]),
         Some("op-1:0"),
     )
     .expect("INFERRED");
@@ -680,9 +767,9 @@ fn q25_no_tier_rises_by_itself() {
             f.workspace,
             "SUPPLIER",
             "Nordvik Hosting",
-            proposed(f.internal_run, vec![passage("notes-v1", 0)]),
+            proposed(&f, f.internal_run, vec![passage("notes-v1", 0)]),
         ),
-        proposed(f.internal_run, vec![passage("notes-v1", 0)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 0)]),
         Some("op-5:0"),
     )
     .expect("another proposal");
@@ -694,14 +781,14 @@ fn q25_no_tier_rises_by_itself() {
         f.other,
         "SERVER",
         "X1",
-        proposed(f.other_run, vec![passage("other-v1", 0)]),
+        proposed(&f, f.other_run, vec![passage("other-v1", 0)]),
     );
     let theirs_app = entity(
         &f,
         f.other,
         "APPLICATION",
         "Y1",
-        proposed(f.other_run, vec![passage("other-v1", 0)]),
+        proposed(&f, f.other_run, vec![passage("other-v1", 0)]),
     );
     let theirs = state_relation(
         &f.database,
@@ -711,7 +798,7 @@ fn q25_no_tier_rises_by_itself() {
             kind: "RUNS_ON".to_string(),
             from: theirs_app,
             to: theirs_server,
-            statement: proposed(f.other_run, vec![passage("other-v1", 0)]),
+            statement: proposed(&f, f.other_run, vec![passage("other-v1", 0)]),
             key: Some("op-6:0".to_string()),
         },
         event(),
@@ -873,14 +960,14 @@ fn q25_an_items_data_class_comes_from_its_sources() {
         f.workspace,
         "CONTRACT",
         "HOST-2024-11",
-        proposed(f.confidential_run, vec![passage("contract-v1", 0)]),
+        proposed(&f, f.confidential_run, vec![passage("contract-v1", 0)]),
     );
     let covered = relation(
         &f,
         "COVERED_BY",
         &server,
         &contract,
-        proposed(f.confidential_run, vec![passage("notes-v1", 0)]),
+        proposed(&f, f.confidential_run, vec![passage("notes-v1", 0)]),
         Some("op-1:0"),
     )
     .expect("INFERRED");
@@ -898,6 +985,7 @@ fn q25_an_items_data_class_comes_from_its_sources() {
             imported(vec![row("servers-v1", 2)]),
         ),
         proposed(
+            &f,
             f.confidential_run,
             vec![passage("notes-v1", 0), passage("contract-v1", 1)],
         ),
@@ -944,7 +1032,7 @@ fn q25_an_items_data_class_comes_from_its_sources() {
         f.workspace,
         "SERVER",
         "HFX-APP01",
-        proposed(f.confidential_run, vec![passage("contract-v1", 2)]),
+        proposed(&f, f.confidential_run, vec![passage("contract-v1", 2)]),
     );
     let seen = knowledge_entity(&f.reader(), f.workspace, &server, DataClass::Internal)
         .expect("read")
@@ -1003,7 +1091,7 @@ fn q25_secret_is_never_stored_or_read_and_another_workspace_is_never_read() {
                 name_id: EntityNameId::new(&mut SystemIds),
                 kind: "SERVER".to_string(),
                 name: "HFX-VAULT".to_string(),
-                statement: proposed(f.secret_run, vec![passage("notes-v1", 0)]),
+                statement: proposed(&f, f.secret_run, vec![passage("notes-v1", 0)]),
             },
             event(),
             NOW,
@@ -1127,7 +1215,7 @@ fn q25_names_match_after_normalization_and_two_spellings_stay_two() {
         f.workspace,
         "SUPPLIER",
         "Nordvik Hosting Ltd.",
-        proposed(f.internal_run, vec![passage("notes-v1", 0)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 0)]),
     );
     assert_ne!(nordvik, ltd);
     // Unicode NFC: a composed and a decomposed é are one name.
@@ -1281,7 +1369,7 @@ fn q25_a_rejection_narrows_and_needs_no_confirmation() {
         "RUNS_ON",
         &application,
         &server,
-        proposed(f.internal_run, vec![passage("notes-v1", 1)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 1)]),
         Some("op-1:0"),
     )
     .expect("INFERRED");
@@ -1694,7 +1782,7 @@ fn q25_a_proposal_names_only_what_its_run_may_see_and_its_own_key() {
         f.workspace,
         "CONTRACT",
         "ORION-2026",
-        proposed(f.confidential_run, vec![passage("contract-v1", 1)]),
+        proposed(&f, f.confidential_run, vec![passage("contract-v1", 1)]),
     );
     refused(
         relation(
@@ -1702,7 +1790,7 @@ fn q25_a_proposal_names_only_what_its_run_may_see_and_its_own_key() {
             "COVERED_BY",
             &server,
             &contract,
-            proposed(f.internal_run, vec![passage("notes-v1", 1)]),
+            proposed(&f, f.internal_run, vec![passage("notes-v1", 1)]),
             Some("op-7:0"),
         ),
         "no entity",
@@ -1712,7 +1800,7 @@ fn q25_a_proposal_names_only_what_its_run_may_see_and_its_own_key() {
         "COVERED_BY",
         &server,
         &contract,
-        proposed(f.confidential_run, vec![passage("notes-v1", 1)]),
+        proposed(&f, f.confidential_run, vec![passage("notes-v1", 1)]),
         Some("op-8:0"),
     )
     .expect("the CONFIDENTIAL run may");
@@ -1722,7 +1810,7 @@ fn q25_a_proposal_names_only_what_its_run_may_see_and_its_own_key() {
         "RUNS_ON",
         &application,
         &server,
-        proposed(f.internal_run, vec![passage("notes-v1", 2)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 2)]),
         Some("op-9:0"),
     )
     .expect("proposed");
@@ -1732,7 +1820,7 @@ fn q25_a_proposal_names_only_what_its_run_may_see_and_its_own_key() {
             "RUNS_ON",
             &application,
             &server,
-            proposed(f.confidential_run, vec![passage("notes-v1", 2)]),
+            proposed(&f, f.confidential_run, vec![passage("notes-v1", 2)]),
             Some("op-9:0"),
         ),
         "another run",
@@ -1750,7 +1838,7 @@ fn q25_a_confirmation_needs_its_kind_in_the_enabled_schema() {
         "RUNS_ON",
         &application,
         &server,
-        proposed(f.internal_run, vec![passage("notes-v1", 1)]),
+        proposed(&f, f.internal_run, vec![passage("notes-v1", 1)]),
         Some("op-1:0"),
     )
     .expect("INFERRED");

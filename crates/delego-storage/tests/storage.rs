@@ -120,6 +120,9 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "knowledge_schemas",
             // Curated memory (M5 T5.7).
             "memory_items",
+            // A run's proposals that two entities are one, and their passages (M8 T8.6).
+            "merge_proposal_sources",
+            "merge_proposals",
             "model_profiles",
             // Deleted notes' tombstones (M7 T7.9).
             "note_tombstones",

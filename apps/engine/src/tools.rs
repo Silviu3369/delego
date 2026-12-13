@@ -241,6 +241,8 @@ mod tests {
             "artifact.read",
             "artifact.write",
             "inbox.read",
+            // M8 T8.6: the enabled knowledge schema's kinds, and a model's proposals to it.
+            "knowledge.schema",
             // M5 T5.7: a model proposes; the person keeps.
             "memory.propose",
             // M6 T6.3: a note to the run's plan, shown to its other steps as data.
@@ -253,6 +255,7 @@ mod tests {
             "plan.propose_change",
             "plan.rework",
             "plan.stop",
+            "relation.propose",
             "repository.publish",
             // M5 T5.13: a skill's own files, read on demand.
             "skill.read",

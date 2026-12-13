@@ -182,6 +182,10 @@ define_id!(
     /// The person's merge of one entity into another (M8 T8.4, ADR-035).
     EntityMergeId
 );
+define_id!(
+    /// A run's proposal that two entities are one (M8 T8.6, ADR-035).
+    MergeProposalId
+);
 
 #[cfg(test)]
 mod tests {

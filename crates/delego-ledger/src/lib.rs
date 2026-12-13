@@ -10,6 +10,7 @@ pub mod events;
 pub mod export;
 pub mod knowledge;
 pub mod knowledge_import;
+pub mod knowledge_propose;
 pub mod knowledge_read;
 pub mod knowledge_schema;
 pub mod leases;
@@ -57,9 +58,14 @@ pub use knowledge_import::{
     ChangedLine, IMPORT_FIRST_ROWS, IMPORT_MAPS_MAX, IMPORT_ROWS_MAX, IMPORT_SHOWN_MAX, ImportEnd,
     ImportLine, ImportMap, ImportPlan, ImportRequest, RefusedRow, import_rows, preview_import,
 };
+pub use knowledge_propose::{
+    KnowledgeProposal, NamedEntity, PROPOSALS_MAX, ProposalOutcome, ProposedEntity, ProposedMerge,
+    ProposedRelation, propose_knowledge,
+};
 pub use knowledge_read::{
-    EntityRecord, EntityRelationRecord, NameRecord, NameStatementRecord, knowledge_entities,
-    knowledge_entity, knowledge_relation_versions, knowledge_relations, knowledge_schemas,
+    EntityRecord, EntityRelationRecord, NameRecord, NameStatementRecord, enabled_knowledge_schema,
+    knowledge_entities, knowledge_entity, knowledge_relation_versions, knowledge_relations,
+    knowledge_schemas,
 };
 pub use knowledge_schema::{
     End, EntityKind, Impact, KNOWLEDGE_SCHEMA_MAX_BYTES, KnowledgeSchema, RelationKind,

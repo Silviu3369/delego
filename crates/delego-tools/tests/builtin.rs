@@ -6,14 +6,17 @@ use delego_domain::{
     Clock, DataClass, EventId, RunId, SideEffectClass, SystemIds, Taint, TaskId, Timestamp,
     WorkspaceId,
 };
-use delego_ledger::{Fence, Ledger, NewEvent, StreamId};
+use delego_ledger::{
+    Fence, Ledger, NewEvent, StreamId, add_knowledge_schema, enable_knowledge_schema,
+};
 use delego_policy::Envelope;
 use delego_retrieval::index_source;
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
 use delego_testkit::MemoryCredentials;
 use delego_tools::builtin::{
-    ArtifactRead, ArtifactWrite, Builtins, InboxRead, READ_MAX_BYTES, SourceRead, WorkspaceSearch,
+    ArtifactRead, ArtifactWrite, Builtins, InboxRead, KnowledgeSchemaRead, READ_MAX_BYTES,
+    SourceRead, WorkspaceSearch,
 };
 use delego_tools::{
     CallError, Dispatcher, Limits, Outcome, PinnedTool, ProposedCall, Registry, RunContext,
@@ -1281,4 +1284,82 @@ async fn a_storage_error_while_checking_a_call_is_not_a_refusal() {
         world.count("SELECT count(*) FROM events WHERE kind = 'tool.refused'"),
         0
     );
+}
+
+/// M8 T8.6: `knowledge.schema` answers the kinds of the schema the person enabled, and only that
+/// schema is read: another stored one that no longer parses (as after an update whose parser
+/// refuses it) does not stop the read, and a read never ends UNKNOWN (independent review of
+/// T8.6, finding 4).
+#[tokio::test]
+async fn knowledge_schema_answers_the_enabled_schemas_kinds_and_reads_no_other() {
+    let world = world("knowledge-schema", Limits::default(), false);
+    let workspace = world.run.workspace;
+    let none = world
+        .dispatch("k0", KnowledgeSchemaRead::ID, &json!({}))
+        .await;
+    assert!(failed_definitely(&none), "{none:?}");
+
+    let schema = |version: u32| {
+        json!({
+            "name": "map",
+            "version": version,
+            "description": "Servers and the applications on them.",
+            "entity_kinds": [
+                {"kind": "HOST", "expects": []},
+                {"kind": "SERVICE", "expects": ["HOSTED_ON"]}
+            ],
+            "relation_kinds": [{
+                "kind": "HOSTED_ON",
+                "ends": [["SERVICE", "HOST"]],
+                "impact": "to_affects_from",
+                "says": "the service runs on the host"
+            }]
+        })
+        .to_string()
+    };
+    let enabled = add_knowledge_schema(&world.database, workspace, &schema(1), event(), NOW)
+        .expect("schema 1");
+    let other = add_knowledge_schema(&world.database, workspace, &schema(2), event(), NOW)
+        .expect("schema 2");
+    enable_knowledge_schema(
+        &world.database,
+        workspace,
+        &enabled.digest,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("enabled");
+    Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .execute(
+            "UPDATE knowledge_schemas SET content = 'not a schema' WHERE digest = ?1",
+            params![other.digest],
+        )
+        .expect("damaged");
+
+    let answer = receipt(
+        world
+            .dispatch("k1", KnowledgeSchemaRead::ID, &json!({}))
+            .await,
+    );
+    assert_eq!(answer["version"], 1);
+    assert_eq!(
+        answer["entity_kinds"],
+        json!([{"kind": "HOST", "expects": []}, {"kind": "SERVICE", "expects": ["HOSTED_ON"]}])
+    );
+    assert_eq!(
+        answer["relation_kinds"],
+        json!([{"kind": "HOSTED_ON", "joins": [{"from": "SERVICE", "to": "HOST"}],
+                "says": "the service runs on the host"}])
+    );
+    assert!(rejected_arguments(
+        &world
+            .dispatch(
+                "k2",
+                KnowledgeSchemaRead::ID,
+                &json!({"workspace": "another"})
+            )
+            .await
+    ));
 }

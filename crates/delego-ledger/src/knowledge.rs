@@ -26,6 +26,7 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge_read::{entity_visible, read_relation, resolve};
 use crate::knowledge_schema::{KnowledgeSchema, parse_knowledge_schema};
+use crate::relations::{PassagesRead, passages_returned};
 use delego_domain::text::{is_blank, is_invisible};
 use delego_domain::{
     DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId, RunId, Timestamp,
@@ -35,6 +36,7 @@ use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
 
 /// The most sources one relation version rests on.
@@ -317,15 +319,15 @@ pub(crate) fn class_of(text: &str) -> Result<DataClass, LedgerError> {
 }
 
 /// What a statement stands for, once checked against the records.
-struct Checked {
-    tier: Tier,
-    class: DataClass,
+pub(crate) struct Checked {
+    pub(crate) tier: Tier,
+    pub(crate) class: DataClass,
     /// A proposal's run's own class: what it may see.
-    run_class: Option<DataClass>,
-    run: Option<String>,
-    tainted: bool,
-    decided_by: Option<String>,
-    sources: Vec<KnowledgeSource>,
+    pub(crate) run_class: Option<DataClass>,
+    pub(crate) run: Option<String>,
+    pub(crate) tainted: bool,
+    pub(crate) decided_by: Option<String>,
+    pub(crate) sources: Vec<KnowledgeSource>,
 }
 
 /// The class and owner of document version `source_id`, if it exists.
@@ -409,6 +411,29 @@ fn run_of(
     Ok(found)
 }
 
+/// The passages each proposing run's read tools returned to it (ADR-035, 6), read once per run
+/// within one transaction (independent review of T8.6, finding 5): a call of 50 proposals reads
+/// the run's receipts once, not 50 times while every other write waits.
+///
+/// Invariant: it lives no longer than the transaction that made it. A run's receipts are
+/// recorded by the dispatcher in transactions of their own, never while the writer holds this
+/// one, so what was read stays true until it ends.
+#[derive(Default)]
+pub(crate) struct ReturnedPassages {
+    by_run: BTreeMap<String, PassagesRead>,
+}
+
+impl ReturnedPassages {
+    /// What `run`'s read tools returned to it.
+    fn of(&mut self, tx: &Connection, run: &str) -> Result<&PassagesRead, LedgerError> {
+        if !self.by_run.contains_key(run) {
+            let read = passages_returned(tx, run)?;
+            self.by_run.insert(run.to_string(), read);
+        }
+        Ok(&self.by_run[run])
+    }
+}
+
 /// Checks the passages of a proposal: each one `run` could read (of its workspace, of a class at
 /// most its own, existing). Answers the highest of their classes and the run's, the run's own, and its taint.
 fn check_passages(
@@ -416,6 +441,7 @@ fn check_passages(
     workspace: WorkspaceId,
     run: RunId,
     sources: &[KnowledgeSource],
+    returned: &mut ReturnedPassages,
 ) -> Result<(DataClass, DataClass, bool), LedgerError> {
     let Some((run_workspace, taint, run_class)) = run_of(tx, run)? else {
         return Err(invalid("no such run"));
@@ -433,6 +459,8 @@ fn check_passages(
         ));
     }
     let mut class = run_class;
+    // ADR-035 (6): each passage one of the run's own read tools returned to it (M8 T8.6).
+    let returned = returned.of(tx, &run.to_string())?;
     for source in sources {
         let At::Passage(passage) = source.at else {
             return Err(invalid(
@@ -454,6 +482,13 @@ fn check_passages(
                 source.source_id
             )));
         }
+        if !returned.covers(&source.source_id, u64::from(passage)) {
+            return Err(invalid(format!(
+                "passage {passage} of `{}` was not returned to this run by its read tools: \
+                 read it first",
+                source.source_id
+            )));
+        }
         let stored = document(tx, &source.source_id)?
             .map(|(_, stored)| stored)
             .ok_or_else(|| invalid("the document is gone"))?;
@@ -463,10 +498,11 @@ fn check_passages(
 }
 
 /// Checks a statement against the records (ADR-035, 2, 4 and 5).
-fn check_statement(
+pub(crate) fn check_statement(
     tx: &Connection,
     workspace: WorkspaceId,
     statement: &Statement,
+    returned: &mut ReturnedPassages,
 ) -> Result<Checked, LedgerError> {
     let sources = statement.sources();
     if sources.is_empty() {
@@ -499,7 +535,8 @@ fn check_statement(
             })
         }
         Statement::Proposed { run, sources } => {
-            let (class, run_class, tainted) = check_passages(tx, workspace, *run, sources)?;
+            let (class, run_class, tainted) =
+                check_passages(tx, workspace, *run, sources, returned)?;
             Ok(Checked {
                 tier: Tier::Inferred,
                 class,
@@ -588,15 +625,22 @@ pub fn state_entity(
     event_id: EventId,
     now: Timestamp,
 ) -> Result<EntityStated, LedgerError> {
-    database
-        .writer()
-        .transact(move |tx| state_entity_in(tx, &statement, event_id, now))
+    database.writer().transact(move |tx| {
+        state_entity_in(
+            tx,
+            &statement,
+            &mut ReturnedPassages::default(),
+            event_id,
+            now,
+        )
+    })
 }
 
 /// [`state_entity`] within the caller's transaction (an import states many in one).
 pub(crate) fn state_entity_in(
     tx: &Transaction<'_>,
     statement: &EntityStatement,
+    returned: &mut ReturnedPassages,
     event_id: EventId,
     now: Timestamp,
 ) -> Result<EntityStated, LedgerError> {
@@ -606,14 +650,7 @@ pub(crate) fn state_entity_in(
     }
     {
         let workspace = statement.workspace;
-        let (digest, schema) = enabled_schema(tx, workspace)?;
-        if schema.entity_kind(&statement.kind).is_none() {
-            return Err(invalid(format!(
-                "`{}` is not an entity kind of the enabled schema",
-                statement.kind
-            )));
-        }
-        let checked = check_statement(tx, workspace, &statement.statement)?;
+        let checked = check_statement(tx, workspace, &statement.statement, returned)?;
         let source = &checked.sources[0];
         let (source_row, passage) = columns(source);
         let normalized = normalize_entity_name(&name);
@@ -626,18 +663,22 @@ pub(crate) fn state_entity_in(
             )
             .optional()?;
         if let Some(entity) = &existing {
+            // A proposed name is its run's own statement: another run's statement of it from the
+            // same passage, maybe of another class or taint, never stands for it (M8 T8.6).
             let known: bool = tx.query_row(
                 "SELECT count(*) > 0 FROM entity_names
                  WHERE entity_id = ?1 AND name = ?2 AND tier = ?3 AND source_id = ?4
                    AND COALESCE(source_row, -1) = COALESCE(?5, -1)
-                   AND COALESCE(passage, -1) = COALESCE(?6, -1)",
+                   AND COALESCE(passage, -1) = COALESCE(?6, -1)
+                   AND COALESCE(proposed_by_run, '') = COALESCE(?7, '')",
                 params![
                     entity,
                     name,
                     checked.tier.as_str(),
                     source.source_id,
                     source_row,
-                    passage
+                    passage,
+                    checked.run
                 ],
                 |row| row.get(0),
             )?;
@@ -649,6 +690,16 @@ pub(crate) fn state_entity_in(
                     name_added: false,
                 });
             }
+        }
+        // Only a new statement is checked against the schema enabled now: the same statement sent
+        // again answers what it made, also after the person enabled another schema (independent
+        // review of T8.6, finding 2).
+        let (digest, schema) = enabled_schema(tx, workspace)?;
+        if schema.entity_kind(&statement.kind).is_none() {
+            return Err(invalid(format!(
+                "`{}` is not an entity kind of the enabled schema",
+                statement.kind
+            )));
         }
         let entity = match &existing {
             Some(entity) => entity.clone(),
@@ -986,15 +1037,60 @@ pub fn state_relation(
     event_id: EventId,
     now: Timestamp,
 ) -> Result<crate::knowledge_read::EntityRelationRecord, LedgerError> {
-    database
-        .writer()
-        .transact(move |tx| state_relation_in(tx, &statement, event_id, now))
+    database.writer().transact(move |tx| {
+        state_relation_in(
+            tx,
+            &statement,
+            &mut ReturnedPassages::default(),
+            event_id,
+            now,
+        )
+    })
+}
+
+/// The relation a proposal key already answers: the latest version of the relation first
+/// proposed under it, when `run` (none for an import) proposed it. `None` when the key is new.
+/// A key of another workspace or run answers nothing it holds (independent review of T8.4, 7).
+pub(crate) fn proposed_under_key(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    key: &str,
+    run: Option<RunId>,
+) -> Result<Option<crate::knowledge_read::EntityRelationRecord>, LedgerError> {
+    let earlier: Option<(String, String)> = tx
+        .query_row(
+            "SELECT relation_id, workspace_id FROM entity_relations WHERE proposal_key = ?1",
+            params![key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((relation_id, owner)) = earlier else {
+        return Ok(None);
+    };
+    if owner != workspace.to_string() {
+        return Err(invalid("this proposal key belongs to another workspace"));
+    }
+    let first_run: Option<String> = tx.query_row(
+        "SELECT proposed_by_run FROM entity_relations WHERE relation_id = ?1 AND version = 1",
+        params![relation_id],
+        |row| row.get(0),
+    )?;
+    if first_run != run.map(|run| run.to_string()) {
+        return Err(invalid("this proposal key belongs to another run"));
+    }
+    let latest: String = tx.query_row(
+        "SELECT id FROM entity_relations WHERE relation_id = ?1 ORDER BY version DESC LIMIT 1",
+        params![relation_id],
+        |row| row.get(0),
+    )?;
+    read_version(tx, &latest).map(Some)
 }
 
 /// [`state_relation`] within the caller's transaction (an import states many in one).
 pub(crate) fn state_relation_in(
     tx: &Transaction<'_>,
     statement: &RelationStatement,
+    returned: &mut ReturnedPassages,
     event_id: EventId,
     now: Timestamp,
 ) -> Result<crate::knowledge_read::EntityRelationRecord, LedgerError> {
@@ -1010,38 +1106,12 @@ pub(crate) fn state_relation_in(
     {
         let workspace = statement.workspace;
         if let Some(key) = &statement.key {
-            let earlier: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT relation_id, workspace_id FROM entity_relations WHERE proposal_key = ?1",
-                    params![key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some((relation_id, owner)) = earlier {
-                if owner != workspace.to_string() {
-                    return Err(invalid("this proposal key belongs to another workspace"));
-                }
-                // A key answers only its own run's proposal (independent review of T8.4, 7).
-                let first_run: Option<String> = tx.query_row(
-                    "SELECT proposed_by_run FROM entity_relations
-                     WHERE relation_id = ?1 AND version = 1",
-                    params![relation_id],
-                    |row| row.get(0),
-                )?;
-                let run = match &statement.statement {
-                    Statement::Proposed { run, .. } => Some(run.to_string()),
-                    Statement::Imported { .. } => None,
-                };
-                if first_run != run {
-                    return Err(invalid("this proposal key belongs to another run"));
-                }
-                let latest: String = tx.query_row(
-                    "SELECT id FROM entity_relations WHERE relation_id = ?1
-                     ORDER BY version DESC LIMIT 1",
-                    params![relation_id],
-                    |row| row.get(0),
-                )?;
-                return read_version(tx, &latest);
+            let run = match &statement.statement {
+                Statement::Proposed { run, .. } => Some(*run),
+                Statement::Imported { .. } => None,
+            };
+            if let Some(record) = proposed_under_key(tx, workspace, key, run)? {
+                return Ok(record);
             }
         }
         let (digest, schema) = enabled_schema(tx, workspace)?;
@@ -1051,7 +1121,7 @@ pub(crate) fn state_relation_in(
                 statement.kind
             )));
         }
-        let checked = check_statement(tx, workspace, &statement.statement)?;
+        let checked = check_statement(tx, workspace, &statement.statement, returned)?;
         let (from, from_kind) = entity_of(tx, workspace, &statement.from)?;
         let (to, to_kind) = entity_of(tx, workspace, &statement.to)?;
         // A run names only entities it may see; one it may not is answered as one that does not

@@ -418,8 +418,24 @@ fn of_workspace(
     Ok(owner.as_deref() == Some(workspace.to_string().as_str()))
 }
 
-/// Whether a reader of `ceiling` may see entity `id` (resolved): one of its names' statements is
-/// at most the ceiling.
+/// Whether entity `id` itself, not the entities merged into it, has a name a reader of `ceiling`
+/// may see: a run names an entity only by a name it may see (M8 T8.6).
+pub(crate) fn names_visible(
+    connection: &Connection,
+    id: &str,
+    ceiling: DataClass,
+) -> Result<bool, LedgerError> {
+    let classes = visible_classes(ceiling);
+    let mut statement =
+        connection.prepare_cached("SELECT data_class FROM entity_names WHERE entity_id = ?1")?;
+    let stored = statement
+        .query_map(params![id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(stored.iter().any(|class| classes.contains(&class.as_str())))
+}
+
+/// Whether a reader of `ceiling` may see entity `id` (resolved): one of its names' statements,
+/// or one of the entities' merged into it, is at most the ceiling.
 pub(crate) fn entity_visible(
     connection: &Connection,
     id: &str,
@@ -605,6 +621,24 @@ fn read_schema(
             .map(Timestamp::from_unix_millis),
         schema,
     })
+}
+
+/// The knowledge schema enabled in `workspace`, if one is; only that one is read, so another
+/// stored schema a newer Delego no longer parses never stops a run's read of the kinds
+/// (independent review of T8.6, finding 4).
+pub fn enabled_knowledge_schema(
+    connection: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Option<SchemaRecord>, LedgerError> {
+    let schema = connection
+        .query_row(
+            "SELECT digest, name, version, enabled, added_at, enabled_by, enabled_at, content
+             FROM knowledge_schemas WHERE workspace_id = ?1 AND enabled = 1",
+            params![workspace.to_string()],
+            read_schema,
+        )
+        .optional()?;
+    Ok(schema)
 }
 
 /// Every knowledge schema of `workspace`, in the order they were added.

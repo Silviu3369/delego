@@ -158,6 +158,8 @@ const TOOL_WORDS: Record<string, string> = {
   "artifact.write": "Wrote an output version",
   "repository.publish": "Published an output version",
   "skill.read": "Read a file of its skill",
+  "knowledge.schema": "Read the knowledge schema's kinds",
+  "relation.propose": "Proposed entities and relations",
 };
 
 /** A step's name: what it did in words, with the tool's own name beside it. */
@@ -178,6 +180,9 @@ const TOOL_ABILITY: Record<string, string> = {
   "inbox.read": "Read a file from the inbox",
   "artifact.write": "Write an output version (a report, a table)",
   "memory.propose": "Propose a fact for you to keep in memory (nothing is kept without your yes)",
+  "knowledge.schema": "Read the kinds of the knowledge schema you enabled",
+  "relation.propose":
+    "Propose entities and relations from what it read (nothing is known without your yes)",
   "repository.publish": "Publish one output version to the account's repository",
   "skill.read": "Read a file of the skill it follows, when the skill needs it",
 };

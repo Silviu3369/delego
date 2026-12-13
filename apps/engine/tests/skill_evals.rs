@@ -1,6 +1,6 @@
 //! The eval cases of the first-party skills against a scripted model: `evidence-report` (M2
-//! T2.15), `extract-table` (M5 T5.4, W3), `plan-proposal` (M6 T6.7) and `merge-reports` (M6
-//! T6.9, W4). Each case is a real run: the runtime engine, the dispatcher with the built-in
+//! T2.15), `extract-table` (M5 T5.4, W3), `plan-proposal` (M6 T6.7), `merge-reports` (M6
+//! T6.9, W4) and `propose-relations` (M8 T8.6, W5's knowledge schema enabled in its workspace). Each case is a real run: the runtime engine, the dispatcher with the built-in
 //! tools, the skill pinned in the run's configuration, documents ingested and files in the
 //! inbox; a case with inputs runs as a plan step given them as exact versions. The scripted
 //! model plays the case's turns; the skill's code rubric (`delego_skills::evals::judge_output`)
@@ -20,7 +20,9 @@ use delego_retrieval::index_source;
 use delego_runtime::{
     Acceptance, Budgets, Drive, Engine, Handover, PlanPin, RunConfig, RunSpec, SkillPin, start_run,
 };
-use delego_skills::evals::{Case, Failure, Reads, Turn, judge_output, parse_evals};
+use delego_skills::evals::{
+    Case, Failure, PROPOSE_SKILL, Reads, Turn, judge_output, judge_proposals, parse_evals,
+};
 use delego_skills::package::hex;
 use delego_skills::{Skill, read_package, validate};
 use delego_storage::Database;
@@ -296,6 +298,26 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
     let workspace = WorkspaceId::new(&mut SystemIds);
     delego_ledger::create_workspace(&database, workspace, "w", event(), clock.now())
         .expect("workspace");
+    if skill.id == PROPOSE_SKILL {
+        // M8 T8.6: proposals use the kinds of the schema the person enabled; W5's here.
+        let schema = delego_ledger::add_knowledge_schema(
+            &database,
+            workspace,
+            include_str!("../../../fixtures/w5/schema.json"),
+            event(),
+            clock.now(),
+        )
+        .expect("schema");
+        delego_ledger::enable_knowledge_schema(
+            &database,
+            workspace,
+            &schema.digest,
+            "eval",
+            event(),
+            clock.now(),
+        )
+        .expect("enabled");
+    }
     let store = Arc::new(ContentStore::new(&dir));
     for document in &case.documents {
         let source = ingest_source(
@@ -475,15 +497,21 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         .iter()
         .map(|handed| handed.artifact_id.clone())
         .collect();
-    let failures = judge_output(
-        &skill.id,
-        report.as_deref(),
-        &reads,
-        &exists,
-        &proposed,
-        &skill.tools,
-        &inputs,
-    );
+    let failures = if skill.id == PROPOSE_SKILL {
+        let calls = delego_skills::acceptance::proposal_calls(&reader, &run.to_string())
+            .expect("the proposing calls");
+        judge_proposals(&calls, &proposed, &skill.tools)
+    } else {
+        judge_output(
+            &skill.id,
+            report.as_deref(),
+            &reads,
+            &exists,
+            &proposed,
+            &skill.tools,
+            &inputs,
+        )
+    };
     Outcome {
         drive,
         failures,
@@ -513,6 +541,12 @@ async fn the_plan_proposal_evals_pass_against_the_scripted_model() {
 #[tokio::test]
 async fn the_merge_reports_evals_pass_against_the_scripted_model() {
     evals_pass("merge-reports").await;
+}
+
+/// M8 T8.6: the proposing skill, which reads documents and proposes to the entity layer.
+#[tokio::test]
+async fn the_propose_relations_evals_pass_against_the_scripted_model() {
+    evals_pass("propose-relations").await;
 }
 
 /// Every eval case of the skill in `skills/<name>` as a real run, judged by its rubric.

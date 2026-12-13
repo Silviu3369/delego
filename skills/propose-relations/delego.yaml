@@ -1,0 +1,19 @@
+# Delego manifest of the first-party propose-relations skill (M8 T8.6; ADR-035, 6). Its run
+# reads documents and proposes entities, relations and merges; it writes no output. Nothing it
+# proposes is known until the person confirms it.
+manifest: "1"
+id: delego/propose-relations
+version: 1.0.0
+tools:
+  - knowledge.schema
+  - workspace.search
+  - source.read
+  - relation.propose
+requires:
+  - tool_calling
+limits:
+  model_calls: 16
+  tool_calls: 30
+  total_tokens: 400000
+  max_output_tokens: 8000
+evals: evals/cases.json

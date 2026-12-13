@@ -11,7 +11,10 @@
 //! run, or (M5 T5.12) an address a tool's answer in this run held, as written there. The event
 //! chain is checked by the ledger, next to this (`ctl run check`).
 
-use crate::evals::{Failure, PLAN_SKILL, Reads, TABLE_SKILL, judge_output, shape_problem};
+use crate::evals::{
+    Failure, PLAN_SKILL, PROPOSE_SKILL, Reads, TABLE_SKILL, judge_output, judge_proposals,
+    shape_problem,
+};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -173,6 +176,15 @@ pub fn check_run(
         .as_str()
         .or_else(|| pinned["skill"]["id"].as_str())
         .unwrap_or("");
+    // M8 T8.6: a proposing run writes no output; its rubric judges its calls of the proposing
+    // tool, each recorded or refused by the ledger.
+    if rubric == PROPOSE_SKILL {
+        let calls = proposal_calls(connection, run)?;
+        for failure in judge_proposals(&calls, &used, &skill_tools) {
+            problems.push(format!("rubric: {}", failure.as_str()));
+        }
+        return Ok(problems);
+    }
     // M6 T6.9: the inputs a plan step was given, as exact versions, for a merge's rubric.
     let inputs: Vec<String> = pinned["plan"]["inputs"]
         .as_array()
@@ -193,6 +205,32 @@ pub fn check_run(
         &inputs,
     )?);
     Ok(problems)
+}
+
+/// The tool a proposing run proposes through (M8 T8.6).
+const PROPOSE_TOOL: &str = "relation.propose";
+
+/// The run's calls of `relation.propose` that became operations, in the order proposed: each
+/// `true` when it succeeded (the ledger recorded it), else `false` (refused, denied or never
+/// answered).
+pub fn proposal_calls(connection: &Connection, run: &str) -> Result<Vec<bool>, String> {
+    let mut calls = Vec::new();
+    for proposed in payloads(connection, run, "operation.proposed")? {
+        if proposed["kind"] != "TOOL" || proposed["tool"]["id"] != PROPOSE_TOOL {
+            continue;
+        }
+        let operation = proposed["operation_id"].as_str().unwrap_or_default();
+        let status: Option<String> = connection
+            .query_row(
+                "SELECT status FROM operations WHERE id = ?1 AND run_id = ?2",
+                params![operation, run],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        calls.push(status.as_deref() == Some("SUCCEEDED"));
+    }
+    Ok(calls)
 }
 
 /// A context manifest for every model call, each with the skill. A call retried after a

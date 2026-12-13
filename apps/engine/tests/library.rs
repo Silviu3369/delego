@@ -82,17 +82,18 @@ fn documents_and_skills_are_managed_through_ctl() {
     let _core = Core::start(&dir);
 
     // The first-party skills are installed and enabled at start-up: W1's, W3's (M5 T5.4), the
-    // Editor's merge (M6 T6.9), a plan's coordinator's (M6 T6.4), the planner's (M6 T6.7) and
-    // W2's (M4 T4.4), by name.
+    // Editor's merge (M6 T6.9), a plan's coordinator's (M6 T6.4), the planner's (M6 T6.7), W5's
+    // proposing one (M8 T8.6) and W2's (M4 T4.4), by name.
     let listing = ok(&dir, &["skill", "list"]);
     let skills = listing["skills"].as_array().expect("skills");
-    assert_eq!(skills.len(), 6, "{listing}");
+    assert_eq!(skills.len(), 7, "{listing}");
     assert_eq!(skills[0]["skill_id"], "delego/evidence-report");
     assert_eq!(skills[1]["skill_id"], "delego/extract-table");
     assert_eq!(skills[2]["skill_id"], "delego/merge-reports");
     assert_eq!(skills[3]["skill_id"], "delego/plan-coordinator");
     assert_eq!(skills[4]["skill_id"], "delego/plan-proposal");
-    assert_eq!(skills[5]["skill_id"], "delego/publish-report");
+    assert_eq!(skills[5]["skill_id"], "delego/propose-relations");
+    assert_eq!(skills[6]["skill_id"], "delego/publish-report");
     for skill in &skills[1..] {
         assert_eq!(
             (skill["trust"].as_str(), skill["status"].as_str()),
@@ -127,7 +128,17 @@ fn documents_and_skills_are_managed_through_ctl() {
     );
     // M6 T6.7: the planner's only tool writes its proposal; it reads nothing.
     assert_eq!(skills[4]["tools"], json!(["artifact.write"]));
-    assert_eq!(skills[5]["tools"], json!(["repository.publish"]));
+    // M8 T8.6: the proposing skill reads, and proposes to the entity layer; it writes nothing.
+    assert_eq!(
+        skills[5]["tools"],
+        json!([
+            "knowledge.schema",
+            "workspace.search",
+            "source.read",
+            "relation.propose"
+        ])
+    );
+    assert_eq!(skills[6]["tools"], json!(["repository.publish"]));
     assert_eq!(
         (skills[0]["trust"].as_str(), skills[0]["status"].as_str()),
         (Some("FIRST_PARTY"), Some("ENABLED"))

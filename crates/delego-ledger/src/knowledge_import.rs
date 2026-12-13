@@ -20,9 +20,9 @@ use crate::csv::{CsvLimits, CsvRow, csv_rows};
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge::{
-    At, EntityStatement, KnowledgeSource, RelationStatement, Statement, check_entity_name,
-    class_of, current_source_version, decided_source_version, enabled_schema, invalid,
-    newest_sources, normalize_entity_name, same_sources, sources_of, state_entity_in,
+    At, EntityStatement, KnowledgeSource, RelationStatement, ReturnedPassages, Statement,
+    check_entity_name, class_of, current_source_version, decided_source_version, enabled_schema,
+    invalid, newest_sources, normalize_entity_name, same_sources, sources_of, state_entity_in,
     state_relation_in,
 };
 use crate::knowledge_read::resolve;
@@ -934,7 +934,13 @@ fn apply<I: IdSource>(
                         }],
                     },
                 };
-                let entity = state_entity_in(tx, &statement, EventId::new(ids), now)?;
+                let entity = state_entity_in(
+                    tx,
+                    &statement,
+                    &mut ReturnedPassages::default(),
+                    EventId::new(ids),
+                    now,
+                )?;
                 made |= entity.name_added;
                 if end == 0 {
                     ends.0 = entity.entity_id;
@@ -955,7 +961,13 @@ fn apply<I: IdSource>(
             },
             key: None,
         };
-        state_relation_in(tx, &statement, EventId::new(ids), now)?;
+        state_relation_in(
+            tx,
+            &statement,
+            &mut ReturnedPassages::default(),
+            EventId::new(ids),
+            now,
+        )?;
         made |= matches!(relation.outcome, Outcome::New | Outcome::Restated);
     }
     Ok(made)
