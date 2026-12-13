@@ -21,7 +21,8 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge::{At, CONFIRM_BATCH_MAX, KnowledgeSource, RelationStatus, Tier, invalid};
 use crate::knowledge_read::{
-    EntityRelationRecord, entity_visible, read_relation, relation_visible, resolve, stale_documents,
+    EntityRelationRecord, VersionsShown, entity_visible, read_relation, relation_visible, resolve,
+    stale_documents,
 };
 use delego_domain::{DataClass, EventId, Timestamp, WorkspaceId};
 use delego_storage::Database;
@@ -506,7 +507,13 @@ pub fn look_at_relations(
                     .decided_at
                     .map_or(record.created_at.unix_millis(), Timestamp::unix_millis),
             };
-            let newest = stale_documents(tx, version, &record.relation_id, person_since)?;
+            let newest = stale_documents(
+                tx,
+                version,
+                &record.relation_id,
+                person_since,
+                VersionsShown::Every,
+            )?;
             if newest.is_empty() {
                 return Err(invalid(format!(
                     "`{version}` needs no look: none of its documents changed since it was decided"

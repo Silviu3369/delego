@@ -240,6 +240,9 @@ mod tests {
             // M6 T6.2: an exact version of an earlier step's output, within the run's class.
             "artifact.read",
             "artifact.write",
+            // M8 T8.8: the entity layer read as a graph, and the chain of impact Core computes.
+            "graph.impact",
+            "graph.neighbours",
             "inbox.read",
             // M8 T8.6: the enabled knowledge schema's kinds, and a model's proposals to it.
             "knowledge.schema",

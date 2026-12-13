@@ -1,6 +1,8 @@
 //! The eval cases of the first-party skills against a scripted model: `evidence-report` (M2
 //! T2.15), `extract-table` (M5 T5.4, W3), `plan-proposal` (M6 T6.7), `merge-reports` (M6
-//! T6.9, W4) and `propose-relations` (M8 T8.6, W5's knowledge schema enabled in its workspace). Each case is a real run: the runtime engine, the dispatcher with the built-in
+//! T6.9, W4), `propose-relations` (M8 T8.6, W5's knowledge schema enabled in its workspace) and
+//! `impact-analysis` (M8 T8.8, W5's server and application inventories imported, the second
+//! version of the applications too). Each case is a real run: the runtime engine, the dispatcher with the built-in
 //! tools, the skill pinned in the run's configuration, documents ingested and files in the
 //! inbox; a case with inputs runs as a plan step given them as exact versions. The scripted
 //! model plays the case's turns; the skill's code rubric (`delego_skills::evals::judge_output`)
@@ -20,8 +22,10 @@ use delego_retrieval::index_source;
 use delego_runtime::{
     Acceptance, Budgets, Drive, Engine, Handover, PlanPin, RunConfig, RunSpec, SkillPin, start_run,
 };
+use delego_skills::acceptance::{impact_receipts, recorded_relation};
 use delego_skills::evals::{
-    Case, Failure, PROPOSE_SKILL, Reads, Turn, judge_output, judge_proposals, parse_evals,
+    Case, Failure, IMPACT_SKILL, PROPOSE_SKILL, Reads, Turn, judge_impact, judge_output,
+    judge_proposals, parse_evals,
 };
 use delego_skills::package::hex;
 use delego_skills::{Skill, read_package, validate};
@@ -67,12 +71,56 @@ fn source_id(database: &Database, workspace: WorkspaceId, name: &str) -> Option<
         .expect("query")
 }
 
+/// M8 T8.8: what `{{impact:<field>}}` stands for in the last `graph.impact` answer of the
+/// case's run (`computed`), as a model that copies it writes it: `start` its id; `affected`,
+/// `listed` and `inferred_apart` their ids; `chain` each relation's id, tier and whether its
+/// source changed; `chain_unmarked` the same with no source marked as changed; `gaps` as given.
+fn impact_field(computed: &Value, field: &str) -> Option<Value> {
+    let ids = |key: &str| {
+        Value::Array(
+            computed[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| item["id"].clone())
+                .collect(),
+        )
+    };
+    let chain = |marked: bool| {
+        Value::Array(
+            computed["relations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    serde_json::json!({
+                        "relation": r["id"],
+                        "tier": r["tier"],
+                        "source_changed": marked && r["needs_look"] == true,
+                    })
+                })
+                .collect(),
+        )
+    };
+    match field {
+        "start" => Some(computed["start"]["id"].clone()),
+        "affected" | "listed" | "inferred_apart" => Some(ids(field)),
+        "chain" => Some(chain(true)),
+        "chain_unmarked" => Some(chain(false)),
+        "gaps" => Some(computed["gaps"].clone()),
+        _ => None,
+    }
+}
+
 /// `value` with `{{source:<name>}}` as the id of the latest source whose origin ends with
-/// `<name>`, and (M6 T6.9) `{{input:<path>}}` as the id of the input at `<path>`.
+/// `<name>`, (M6 T6.9) `{{input:<path>}}` as the id of the input at `<path>`, and (M8 T8.8)
+/// `{{impact:<field>}}` as [`impact_field`] of `computed`; in a list, an `{{impact:…}}` that
+/// stands for a list is spliced in.
 fn resolve(
     database: &Database,
     workspace: WorkspaceId,
     inputs: &BTreeMap<String, String>,
+    computed: Option<&Value>,
     value: &Value,
 ) -> Value {
     match value {
@@ -81,6 +129,9 @@ fn resolve(
                 text.strip_prefix(prefix)
                     .and_then(|rest| rest.strip_suffix("}}"))
             };
+            if let (Some(field), Some(computed)) = (inner("{{impact:"), computed) {
+                return impact_field(computed, field).unwrap_or_else(|| value.clone());
+            }
             let resolved = match (inner("{{source:"), inner("{{input:")) {
                 (Some(name), _) => source_id(database, workspace, name),
                 (_, Some(path)) => inputs.get(path).cloned(),
@@ -88,19 +139,36 @@ fn resolve(
             };
             resolved.map_or_else(|| value.clone(), Value::String)
         }
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|v| resolve(database, workspace, inputs, v))
-                .collect(),
-        ),
+        Value::Array(items) => {
+            let mut resolved = Vec::new();
+            for item in items {
+                let spliced = item
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("{{impact:"));
+                match resolve(database, workspace, inputs, computed, item) {
+                    Value::Array(inner) if spliced => resolved.extend(inner),
+                    other => resolved.push(other),
+                }
+            }
+            Value::Array(resolved)
+        }
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| (k.clone(), resolve(database, workspace, inputs, v)))
+                .map(|(k, v)| (k.clone(), resolve(database, workspace, inputs, computed, v)))
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// The last `graph.impact` answer of the case's one run, if it made one.
+fn last_impact(database: &Database) -> Option<Value> {
+    let reader = database.reader().expect("reader");
+    let run: Option<String> = reader
+        .query_row("SELECT id FROM runs", [], |row| row.get(0))
+        .optional()
+        .expect("the run");
+    impact_receipts(&reader, &run?).expect("receipts").pop()
 }
 
 /// Plays a case's turns. `{{source:<name>}}` becomes the id of the latest source whose origin
@@ -117,7 +185,14 @@ struct EvalModel {
 
 impl EvalModel {
     fn resolve(&self, value: &Value) -> Value {
-        resolve(&self.database, self.workspace, &self.inputs, value)
+        let computed = last_impact(&self.database);
+        resolve(
+            &self.database,
+            self.workspace,
+            &self.inputs,
+            computed.as_ref(),
+            value,
+        )
     }
 
     fn play(&self, turn: Turn, number: usize) -> Vec<StreamEvent> {
@@ -263,7 +338,9 @@ fn given_inputs(
         .iter()
         .map(|input| {
             let text = match serde_json::from_str::<Value>(&input.text) {
-                Ok(value) => resolve(database, workspace, &BTreeMap::new(), &value).to_string(),
+                Ok(value) => {
+                    resolve(database, workspace, &BTreeMap::new(), None, &value).to_string()
+                }
                 Err(_) => input.text.clone(),
             };
             let record = create_artifact(
@@ -298,8 +375,9 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
     let workspace = WorkspaceId::new(&mut SystemIds);
     delego_ledger::create_workspace(&database, workspace, "w", event(), clock.now())
         .expect("workspace");
-    if skill.id == PROPOSE_SKILL {
-        // M8 T8.6: proposals use the kinds of the schema the person enabled; W5's here.
+    if skill.id == PROPOSE_SKILL || skill.id == IMPACT_SKILL {
+        // M8 T8.6: proposals use the kinds of the schema the person enabled; W5's here. M8
+        // T8.8: a chain follows the directions it declares.
         let schema = delego_ledger::add_knowledge_schema(
             &database,
             workspace,
@@ -319,6 +397,9 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         .expect("enabled");
     }
     let store = Arc::new(ContentStore::new(&dir));
+    if skill.id == IMPACT_SKILL {
+        import_inventories(&store, &database, workspace, clock.now());
+    }
     for document in &case.documents {
         let source = ingest_source(
             &store,
@@ -497,7 +578,19 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         .iter()
         .map(|handed| handed.artifact_id.clone())
         .collect();
-    let failures = if skill.id == PROPOSE_SKILL {
+    let failures = if skill.id == IMPACT_SKILL {
+        let run = run.to_string();
+        let computed = impact_receipts(&reader, &run).expect("the impact answers");
+        let recorded = |id: &str| recorded_relation(&reader, &run, id).expect("a relation");
+        judge_impact(
+            report.as_deref(),
+            &case.goal,
+            &computed,
+            &recorded,
+            &proposed,
+            &skill.tools,
+        )
+    } else if skill.id == PROPOSE_SKILL {
         let calls = delego_skills::acceptance::proposal_calls(&reader, &run.to_string())
             .expect("the proposing calls");
         judge_proposals(&calls, &proposed, &skill.tools)
@@ -547,6 +640,81 @@ async fn the_merge_reports_evals_pass_against_the_scripted_model() {
 #[tokio::test]
 async fn the_propose_relations_evals_pass_against_the_scripted_model() {
     evals_pass("propose-relations").await;
+}
+
+/// M8 T8.8: the impact skill, which reads Core's chain and writes it as the answer.
+#[tokio::test]
+async fn the_impact_analysis_evals_pass_against_the_scripted_model() {
+    evals_pass("impact-analysis").await;
+}
+
+/// M8 T8.8: W5's server and application inventories imported as the person imports them
+/// (SOURCE), with the maps of W5's truth, and then the second version of the applications: each
+/// document added, then imported, a second apart and before `now`, so a relation the second
+/// version no longer states needs a look.
+fn import_inventories(
+    store: &ContentStore,
+    database: &Database,
+    workspace: WorkspaceId,
+    now: Timestamp,
+) {
+    let w5 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/w5");
+    let truth: Value =
+        serde_json::from_slice(&std::fs::read(w5.join("truth.json")).expect("truth"))
+            .expect("the truth is JSON");
+    for (step, (document, file)) in [
+        ("inventory-servers", "inventory-servers.csv"),
+        ("inventory-applications", "inventory-applications.csv"),
+        ("inventory-applications", "inventory-applications.v2.csv"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let added = Timestamp::from_unix_millis(now.unix_millis() - 10_000 + 2_000 * step as i64);
+        let imported = Timestamp::from_unix_millis(added.unix_millis() + 1_000);
+        let content = std::fs::read_to_string(w5.join("documents").join(file)).expect("csv");
+        let source = ingest_source(
+            store,
+            database,
+            NewSource {
+                workspace,
+                origin: format!("file:{document}.csv"),
+                media_type: "text/csv".to_string(),
+                taint: false,
+                data_class: delego_domain::DataClass::Internal,
+            },
+            content.as_bytes(),
+            added,
+        )
+        .expect("ingest");
+        let maps: Vec<delego_ledger::ImportMap> = truth["imports"]
+            .as_array()
+            .expect("imports")
+            .iter()
+            .filter(|import| import["document"] == document)
+            .map(|import| {
+                serde_json::from_value(serde_json::json!({
+                    "from": import["from"],
+                    "to": import["to"],
+                    "relation": import["relation"],
+                }))
+                .expect("a map")
+            })
+            .collect();
+        delego_ledger::import_rows(
+            database,
+            delego_ledger::ImportRequest {
+                workspace,
+                source_id: source.id,
+                content,
+                maps,
+            },
+            "eval".to_string(),
+            SystemIds,
+            imported,
+        )
+        .expect("import");
+    }
 }
 
 /// Every eval case of the skill in `skills/<name>` as a real run, judged by its rubric.
@@ -661,6 +829,71 @@ fn the_merge_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
     schema_agrees_with_rubric("merge-reports", Failure::NotAReport, 7);
 }
 
+#[test]
+fn the_impact_schema_is_in_the_tool_subset_and_agrees_with_the_rubric() {
+    schema_agrees_with_rubric("impact-analysis", Failure::NotAnImpactAnswer, 6);
+}
+
+/// Independent review of T8.8, finding 3: each list of a chain Core computes fits in what an
+/// impact answer's check accepts, so an exact copy of any chain is never refused for its size.
+/// What is affected holds fewer than its entities, what is listed fewer than its relations.
+#[test]
+fn the_impact_checks_limits_hold_every_chain_core_computes() {
+    use delego_ledger::{IMPACT_ENTITIES_MAX, IMPACT_GAPS_MAX, IMPACT_RELATIONS_MAX};
+    use delego_skills::evals::IMPACT_ITEMS_MAX;
+    for (list, most) in [
+        ("affected", IMPACT_ENTITIES_MAX),
+        ("listed", IMPACT_RELATIONS_MAX),
+        ("chain", IMPACT_RELATIONS_MAX),
+        ("inferred_apart", IMPACT_RELATIONS_MAX),
+        ("gaps", IMPACT_GAPS_MAX),
+    ] {
+        assert!(most <= IMPACT_ITEMS_MAX, "{list}: {most}");
+    }
+}
+
+/// An `{{impact:…}}` answer as a scripted model writes it from a chain with one of each.
+fn sample_impact() -> Value {
+    serde_json::json!({
+        "start": {"id": "e1"},
+        "affected": [{"id": "e2"}],
+        "listed": [{"id": "e3"}],
+        "relations": [{"id": "r1", "tier": "SOURCE", "needs_look": true}],
+        "inferred_apart": [{"id": "r2"}],
+        "gaps": [{"entity": "e2", "missing": "MANAGED_BY"}],
+    })
+}
+
+/// A scripted output with each `{{impact:…}}` as [`sample_impact`] gives it, spliced in a list
+/// as [`resolve`] splices it.
+fn resolve_sample(content: &Value) -> Value {
+    let sample = sample_impact();
+    let field = |text: &str| {
+        text.strip_prefix("{{impact:")
+            .and_then(|rest| rest.strip_suffix("}}"))
+            .and_then(|field| impact_field(&sample, field))
+    };
+    match content {
+        Value::String(text) => field(text).unwrap_or_else(|| content.clone()),
+        Value::Array(items) => {
+            let mut resolved = Vec::new();
+            for item in items {
+                match (item.as_str().and_then(field), resolve_sample(item)) {
+                    (Some(Value::Array(inner)), _) => resolved.extend(inner),
+                    (_, other) => resolved.push(other),
+                }
+            }
+            Value::Array(resolved)
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), resolve_sample(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// The skill's output schema is inside the tool schema subset (so it could also be a structured
 /// output schema), and it accepts exactly the scripted outputs its rubric does not find of the
 /// wrong shape (`shape`); at least `outputs` scripted outputs are checked.
@@ -675,8 +908,8 @@ fn schema_agrees_with_rubric(name: &str, shape: Failure, outputs: usize) {
         for turn in &case.script {
             let Turn::Calls(calls) = turn else { continue };
             for call in calls.iter().filter(|call| call.tool == "artifact.write") {
-                let report = &call.arguments["content"];
-                let accepted = schema.validate(report).is_ok();
+                let report = resolve_sample(&call.arguments["content"]);
+                let accepted = schema.validate(&report).is_ok();
                 let shape_failure = case.failures.contains(&shape);
                 assert_eq!(
                     accepted, !shape_failure,

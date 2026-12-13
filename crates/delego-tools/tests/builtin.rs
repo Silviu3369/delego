@@ -3,11 +3,12 @@
 
 use delego_artifacts::store::{ContentStore, NewSource, Step, ingest_source};
 use delego_domain::{
-    Clock, DataClass, EventId, RunId, SideEffectClass, SystemIds, Taint, TaskId, Timestamp,
-    WorkspaceId,
+    Clock, DataClass, EntityId, EntityNameId, EntityRelationId, EventId, RunId, SideEffectClass,
+    SystemIds, Taint, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    Fence, Ledger, NewEvent, StreamId, add_knowledge_schema, enable_knowledge_schema,
+    At, EntityStatement, Fence, KnowledgeSource, Ledger, NewEvent, RelationStatement, Statement,
+    StreamId, add_knowledge_schema, enable_knowledge_schema, state_entity, state_relation,
 };
 use delego_policy::Envelope;
 use delego_retrieval::index_source;
@@ -15,8 +16,8 @@ use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
 use delego_testkit::MemoryCredentials;
 use delego_tools::builtin::{
-    ArtifactRead, ArtifactWrite, Builtins, InboxRead, KnowledgeSchemaRead, READ_MAX_BYTES,
-    SourceRead, WorkspaceSearch,
+    ArtifactRead, ArtifactWrite, Builtins, GraphImpact, GraphNeighbours, InboxRead,
+    KnowledgeSchemaRead, READ_MAX_BYTES, SourceRead, WorkspaceSearch,
 };
 use delego_tools::{
     CallError, Dispatcher, Limits, Outcome, PinnedTool, ProposedCall, Registry, RunContext,
@@ -1362,4 +1363,390 @@ async fn knowledge_schema_answers_the_enabled_schemas_kinds_and_reads_no_other()
             )
             .await
     ));
+}
+
+/// A SOURCE relation of a table's row of `workspace`, with its two ends stated from that row.
+fn imported_relation(
+    world: &World,
+    workspace: WorkspaceId,
+    kind: &str,
+    from: (&str, &str),
+    to: (&str, &str),
+    table: &str,
+    row: u32,
+) -> String {
+    let source = || {
+        vec![KnowledgeSource {
+            source_id: table.to_string(),
+            at: At::Row(row),
+        }]
+    };
+    let mut ends = Vec::new();
+    for (end_kind, name) in [from, to] {
+        let stated = state_entity(
+            &world.database,
+            EntityStatement {
+                workspace,
+                entity: EntityId::new(&mut SystemIds),
+                name_id: EntityNameId::new(&mut SystemIds),
+                kind: end_kind.to_string(),
+                name: name.to_string(),
+                statement: Statement::Imported {
+                    by: "silviu".to_string(),
+                    sources: source(),
+                },
+            },
+            event(),
+            NOW,
+        )
+        .expect("entity");
+        ends.push(stated.entity_id);
+    }
+    state_relation(
+        &world.database,
+        RelationStatement {
+            workspace,
+            id: EntityRelationId::new(&mut SystemIds),
+            kind: kind.to_string(),
+            from: ends[0].clone(),
+            to: ends[1].clone(),
+            statement: Statement::Imported {
+                by: "silviu".to_string(),
+                sources: source(),
+            },
+            key: None,
+        },
+        event(),
+        NOW,
+    )
+    .expect("relation")
+    .id
+}
+
+/// M8 T8.8 (gate Q25): `graph.neighbours` and `graph.impact` read only the run's workspace, at
+/// most the run's class and never SECRET, find an entity by its id or by a name the run may
+/// see, name the documents a relation rests on by file name and version, never a local path,
+/// and refuse a call they cannot answer as one the model may correct.
+#[tokio::test]
+async fn q25_the_graph_tools_read_within_the_runs_workspace_and_class() {
+    let mut world = world("graph", Limits::default(), false);
+    let workspace = world.run.workspace;
+    let schema = json!({
+        "name": "map",
+        "version": 1,
+        "description": "Services, the hosts they run on and who runs them.",
+        "entity_kinds": [
+            {"kind": "HOST", "expects": []},
+            {"kind": "SERVICE", "expects": ["RUN_BY"]},
+            {"kind": "OWNER", "expects": []}
+        ],
+        "relation_kinds": [
+            {"kind": "HOSTED_ON", "ends": [["SERVICE", "HOST"]], "impact": "to_affects_from",
+             "says": "the service runs on the host"},
+            {"kind": "RUN_BY", "ends": [["SERVICE", "OWNER"]], "answer_lists": "to",
+             "says": "the owner runs the service"}
+        ]
+    })
+    .to_string();
+    for owner in [workspace, world.other] {
+        let added =
+            add_knowledge_schema(&world.database, owner, &schema, event(), NOW).expect("schema");
+        enable_knowledge_schema(
+            &world.database,
+            owner,
+            &added.digest,
+            "silviu",
+            event(),
+            NOW,
+        )
+        .expect("enabled");
+    }
+    let hosts = world.document(
+        workspace,
+        "file:C:\\Users\\silviu\\Documents\\hosts.csv",
+        DataClass::Internal,
+        "service,host,owner\nWeb shop,h1,Ana\n",
+    );
+    let payroll = world.document(
+        workspace,
+        "file:C:\\Users\\silviu\\Documents\\payroll.csv",
+        DataClass::Confidential,
+        "service,host\nPayroll,h1\n",
+    );
+    let theirs = world.document(
+        world.other,
+        "file:theirs.csv",
+        DataClass::Internal,
+        "a,b\nx,y\n",
+    );
+    imported_relation(
+        &world,
+        workspace,
+        "HOSTED_ON",
+        ("SERVICE", "Web shop"),
+        ("HOST", "h1"),
+        &hosts,
+        2,
+    );
+    imported_relation(
+        &world,
+        workspace,
+        "RUN_BY",
+        ("SERVICE", "Web shop"),
+        ("OWNER", "Ana"),
+        &hosts,
+        2,
+    );
+    imported_relation(
+        &world,
+        workspace,
+        "HOSTED_ON",
+        ("SERVICE", "Payroll"),
+        ("HOST", "h1"),
+        &payroll,
+        2,
+    );
+    imported_relation(
+        &world,
+        world.other,
+        "HOSTED_ON",
+        ("SERVICE", "x"),
+        ("HOST", "h9"),
+        &theirs,
+        2,
+    );
+
+    // An INTERNAL run: the payroll table's relation and its service are not there.
+    let around = receipt(
+        world
+            .dispatch(
+                "g1",
+                GraphNeighbours::ID,
+                &json!({"kind": "HOST", "name": " H1 "}),
+            )
+            .await,
+    );
+    assert_eq!(around["start"]["names"], json!(["h1"]));
+    let relations = around["relations"].as_array().expect("relations");
+    assert_eq!(relations.len(), 2, "{around}");
+    assert!(
+        relations
+            .iter()
+            .all(|r| r["tier"] == "SOURCE" && r["status"] == "CURRENT")
+    );
+    let text = around.to_string();
+    assert!(
+        !text.contains("Payroll") && !text.contains("payroll"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Users") && !text.contains("silviu"),
+        "no local path: {text}"
+    );
+    let hosted = relations
+        .iter()
+        .find(|r| r["kind"] == "HOSTED_ON")
+        .expect("hosted on");
+    assert_eq!(
+        hosted["sources"],
+        json!([{"source_id": hosts, "document": "file:hosts.csv", "version": 1, "row": 2}])
+    );
+    assert_eq!(hosted["steps"], 1);
+    let ana = relations
+        .iter()
+        .find(|r| r["kind"] == "RUN_BY")
+        .expect("run by");
+    assert_eq!(ana["steps"], 2);
+    assert_eq!(around["more"], false);
+
+    let impact = receipt(
+        world
+            .dispatch(
+                "g2",
+                GraphImpact::ID,
+                &json!({"kind": "HOST", "name": "h1"}),
+            )
+            .await,
+    );
+    let names = |list: &Value| -> Vec<Value> {
+        list.as_array()
+            .expect("a list")
+            .iter()
+            .map(|entity| entity["names"][0].clone())
+            .collect()
+    };
+    assert_eq!(names(&impact["affected"]), vec![json!("Web shop")]);
+    assert_eq!(impact["affected"][0]["steps"], 1);
+    assert_eq!(names(&impact["listed"]), vec![json!("Ana")]);
+    assert_eq!(impact["relations"].as_array().expect("relations").len(), 2);
+    assert_eq!(impact["gaps"], json!([]));
+    assert_eq!(impact["steps"], 1);
+    let hosted = impact["relations"]
+        .as_array()
+        .expect("relations")
+        .iter()
+        .find(|r| r["kind"] == "HOSTED_ON")
+        .expect("hosted on");
+    assert_eq!(hosted["affects"], impact["affected"][0]["id"]);
+    assert!(!impact.to_string().contains("Payroll"));
+
+    // An entity the run may not see, another workspace's, or one named twice is refused as one
+    // the model may correct; so are a kind the schema lacks and too many steps.
+    let other_entity: String = Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .query_row(
+            "SELECT id FROM entities WHERE workspace_id = ?1 AND kind = 'HOST'",
+            params![world.other.to_string()],
+            |row| row.get(0),
+        )
+        .expect("their host");
+    for (step, tool, arguments) in [
+        (
+            "r1",
+            GraphNeighbours::ID,
+            json!({"kind": "SERVICE", "name": "Payroll"}),
+        ),
+        (
+            "r2",
+            GraphImpact::ID,
+            json!({"kind": "SERVICE", "name": "Payroll"}),
+        ),
+        (
+            "r3",
+            GraphNeighbours::ID,
+            json!({"entity_id": other_entity}),
+        ),
+        ("r4", GraphImpact::ID, json!({"entity_id": other_entity})),
+        (
+            "r5",
+            GraphNeighbours::ID,
+            json!({"kind": "HOST", "name": "h9"}),
+        ),
+        (
+            "r6",
+            GraphNeighbours::ID,
+            json!({"entity_id": hosted["from"], "kind": "HOST", "name": "h1"}),
+        ),
+        ("r7", GraphImpact::ID, json!({})),
+        (
+            "r8",
+            GraphNeighbours::ID,
+            json!({"kind": "HOST", "name": "h1", "relation_kinds": ["RUNS"]}),
+        ),
+    ] {
+        let outcome = world.dispatch(step, tool, &arguments).await;
+        assert!(failed_definitely(&outcome), "{step}: {outcome:?}");
+    }
+    assert!(rejected_arguments(
+        &world
+            .dispatch(
+                "r9",
+                GraphNeighbours::ID,
+                &json!({"kind": "HOST", "name": "h1", "steps": 4})
+            )
+            .await
+    ));
+    assert!(rejected_arguments(
+        &world
+            .dispatch(
+                "r10",
+                GraphNeighbours::ID,
+                &json!({"kind": "HOST", "name": "h1", "tiers": ["GUESSED"]})
+            )
+            .await
+    ));
+
+    // A CONFIDENTIAL run reads the payroll table's relation; a SECRET one no more than that.
+    world.run.data_class = DataClass::Confidential;
+    let confidential = receipt(
+        world
+            .dispatch(
+                "c1",
+                GraphImpact::ID,
+                &json!({"kind": "HOST", "name": "h1"}),
+            )
+            .await,
+    );
+    let mut affected = names(&confidential["affected"]);
+    affected.sort_by_key(|name| name.to_string());
+    assert_eq!(affected, vec![json!("Payroll"), json!("Web shop")]);
+    assert_eq!(
+        confidential["gaps"],
+        json!([{"entity": confidential["affected"].as_array().unwrap().iter()
+            .find(|e| e["names"][0] == "Payroll").unwrap()["id"], "missing": "RUN_BY"}])
+    );
+    world.run.data_class = DataClass::Secret;
+    let secret = receipt(
+        world
+            .dispatch(
+                "s1",
+                GraphImpact::ID,
+                &json!({"kind": "HOST", "name": "h1"}),
+            )
+            .await,
+    );
+    assert_eq!(secret["affected"], confidential["affected"]);
+
+    // A newer version of the hosts table, CONFIDENTIAL (independent review of T8.8, finding 2):
+    // an INTERNAL run is not told that it exists, nor its id; a CONFIDENTIAL run is told that
+    // the relations resting on the older version need a look.
+    let text = "service,host,owner\nWeb shop,h2,Ana\n";
+    let newer = ingest_source(
+        &ContentStore::new(&world.dir),
+        &world.database,
+        NewSource {
+            workspace,
+            origin: "file:C:\\Users\\silviu\\Documents\\hosts.csv".to_string(),
+            media_type: "text/markdown".to_string(),
+            taint: false,
+            data_class: DataClass::Confidential,
+        },
+        text.as_bytes(),
+        Timestamp::from_unix_millis(NOW.unix_millis() + 1_000),
+    )
+    .expect("ingest")
+    .id;
+    let looks = |answer: &Value| -> Vec<Value> {
+        answer["relations"]
+            .as_array()
+            .expect("relations")
+            .iter()
+            .filter(|r| r["needs_look"] == true)
+            .map(|r| r["newer_versions"].clone())
+            .collect()
+    };
+    world.run.data_class = DataClass::Internal;
+    for (step, tool) in [("v1", GraphNeighbours::ID), ("v2", GraphImpact::ID)] {
+        let answer = receipt(
+            world
+                .dispatch(step, tool, &json!({"kind": "HOST", "name": "h1"}))
+                .await,
+        );
+        assert_eq!(looks(&answer), Vec::<Value>::new(), "{step}: {answer}");
+        assert!(!answer.to_string().contains(&newer), "{step}: {answer}");
+    }
+    world.run.data_class = DataClass::Confidential;
+    let newer_named = json!([{"source_id": newer, "document": "file:hosts.csv", "version": 2}]);
+    for (step, tool) in [("v3", GraphNeighbours::ID), ("v4", GraphImpact::ID)] {
+        let answer = receipt(
+            world
+                .dispatch(step, tool, &json!({"kind": "HOST", "name": "h1"}))
+                .await,
+        );
+        assert_eq!(
+            looks(&answer),
+            vec![newer_named.clone(), newer_named.clone()],
+            "{step}: {answer}"
+        );
+    }
+
+    let registry = world.dispatcher.registry();
+    for id in [GraphNeighbours::ID, GraphImpact::ID] {
+        let d = registry.descriptor(id).expect("registered");
+        assert_eq!(
+            (d.class, d.egress, d.destination_argument.as_deref()),
+            (SideEffectClass::R1, false, None),
+            "{id}"
+        );
+    }
 }

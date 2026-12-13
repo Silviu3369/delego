@@ -9,6 +9,7 @@ pub mod dispatch;
 pub mod events;
 pub mod export;
 pub mod knowledge;
+pub mod knowledge_graph;
 pub mod knowledge_import;
 pub mod knowledge_propose;
 pub mod knowledge_read;
@@ -54,6 +55,12 @@ pub use knowledge::{
     RelationStatus, SchemaRecord, Statement, Tier, add_knowledge_schema, check_entity_name,
     confirm_relations, correct_relation, enable_knowledge_schema, merge_entities,
     normalize_entity_name, reject_relation, state_entity, state_relation, undo_merge,
+};
+pub use knowledge_graph::{
+    AffectedEntity, IMPACT_ENTITIES_MAX, IMPACT_GAPS_MAX, IMPACT_RELATIONS_MAX, ImpactChain,
+    ImpactGap, ImpactRelation, ListedEntity, NEIGHBOURS_MAX, NEIGHBOURS_STEPS_MAX, Neighbour,
+    Neighbourhood, NeighboursQuery, knowledge_entity_named, knowledge_impact, knowledge_neighbours,
+    knowledge_source_versions,
 };
 pub use knowledge_import::{
     ChangedLine, IMPORT_FIRST_ROWS, IMPORT_MAPS_MAX, IMPORT_ROWS_MAX, IMPORT_SHOWN_MAX, ImportEnd,

@@ -12,6 +12,8 @@
 //! | `memory.propose` | R2, local | proposes a fact for the person to keep (M5 T5.7); never memory by itself |
 //! | `knowledge.schema` | R1, local | the kinds of the knowledge schema the person enabled (M8 T8.6) |
 //! | `relation.propose` | R2, local | proposes entities, relations and merges, each on passages the run read (M8 T8.6); never knowledge by itself |
+//! | `graph.neighbours` | R1, local | an entity's recorded relations up to 3 steps away, within the run's class (M8 T8.8) |
+//! | `graph.impact` | R1, local | the chain of impact Core computes from an entity, within the run's class (M8 T8.8) |
 //! | `skill.read` | R1, local | reads a file the run pinned of its skill's `references/` or `assets/` (M5 T5.13) |
 //!
 //! Invariants protected here:
@@ -27,6 +29,7 @@
 
 mod artifact;
 mod artifact_read;
+mod graph;
 mod inbox;
 mod knowledge;
 mod memory;
@@ -38,6 +41,7 @@ mod source;
 
 pub use artifact::ArtifactWrite;
 pub use artifact_read::ArtifactRead;
+pub use graph::{GRAPH_ANSWER_MAX_BYTES, GraphImpact, GraphNeighbours};
 pub use inbox::{INBOX_MAX_BYTES, InboxRead};
 pub use knowledge::{KnowledgeSchemaRead, RelationPropose};
 pub use memory::MemoryPropose;
@@ -81,6 +85,8 @@ impl Builtins {
             Arc::new(MemoryPropose::new(self.clone())),
             Arc::new(KnowledgeSchemaRead::new(self.clone())),
             Arc::new(RelationPropose::new(self.clone())),
+            Arc::new(GraphNeighbours::new(self.clone())),
+            Arc::new(GraphImpact::new(self.clone())),
             Arc::new(NotePost::new(self.clone())),
             Arc::new(PlanRework::new(self.clone())),
             Arc::new(PlanMark::new(self.clone())),

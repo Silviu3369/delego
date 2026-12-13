@@ -1,0 +1,20 @@
+# Delego manifest of the first-party impact-analysis skill (M8 T8.8; ADR-035, 8). Its run reads
+# the chain of impact Core computes and writes one answer; a check by code refuses an answer that
+# differs from the chain.
+manifest: "1"
+id: delego/impact-analysis
+version: 1.0.0
+tools:
+  - graph.impact
+  - graph.neighbours
+  - artifact.write
+requires:
+  - tool_calling
+schemas:
+  output: schemas/output.json
+limits:
+  model_calls: 8
+  tool_calls: 12
+  total_tokens: 300000
+  max_output_tokens: 16000
+evals: evals/cases.json

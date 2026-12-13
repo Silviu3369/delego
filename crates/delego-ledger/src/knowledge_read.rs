@@ -86,7 +86,7 @@ fn corrupt(what: &str) -> LedgerError {
 }
 
 /// The classes a reader of `ceiling` may see: never SECRET.
-fn visible_classes(ceiling: DataClass) -> Vec<&'static str> {
+pub(crate) fn visible_classes(ceiling: DataClass) -> Vec<&'static str> {
     [
         DataClass::Public,
         DataClass::Internal,
@@ -105,16 +105,15 @@ fn visible_classes(ceiling: DataClass) -> Vec<&'static str> {
 pub(crate) fn resolve(connection: &Connection, id: &str) -> Result<String, LedgerError> {
     let mut current = id.to_string();
     let mut seen = std::collections::BTreeSet::new();
+    // Prepared once per connection: a chain of impact resolves thousands of ends (T8.8).
+    let mut statement = connection
+        .prepare_cached("SELECT kept FROM entity_merges WHERE merged = ?1 AND undone_at IS NULL")?;
     loop {
         if !seen.insert(current.clone()) {
             return Err(corrupt("a cycle of merges"));
         }
-        let kept: Option<String> = connection
-            .query_row(
-                "SELECT kept FROM entity_merges WHERE merged = ?1 AND undone_at IS NULL",
-                params![current],
-                |row| row.get(0),
-            )
+        let kept: Option<String> = statement
+            .query_row(params![current], |row| row.get(0))
             .optional()?;
         match kept {
             Some(kept) => current = kept,
@@ -124,8 +123,8 @@ pub(crate) fn resolve(connection: &Connection, id: &str) -> Result<String, Ledge
 }
 
 /// The entities read as `id`: itself and every entity merged into it, at any depth.
-fn members(connection: &Connection, id: &str) -> Result<Vec<String>, LedgerError> {
-    let mut statement = connection.prepare(
+pub(crate) fn members(connection: &Connection, id: &str) -> Result<Vec<String>, LedgerError> {
+    let mut statement = connection.prepare_cached(
         "WITH RECURSIVE members(id) AS (
            SELECT ?1 UNION SELECT m.merged FROM entity_merges m
            JOIN members ON m.kept = members.id WHERE m.undone_at IS NULL)
@@ -151,7 +150,7 @@ pub(crate) fn relation_sources(
     connection: &Connection,
     version: &str,
 ) -> Result<Vec<KnowledgeSource>, LedgerError> {
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT source_id, source_row, passage FROM entity_relation_sources
          WHERE relation_version = ?1 ORDER BY rowid",
     )?;
@@ -167,6 +166,31 @@ pub(crate) fn relation_sources(
         .collect()
 }
 
+/// Which newer versions of a document a reader is told a relation needs a look for: each version
+/// of a document has its own class (independent review of T8.8, finding 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VersionsShown {
+    /// The person's own pages and decisions: every version, as Core shows them in the window.
+    Every,
+    /// A run of this class: only versions it may read, at most CONFIDENTIAL, never SECRET.
+    Within(DataClass),
+}
+
+impl VersionsShown {
+    /// The highest class rank a version shown may have, as `stale_documents` ranks them:
+    /// PUBLIC 0, INTERNAL 1, CONFIDENTIAL 2, any other 3.
+    fn rank(self) -> i64 {
+        match self {
+            VersionsShown::Every => 3,
+            VersionsShown::Within(ceiling) => match ceiling.min(DataClass::Confidential) {
+                DataClass::Public => 0,
+                DataClass::Internal => 1,
+                DataClass::Confidential | DataClass::Secret => 2,
+            },
+        }
+    }
+}
+
 /// The documents relation version `version` (of relation `relation_id`) needs a look for
 /// (ADR-035, 10), each as its newest version's source id, in the order of their origins: a
 /// document it rests on got a newer version, added after the relation was last decided for that
@@ -178,17 +202,21 @@ pub(crate) fn relation_sources(
 /// the versions up to the newest one it was shown, compared by version, not by time, so a clock
 /// that went back hides no later version (independent review of T8.7, finding 1). An import of
 /// another document states the relation again but decides nothing about this one, so it clears
-/// no look this one owes.
+/// no look this one owes. Only versions `shown` names count, so a run is never told of a version
+/// above its class (independent review of T8.8, finding 2).
 pub(crate) fn stale_documents(
     connection: &Connection,
     version: &str,
     relation_id: &str,
     person_since: i64,
+    shown: VersionsShown,
 ) -> Result<Vec<String>, LedgerError> {
     let mut statement = connection.prepare_cached(
         "SELECT used.origin, (
            SELECT newest.id FROM sources newest
            WHERE newest.workspace_id = used.workspace_id AND newest.origin = used.origin
+             AND (CASE newest.data_class WHEN 'PUBLIC' THEN 0 WHEN 'INTERNAL' THEN 1
+                    WHEN 'CONFIDENTIAL' THEN 2 ELSE 3 END) <= ?4
            ORDER BY newest.version DESC LIMIT 1)
          FROM entity_relation_sources rs JOIN sources used ON used.id = rs.source_id
          WHERE rs.relation_version = ?1
@@ -205,6 +233,8 @@ pub(crate) fn stale_documents(
              SELECT 1 FROM sources later
              WHERE later.workspace_id = used.workspace_id AND later.origin = used.origin
                AND later.version > used.version
+               AND (CASE later.data_class WHEN 'PUBLIC' THEN 0 WHEN 'INTERNAL' THEN 1
+                      WHEN 'CONFIDENTIAL' THEN 2 ELSE 3 END) <= ?4
                AND later.fetched_at > MAX(?3, (
                  SELECT MIN(first.created_at) FROM entity_relations first
                  JOIN entity_relation_sources rs3 ON rs3.relation_version = first.id
@@ -218,9 +248,10 @@ pub(crate) fn stale_documents(
          ORDER BY used.origin",
     )?;
     let newest = statement
-        .query_map(params![version, relation_id, person_since], |row| {
-            row.get::<_, String>(1)
-        })?
+        .query_map(
+            params![version, relation_id, person_since, shown.rank()],
+            |row| row.get::<_, String>(1),
+        )?
         .collect::<Result<Vec<String>, _>>()?;
     Ok(newest)
 }
@@ -247,10 +278,21 @@ struct StoredRelation {
     schema_digest: String,
 }
 
-/// Relation version `id` and its workspace, if it exists. Reads no class: the callers filter.
+/// Relation version `id` and its workspace, if it exists, with every newer version of its
+/// documents. Reads no class: the callers filter.
 pub(crate) fn read_relation(
     connection: &Connection,
     id: &str,
+) -> Result<Option<(EntityRelationRecord, String)>, LedgerError> {
+    read_relation_shown(connection, id, VersionsShown::Every)
+}
+
+/// Relation version `id` and its workspace, if it exists, with the newer versions of its
+/// documents `shown` names. Reads no other class: the callers filter.
+pub(crate) fn read_relation_shown(
+    connection: &Connection,
+    id: &str,
+    shown: VersionsShown,
 ) -> Result<Option<(EntityRelationRecord, String)>, LedgerError> {
     let stored = connection
         .query_row(
@@ -296,7 +338,13 @@ pub(crate) fn read_relation(
         Tier::Inferred | Tier::Confirmed => stored.decided_at.unwrap_or(stored.created_at),
     };
     let newer_versions = if status == RelationStatus::Current {
-        stale_documents(connection, &stored.id, &stored.relation_id, person_since)?
+        stale_documents(
+            connection,
+            &stored.id,
+            &stored.relation_id,
+            person_since,
+            shown,
+        )?
     } else {
         Vec::new()
     };
@@ -334,7 +382,7 @@ fn name_statements(
     let classes = visible_classes(ceiling);
     let mut found = Vec::new();
     for member in members(connection, id)? {
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare_cached(
             "SELECT id, entity_id, name, tier, data_class, source_id, source_row, passage,
                     proposed_by_run, tainted, created_at
              FROM entity_names WHERE entity_id = ?1 ORDER BY created_at, id",
@@ -383,7 +431,7 @@ fn name_statements(
 
 /// Entity `id` (already resolved, of the workspace) as a reader of `ceiling` sees it, or `None`
 /// when none of its names is visible.
-fn entity_record(
+pub(crate) fn entity_record(
     connection: &Connection,
     id: &str,
     ceiling: DataClass,

@@ -12,8 +12,8 @@
 //! chain is checked by the ledger, next to this (`ctl run check`).
 
 use crate::evals::{
-    Failure, PLAN_SKILL, PROPOSE_SKILL, Reads, TABLE_SKILL, judge_output, judge_proposals,
-    shape_problem,
+    Failure, IMPACT_SKILL, PLAN_SKILL, PROPOSE_SKILL, Reads, RecordedRelation, TABLE_SKILL,
+    judge_impact, judge_output, judge_proposals, shape_problem,
 };
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -185,6 +185,18 @@ pub fn check_run(
         }
         return Ok(problems);
     }
+    // M8 T8.8: an impact answer is judged against the chain Core computed for the run and the
+    // relations as the ledger records them.
+    if rubric == IMPACT_SKILL {
+        problems.extend(impact_problems(
+            connection,
+            data_dir,
+            run,
+            &used,
+            &skill_tools,
+        )?);
+        return Ok(problems);
+    }
     // M6 T6.9: the inputs a plan step was given, as exact versions, for a merge's rubric.
     let inputs: Vec<String> = pinned["plan"]["inputs"]
         .as_array()
@@ -209,6 +221,122 @@ pub fn check_run(
 
 /// The tool a proposing run proposes through (M8 T8.6).
 const PROPOSE_TOOL: &str = "relation.propose";
+/// The tool an impact run reads Core's chain through (M8 T8.8).
+const IMPACT_TOOL: &str = "graph.impact";
+
+/// The answers of the run's `graph.impact` calls that succeeded, in the order they were
+/// recorded: the chains Core computed for the run.
+pub fn impact_receipts(connection: &Connection, run: &str) -> Result<Vec<Value>, String> {
+    let mut impact_calls = std::collections::BTreeSet::new();
+    for proposed in payloads(connection, run, "operation.proposed")? {
+        if proposed["kind"] == "TOOL"
+            && proposed["tool"]["id"] == IMPACT_TOOL
+            && let Some(operation) = proposed["operation_id"].as_str()
+        {
+            impact_calls.insert(operation.to_string());
+        }
+    }
+    Ok(tool_receipts(connection, run)?
+        .into_iter()
+        .filter(|payload| {
+            payload["operation_id"]
+                .as_str()
+                .is_some_and(|operation| impact_calls.contains(operation))
+        })
+        .map(|payload| payload.get("receipt").cloned().unwrap_or(payload))
+        .collect())
+}
+
+/// Relation version `id` as the ledger records it, for an impact answer's check: its tier, and
+/// whether it is a current relation of the workspace of run `run`.
+pub fn recorded_relation(
+    connection: &Connection,
+    run: &str,
+    id: &str,
+) -> Result<Option<RecordedRelation>, String> {
+    connection
+        .query_row(
+            "SELECT r.tier, r.status = 'CURRENT' AND r.workspace_id = t.workspace_id
+             FROM entity_relations r, runs u JOIN tasks t ON t.id = u.task_id
+             WHERE r.id = ?1 AND u.id = ?2",
+            params![id, run],
+            |row| {
+                Ok(RecordedRelation {
+                    tier: row.get(0)?,
+                    current_in_workspace: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| error.to_string())
+}
+
+/// M8 T8.8: an impact run's one JSON answer, judged by [`judge_impact`] against the run's
+/// `graph.impact` answers and the ledger's relations.
+/// The goal of the task run `run` belongs to: the question the person asked, as recorded.
+fn task_goal(connection: &Connection, run: &str) -> Result<String, String> {
+    connection
+        .query_row(
+            "SELECT t.goal FROM runs u JOIN tasks t ON t.id = u.task_id WHERE u.id = ?1",
+            params![run],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn impact_problems(
+    connection: &Connection,
+    data_dir: &Path,
+    run: &str,
+    used: &[String],
+    skill_tools: &[String],
+) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    let hashes = json_written(connection, run)?;
+    if hashes.len() != 1 {
+        problems.push(format!("{} JSON impact answers, not one", hashes.len()));
+    }
+    let answer = match hashes.first() {
+        Some(hash) => {
+            let hex = crate::package::hex(hash);
+            let path = data_dir.join("artifacts").join(&hex[..2]).join(&hex);
+            Some(std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?)
+        }
+        None => None,
+    };
+    let computed = impact_receipts(connection, run)?;
+    let question = task_goal(connection, run)?;
+    let unreadable = std::cell::RefCell::new(None);
+    let recorded = |id: &str| match recorded_relation(connection, run, id) {
+        Ok(found) => found,
+        Err(error) => {
+            unreadable.borrow_mut().get_or_insert(error);
+            None
+        }
+    };
+    let failures = judge_impact(
+        answer.as_deref(),
+        &question,
+        &computed,
+        &recorded,
+        used,
+        skill_tools,
+    );
+    if let Some(error) = unreadable.into_inner() {
+        return Err(error);
+    }
+    for failure in &failures {
+        problems.push(format!("rubric: {}", failure.as_str()));
+    }
+    if failures.contains(&Failure::NotAnImpactAnswer)
+        && let Some(why) = answer
+            .as_deref()
+            .and_then(|bytes| shape_problem(IMPACT_SKILL, bytes))
+    {
+        problems.push(format!("the impact answer's shape: {why}"));
+    }
+    Ok(problems)
+}
 
 /// The run's calls of `relation.propose` that became operations, in the order proposed: each
 /// `true` when it succeeded (the ledger recorded it), else `false` (refused, denied or never

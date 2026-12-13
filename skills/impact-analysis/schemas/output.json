@@ -1,0 +1,114 @@
+{
+  "type": "object",
+  "title": "An impact answer",
+  "description": "The chain of impact Delego computed from an entity, written out exactly, with the answer in plain words. A check by code refuses an answer that differs from the chain.",
+  "properties": {
+    "start": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "The id of the entity asked about."
+    },
+    "affected": {
+      "type": "array",
+      "maxItems": 400,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "description": "The id of every entity that fails with the start."
+    },
+    "listed": {
+      "type": "array",
+      "maxItems": 400,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "description": "The id of every supplier, contract and person the answer lists."
+    },
+    "chain": {
+      "type": "array",
+      "maxItems": 400,
+      "description": "Every SOURCE and CONFIRMED relation the chain rests on.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "relation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "SOURCE",
+              "CONFIRMED",
+              "INFERRED"
+            ]
+          },
+          "source_changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "relation",
+          "tier",
+          "source_changed"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "inferred_apart": {
+      "type": "array",
+      "maxItems": 400,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "description": "The id of every INFERRED relation kept apart: proposed, not confirmed."
+    },
+    "gaps": {
+      "type": "array",
+      "maxItems": 400,
+      "items": {
+        "type": "object",
+        "properties": {
+          "entity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "missing": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "entity",
+          "missing"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000
+    }
+  },
+  "required": [
+    "start",
+    "affected",
+    "listed",
+    "chain",
+    "inferred_apart",
+    "gaps",
+    "summary"
+  ],
+  "additionalProperties": false
+}

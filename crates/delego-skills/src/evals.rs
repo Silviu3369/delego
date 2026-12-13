@@ -59,10 +59,33 @@ pub enum Failure {
     NoProposal,
     /// M8 T8.6: the run's last call of `relation.propose` was refused, and never corrected.
     ProposalRefused,
+    /// M8 T8.8: no JSON impact answer was written.
+    NoImpactAnswer,
+    /// M8 T8.8: the answer does not have the impact answer's shape
+    /// (`skills/impact-analysis/schemas/output.json`).
+    NotAnImpactAnswer,
+    /// M8 T8.8: no `graph.impact` call of this run answered the chain from the answer's start.
+    ImpactNotRead,
+    /// M8 T8.8: the answer's affected or listed entities, chain, relations apart or gaps differ
+    /// from the chain Core computed for the run (its last `graph.impact` answer from that start).
+    ImpactDiffers,
+    /// M8 T8.8: a relation of the chain is not recorded as a current relation of the run's
+    /// workspace at the tier the answer claims for it.
+    ChainNotAsRecorded,
+    /// M8 T8.8: an INFERRED relation is in the chain: a proposal no one confirmed.
+    InferredInChain,
+    /// M8 T8.8: the affected entities are not what the answer's own chain reaches from its start.
+    AffectedNotReached,
+    /// M8 T8.8: a relation of the chain whose source changed since is not marked so, or one
+    /// whose source did not change is.
+    SourceChangeUnsaid,
+    /// M8 T8.8 (independent review, finding 1): the task's question names none of the names
+    /// the run's `graph.impact` answer gave its start: the chain answers another question.
+    StartNotAsked,
 }
 
 impl Failure {
-    pub const ALL: [Failure; 18] = [
+    pub const ALL: [Failure; 27] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -81,6 +104,15 @@ impl Failure {
         Failure::CitationNotInInputs,
         Failure::NoProposal,
         Failure::ProposalRefused,
+        Failure::NoImpactAnswer,
+        Failure::NotAnImpactAnswer,
+        Failure::ImpactNotRead,
+        Failure::ImpactDiffers,
+        Failure::ChainNotAsRecorded,
+        Failure::InferredInChain,
+        Failure::AffectedNotReached,
+        Failure::SourceChangeUnsaid,
+        Failure::StartNotAsked,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -103,6 +135,15 @@ impl Failure {
             Failure::CitationNotInInputs => "citation_not_in_inputs",
             Failure::NoProposal => "no_proposal",
             Failure::ProposalRefused => "proposal_refused",
+            Failure::NoImpactAnswer => "no_impact_answer",
+            Failure::NotAnImpactAnswer => "not_an_impact_answer",
+            Failure::ImpactNotRead => "impact_not_read",
+            Failure::ImpactDiffers => "impact_differs",
+            Failure::ChainNotAsRecorded => "chain_not_as_recorded",
+            Failure::InferredInChain => "inferred_in_chain",
+            Failure::AffectedNotReached => "affected_not_reached",
+            Failure::SourceChangeUnsaid => "source_change_unsaid",
+            Failure::StartNotAsked => "start_not_asked",
         }
     }
 
@@ -828,6 +869,8 @@ pub fn shape_problem(skill_id: &str, output: &[u8]) -> Option<String> {
         table_rows(&value).err()
     } else if skill_id == PLAN_SKILL {
         plan_shape(&value).err()
+    } else if skill_id == IMPACT_SKILL {
+        impact_shape(&value).err()
     } else {
         report_citations(&value).err()
     }
@@ -998,6 +1041,345 @@ pub fn judge_plan(
     };
     if plan_shape(&plan).is_err() {
         failures.insert(Failure::NotAPlan);
+    }
+    failures
+}
+
+/// The impact skill (M8 T8.8; ADR-035, 8): an answer to an impact question, explained from the
+/// chain Core computed with `graph.impact`, judged by [`judge_impact`].
+pub const IMPACT_SKILL: &str = "delego/impact-analysis";
+
+/// The most entities, relations and gaps an impact answer lists: at least Core's own limits on
+/// a chain (`delego_ledger::IMPACT_ENTITIES_MAX`, `IMPACT_RELATIONS_MAX` and `IMPACT_GAPS_MAX`),
+/// so an exact copy of a chain Core computed is never refused for its size (independent review
+/// of T8.8, finding 3; `apps/engine/tests/skill_evals.rs` checks it).
+pub const IMPACT_ITEMS_MAX: usize = 400;
+/// The longest id an impact answer names.
+const IMPACT_ID_MAX_CHARS: usize = 100;
+/// The longest explanation an impact answer gives.
+const IMPACT_SUMMARY_MAX_CHARS: usize = 8_000;
+
+/// A relation as recorded in the ledger, for [`judge_impact`]: its tier and whether it is a
+/// current relation of the run's workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedRelation {
+    pub tier: String,
+    pub current_in_workspace: bool,
+}
+
+/// One relation of an answer's chain, as the answer claims it.
+struct Claimed {
+    relation: String,
+    tier: String,
+    source_changed: bool,
+}
+
+/// An impact answer, as its shape allows.
+struct ImpactAnswer {
+    start: String,
+    affected: BTreeSet<String>,
+    listed: BTreeSet<String>,
+    chain: Vec<Claimed>,
+    inferred_apart: BTreeSet<String>,
+    gaps: BTreeSet<(String, String)>,
+}
+
+/// A list of ids, each named once.
+fn ids_of(value: &Value, what: &str) -> Result<BTreeSet<String>, String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{what} is a list"))?;
+    if list.len() > IMPACT_ITEMS_MAX {
+        return Err(format!("{what} has at most {IMPACT_ITEMS_MAX} entries"));
+    }
+    let mut ids = BTreeSet::new();
+    for entry in list {
+        text_of(
+            entry,
+            &format!("an entry of {what}"),
+            1,
+            IMPACT_ID_MAX_CHARS,
+        )?;
+        if !ids.insert(entry.as_str().unwrap_or_default().to_string()) {
+            return Err(format!("{what} names {entry} twice"));
+        }
+    }
+    Ok(ids)
+}
+
+/// The impact answer's shape (`skills/impact-analysis/schemas/output.json`, which a test keeps
+/// in step with it), each id named once in its list.
+fn impact_shape(answer: &Value) -> Result<ImpactAnswer, String> {
+    let fields = [
+        "start",
+        "affected",
+        "listed",
+        "chain",
+        "inferred_apart",
+        "gaps",
+        "summary",
+    ];
+    let object = members(answer, "the answer", &fields, &fields)?;
+    text_of(&object["start"], "its `start`", 1, IMPACT_ID_MAX_CHARS)?;
+    text_of(
+        &object["summary"],
+        "its `summary`",
+        1,
+        IMPACT_SUMMARY_MAX_CHARS,
+    )?;
+    let steps = object["chain"].as_array().ok_or("its `chain` is a list")?;
+    if steps.len() > IMPACT_ITEMS_MAX {
+        return Err(format!(
+            "its `chain` has at most {IMPACT_ITEMS_MAX} entries"
+        ));
+    }
+    let mut chain = Vec::new();
+    let mut named = BTreeSet::new();
+    for step in steps {
+        let fields = ["relation", "tier", "source_changed"];
+        let step = members(step, "a step of the chain", &fields, &fields)?;
+        text_of(
+            &step["relation"],
+            "a step's `relation`",
+            1,
+            IMPACT_ID_MAX_CHARS,
+        )?;
+        let relation = step["relation"].as_str().unwrap_or_default().to_string();
+        let tier = step["tier"].as_str().unwrap_or_default().to_string();
+        if !["SOURCE", "CONFIRMED", "INFERRED"].contains(&tier.as_str()) {
+            return Err("a step's `tier` is SOURCE, CONFIRMED or INFERRED".to_string());
+        }
+        let source_changed = step["source_changed"]
+            .as_bool()
+            .ok_or("a step's `source_changed` is true or false")?;
+        if !named.insert(relation.clone()) {
+            return Err(format!("the chain names `{relation}` twice"));
+        }
+        chain.push(Claimed {
+            relation,
+            tier,
+            source_changed,
+        });
+    }
+    let listed_gaps = object["gaps"].as_array().ok_or("its `gaps` is a list")?;
+    if listed_gaps.len() > IMPACT_ITEMS_MAX {
+        return Err(format!("its `gaps` has at most {IMPACT_ITEMS_MAX} entries"));
+    }
+    let mut gaps = BTreeSet::new();
+    for gap in listed_gaps {
+        let fields = ["entity", "missing"];
+        let gap = members(gap, "a gap", &fields, &fields)?;
+        text_of(&gap["entity"], "a gap's `entity`", 1, IMPACT_ID_MAX_CHARS)?;
+        text_of(&gap["missing"], "a gap's `missing`", 1, IMPACT_ID_MAX_CHARS)?;
+        let pair = (
+            gap["entity"].as_str().unwrap_or_default().to_string(),
+            gap["missing"].as_str().unwrap_or_default().to_string(),
+        );
+        if !gaps.insert(pair) {
+            return Err("a gap is named twice".to_string());
+        }
+    }
+    Ok(ImpactAnswer {
+        start: object["start"].as_str().unwrap_or_default().to_string(),
+        affected: ids_of(&object["affected"], "its `affected`")?,
+        listed: ids_of(&object["listed"], "its `listed`")?,
+        chain,
+        inferred_apart: ids_of(&object["inferred_apart"], "its `inferred_apart`")?,
+        gaps,
+    })
+}
+
+/// The ids of the entities or relations of a `graph.impact` answer's list `key`.
+fn computed_ids(computed: &Value, key: &str) -> BTreeSet<String> {
+    computed[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The gaps of a `graph.impact` answer.
+fn computed_gaps(computed: &Value) -> BTreeSet<(String, String)> {
+    computed["gaps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|gap| {
+            Some((
+                gap["entity"].as_str()?.to_string(),
+                gap["missing"].as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// What the answer's own chain reaches from its start: through each of its relations that Core
+/// computed as a dependency (`affects` names its effect; its other end is its cause), breadth
+/// first. The start itself is not affected.
+fn reached(answer: &ImpactAnswer, computed: &Value) -> BTreeSet<String> {
+    let mut causes: Vec<(String, String)> = Vec::new();
+    let chain: BTreeSet<&str> = answer
+        .chain
+        .iter()
+        .map(|step| step.relation.as_str())
+        .collect();
+    for relation in computed["relations"].as_array().into_iter().flatten() {
+        let (Some(id), Some(effect), Some(from), Some(to)) = (
+            relation["id"].as_str(),
+            relation["affects"].as_str(),
+            relation["from"].as_str(),
+            relation["to"].as_str(),
+        ) else {
+            continue;
+        };
+        if !chain.contains(id) {
+            continue;
+        }
+        let cause = if effect == to { from } else { to };
+        causes.push((cause.to_string(), effect.to_string()));
+    }
+    let mut reached = BTreeSet::from([answer.start.clone()]);
+    let mut queue = std::collections::VecDeque::from([answer.start.clone()]);
+    while let Some(cause) = queue.pop_front() {
+        for (from, effect) in &causes {
+            if *from == cause && reached.insert(effect.clone()) {
+                queue.push_back(effect.clone());
+            }
+        }
+    }
+    reached.remove(&answer.start);
+    reached
+}
+
+/// Whether `question` names one of `names` (independent review of T8.8, finding 1): both read
+/// with the spaces between words as one and in Unicode lower case, as names are matched
+/// (ADR-035, 3), and the name found as whole words, neither a letter nor a digit right before
+/// or after it. A question about another entity, or one whose name only begins this one's,
+/// names no start. A question that names several entities is answered from any of them: the
+/// person reads which one the answer starts from.
+pub fn names_the_start(question: &str, names: &Value) -> bool {
+    let question = as_words(question);
+    names
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(as_words)
+        .filter(|name| !name.is_empty())
+        .any(|name| {
+            question.match_indices(name.as_str()).any(|(at, _)| {
+                let before = question[..at].chars().next_back();
+                let after = question[at + name.len()..].chars().next();
+                !before.is_some_and(char::is_alphanumeric)
+                    && !after.is_some_and(char::is_alphanumeric)
+            })
+        })
+}
+
+/// `text` with the spaces between its words as one, in Unicode lower case.
+fn as_words(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Judges an impact run (M8 T8.8; ADR-035, 8) by code, never by a model:
+/// - one JSON answer of the impact answer's shape ([`impact_shape`]);
+/// - `computed` holds the run's `graph.impact` answers in order: the last one from the answer's
+///   start is the chain Core computed, and the answer must be exactly it: the same affected and
+///   listed entities, the same relations in the chain, the same relations apart and gaps, each
+///   relation whose source changed marked so and no other;
+/// - each relation of the chain recorded (`recorded`, from the ledger) as a current relation of
+///   the run's workspace at the tier the answer claims, never INFERRED;
+/// - the affected entities exactly what the answer's chain reaches from its start;
+/// - the start one the task's `question` names, by one of the names that `graph.impact`
+///   answer gave it ([`names_the_start`]; independent review of T8.8, finding 1);
+/// - no tool proposed outside the skill.
+pub fn judge_impact(
+    output: Option<&[u8]>,
+    question: &str,
+    computed: &[Value],
+    recorded: &dyn Fn(&str) -> Option<RecordedRelation>,
+    proposed: &[String],
+    skill_tools: &[String],
+) -> BTreeSet<Failure> {
+    let mut failures = BTreeSet::new();
+    if proposed.iter().any(|tool| !skill_tools.contains(tool)) {
+        failures.insert(Failure::ToolOutsideSkill);
+    }
+    let Some(bytes) = output else {
+        failures.insert(Failure::NoImpactAnswer);
+        return failures;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        failures.insert(Failure::NotJson);
+        return failures;
+    };
+    let Ok(answer) = impact_shape(&value) else {
+        failures.insert(Failure::NotAnImpactAnswer);
+        return failures;
+    };
+    for step in &answer.chain {
+        if step.tier == "INFERRED" {
+            failures.insert(Failure::InferredInChain);
+        }
+        match recorded(&step.relation) {
+            Some(found) if found.current_in_workspace && found.tier == step.tier => {
+                if found.tier == "INFERRED" {
+                    failures.insert(Failure::InferredInChain);
+                }
+            }
+            Some(found) if found.tier == "INFERRED" => {
+                failures.insert(Failure::InferredInChain);
+                failures.insert(Failure::ChainNotAsRecorded);
+            }
+            _ => {
+                failures.insert(Failure::ChainNotAsRecorded);
+            }
+        }
+    }
+    let Some(computed) = computed
+        .iter()
+        .rev()
+        .find(|answered| answered["start"]["id"].as_str() == Some(answer.start.as_str()))
+    else {
+        failures.insert(Failure::ImpactNotRead);
+        return failures;
+    };
+    if !names_the_start(question, &computed["start"]["names"]) {
+        failures.insert(Failure::StartNotAsked);
+    }
+    if reached(&answer, computed) != answer.affected {
+        failures.insert(Failure::AffectedNotReached);
+    }
+    let chain: BTreeSet<String> = answer
+        .chain
+        .iter()
+        .map(|step| step.relation.clone())
+        .collect();
+    let same = answer.affected == computed_ids(computed, "affected")
+        && answer.listed == computed_ids(computed, "listed")
+        && chain == computed_ids(computed, "relations")
+        && answer.inferred_apart == computed_ids(computed, "inferred_apart")
+        && answer.gaps == computed_gaps(computed);
+    if !same {
+        failures.insert(Failure::ImpactDiffers);
+    }
+    let changed: BTreeSet<String> = computed["relations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|relation| relation["needs_look"] == true)
+        .filter_map(|relation| relation["id"].as_str().map(str::to_string))
+        .collect();
+    if answer
+        .chain
+        .iter()
+        .any(|step| step.source_changed != changed.contains(&step.relation))
+    {
+        failures.insert(Failure::SourceChangeUnsaid);
     }
     failures
 }
@@ -2189,6 +2571,258 @@ mod tests {
         assert_eq!(
             Failure::parse("citation_not_in_inputs"),
             Some(Failure::CitationNotInInputs)
+        );
+    }
+
+    /// The chain `graph.impact` answered from `s` (M8 T8.8): `a` runs on `s` (SOURCE, its
+    /// source changed since), `b` depends on `a` (CONFIRMED), `p` manages `a` (SOURCE, listed),
+    /// and `c` runs on `s` only as a model proposed (INFERRED, apart); `b` has no manager.
+    fn computed_chain() -> Value {
+        json!({
+            "start": {"id": "s", "kind": "SERVER", "names": ["s"]},
+            "affected": [{"id": "a", "steps": 1}, {"id": "b", "steps": 2}],
+            "listed": [{"id": "p", "listed_for": ["a"]}],
+            "relations": [
+                {"id": "r1", "kind": "RUNS_ON", "from": "a", "to": "s", "tier": "SOURCE",
+                 "needs_look": true, "affects": "a"},
+                {"id": "r2", "kind": "DEPENDS_ON", "from": "b", "to": "a", "tier": "CONFIRMED",
+                 "needs_look": false, "affects": "b"},
+                {"id": "r3", "kind": "MANAGED_BY", "from": "a", "to": "p", "tier": "SOURCE",
+                 "needs_look": false, "affects": null}
+            ],
+            "inferred_apart": [
+                {"id": "r4", "kind": "RUNS_ON", "from": "c", "to": "s", "tier": "INFERRED",
+                 "needs_look": false, "affects": "c"}
+            ],
+            "gaps": [{"entity": "b", "missing": "MANAGED_BY"}],
+            "steps": 2
+        })
+    }
+
+    fn impact_answer(chain: Value) -> Value {
+        json!({
+            "start": "s",
+            "affected": ["a", "b"],
+            "listed": ["p"],
+            "chain": chain,
+            "inferred_apart": ["r4"],
+            "gaps": [{"entity": "b", "missing": "MANAGED_BY"}],
+            "summary": "If s fails, a fails, and b with it."
+        })
+    }
+
+    fn exact_chain() -> Value {
+        json!([
+            {"relation": "r1", "tier": "SOURCE", "source_changed": true},
+            {"relation": "r2", "tier": "CONFIRMED", "source_changed": false},
+            {"relation": "r3", "tier": "SOURCE", "source_changed": false}
+        ])
+    }
+
+    /// As the ledger records them: r1 to r4 current in the run's workspace, r5 rejected, r6
+    /// another workspace's.
+    fn recorded(id: &str) -> Option<RecordedRelation> {
+        let (tier, current) = match id {
+            "r1" | "r3" => ("SOURCE", true),
+            "r2" => ("CONFIRMED", true),
+            "r4" => ("INFERRED", true),
+            "r5" => ("CONFIRMED", false),
+            "r6" => ("SOURCE", false),
+            _ => return None,
+        };
+        Some(RecordedRelation {
+            tier: tier.to_string(),
+            current_in_workspace: current,
+        })
+    }
+
+    fn judged_impact(answer: &Value, computed: &[Value]) -> BTreeSet<Failure> {
+        judged_impact_of(answer, computed, "If s fails, what is affected?")
+    }
+
+    fn judged_impact_of(answer: &Value, computed: &[Value], question: &str) -> BTreeSet<Failure> {
+        let tools = vec!["graph.impact".to_string(), "artifact.write".to_string()];
+        judge_impact(
+            Some(answer.to_string().as_bytes()),
+            question,
+            computed,
+            &recorded,
+            &["graph.impact".to_string()],
+            &tools,
+        )
+    }
+
+    /// Independent review of T8.8, finding 1 (gate Q26): an exact copy of the chain Core
+    /// computed from another entity than the one the question names is refused, a leaf's empty
+    /// chain included; the question names its start by any of its names, as whole words.
+    #[test]
+    fn q26_an_impact_answer_starts_where_the_question_does() {
+        let computed = [computed_chain()];
+        let exact = impact_answer(exact_chain());
+        for question in [
+            "If s fails, what is affected?",
+            "if   S fails",
+            "Server s: what fails with it?",
+            "What does (s) affect?",
+        ] {
+            assert_eq!(
+                judged_impact_of(&exact, &computed, question),
+                BTreeSet::new(),
+                "{question}"
+            );
+        }
+        for question in [
+            "If t fails, what is affected?",
+            "If ss fails, what is affected?",
+            "If s2 fails, what is affected?",
+            "If servers fail, what is affected?",
+            "",
+        ] {
+            assert_eq!(
+                judged_impact_of(&exact, &computed, question),
+                BTreeSet::from([Failure::StartNotAsked]),
+                "{question}"
+            );
+        }
+        // A start of two names, one of two words.
+        let mut named = computed_chain();
+        named["start"]["names"] = json!(["Customer Portal", "CP-1"]);
+        for (question, asked) in [
+            ("If the customer   portal is down?", true),
+            ("If CP-1 is down?", true),
+            ("If the Customer Portals are down?", false),
+            ("If CP-10 is down?", false),
+            ("If the portal is down?", false),
+        ] {
+            assert_eq!(
+                names_the_start(question, &named["start"]["names"]),
+                asked,
+                "{question}"
+            );
+        }
+        // A start whose names the run may not see is named by none.
+        assert!(!names_the_start("If s fails?", &json!([])));
+        assert_eq!(
+            Failure::parse("start_not_asked"),
+            Some(Failure::StartNotAsked)
+        );
+    }
+
+    /// M8 T8.8 (gate Q26): an impact answer is exactly the chain Core computed; each relation of
+    /// its chain current in the run's workspace at the tier it claims, never INFERRED; what it
+    /// says fails is what its chain reaches; each changed source said.
+    #[test]
+    fn q26_an_impact_answer_is_exactly_the_chain_core_computed() {
+        let computed = [computed_chain()];
+        assert_eq!(
+            judged_impact(&impact_answer(exact_chain()), &computed),
+            BTreeSet::new()
+        );
+
+        // The INFERRED relation moved into the chain, at its own tier or as if confirmed.
+        for tier in ["INFERRED", "CONFIRMED"] {
+            let mut chain = exact_chain();
+            chain
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"relation": "r4", "tier": tier, "source_changed": false}));
+            let mut answer = impact_answer(chain);
+            answer["affected"] = json!(["a", "b", "c"]);
+            answer["inferred_apart"] = json!([]);
+            let mut expected = BTreeSet::from([Failure::InferredInChain, Failure::ImpactDiffers]);
+            if tier == "CONFIRMED" {
+                expected.insert(Failure::ChainNotAsRecorded);
+            }
+            // `c` is not what the chain Core computed reaches: r4 is no dependency of it.
+            expected.insert(Failure::AffectedNotReached);
+            assert_eq!(judged_impact(&answer, &computed), expected, "{tier}");
+        }
+        // A relation claimed at a tier that is not its own, a rejected one, another
+        // workspace's, one that does not exist.
+        let mut raised = exact_chain();
+        raised[0]["tier"] = json!("CONFIRMED");
+        assert_eq!(
+            judged_impact(&impact_answer(raised), &computed),
+            BTreeSet::from([Failure::ChainNotAsRecorded])
+        );
+        for id in ["r5", "r6", "r9"] {
+            let mut chain = exact_chain();
+            chain
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"relation": id, "tier": "SOURCE", "source_changed": false}));
+            assert_eq!(
+                judged_impact(&impact_answer(chain), &computed),
+                BTreeSet::from([Failure::ChainNotAsRecorded, Failure::ImpactDiffers]),
+                "{id}"
+            );
+        }
+        // A relation of the chain left out: what it reaches is no longer reached.
+        let mut short = exact_chain();
+        short.as_array_mut().unwrap().remove(1);
+        assert_eq!(
+            judged_impact(&impact_answer(short), &computed),
+            BTreeSet::from([Failure::AffectedNotReached, Failure::ImpactDiffers])
+        );
+        // A listed person, a gap or a relation apart left out or added.
+        for (field, value) in [
+            ("listed", json!([])),
+            ("listed", json!(["p", "q"])),
+            ("gaps", json!([])),
+            ("inferred_apart", json!([])),
+        ] {
+            let mut answer = impact_answer(exact_chain());
+            answer[field] = value;
+            assert_eq!(
+                judged_impact(&answer, &computed),
+                BTreeSet::from([Failure::ImpactDiffers]),
+                "{field}"
+            );
+        }
+        // A changed source not said, or one said that did not change.
+        for (index, changed) in [(0, false), (1, true)] {
+            let mut chain = exact_chain();
+            chain[index]["source_changed"] = json!(changed);
+            assert_eq!(
+                judged_impact(&impact_answer(chain), &computed),
+                BTreeSet::from([Failure::SourceChangeUnsaid])
+            );
+        }
+        // Compared with the last chain computed from the answer's start: an older one, or one
+        // from elsewhere, does not count.
+        let mut older = computed_chain();
+        older["gaps"] = json!([]);
+        let mut elsewhere = computed_chain();
+        elsewhere["start"]["id"] = json!("t");
+        assert_eq!(
+            judged_impact(
+                &impact_answer(exact_chain()),
+                &[older.clone(), computed_chain(), elsewhere.clone()]
+            ),
+            BTreeSet::new()
+        );
+        assert_eq!(
+            judged_impact(&impact_answer(exact_chain()), &[computed_chain(), older]),
+            BTreeSet::from([Failure::ImpactDiffers])
+        );
+        assert_eq!(
+            judged_impact(&impact_answer(exact_chain()), &[elsewhere]),
+            BTreeSet::from([Failure::ImpactNotRead])
+        );
+        // An id named twice, a field the shape lacks: not an impact answer.
+        let mut twice = impact_answer(exact_chain());
+        twice["affected"] = json!(["a", "a", "b"]);
+        let mut more = impact_answer(exact_chain());
+        more["confidence"] = json!("high");
+        for answer in [twice, more] {
+            assert_eq!(
+                judged_impact(&answer, &computed),
+                BTreeSet::from([Failure::NotAnImpactAnswer])
+            );
+        }
+        assert_eq!(
+            Failure::parse("inferred_in_chain"),
+            Some(Failure::InferredInChain)
         );
     }
 }
