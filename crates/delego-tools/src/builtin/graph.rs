@@ -5,7 +5,9 @@
 //! - `graph.impact` (R1, local): the chain of impact Core computes from an entity: what depends
 //!   on it over SOURCE and CONFIRMED relations, what an answer lists for the chain, the gaps, the
 //!   INFERRED relations apart and the relations whose source changed since. The model explains
-//!   it; the answer's check by code (`delego-skills`) refuses any difference from it.
+//!   it; the answer's check by code (`delego-skills`) refuses any difference from it. No chain
+//!   starts from an entity the run knows only from proposals: the ledger refuses it with its
+//!   kind and the schema's entity kinds (M8 T8.9's live run).
 //!
 //! Invariants protected here:
 //! - Both read only the run's workspace, at most the run's data class, never SECRET: the ledger

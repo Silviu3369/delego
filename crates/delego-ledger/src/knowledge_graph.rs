@@ -423,6 +423,38 @@ fn listing(schema: &KnowledgeSchema, edge: &Edge) -> Option<(String, String)> {
     }
 }
 
+/// Whether the reader knows entity `start` (resolved and visible) only from proposals: none of
+/// its names' statements the reader may see was imported (SOURCE), and no current SOURCE or
+/// CONFIRMED relation the reader may see joins it (M8 T8.9's live run; Silviu, 14 Dec 2026).
+///
+/// Invariant: no chain of impact starts from such an entity. A wrong proposal makes one (a
+/// rejected "StockPilot SUPPORTS Label Printing" left a PROCESS named Label Printing), and a
+/// chain from it says that nothing is affected, which no one stated. A name the person confirmed
+/// is confirmed with its relation (ADR-035, 2), so it counts through that relation while it is
+/// current, and no longer once the person rejected or corrected it (T8.9's independent review,
+/// finding 1). A correction may join a CONFIRMED relation to an entity whose names stay
+/// proposed: the person stated it, so it is a start. Only what the reader may see is read, so
+/// the answer tells nothing above its class.
+fn known_only_from_proposals(graph: &mut Graph<'_>, start: &str) -> Result<bool, LedgerError> {
+    let imported = graph
+        .entity(start)?
+        .names
+        .iter()
+        .flat_map(|name| &name.statements)
+        .any(|statement| matches!(statement.tier, Tier::Source));
+    if imported {
+        return Ok(false);
+    }
+    let stated = graph.edges(
+        start,
+        &[],
+        &[Tier::Source, Tier::Confirmed],
+        &BTreeSet::new(),
+        Some(1),
+    )?;
+    Ok(stated.is_empty())
+}
+
 fn too_large() -> LedgerError {
     invalid(format!(
         "this chain of impact reaches more than {IMPACT_ENTITIES_MAX} entities or uses more than \
@@ -610,7 +642,8 @@ fn impact_relations(
 ///   expects.
 ///
 /// `None` for an entity of another workspace or one the reader may not see. Refused when no
-/// schema is enabled, and when the chain is larger than an answer holds.
+/// schema is enabled, when the reader knows the start only from proposals
+/// ([`known_only_from_proposals`]), and when the chain is larger than an answer holds.
 pub fn knowledge_impact(
     connection: &Connection,
     workspace: WorkspaceId,
@@ -625,6 +658,20 @@ pub fn knowledge_impact(
     let Some(start) = graph.start(workspace, start)? else {
         return Ok(None);
     };
+    if known_only_from_proposals(&mut graph, &start)? {
+        let kinds: Vec<&str> = schema
+            .entity_kinds
+            .iter()
+            .map(|declared| declared.kind.as_str())
+            .collect();
+        return Err(invalid(format!(
+            "no chain of impact starts from this {}: no name of it that this reader may see was \
+             imported, and no relation of it that this reader may see is imported or confirmed \
+             now. The entity asked about may be of another kind (the entity kinds are {})",
+            graph.entity(&start)?.kind,
+            kinds.join(", ")
+        )));
+    }
     let walked = walk_chain(&mut graph, schema, &start)?;
     let uses = uses_of(schema, &walked);
     if uses.used.len() + uses.apart.len() > IMPACT_RELATIONS_MAX {

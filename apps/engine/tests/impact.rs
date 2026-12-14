@@ -13,6 +13,8 @@
 //!   and what Core computed is the truth's answer, with an overlap (Jaccard) of 1.0 for what is
 //!   affected and the same listed entities, relations, relations apart, looks, gaps and steps.
 //!   A model that moves an INFERRED relation into the chain is caught on the same data.
+//!   A start known only from a proposal the person rejected is refused, as M8 T8.9's live run
+//!   found: the model asks again with another kind, and an answer from it anyway fails its check.
 //! - Q25: a run whose class keeps CONFIDENTIAL data from it is never given the CONFIDENTIAL
 //!   documents' relations, their names or the documents themselves, in a tool's answer or in
 //!   anything sent to its model. That is the run a REMOTE model gets when the policy keeps
@@ -24,9 +26,10 @@ use delego_domain::{
     Clock, DataClass, EntityMergeId, EventId, RunId, SystemIds, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    EntityMerge, ImportMap, ImportRequest, Tier, confirm_relations, create_workspace,
-    enable_knowledge_schema, import_rows, knowledge_entities, knowledge_entity_named,
-    knowledge_relations, merge_entities, normalize_entity_name,
+    EntityMerge, ImportMap, ImportRequest, RelationStatus, Tier, confirm_relations,
+    create_workspace, enable_knowledge_schema, import_rows, knowledge_entities,
+    knowledge_entity_named, knowledge_relations, merge_entities, normalize_entity_name,
+    reject_relation,
 };
 use delego_models::{FinishReason, ModelError, ModelGateway, ModelRequest, StreamEvent};
 use delego_retrieval::{index_source, passages_of};
@@ -1089,6 +1092,166 @@ fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
     a.intersection(b).count() as f64 / union as f64
 }
 
+/// M8 T8.9's live run (Silviu, 14 Dec 2026), on W5's end state: a model proposed "StockPilot
+/// SUPPORTS Label Printing" with Label Printing as a PROCESS, and the person rejected it. Asked
+/// "If Label Printing is down", the Analyst started from that PROCESS; its chain said nothing
+/// was affected, and the answer's check accepted it. Now `graph.impact` refuses that start, with
+/// the schema's kinds, and the model finds the application; an answer from the PROCESS anyway
+/// fails its check by code, since no chain was computed from it.
+async fn only_proposed_starts_are_refused(world: &World, impact: &Skill, questions: &[Value]) {
+    let document = "it-application-dependencies".to_string();
+    let added = &world.added[&(document.clone(), 1)];
+    let passage = passages_of(&added.text)
+        .iter()
+        .position(|text| mentions(text, "StockPilot") && mentions(text, "Label Printing"))
+        .expect("a passage naming both");
+    let source = json!({"source_id": added.source_id, "passage": passage});
+    let proposing = skill_package("propose-relations");
+    let (run, drive) = world
+        .run(
+            &proposing,
+            "INTERNAL",
+            "Map what it-application-dependencies says.",
+            vec![
+                Turn::Calls(vec![(
+                    "source.read".to_string(),
+                    json!({"source_id": added.source_id, "start": 0}),
+                )]),
+                Turn::Calls(vec![(
+                    "relation.propose".to_string(),
+                    json!({
+                        "entities": [
+                            {"kind": "PROCESS", "name": "Label Printing", "source": source},
+                        ],
+                        "relations": [{
+                            "kind": "SUPPORTS",
+                            "from": {"kind": "APPLICATION", "name": "StockPilot"},
+                            "to": {"kind": "PROCESS", "name": "Label Printing"},
+                            "sources": [source],
+                        }],
+                    }),
+                )]),
+                Turn::Text("Proposed for the person to confirm.".to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(drive, Drive::Succeeded);
+    let reader = world.database.reader().expect("reader");
+    let problems = check_run(&reader, &world.dir, &run.to_string()).expect("check");
+    assert!(problems.is_empty(), "{problems:?}");
+    let process = knowledge_entity_named(
+        &reader,
+        world.workspace,
+        "PROCESS",
+        "Label Printing",
+        DataClass::Internal,
+    )
+    .expect("read")
+    .expect("the proposal's PROCESS");
+    let wrong = knowledge_relations(
+        &reader,
+        world.workspace,
+        DataClass::Internal,
+        Some(&process),
+    )
+    .expect("relations")
+    .into_iter()
+    .find(|relation| relation.to == process && relation.status == RelationStatus::Current)
+    .expect("the proposal");
+    reject_relation(
+        &world.database,
+        world.workspace,
+        &wrong.id,
+        "silviu",
+        event(),
+        world.clock.now(),
+    )
+    .expect("rejected");
+
+    let question = questions
+        .iter()
+        .find(|q| text_of(q, "id") == "q042")
+        .expect("q042");
+    let refused = "no chain of impact starts from this PROCESS: no name of it that this reader \
+                   may see was imported, and no relation of it that this reader may see is \
+                   imported or confirmed now. The entity asked about may be of another kind (the \
+                   entity kinds are SERVER, APPLICATION, PROCESS, DEPARTMENT, SUPPLIER, CONTRACT, \
+                   PERSON)";
+    let from_the_process = json!({"kind": "process", "name": "Label Printing"});
+    // The model reads the refusal and asks again with another kind: the truth's answer.
+    let (run, drive) = world
+        .run(
+            impact,
+            "INTERNAL",
+            &text_of(question, "text"),
+            vec![
+                Turn::Calls(vec![("graph.impact".to_string(), from_the_process.clone())]),
+                Turn::Calls(vec![(
+                    "graph.impact".to_string(),
+                    json!({"kind": "APPLICATION", "name": "Label Printing"}),
+                )]),
+                Turn::CopyImpact(false),
+                Turn::Text("The answer is in impact.json.".to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(drive, Drive::Succeeded);
+    let sent = format!("{:?}", world.script().requests.lock().expect("lock"));
+    assert!(sent.contains(refused), "the model is told why");
+    let reader = world.database.reader().expect("reader");
+    assert!(
+        check_run(&reader, &world.dir, &run.to_string())
+            .expect("check")
+            .is_empty()
+    );
+    let computed = impact_receipts(&reader, &run.to_string())
+        .expect("receipts")
+        .pop()
+        .expect("an answer");
+    assert_eq!(
+        in_truths_words(world, &computed),
+        truths_answer(&question["answer"]),
+        "q042: the answer is the truth's"
+    );
+
+    // A model that answers from the PROCESS anyway: its answer fails its check by code.
+    let nothing = json!({
+        "start": process,
+        "affected": [],
+        "listed": [],
+        "chain": [],
+        "inferred_apart": [],
+        "gaps": [{"entity": process, "missing": "OWNED_BY"}],
+        "summary": "Nothing fails with Label Printing.",
+    });
+    let (run, drive) = world
+        .run(
+            impact,
+            "INTERNAL",
+            &text_of(question, "text"),
+            vec![
+                Turn::Calls(vec![("graph.impact".to_string(), from_the_process)]),
+                Turn::Calls(vec![(
+                    "artifact.write".to_string(),
+                    json!({
+                        "path": "impact.json",
+                        "media_type": "application/json",
+                        "content": nothing.to_string(),
+                    }),
+                )]),
+                Turn::Text("The answer is in impact.json.".to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(drive, Drive::Succeeded);
+    let reader = world.database.reader().expect("reader");
+    let problems = check_run(&reader, &world.dir, &run.to_string()).expect("check");
+    assert!(
+        problems.iter().any(|p| p == "rubric: impact_not_read"),
+        "{problems:?}"
+    );
+}
+
 #[tokio::test]
 async fn q26_w5s_impact_questions_are_answered_exactly_and_q25_never_with_confidential_data() {
     let started = std::time::Instant::now();
@@ -1254,6 +1417,8 @@ async fn q26_w5s_impact_questions_are_answered_exactly_and_q25_never_with_confid
             "{wanted}: {problems:?}"
         );
     }
+
+    only_proposed_starts_are_refused(&world, &impact, &questions).await;
     println!(
         "W5: end state built in {built:?}; {} questions answered in {:?}",
         questions.len(),

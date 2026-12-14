@@ -20,11 +20,11 @@ use delego_ledger::{
     At, AttemptResult, EntityMerge, EntityStatement, Fence, IMPACT_ENTITIES_MAX, IMPACT_GAPS_MAX,
     ImpactChain, KnowledgeProposal, KnowledgeSource, LedgerError, NEIGHBOURS_MAX, NamedEntity,
     NeighboursQuery, NewOperation, NewRun, OperationKind, ProposedEntity, ProposedRelation,
-    RelationStatement, Statement, Tier, ToolIdentity, activate, add_knowledge_schema,
-    begin_attempt, claim, confirm_relations, create_run, create_workspace, enable_knowledge_schema,
-    end_attempt, knowledge_entity_named, knowledge_impact, knowledge_neighbours,
-    knowledge_relations, merge_entities, propose, propose_knowledge, reject_relation, state_entity,
-    state_relation,
+    RelationCorrection, RelationStatement, Statement, Tier, ToolIdentity, activate,
+    add_knowledge_schema, begin_attempt, claim, confirm_relations, correct_relation, create_run,
+    create_workspace, enable_knowledge_schema, end_attempt, knowledge_entity_named,
+    knowledge_impact, knowledge_neighbours, knowledge_relations, merge_entities, propose,
+    propose_knowledge, reject_relation, state_entity, state_relation, undo_merge,
 };
 use delego_policy::{Basis, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -1415,6 +1415,309 @@ fn q25_impact_keeps_inferred_relations_apart_until_the_person_confirms_them() {
     assert!(named.apart.is_empty());
     assert!(named.affected.contains("Fleet Tracker"));
     assert!(named.gaps.contains("Fleet Tracker missing MANAGED_BY"));
+}
+
+/// The refusal of a chain from an entity of `kind` known only from proposals, as a reader is told
+/// it: it names that kind and the schema's entity kinds, and nothing else.
+fn known_only_from_proposals(kind: &str) -> String {
+    format!(
+        "no chain of impact starts from this {kind}: no name of it that this reader may see was \
+         imported, and no relation of it that this reader may see is imported or confirmed now. \
+         The entity asked about may be of another kind (the entity kinds are SERVER, APPLICATION, \
+         PROCESS, DEPARTMENT, SUPPLIER, CONTRACT, PERSON)"
+    )
+}
+
+fn impact_refusal(f: &Fixture, start: &str, ceiling: DataClass) -> String {
+    match knowledge_impact(&f.reader(), f.workspace, start, ceiling) {
+        Err(LedgerError::InvalidOperation(reason)) => reason,
+        other => panic!("refused, not {other:?}"),
+    }
+}
+
+/// M8 T8.9's live run (Silviu, 14 Dec 2026): a chain of impact never starts from an entity known
+/// only from proposals, as one a wrong proposal made, which the person rejected ("StockPilot
+/// SUPPORTS Label Printing" made Label Printing a PROCESS; the question meant the application).
+/// Such a start answered "nothing is affected", and the answer's check accepted it. An entity
+/// the reader may see through a name imported or confirmed, or an end of a current SOURCE or
+/// CONFIRMED relation it may see, is a start as before.
+#[test]
+fn q25_impact_never_starts_from_an_entity_known_only_from_proposals() {
+    let f = halvren("only-proposed");
+    let run = f.internal_run;
+    let freight = ("APPLICATION", "FreightDesk");
+    // A proposal the person rejected: its PROCESS stays, named only by the proposal.
+    let wrong = f.proposed(
+        run,
+        "SUPPORTS",
+        freight,
+        ("PROCESS", "Label Printing"),
+        "notes-v1",
+        5,
+    );
+    reject_relation(&f.database, f.workspace, &wrong, "silviu", event(), NOW).expect("rejected");
+    let label = f.id("PROCESS", "Label Printing");
+    for ceiling in [DataClass::Internal, DataClass::Confidential] {
+        assert_eq!(
+            impact_refusal(&f, &label, ceiling),
+            known_only_from_proposals("PROCESS")
+        );
+    }
+    // A proposal waiting for the person is no more a start: Fleet Tracker, only proposed.
+    let fleet = f.id("APPLICATION", "Fleet Tracker");
+    assert_eq!(
+        impact_refusal(&f, &fleet, DataClass::Confidential),
+        known_only_from_proposals("APPLICATION")
+    );
+    // The neighbourhood still reads it, its proposal apart: only the chain is refused.
+    assert_eq!(
+        f.neighbours(&fleet, 1, &[], &[], DataClass::Confidential)
+            .expect("seen")
+            .relations
+            .len(),
+        1
+    );
+
+    // Its relation confirmed, its names are confirmed with it: a start.
+    let fleet_runs_on = f
+        .neighbours(&fleet, 1, &[], &[Tier::Inferred], DataClass::Confidential)
+        .expect("hint")
+        .relations[0]
+        .relation
+        .id
+        .clone();
+    confirm_relations(
+        &f.database,
+        f.workspace,
+        &[fleet_runs_on],
+        SystemIds,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("confirmed");
+    let chain = f.impact(&fleet, DataClass::Confidential);
+    assert_eq!(chain.start.id, fleet);
+
+    // The person states a relation to an entity named only by a proposal, by correcting another
+    // proposal: the entity's names stay proposed, but a CONFIRMED relation joins it, so it is a
+    // start.
+    let other = f.proposed(
+        run,
+        "SUPPORTS",
+        ("APPLICATION", "Customer Portal"),
+        ("PROCESS", "Shipment labels"),
+        "notes-v1",
+        5,
+    );
+    let printing = f.proposed(
+        run,
+        "SUPPORTS",
+        ("APPLICATION", "Customer Portal"),
+        ("PROCESS", "Label printing desk"),
+        "notes-v1",
+        5,
+    );
+    reject_relation(&f.database, f.workspace, &printing, "silviu", event(), NOW).expect("rejected");
+    let desk = f.id("PROCESS", "Label printing desk");
+    assert_eq!(
+        impact_refusal(&f, &desk, DataClass::Internal),
+        known_only_from_proposals("PROCESS")
+    );
+    correct_relation(
+        &f.database,
+        RelationCorrection {
+            workspace: f.workspace,
+            version: other,
+            id: EntityRelationId::new(&mut SystemIds),
+            kind: "SUPPORTS".to_string(),
+            from: f.id("APPLICATION", "FreightDesk"),
+            to: desk.clone(),
+            by: "silviu".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("corrected");
+    assert_eq!(f.impact(&desk, DataClass::Internal).start.id, desk);
+
+    // Within the reader's class: Payroll Hub is CONFIRMED from the CONFIDENTIAL contract only,
+    // and an INTERNAL proposal names it too. An INTERNAL reader sees only the proposal, and is
+    // told exactly what it is told of any entity known only from proposals; a CONFIDENTIAL
+    // reader starts from it.
+    f.proposed(
+        run,
+        "RUNS_ON",
+        ("APPLICATION", "Payroll Hub"),
+        ("SERVER", "HFX-APP01"),
+        "notes-v1",
+        5,
+    );
+    let payroll = f.id("APPLICATION", "Payroll Hub");
+    assert_eq!(
+        impact_refusal(&f, &payroll, DataClass::Internal),
+        known_only_from_proposals("APPLICATION")
+    );
+    assert_eq!(
+        f.impact(&payroll, DataClass::Confidential).start.id,
+        payroll
+    );
+
+    // An imported entity with no relation at all is a start, its chain empty.
+    let lone = f.entity_in(f.workspace, "SUPPLIER", "Lone Supplier", "servers-v1", 9);
+    let chain = f.impact(&lone, DataClass::Internal);
+    assert!(chain.affected.is_empty() && chain.relations.is_empty());
+}
+
+/// What makes a start, as Silviu decided after T8.9's independent review (14 Dec 2026): a name
+/// imported, or a current SOURCE or CONFIRMED relation the reader may see. A name confirmed
+/// with a relation is no longer enough once the person rejected or corrected that relation (the
+/// review's finding 1: a wrong proposal confirmed by mistake, then rejected, was a start again).
+/// Merges are read through, and undone; a stated relation whose other end the reader may not
+/// see is no path to a start (the review's finding 3).
+#[test]
+fn q25_impact_starts_from_an_imported_name_or_a_current_stated_relation() {
+    let f = halvren("stated-start");
+    let run = f.internal_run;
+    let (freight, portal) = (
+        ("APPLICATION", "FreightDesk"),
+        ("APPLICATION", "Customer Portal"),
+    );
+
+    // Confirmed by mistake, then rejected: its PROCESS's name stays CONFIRMED, but no current
+    // relation joins it.
+    let wrong = f.confirmed(
+        run,
+        "SUPPORTS",
+        freight,
+        ("PROCESS", "Label Printing"),
+        "notes-v1",
+        5,
+    );
+    let label = f.id("PROCESS", "Label Printing");
+    assert_eq!(f.impact(&label, DataClass::Internal).start.id, label);
+    reject_relation(&f.database, f.workspace, &wrong, "silviu", event(), NOW).expect("rejected");
+    assert_eq!(
+        impact_refusal(&f, &label, DataClass::Internal),
+        known_only_from_proposals("PROCESS")
+    );
+
+    // Confirmed by mistake, then corrected to another end: the same.
+    let mistaken = f.confirmed(
+        run,
+        "SUPPORTS",
+        portal,
+        ("PROCESS", "Shipment labels"),
+        "notes-v1",
+        5,
+    );
+    let labels = f.id("PROCESS", "Shipment labels");
+    correct_relation(
+        &f.database,
+        RelationCorrection {
+            workspace: f.workspace,
+            version: mistaken,
+            id: EntityRelationId::new(&mut SystemIds),
+            kind: "SUPPORTS".to_string(),
+            from: f.id("APPLICATION", "Customer Portal"),
+            to: f.id("PROCESS", "Order intake"),
+            by: "silviu".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("corrected");
+    assert_eq!(
+        impact_refusal(&f, &labels, DataClass::Confidential),
+        known_only_from_proposals("PROCESS")
+    );
+
+    // Merges: an entity known only from a proposal, kept with an imported one merged into it,
+    // is a start; once the merge is undone, it is refused again. Merged into the imported one,
+    // it is read as that one.
+    f.proposed(
+        run,
+        "RUNS_ON",
+        ("APPLICATION", "Freight Desk"),
+        ("SERVER", "HFX-APP01"),
+        "notes-v1",
+        5,
+    );
+    let ghost = f.id("APPLICATION", "Freight Desk");
+    let desk = f.id("APPLICATION", "FreightDesk");
+    assert_eq!(
+        impact_refusal(&f, &ghost, DataClass::Internal),
+        known_only_from_proposals("APPLICATION")
+    );
+    let merge = |kept: &str, merged: &str| {
+        merge_entities(
+            &f.database,
+            EntityMerge {
+                workspace: f.workspace,
+                id: EntityMergeId::new(&mut SystemIds),
+                kept: kept.to_string(),
+                merged: merged.to_string(),
+                by: "silviu".to_string(),
+                proposal: None,
+            },
+            event(),
+            NOW,
+        )
+        .expect("merged")
+    };
+    let into_ghost = merge(&ghost, &desk);
+    assert_eq!(f.impact(&ghost, DataClass::Internal).start.id, ghost);
+    undo_merge(
+        &f.database,
+        f.workspace,
+        &into_ghost.id,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("undone");
+    assert_eq!(
+        impact_refusal(&f, &ghost, DataClass::Internal),
+        known_only_from_proposals("APPLICATION")
+    );
+    merge(&desk, &ghost);
+    assert_eq!(f.impact(&ghost, DataClass::Internal).start.id, desk);
+
+    // A CONFIRMED relation whose other end only CONFIDENTIAL documents name: an INTERNAL
+    // reader does not see it, so to that reader the PROCESS is known only from a proposal, and
+    // is told exactly that; a CONFIDENTIAL reader starts from it.
+    let proposal = f.proposed(
+        run,
+        "SUPPORTS",
+        portal,
+        ("PROCESS", "Payroll desk"),
+        "notes-v1",
+        5,
+    );
+    let payroll_desk = f.id("PROCESS", "Payroll desk");
+    correct_relation(
+        &f.database,
+        RelationCorrection {
+            workspace: f.workspace,
+            version: proposal,
+            id: EntityRelationId::new(&mut SystemIds),
+            kind: "SUPPORTS".to_string(),
+            from: f.id("APPLICATION", "Payroll Hub"),
+            to: payroll_desk.clone(),
+            by: "silviu".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("corrected");
+    assert_eq!(
+        impact_refusal(&f, &payroll_desk, DataClass::Internal),
+        known_only_from_proposals("PROCESS")
+    );
+    assert_eq!(
+        f.impact(&payroll_desk, DataClass::Confidential).start.id,
+        payroll_desk
+    );
 }
 
 #[test]
