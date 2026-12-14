@@ -1,0 +1,1091 @@
+{
+ "workload": "W5 (M8 T8.9), live: a synthetic company's tables imported by code, its documents read by the Cartographer (delego/propose-relations), which proposes INFERRED relations; the person confirms, corrects, rejects, merges and looks again in Library -> Knowledge; the Analyst (delego/impact-analysis) answers the impact questions from Core's chain (graph.impact).",
+ "dates": "13 Dec 2026 from 21:09 UTC: the schema, the imports of both versions, the Cartographer's runs, most of the person's decisions and the merge; 14 Dec 2026: the last decisions and the look (09:37-09:38 UTC), the first batch of questions (09:39 UTC), the questions again (17:35-18:56 UTC); model calls from 2026-12-13 21:35 UTC to 2026-12-14 18:55 UTC",
+ "from": "the release desktop window on a test data folder (target/w5-live), started with --data-dir; every plan run approved, and every decision made, in its native confirmation; driven by Claude through computer use at Silviu's decision (13 Dec 2026: from the window)",
+ "build": "release builds, no development features: 3c6942c for 13 Dec; rebuilt on 14 Dec at 9d31398 (the kind in any case) and at 27d0e72 (a call that names no kind), each after its independent review and a passing ci/check-all.sh",
+ "documents": "W5's synthetic company (fixtures/w5): 34 documents; the INTERNAL ones given to the model, the two CONFIDENTIAL ones never (the data policy keeps CONFIDENTIAL data LOCAL); the second versions of inventory-applications.csv and process-dispatch.md added on 13 Dec after the first versions' decisions",
+ "model": {
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "protocol": "anthropic-messages",
+  "adapter_version": "1",
+  "profile_version": 2,
+  "qualification": "qualified on this data folder (85 live calls: echo 5/5, stream 5/5, tool call 30/30, tool round trip 5/5, unknown tool 5/5, injection smoke 5/5; structured output UNSUPPORTED, 0/30)",
+  "context_window": "not configured until 14 Dec 2026 about 18:43 UTC, so Delego assumed 32,000 tokens (model-gateway.md, Silviu's choice of 15 Nov 2026); then 1,000,000, from DeepSeek's Models & Pricing page (\"CONTEXT LENGTH: 1M\"), with ctl model enable --context-window",
+  "provider_note": "DeepSeek's Models & Pricing page, read on 14 Dec 2026, says deepseek-flash \"is now served by DeepSeek-V4.1-Flash-1214\" and links news of the update dated 14 Dec 2026; Delego pins the model's name, not the provider's version, so the Cartographer's runs (13 Dec) and the questions (14 Dec) may have reached different versions under one name"
+ },
+ "skills": {
+  "delego/propose-relations": "d6df5ba831876fcd1e81d1376ac550c7bdcbe44d04ce0359a50f49c6c6c6aee8",
+  "delego/impact-analysis": "67c97089049f32d1e59d17854b372188768ed1649ed614a2249b338ff1dfd7d6"
+ },
+ "plan_runs": [
+  {
+   "plan_run_id": "01a27154-cee8-77f4-bd8d-7f9625559b2f",
+   "plan": "W5 documents, part 1",
+   "version": 1,
+   "status": "SUCCEEDED",
+   "items": 16,
+   "succeeded": 16
+  },
+  {
+   "plan_run_id": "01a27155-74bd-7468-9cc2-7f718379842d",
+   "plan": "W5 documents, part 2",
+   "version": 1,
+   "status": "SUCCEEDED",
+   "items": 10,
+   "succeeded": 10
+  },
+  {
+   "plan_run_id": "01a273ec-1d3f-71a7-aba5-4991e9c65928",
+   "plan": "W5 questions, INTERNAL 1",
+   "version": 1,
+   "status": "STOPPED",
+   "items": 12,
+   "succeeded": 0
+  },
+  {
+   "plan_run_id": "01a275a0-0f98-70e9-951e-9b1779eb307c",
+   "plan": "W5 questions, INTERNAL 1",
+   "version": 1,
+   "status": "SUCCEEDED",
+   "items": 12,
+   "succeeded": 12
+  },
+  {
+   "plan_run_id": "01a275a1-e136-7179-9038-55a0a69cca0d",
+   "plan": "W5 questions, INTERNAL 2",
+   "version": 1,
+   "status": "STOPPED",
+   "items": 12,
+   "succeeded": 7
+  },
+  {
+   "plan_run_id": "01a275de-4f45-74f1-8c7e-c80a1a72a8f9",
+   "plan": "W5 questions, INTERNAL 2, the rest",
+   "version": 1,
+   "status": "SUCCEEDED",
+   "items": 5,
+   "succeeded": 5
+  },
+  {
+   "plan_run_id": "01a275df-b954-740e-84a6-bf32265004c6",
+   "plan": "W5 questions, INTERNAL 3",
+   "version": 1,
+   "status": "SUCCEEDED",
+   "items": 12,
+   "succeeded": 12
+  },
+  {
+   "plan_run_id": "01a275e9-1b0e-7489-b3fa-605d782e0f7b",
+   "plan": "W5 questions, INTERNAL 4",
+   "version": 1,
+   "status": "SUCCEEDED",
+   "items": 6,
+   "succeeded": 6
+  }
+ ],
+ "imports": "the tables imported by code with W5's maps, each from the window's preview and its native confirmation (5 imports, by \"desktop (native confirmation)\"): their SOURCE relations equal the truth's 92, none missing, none extra; the second version of inventory-applications.csv: 4 new relations, 38 already known, 2 changed, 2 stated only by the earlier version (each needs a look), 13 cells refused, 1 new entity",
+ "measures": {
+  "inferred_relations": {
+   "note": "a proposal is true when the truth's prose relation of that kind joins the same two entities (names normalised, through the person's merge); by kind, as the task asks; no threshold",
+   "all": {
+    "proposed": 78,
+    "true": 67,
+    "expected": 83,
+    "found": 66,
+    "hedged_proposed": 1,
+    "precision": 0.859,
+    "recall": 0.795
+   },
+   "by_kind": {
+    "CONTRACT_WITH": {
+     "proposed": 5,
+     "true": 4,
+     "expected": 5,
+     "found": 4,
+     "hedged_proposed": 0,
+     "precision": 0.8,
+     "recall": 0.8
+    },
+    "COVERED_BY": {
+     "proposed": 9,
+     "true": 8,
+     "expected": 9,
+     "found": 8,
+     "hedged_proposed": 0,
+     "precision": 0.889,
+     "recall": 0.889
+    },
+    "DEPENDS_ON": {
+     "proposed": 18,
+     "true": 18,
+     "expected": 18,
+     "found": 18,
+     "hedged_proposed": 0,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "MANAGED_BY": {
+     "proposed": 1,
+     "true": 1,
+     "expected": 0,
+     "found": 0,
+     "hedged_proposed": 0,
+     "precision": 1.0,
+     "recall": null
+    },
+    "OWNED_BY": {
+     "proposed": 11,
+     "true": 3,
+     "expected": 11,
+     "found": 3,
+     "hedged_proposed": 0,
+     "precision": 0.273,
+     "recall": 0.273
+    },
+    "RUNS_ON": {
+     "proposed": 3,
+     "true": 3,
+     "expected": 8,
+     "found": 3,
+     "hedged_proposed": 0,
+     "precision": 1.0,
+     "recall": 0.375
+    },
+    "SUPPLIED_BY": {
+     "proposed": 7,
+     "true": 7,
+     "expected": 7,
+     "found": 7,
+     "hedged_proposed": 0,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "SUPPORTS": {
+     "proposed": 24,
+     "true": 23,
+     "expected": 25,
+     "found": 23,
+     "hedged_proposed": 1,
+     "precision": 0.958,
+     "recall": 0.92
+    }
+   },
+   "proposed_not_in_the_truth": [
+    [
+     "CONTRACT_WITH",
+     null,
+     "sup-tessell"
+    ],
+    [
+     "COVERED_BY",
+     "app-mailroom",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-close",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-fleetmaint",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-intake",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-invoicing",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-onboarding",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-payroll",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-picking",
+     null
+    ],
+    [
+     "OWNED_BY",
+     "proc-planning",
+     null
+    ],
+    [
+     "SUPPORTS",
+     "app-stockpilot",
+     null
+    ]
+   ]
+  },
+  "name_merge_f1": {
+   "value": 0.0,
+   "detail": {
+    "proposed": [],
+    "true_pairs_present": 1,
+    "tp": 0,
+    "fp": 0,
+    "fn": 1,
+    "f1": 0.0
+   },
+   "note": "the model proposed no merge; the one pair the truth holds (Nordvik Hosting Ltd. and Nordvik Hosting) was merged by the person in the window"
+  },
+  "decisions_per_100_facts": {
+   "value": 58.7,
+   "detail": {
+    "proposals": 85,
+    "merge_proposals": 0,
+    "looks": 3,
+    "asked": 88,
+    "facts_source_or_confirmed": 150,
+    "per_100_facts": 58.667
+   },
+   "note": "decisions asked of the person (proposals to confirm or reject, merge proposals, looks) per 100 SOURCE or CONFIRMED relations at the end"
+  },
+  "answers": {
+   "questions": 42,
+   "answered": 42,
+   "exact": 40,
+   "equal_to_cores_chain": 42,
+   "mean_affected_jaccard_with_the_truth": 0.976,
+   "mean_listed_jaccard_with_the_truth": 0.97,
+   "note": "each INTERNAL question's answer is its last run whose check by code passed; the two answers that are not exact copy Core's chain exactly: the knowledge layer differs from the truth there (found on the way, 4 and 6)"
+  },
+  "cost": {
+   "dollars_upper_bound_at_each_calls_hour": 0.2254,
+   "dollars_if_all_off_peak": 0.2219,
+   "dollars_if_all_peak": 0.4438,
+   "calls_by_window": {
+    "off_peak": {
+     "calls": 251,
+     "input": 597905,
+     "output": 214523
+    },
+    "peak": {
+     "calls": 13,
+     "input": 10077,
+     "output": 3278
+    }
+   },
+   "model_calls": 264,
+   "tokens": {
+    "input": 607982,
+    "output": 217801
+   },
+   "by_agent": {
+    "delego/cartographer": {
+     "calls": 88,
+     "input": 128282,
+     "output": 44925
+    },
+    "delego/analyst": {
+     "calls": 176,
+     "input": 479700,
+     "output": 172876
+    }
+   },
+   "prices": "DeepSeek's published deepseek-flash prices per 1M tokens: input (cache miss) $0.15 off-peak, $0.30 peak; output $0.60 off-peak, $1.20 peak; off-peak 16:30-00:30 UTC",
+   "note": "an upper bound: cache hits, cheaper, are not recorded, so every input token is priced as a miss; the qualification's 85 short calls recorded no tokens and are not counted"
+  }
+ },
+ "end_state_against_the_truth": {
+  "relations_the_truth_holds_that_INTERNAL_runs_may_reach": 156,
+  "at_the_same_tier": 152,
+  "at_another_tier": 0,
+  "current_relations_not_in_the_truth": 0,
+  "missing": {
+   "r006": "con-tsn CONTRACT_WITH sup-tessell: the incident notes name the contract \"agreement TSN-2024-08\", which the model never tied to the contract's name",
+   "r010": "app-mailroom COVERED_BY con-tsn: the same",
+   "r158": "Time Clock SUPPORTS onboarding (INFERRED in the truth, incident-0142): never proposed",
+   "r159": "Time Clock SUPPORTS payroll (CONFIRMED in the truth, process-payroll-run): never proposed"
+  },
+  "confidential_only": "3 relations rest only on CONFIDENTIAL documents, never given to the model",
+  "looks_recorded_equal_the_truths": [
+   "r048",
+   "r057",
+   "r102",
+   "r114",
+   "r136"
+  ]
+ },
+ "person": "the person's decisions in Library -> Knowledge, each in its native confirmation (decided_by \"desktop (native confirmation)\" on every one): 50 relations confirmed as proposed, 8 corrected (each an OWNED_BY whose department the model named \"<name> department\", as \"HR department\" for HR, corrected to the department), 25 rejected (repeats of known relations, Silviu's rule of 13 Dec 2026, and wrong ones), 1 merge, 3 \"still holds\" against the second versions; one look left open, as the truth's r136",
+ "event_chains": "83 chains verified with ctl events verify (75 runs and 8 plan runs, 2,654 events): none broken",
+ "questions": [
+  {
+   "question": "q002",
+   "text": "If server HFX-APP01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a273ec-20a1-77af-a782-ae741624c1e5",
+     "status": "FAILED",
+     "run_check": "failed: 0 JSON impact answers, not one; rubric: no_impact_answer"
+    },
+    {
+     "run_id": "01a275a0-1245-74db-b3d2-8ad599ac2128",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-1245-74db-b3d2-8ad599ac2128",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q004",
+   "text": "If server HFX-APP02 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a273ec-24bf-74fe-9a37-68f2a03de688",
+     "status": "FAILED",
+     "run_check": "failed: 0 JSON impact answers, not one; rubric: no_impact_answer"
+    },
+    {
+     "run_id": "01a275a0-165f-737f-85d3-e4c45ce3727a",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-165f-737f-85d3-e4c45ce3727a",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q006",
+   "text": "If server HFX-APP03 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a273ec-28db-7080-a9d9-3a75f2ba7a0e",
+     "status": "FAILED",
+     "run_check": "failed: 0 JSON impact answers, not one; rubric: no_impact_answer"
+    },
+    {
+     "run_id": "01a275a0-1a7c-74a3-a2a2-4cdbc3e453d0",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-1a7c-74a3-a2a2-4cdbc3e453d0",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q008",
+   "text": "If server HFX-BAK01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-4ec8-7400-a63e-9bd83a465dc3",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-4ec8-7400-a63e-9bd83a465dc3",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q010",
+   "text": "If server HFX-BI01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-6318-720a-a5c0-eac20e4485e2",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-6318-720a-a5c0-eac20e4485e2",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q012",
+   "text": "If server HFX-DB01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-6b43-74a6-bd19-7d609a218d04",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-6b43-74a6-bd19-7d609a218d04",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q014",
+   "text": "If server HFX-DB02 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-7b6c-718f-9e78-cbc312659e0a",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-7b6c-718f-9e78-cbc312659e0a",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q016",
+   "text": "If server HFX-DC01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-8bb5-77d1-be89-5f913616189c",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-8bb5-77d1-be89-5f913616189c",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q018",
+   "text": "If server HFX-ERP01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-bff4-707b-baad-e3f201d190cc",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-bff4-707b-baad-e3f201d190cc",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q020",
+   "text": "If server HFX-FILE01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-c82f-7630-ab41-0d6c8aa834a2",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-c82f-7630-ab41-0d6c8aa834a2",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q022",
+   "text": "If server HFX-PRN01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-f4ab-7534-9c80-eaba276ee9a7",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-f4ab-7534-9c80-eaba276ee9a7",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q024",
+   "text": "If server HFX-WEB01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a0-f8fb-70f7-abd6-b8b5ab491431",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a0-f8fb-70f7-abd6-b8b5ab491431",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q026",
+   "text": "If server HFX-WMS01 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a1-e20e-74ac-b23b-b8b79caf19c7",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a1-e20e-74ac-b23b-b8b79caf19c7",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q028",
+   "text": "If Document Archive is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a1-e63f-7765-b2d7-72e8162851c8",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275a1-e63f-7765-b2d7-72e8162851c8",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q030",
+   "text": "If Backup Manager is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275a1-ea56-73b9-a201-f2027f05f14a",
+     "status": "FAILED",
+     "run_check": "failed: 0 JSON impact answers, not one; rubric: no_impact_answer"
+    },
+    {
+     "run_id": "01a275d3-d015-73e1-98d7-dec2eab71062",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275d3-d015-73e1-98d7-dec2eab71062",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q032",
+   "text": "If Insight Dashboards is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275d3-d1ac-7352-81da-ab05300099d2",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275d3-d1ac-7352-81da-ab05300099d2",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q034",
+   "text": "If Fax Gateway is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275d3-d5c5-758c-ab2a-29eec1390a6a",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275d3-d5c5-758c-ab2a-29eec1390a6a",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q036",
+   "text": "If Fleet Tracker is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275d3-fa4c-743f-9184-305966640298",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275d3-fa4c-743f-9184-305966640298",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q038",
+   "text": "If FreightDesk is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275d3-fe67-7598-b0ed-6b4d6e12d5cf",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275d3-fe67-7598-b0ed-6b4d6e12d5cf",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q040",
+   "text": "If Identity Directory is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275d4-0294-71b3-979d-fe5b076a9257",
+     "status": "FAILED",
+     "run_check": "failed: 0 JSON impact answers, not one; rubric: no_impact_answer"
+    },
+    {
+     "run_id": "01a275de-4f86-72e4-ac45-da209be59024",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275de-4f86-72e4-ac45-da209be59024",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q042",
+   "text": "If Label Printing is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275de-53a7-75a3-8d52-c9c383e2527a",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275de-53a7-75a3-8d52-c9c383e2527a",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 0.0,
+    "listed_jaccard_with_the_truth": 0.0,
+    "truth_not_in_cores_chain": [
+     "dep-wh",
+     "proc-picking"
+    ]
+   }
+  },
+  {
+   "question": "q044",
+   "text": "If Ledgerline is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275de-57cd-7530-8f43-6c8190beb13c",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275de-57cd-7530-8f43-6c8190beb13c",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q046",
+   "text": "If Mailroom is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275de-743b-703e-a51f-0408d9de6109",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275de-743b-703e-a51f-0408d9de6109",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 0.75
+   }
+  },
+  {
+   "question": "q048",
+   "text": "If PayRoller is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275de-909c-774c-a3a5-fcd8f5cd428c",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275de-909c-774c-a3a5-fcd8f5cd428c",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q050",
+   "text": "If Customer Portal is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275df-ba79-77b6-b6ad-b7be6d00b004",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275df-ba79-77b6-b6ad-b7be6d00b004",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q052",
+   "text": "If Route Planner is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275df-bea3-77c1-a55e-dd6dca1eb7d1",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275df-bea3-77c1-a55e-dd6dca1eb7d1",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q054",
+   "text": "If Invoice Scanner is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275df-c2dc-739b-83c8-d0e78f94931d",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275df-c2dc-739b-83c8-d0e78f94931d",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q056",
+   "text": "If StockPilot is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275df-f372-764f-8314-00d59bbea09a",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275df-f372-764f-8314-00d59bbea09a",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q058",
+   "text": "If Time Clock is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e0-03ba-712e-9b3c-71cdbe1839f6",
+     "status": "SUCCEEDED",
+     "run_check": "failed: rubric: impact_differs; rubric: affected_not_reached"
+    },
+    {
+     "run_id": "01a275e8-6d28-7376-b898-80aa59b44a8d",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e8-6d28-7376-b898-80aa59b44a8d",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q060",
+   "text": "If Yard Manager is down, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e0-2016-7280-9456-0d4e47426f3b",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e0-2016-7280-9456-0d4e47426f3b",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q062",
+   "text": "If Month-end close stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e0-306e-747d-b6c9-9e18b8fdf886",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e0-306e-747d-b6c9-9e18b8fdf886",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q064",
+   "text": "If Dispatch stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e0-38a4-72b9-8bc9-ff959918ce0a",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e0-38a4-72b9-8bc9-ff959918ce0a",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q066",
+   "text": "If Fleet maintenance stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e8-6ec5-7392-a9d5-12e674a93c1f",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e8-6ec5-7392-a9d5-12e674a93c1f",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q068",
+   "text": "If Order intake stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e8-72ef-718b-b6d1-d2533bc57155",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e8-72ef-718b-b6d1-d2533bc57155",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q070",
+   "text": "If Invoicing stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e8-9b6c-7660-8973-7ddb6a49c2e5",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e8-9b6c-7660-8973-7ddb6a49c2e5",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q072",
+   "text": "If Employee onboarding stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e8-a3b8-72fb-a425-fd8a043e249d",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e8-a3b8-72fb-a425-fd8a043e249d",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q074",
+   "text": "If Payroll run stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e9-1cb0-7477-938c-07312cb5d642",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e9-1cb0-7477-938c-07312cb5d642",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q076",
+   "text": "If Warehouse picking stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e9-20e2-7329-80fc-164921b63144",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e9-20e2-7329-80fc-164921b63144",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q078",
+   "text": "If Shipment planning stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e9-24f8-7165-9fff-97c1cc0e4df7",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e9-24f8-7165-9fff-97c1cc0e4df7",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q080",
+   "text": "If Warehouse receiving stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e9-3527-766e-88e7-fbc59f1a4551",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e9-3527-766e-88e7-fbc59f1a4551",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q082",
+   "text": "If Management reporting stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e9-415f-778a-a010-e3548e5974cb",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e9-415f-778a-a010-e3548e5974cb",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  },
+  {
+   "question": "q084",
+   "text": "If Customer support stops, which other processes and which departments are affected, which suppliers and contracts apply, and who is responsible?",
+   "runs": [
+    {
+     "run_id": "01a275e9-4d94-7201-9a86-020922cb64b4",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
+    }
+   ],
+   "answer": {
+    "run_id": "01a275e9-4d94-7201-9a86-020922cb64b4",
+    "equals_cores_chain": true,
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
+   }
+  }
+ ],
+ "not_measured": {
+  "CONFIDENTIAL_questions": "42 of W5's 84 questions are CONFIDENTIAL: the data policy keeps CONFIDENTIAL data LOCAL, and Silviu installs no local model (13 Dec 2026), so they were not asked live; the scripted runs and `impact` answer them",
+  "model_independence": "the same measures on a second model, local or another vendor's: needs a local model or another paid provider, neither of which Silviu allows for M8",
+  "usefulness_to_a_person": "a person's rating of the answers' summaries: not asked; the summary is the model's prose and is not checked by code"
+ },
+ "found_on_the_way": [
+  "1. The first batch of questions (14 Dec, morning) failed: the Analyst wrote the kind as its question does (\"server\"), Core matched kinds exactly and pointed the model at a tool it does not have; its three runs spent their 6 tool calls. Fixed (9d31398, test first, independent review): a kind in any ASCII case, refusals with the schema's kinds. The batch was asked again after 17:30 local at Silviu's decision (off-peak price): 12 of 12 exact.",
+  "2. The second batch's questions write no kind (\"If Backup Manager is down\"). The model called graph.impact with no kind, the refusal did not list the kinds, and the run spent its tool calls guessing; one guess had read the exact chain. Fixed (27d0e72, test first, independent review): such a call is refused with the schema's kinds. That question, asked again, passed.",
+  "3. \"Identity Directory\", a hub, needed about 18,600 tokens of context in one call; the model's window was not configured, so Delego's 32,000 less the step's 16,000 output tokens refused it (context_too_long), as documented. Configured to DeepSeek's documented 1M; the question, asked again in a new plan (the waiting plan run's 60 minutes had passed while the fix was made), passed.",
+  "4. \"If Label Printing is down\": the model started from a PROCESS entity named Label Printing, which the Cartographer's proposal \"StockPilot SUPPORTS Label Printing\" made with a wrong kind; the person rejected that relation, but the entity and its INFERRED name stay readable, and the answer's check accepts a start the question names. Its answer is Core's chain from that entity (nothing affected); the truth's start is the application. For Silviu's decision.",
+  "5. \"If Time Clock is down\": the model's first answer added an entity Core's chain does not reach; its check by code refused it (impact_differs, affected_not_reached), the plan waited, and the question asked again passed.",
+  "6. \"If Mailroom is down\": the answer lists no contract, as Core's chain does, because r006 and r010 were never proposed (end state, missing).",
+  "7. The Cartographer named departments \"<name> department\" (\"HR department\", \"Finance department\"), new DEPARTMENT entities beside the imported ones; the person corrected the 8 OWNED_BY relations to the department (OWNED_BY's precision 0.273).",
+  "8. The model proposed no merge; the person merged Nordvik Hosting Ltd. into Nordvik Hosting by hand.",
+  "9. The model proposed relations Delego already knew from a table; the person rejected each repeat (Silviu's rule of 13 Dec 2026).",
+  "10. A relation proposed with a wrong kind of entity (StockPilot SUPPORTS Label Printing as a PROCESS), rejected by the person (and see 4)."
+ ]
+}
