@@ -1,6 +1,6 @@
 {
  "workload": "W5 (M8 T8.9), live: a synthetic company's tables imported by code, its documents read by the Cartographer (delego/propose-relations), which proposes INFERRED relations; the person confirms, corrects, rejects, merges and looks again in Library -> Knowledge; the Analyst (delego/impact-analysis) answers the impact questions from Core's chain (graph.impact).",
- "dates": "13 Dec 2026 from 21:09 UTC: the schema, the imports of both versions, the Cartographer's runs, most of the person's decisions and the merge; 14 Dec 2026: the last decisions and the look (09:37-09:38 UTC), the first batch of questions (09:39 UTC), the questions again (17:35-18:56 UTC); model calls from 2026-12-13 21:35 UTC to 2026-12-14 18:55 UTC",
+ "dates": "13 Dec 2026 from 21:09 UTC: the schema, the imports of both versions, the Cartographer's runs, most of the person's decisions and the merge; 14 Dec 2026: the last decisions and the look (09:37-09:38 UTC), the first batch of questions (09:39 UTC), the questions again (17:35-18:56 UTC), and Label Printing once more after its fix (20:31 UTC); model calls from 2026-12-13 21:35 UTC to 2026-12-14 20:32 UTC",
  "from": "the release desktop window on a test data folder (target/w5-live), started with --data-dir; every plan run approved, and every decision made, in its native confirmation; driven by Claude through computer use at Silviu's decision (13 Dec 2026: from the window)",
  "build": "release builds, no development features: 3c6942c for 13 Dec; rebuilt on 14 Dec at 9d31398 (the kind in any case) and at 27d0e72 (a call that names no kind), each after its independent review and a passing ci/check-all.sh",
  "documents": "W5's synthetic company (fixtures/w5): 34 documents; the INTERNAL ones given to the model, the two CONFIDENTIAL ones never (the data policy keeps CONFIDENTIAL data LOCAL); the second versions of inventory-applications.csv and process-dispatch.md added on 13 Dec after the first versions' decisions",
@@ -82,6 +82,14 @@
    "status": "SUCCEEDED",
    "items": 6,
    "succeeded": 6
+  },
+  {
+   "plan_run_id": "01a27640-c8e6-752d-9e1a-032179063374",
+   "plan": "W5 question again, Label Printing",
+   "version": 1,
+   "status": "SUCCEEDED",
+   "items": 1,
+   "succeeded": 1
   }
  ],
  "imports": "the tables imported by code with W5's maps, each from the window's preview and its native confirmation (5 imports, by \"desktop (native confirmation)\"): their SOURCE relations equal the truth's 92, none missing, none extra; the second version of inventory-applications.csv: 4 new relations, 38 already known, 2 changed, 2 stated only by the earlier version (each needs a look), 13 cells refused, 1 new entity",
@@ -256,21 +264,21 @@
   "answers": {
    "questions": 42,
    "answered": 42,
-   "exact": 40,
+   "exact": 41,
    "equal_to_cores_chain": 42,
-   "mean_affected_jaccard_with_the_truth": 0.976,
-   "mean_listed_jaccard_with_the_truth": 0.97,
-   "note": "each INTERNAL question's answer is its last run whose check by code passed; the two answers that are not exact copy Core's chain exactly: the knowledge layer differs from the truth there (found on the way, 4 and 6)"
+   "mean_affected_jaccard_with_the_truth": 1.0,
+   "mean_listed_jaccard_with_the_truth": 0.994,
+   "note": "each INTERNAL question's answer is its last run whose check by code passed; the answer that is not exact copies Core's chain exactly: the knowledge layer differs from the truth there (found on the way, 6). Label Printing's first answer, from a PROCESS a rejected proposal made, passed its check and was not exact; asked again after the fix of found on the way 4, its answer is exact"
   },
   "cost": {
-   "dollars_upper_bound_at_each_calls_hour": 0.2254,
-   "dollars_if_all_off_peak": 0.2219,
-   "dollars_if_all_peak": 0.4438,
+   "dollars_upper_bound_at_each_calls_hour": 0.228,
+   "dollars_if_all_off_peak": 0.2245,
+   "dollars_if_all_peak": 0.4491,
    "calls_by_window": {
     "off_peak": {
-     "calls": 251,
-     "input": 597905,
-     "output": 214523
+     "calls": 256,
+     "input": 607435,
+     "output": 216565
     },
     "peak": {
      "calls": 13,
@@ -278,10 +286,10 @@
      "output": 3278
     }
    },
-   "model_calls": 264,
+   "model_calls": 269,
    "tokens": {
-    "input": 607982,
-    "output": 217801
+    "input": 617512,
+    "output": 219843
    },
    "by_agent": {
     "delego/cartographer": {
@@ -290,9 +298,9 @@
      "output": 44925
     },
     "delego/analyst": {
-     "calls": 176,
-     "input": 479700,
-     "output": 172876
+     "calls": 181,
+     "input": 489230,
+     "output": 174918
     }
    },
    "prices": "DeepSeek's published deepseek-flash prices per 1M tokens: input (cache miss) $0.15 off-peak, $0.30 peak; output $0.60 off-peak, $1.20 peak; off-peak 16:30-00:30 UTC",
@@ -320,7 +328,7 @@
   ]
  },
  "person": "the person's decisions in Library -> Knowledge, each in its native confirmation (decided_by \"desktop (native confirmation)\" on every one): 50 relations confirmed as proposed, 8 corrected (each an OWNED_BY whose department the model named \"<name> department\", as \"HR department\" for HR, corrected to the department), 25 rejected (repeats of known relations, Silviu's rule of 13 Dec 2026, and wrong ones), 1 merge, 3 \"still holds\" against the second versions; one look left open, as the truth's r136",
- "event_chains": "83 chains verified with ctl events verify (75 runs and 8 plan runs, 2,654 events): none broken",
+ "event_chains": "85 chains verified with ctl events verify (76 runs and 9 plan runs, 2,705 events): none broken",
  "questions": [
   {
    "question": "q002",
@@ -695,17 +703,18 @@
      "run_id": "01a275de-53a7-75a3-8d52-c9c383e2527a",
      "status": "SUCCEEDED",
      "run_check": "passed (ctl run check: no problems)"
+    },
+    {
+     "run_id": "01a27640-cca8-72da-9e68-b912f6db00fd",
+     "status": "SUCCEEDED",
+     "run_check": "passed (ctl run check: no problems)"
     }
    ],
    "answer": {
-    "run_id": "01a275de-53a7-75a3-8d52-c9c383e2527a",
+    "run_id": "01a27640-cca8-72da-9e68-b912f6db00fd",
     "equals_cores_chain": true,
-    "affected_jaccard_with_the_truth": 0.0,
-    "listed_jaccard_with_the_truth": 0.0,
-    "truth_not_in_cores_chain": [
-     "dep-wh",
-     "proc-picking"
-    ]
+    "affected_jaccard_with_the_truth": 1.0,
+    "listed_jaccard_with_the_truth": 1.0
    }
   },
   {
@@ -1080,7 +1089,7 @@
   "1. The first batch of questions (14 Dec, morning) failed: the Analyst wrote the kind as its question does (\"server\"), Core matched kinds exactly and pointed the model at a tool it does not have; its three runs spent their 6 tool calls. Fixed (9d31398, test first, independent review): a kind in any ASCII case, refusals with the schema's kinds. The batch was asked again after 17:30 local at Silviu's decision (off-peak price): 12 of 12 exact.",
   "2. The second batch's questions write no kind (\"If Backup Manager is down\"). The model called graph.impact with no kind, the refusal did not list the kinds, and the run spent its tool calls guessing; one guess had read the exact chain. Fixed (27d0e72, test first, independent review): such a call is refused with the schema's kinds. That question, asked again, passed.",
   "3. \"Identity Directory\", a hub, needed about 18,600 tokens of context in one call; the model's window was not configured, so Delego's 32,000 less the step's 16,000 output tokens refused it (context_too_long), as documented. Configured to DeepSeek's documented 1M; the question, asked again in a new plan (the waiting plan run's 60 minutes had passed while the fix was made), passed.",
-  "4. \"If Label Printing is down\": the model started from a PROCESS entity named Label Printing, which the Cartographer's proposal \"StockPilot SUPPORTS Label Printing\" made with a wrong kind; the person rejected that relation, but the entity and its INFERRED name stay readable, and the answer's check accepts a start the question names. Its answer is Core's chain from that entity (nothing affected); the truth's start is the application. For Silviu's decision.",
+  "4. \"If Label Printing is down\": the model started from a PROCESS entity named Label Printing, which the Cartographer's proposal \"StockPilot SUPPORTS Label Printing\" made with a wrong kind; the person rejected that relation, but the entity and its INFERRED name stay readable, and the answer's check accepts a start the question names. Its answer was Core's chain from that entity (nothing affected); the truth's start is the application. Silviu decided to refuse such a start: no chain starts from an entity the run knows only from proposals, without an imported name or a current SOURCE or CONFIRMED relation it may see (023fbf5, test first, independent review, whose finding 1 Silviu decided too). Asked again on 14 Dec at 20:31 UTC, from the window: graph.impact refused the PROCESS with the schema's kinds, the model found the application, and its answer passed its check and is exactly the truth's.",
   "5. \"If Time Clock is down\": the model's first answer added an entity Core's chain does not reach; its check by code refused it (impact_differs, affected_not_reached), the plan waited, and the question asked again passed.",
   "6. \"If Mailroom is down\": the answer lists no contract, as Core's chain does, because r006 and r010 were never proposed (end state, missing).",
   "7. The Cartographer named departments \"<name> department\" (\"HR department\", \"Finance department\"), new DEPARTMENT entities beside the imported ones; the person corrected the 8 OWNED_BY relations to the department (OWNED_BY's precision 0.273).",
