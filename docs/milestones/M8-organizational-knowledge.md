@@ -610,8 +610,35 @@ Done when: W5 passes scripted on every protocol family, and the live run is reco
     |---|---|---|---|
     | 1 | Should fix (minor) | The docs did not say a kind is matched in any case, that refusals list the kinds, or that no schema refuses a call by kind and name. | Fixed: `architecture.md` §13.5 and `security.md` §14 say so. |
     | 2 | Note | The test did not check that a not-found refusal lists the kinds; no test for no schema enabled or for non-ASCII forms. | Fixed: all three are tested, and each was broken on purpose. |
-    | 3 | Note | An entity of a kind a newer schema dropped can no longer be named by kind and name, only by its id; a schema that no longer parses fails a call as transient. | Accepted (both fail closed) and written in `architecture.md`. |
+    | 3 | Note | An entity of a kind a newer schema dropped can no longer be named by kind and name, only by its id; a schema that no longer parses fails a call as transient. | Accepted (both fail closed) and written in `architecture.md` (the second only with the change below, whose review found the record ahead of the text). |
     | 4 | Note | Relation kinds in `graph.neighbours` and `relation.propose`'s entity kinds still match exactly, and their refusals do not list the kinds. | Outside this change; for T8.10's list of what is left, or later. |
+- **Found by the live run's second batch and fixed** (14 Dec 2026; Silviu decided, as recommended, to fix it and ask again).
+  - **What happened:** the first batch, 12 questions that each write "If server … fails", answered all 12 exactly once the kind fix was in. The second batch's questions write no kind ("If Backup Manager is down, …"). For its third item, the Analyst called `graph.impact` with no `kind`, and the refusal ("name the entity by `entity_id`, or by `kind` and `name`") did not say which kinds exist. The model then guessed "system", "service" and "software" in parallel calls. One of its guesses read Core's chain, exactly the truth's (nothing affected; Tomas Brekke and Ambergate listed), but the run had spent the 6 tool calls its plan step allows and failed before writing it. The plan run waited for the person, at no cost.
+  - **The fix** (`graph.rs` in `delego-tools`):
+    - a call that names the entity neither by its id alone nor by a kind and a name is refused with the schema's entity kinds;
+    - the refusal's text depends only on the workspace's enabled schema, never on the id or name given;
+    - with no schema enabled it is refused as such;
+    - such a call can never succeed, so it is refused definitely, without the kinds when the schema cannot be read just now (it was transient before).
+  - **Tests** (`q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas_kinds`):
+    - every shape of such a call gets exactly that text: a name only, a kind only, nothing, an id with a kind, with a name, or with both, the id unknown or the run's own entity;
+    - with the schema's table unreadable, the refusal is definite;
+    - another workspace of the same database has a schema enabled while the run's has none, and its kinds are never told.
+    - The test failed before the fix. Broken on purpose, each failed it: the schema read transient again; the enabled schema read from any workspace (a gap no ledger test caught); an id with a kind read as the id; the refusal naming the name it was given.
+  - **Independent review** (`docs/review/security-review.md`): an agent that did not write the change, on the working tree over `9d31398`.
+    - **Verdict:** not blocking. The refusal reads only the run's workspace's enabled schema, which has no data class and which `knowledge.schema` and every call by kind and name already give. It reads no entity, name, merge or class, echoes no argument, and writes nothing.
+    - Each finding was verified:
+
+    | # | Severity | Finding | What became of it |
+    |---|---|---|---|
+    | 1 | Should fix (minor) | The test checked only that the refusal contained its two parts: a refusal that also told whether a name exists, read above the run's class, passed. Two shapes, an id with a kind and an id with a name, were not tested. | Fixed: each refusal is compared whole, the two shapes and the run's own entity's id are tested; both mutations now fail the test. |
+    | 2 | Minor | No test enables a schema in another workspace of the same database while the run's has none; a ledger query without its workspace filter passed every test. | Fixed: the test does so; that mutation now fails it. |
+    | 3 | Minor | The docs said "a call that names no kind", but the refusal also covers a kind without a name and an id with a kind or a name; `architecture.md` said only a call by kind and name is refused with no schema. | Fixed in `graph.rs`, the test's comment, `architecture.md` §13.5 and `security.md` §14. |
+    | 4 | Should fix (process) | This finding, its test and this review were not yet recorded here. | Fixed: this entry. |
+    | 5 | Note | A schema that cannot be read made such a call transient: retried three times, then failed with no reason for the model. | Fixed: refused definitely, without the kinds; tested with the schema's table unreadable. |
+    | 6 | Note | A failure's reason reaches the model cut at 500 characters (`MAX_FAILURE_REASON_CHARS`), so a schema's kinds can be cut: up to 50 kinds of 48 characters, or after a name of 200 characters in the not-found refusal. W5's 7 kinds fit. | For later, with finding 4 of the review above: list the kinds first, tested with a schema of 50 kinds. |
+    | 7 | Note | The no-schema refusal of a call by neither form did not assert its class. | Fixed: it asserts `definite`. |
+    | 8 | Note | The arm's comment did not state the invariant that keeps it from telling anything about an entity. | Fixed: the comment states it. |
+    | 9 | Note | A question that writes no kind makes the model guess one; a lookup by name alone over the schema's kinds, within the run's class, would tell nothing more than calls by each kind, but a name of two kinds would be ambiguous. | A design decision for later, not this change. |
 
 ## T8.10 — Gate tests, suites, walkthrough
 

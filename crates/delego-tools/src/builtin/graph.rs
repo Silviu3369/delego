@@ -13,7 +13,9 @@
 //!   arguments widens that. An entity the run may not see answers as one that does not exist.
 //! - An entity is named by its id or by its kind and a name the run may see; nothing else is read.
 //!   The kind is the enabled schema's, written in any case (M8 T8.9's live run: a model writes
-//!   it as the question does); a refusal names the schema's entity kinds.
+//!   it as the question does); a refusal names the schema's entity kinds, also of a call that
+//!   names the entity neither by its id alone nor by a kind and a name (as when a question
+//!   writes no kind).
 //! - Documents are named as Delego names them to models: by file name and version, never a local
 //!   path ([`origin_for_model`]).
 //! - Every answer is bounded: by the ledger's limits, and by [`GRAPH_ANSWER_MAX_BYTES`], so the
@@ -85,9 +87,22 @@ fn start_of(
                     ))
                 })
         }
-        _ => Err(ToolFailure::Definite(
-            "name the entity by `entity_id`, or by `kind` and `name`".to_string(),
-        )),
+        // Neither an id alone nor a kind and a name, as when a question writes no kind ("If
+        // Backup Manager is down"): the refusal names the kinds the model may choose from.
+        // Invariant: its text depends only on the workspace's enabled schema, never on the id or
+        // name given, so it tells nothing about any entity. Such a call can never succeed, so it
+        // is refused definitely, without the kinds when the schema cannot be read just now.
+        _ => {
+            const HOW: &str = "name the entity by `entity_id`, or by `kind` and `name`";
+            match entity_kinds(reader, workspace) {
+                Ok(kinds) => Err(ToolFailure::Definite(format!(
+                    "{HOW} (the entity kinds are {})",
+                    kinds.join(", ")
+                ))),
+                Err(ToolFailure::Transient(_)) => Err(ToolFailure::Definite(HOW.to_string())),
+                Err(refusal) => Err(refusal),
+            }
+        }
     }
 }
 

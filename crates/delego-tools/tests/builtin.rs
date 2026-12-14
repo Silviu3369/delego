@@ -1754,9 +1754,10 @@ async fn q25_the_graph_tools_read_within_the_runs_workspace_and_class() {
 
 /// M8 T8.9's live run (gate Q25): a model names an entity's kind as the question writes it
 /// ("server" for SERVER). The graph tools read it as the enabled schema's kind, which is
-/// upper-case only, so a kind in another case can mean no other. A kind the schema lacks, or a
-/// name not found, is refused with the schema's entity kinds, and never sends the model to a
-/// tool its run may not have.
+/// upper-case only, so a kind in another case can mean no other. A kind the schema lacks, a
+/// name not found, or a call that names the entity neither by its id alone nor by a kind and a
+/// name, is refused with the schema's entity kinds, and never sends the model to a tool its run
+/// may not have.
 #[tokio::test]
 async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas_kinds() {
     // A second world, whose workspace never has a schema enabled.
@@ -1894,9 +1895,83 @@ async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas
         );
         refusals.push(refused);
     }
+    // A call that names the entity neither by its id alone nor by a kind and a name, as a model
+    // does when the question writes no kind ("If Backup Manager is down", the live run's second
+    // batch), is refused with the schema's entity kinds, so the model can name one. The text is
+    // exactly that, whatever id or name the call gives and whether that id exists: it tells
+    // nothing about any entity (independent review of this change, finding 1).
+    let how = "name the entity by `entity_id`, or by `kind` and `name`";
+    let with_kinds = format!("{how} (the entity kinds are HOST, SERVICE, OWNER)");
+    let known = upper["start"]["id"].as_str().expect("an id").to_string();
+    for (step, tool, arguments) in [
+        ("m1", GraphImpact::ID, json!({"name": "h1"})),
+        ("m2", GraphNeighbours::ID, json!({"name": "web shop"})),
+        ("m3", GraphImpact::ID, json!({"kind": "host"})),
+        ("m4", GraphImpact::ID, json!({})),
+        (
+            "m5",
+            GraphNeighbours::ID,
+            json!({"entity_id": "e1", "kind": "HOST", "name": "h1"}),
+        ),
+        (
+            "m6",
+            GraphImpact::ID,
+            json!({"entity_id": known, "kind": "HOST", "name": "h1"}),
+        ),
+        (
+            "m7",
+            GraphImpact::ID,
+            json!({"entity_id": known, "kind": "HOST"}),
+        ),
+        (
+            "m8",
+            GraphNeighbours::ID,
+            json!({"entity_id": known, "name": "h1"}),
+        ),
+    ] {
+        let refused = reason(world.dispatch(step, tool, &arguments).await);
+        assert_eq!(refused, with_kinds, "{step}");
+        refusals.push(refused);
+    }
     for text in &refusals {
         assert!(!text.contains("workspace.search"), "{text}");
     }
+
+    // A call that cannot succeed is refused definitely even when the schema cannot be read
+    // just now, only without the kinds (independent review of this change, note 5).
+    Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .execute(
+            "ALTER TABLE knowledge_schemas RENAME TO knowledge_schemas_unreadable",
+            [],
+        )
+        .expect("break the store");
+    let unread = world
+        .dispatch("m9", GraphImpact::ID, &json!({"name": "h1"}))
+        .await;
+    Connection::open(world.dir.join("delego.db"))
+        .expect("raw")
+        .execute(
+            "ALTER TABLE knowledge_schemas_unreadable RENAME TO knowledge_schemas",
+            [],
+        )
+        .expect("mend the store");
+    assert_eq!(reason(unread), how);
+
+    // Another workspace of the same database has a schema enabled; this run's has none. Its
+    // kinds are never told (independent review of this change, finding 2).
+    let foreign = schema.replace("\"OWNER\"", "\"VAULT\"");
+    let theirs =
+        add_knowledge_schema(&bare.database, bare.other, &foreign, event(), NOW).expect("schema");
+    enable_knowledge_schema(
+        &bare.database,
+        bare.other,
+        &theirs.digest,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("enabled");
 
     // With no schema enabled, a call by kind and name is refused before anything is read.
     let outcome = bare
@@ -1915,6 +1990,25 @@ async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas
     };
     assert_eq!(error_class, "definite");
     let reader = bare.database.reader().expect("reader");
+    let failure = last_payload_of(&reader, operation, "operation.failed")
+        .expect("read")
+        .expect("the failure");
+    assert_eq!(
+        failure["reason"],
+        "no knowledge schema is enabled in this workspace"
+    );
+    // And so is a call that names the entity by neither form: there are no kinds to name.
+    let outcome = bare
+        .dispatch("n2", GraphImpact::ID, &json!({"name": "h1"}))
+        .await;
+    let Outcome::Failed {
+        operation,
+        error_class,
+    } = outcome
+    else {
+        panic!("expected a refusal, got {outcome:?}");
+    };
+    assert_eq!(error_class, "definite");
     let failure = last_payload_of(&reader, operation, "operation.failed")
         .expect("read")
         .expect("the failure");
