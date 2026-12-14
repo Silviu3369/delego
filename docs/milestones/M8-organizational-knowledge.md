@@ -592,6 +592,26 @@ Done when: W5 passes scripted on every protocol family, and the live run is reco
   | 2 | Minor | `question_of`'s comment said the goal and the item are the person's words; a version a model proposed holds a model's (`items_by`). No wider than T8.8, where the goal could already be a model's, and the answer must still equal Core's chain. | Fixed: the comment and this file say the text comes from the version the person approved, whoever first wrote it. |
   | 3 | Note | The goal and the item were joined by a line break, which matching names as words turns into a space: a goal ending "Acme" and an item starting "Corp" named "Acme Corp". | Fixed: they are joined by a full stop on its own line, which no name crosses. Test: the unit test's joint case. |
   | 4 | Note | The key `plan` was written out in `delego-runtime`, `delego-skills` and the window. | Fixed: `delego-runtime` uses the ledger's constant; `delego-skills`, which does not depend on the ledger, keeps a copy that a unit test of `apps/engine` keeps equal; the window's copy is commented. Each copy fails safe: an item would be read as a coordinator's. |
+- **Found by the live run and fixed** (14 Dec 2026; Silviu decided, as recommended, to fix it and ask the questions again).
+  - **What happened:** the first batch of questions ran from the window. The Analyst called `graph.impact` with `{"kind": "server", "name": "HFX-APP01"}`, as its question writes it ("If server HFX-APP01 fails…"). Core matched kinds exactly (`SERVER`), refused, and told the model to find the entity with `workspace.search`, which the Analyst does not have. The model tried "server", "host", "system", "node" and "application", and each of the first three runs failed when its 6 tool calls were spent. The plan run was stopped. The scripted W5 had not caught it, because its model wrote `SERVER`.
+  - **The fix** (`graph.rs` in `delego-tools`):
+    - the kind is the enabled schema's, written in any ASCII case; a schema's kinds are upper-case letters, digits and `_` only, so a kind in another case can mean only the one it upper-cases to, and it only chooses which kind is looked up;
+    - a kind the schema lacks, or a name not found, is refused with the schema's entity kinds, and no refusal names a tool the run may not have;
+    - with no schema enabled, a call by kind and name is refused before anything is read.
+  - **Tests:**
+    - `q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas_kinds` (`delego-tools`' `builtin`): "host" and "Host" read as HOST; the refusals name the kinds; "hoſt", "ſervice" and "Hıst" are not kinds; with no schema enabled, the refusal says so;
+    - W5's scripted Analyst now writes the start's kind in lower case, on every protocol family.
+    - The test failed before the fix. Broken on purpose, one at a time, each failed it: Unicode upper case (which maps "hoſt" to HOST); a not-found refusal without the kinds; `workspace.search` named again.
+  - **Independent review** (`docs/review/security-review.md`): an agent that did not write the change and started without its author's context, on the working tree over `3c6942c`. It read `graph.rs`, `knowledge_entity_named`, `names_visible`, the schema's kind rule, `knowledge.schema` and the snapshot, and ran the tests.
+    - **Verdict:** nothing blocking. The kind is not an authority boundary (an `entity_id` already names any entity), workspace, class and merges are filtered as before, and a missing, hidden or other workspace's name gets the same refusal. The kinds a refusal lists are the run's own workspace's schema, which every run may read. `to_ascii_uppercase` changes only a to z.
+    - Each finding was verified:
+
+    | # | Severity | Finding | What became of it |
+    |---|---|---|---|
+    | 1 | Should fix (minor) | The docs did not say a kind is matched in any case, that refusals list the kinds, or that no schema refuses a call by kind and name. | Fixed: `architecture.md` §13.5 and `security.md` §14 say so. |
+    | 2 | Note | The test did not check that a not-found refusal lists the kinds; no test for no schema enabled or for non-ASCII forms. | Fixed: all three are tested, and each was broken on purpose. |
+    | 3 | Note | An entity of a kind a newer schema dropped can no longer be named by kind and name, only by its id; a schema that no longer parses fails a call as transient. | Accepted (both fail closed) and written in `architecture.md`. |
+    | 4 | Note | Relation kinds in `graph.neighbours` and `relation.propose`'s entity kinds still match exactly, and their refusals do not list the kinds. | Outside this change; for T8.10's list of what is left, or later. |
 
 ## T8.10 — Gate tests, suites, walkthrough
 

@@ -682,7 +682,8 @@ impl Family<'_> {
     }
 
     /// The Analyst's turns for one question: the chain read, copied as the answer at `path`, an
-    /// answer.
+    /// answer. The start's kind is written as a question writes it, in lower case, as the live
+    /// run's model did (M8 T8.9): Core reads it as the schema's kind.
     fn ask_turns(&self, question: &Value, path: String) -> Vec<Turn> {
         let start = text_of(question, "start");
         let (kind, names) = &self.truth.entities[&start];
@@ -690,7 +691,7 @@ impl Family<'_> {
         vec![
             fixed(call(
                 "graph.impact",
-                json!({"kind": kind, "name": names[0]}),
+                json!({"kind": kind.to_lowercase(), "name": names[0]}),
             )),
             Box::new(move |body: &str| {
                 let answer = copied(&impact_answer_in(body));

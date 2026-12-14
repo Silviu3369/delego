@@ -8,7 +8,8 @@ use delego_domain::{
 };
 use delego_ledger::{
     At, EntityStatement, Fence, KnowledgeSource, Ledger, NewEvent, RelationStatement, Statement,
-    StreamId, add_knowledge_schema, enable_knowledge_schema, state_entity, state_relation,
+    StreamId, add_knowledge_schema, enable_knowledge_schema, last_payload_of, state_entity,
+    state_relation,
 };
 use delego_policy::Envelope;
 use delego_retrieval::index_source;
@@ -1749,4 +1750,176 @@ async fn q25_the_graph_tools_read_within_the_runs_workspace_and_class() {
             "{id}"
         );
     }
+}
+
+/// M8 T8.9's live run (gate Q25): a model names an entity's kind as the question writes it
+/// ("server" for SERVER). The graph tools read it as the enabled schema's kind, which is
+/// upper-case only, so a kind in another case can mean no other. A kind the schema lacks, or a
+/// name not found, is refused with the schema's entity kinds, and never sends the model to a
+/// tool its run may not have.
+#[tokio::test]
+async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas_kinds() {
+    // A second world, whose workspace never has a schema enabled.
+    let bare = world("graph-no-schema", Limits::default(), false);
+    let world = world("graph-kinds", Limits::default(), false);
+    let workspace = world.run.workspace;
+    let schema = json!({
+        "name": "map",
+        "version": 1,
+        "description": "Services, the hosts they run on and who runs them.",
+        "entity_kinds": [
+            {"kind": "HOST", "expects": []},
+            {"kind": "SERVICE", "expects": []},
+            {"kind": "OWNER", "expects": []}
+        ],
+        "relation_kinds": [
+            {"kind": "HOSTED_ON", "ends": [["SERVICE", "HOST"]], "impact": "to_affects_from",
+             "says": "the service runs on the host"}
+        ]
+    })
+    .to_string();
+    let added =
+        add_knowledge_schema(&world.database, workspace, &schema, event(), NOW).expect("schema");
+    enable_knowledge_schema(
+        &world.database,
+        workspace,
+        &added.digest,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("enabled");
+    let hosts = world.document(
+        workspace,
+        "file:hosts.csv",
+        DataClass::Internal,
+        "service,host\nWeb shop,h1\n",
+    );
+    imported_relation(
+        &world,
+        workspace,
+        "HOSTED_ON",
+        ("SERVICE", "Web shop"),
+        ("HOST", "h1"),
+        &hosts,
+        2,
+    );
+
+    let upper = receipt(
+        world
+            .dispatch(
+                "k1",
+                GraphImpact::ID,
+                &json!({"kind": "HOST", "name": "h1"}),
+            )
+            .await,
+    );
+    for (step, kind) in [("k2", "host"), ("k3", "Host")] {
+        let read = receipt(
+            world
+                .dispatch(step, GraphImpact::ID, &json!({"kind": kind, "name": "h1"}))
+                .await,
+        );
+        assert_eq!(read["start"], upper["start"], "{step}: {read}");
+        assert_eq!(read["affected"], upper["affected"], "{step}: {read}");
+    }
+    let around = receipt(
+        world
+            .dispatch(
+                "k4",
+                GraphNeighbours::ID,
+                &json!({"kind": "service", "name": "web shop"}),
+            )
+            .await,
+    );
+    assert_eq!(around["start"]["names"], json!(["Web shop"]));
+
+    let reason = |outcome: Outcome| -> String {
+        match outcome {
+            Outcome::Failed {
+                operation,
+                error_class,
+            } => {
+                assert_eq!(error_class, "definite");
+                let reader = world.database.reader().expect("reader");
+                last_payload_of(&reader, operation, "operation.failed")
+                    .expect("read")
+                    .expect("the failure")["reason"]
+                    .as_str()
+                    .expect("a reason")
+                    .to_string()
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    let not_a_kind = reason(
+        world
+            .dispatch(
+                "k5",
+                GraphImpact::ID,
+                &json!({"kind": "server", "name": "h1"}),
+            )
+            .await,
+    );
+    assert!(
+        not_a_kind.contains("`server`") && not_a_kind.contains("HOST, SERVICE, OWNER"),
+        "{not_a_kind}"
+    );
+    let not_found = reason(
+        world
+            .dispatch(
+                "k6",
+                GraphNeighbours::ID,
+                &json!({"kind": "host", "name": "h9"}),
+            )
+            .await,
+    );
+    assert!(
+        not_found.contains("no HOST named `h9`") && not_found.contains("HOST, SERVICE, OWNER"),
+        "{not_found}"
+    );
+    // Only ASCII letters change case: a kind written with a letter that some Unicode rule
+    // upper-cases to one of the schema's (the long s, the dotless i) is not that kind
+    // (independent review of this change, note 2).
+    let mut refusals = vec![not_a_kind, not_found];
+    for (step, kind) in [("k7", "hoſt"), ("k8", "ſervice"), ("k9", "Hıst")] {
+        let refused = reason(
+            world
+                .dispatch(step, GraphImpact::ID, &json!({"kind": kind, "name": "h1"}))
+                .await,
+        );
+        assert!(
+            refused.contains(&format!("`{kind}` is not an entity kind")),
+            "{step}: {refused}"
+        );
+        refusals.push(refused);
+    }
+    for text in &refusals {
+        assert!(!text.contains("workspace.search"), "{text}");
+    }
+
+    // With no schema enabled, a call by kind and name is refused before anything is read.
+    let outcome = bare
+        .dispatch(
+            "n1",
+            GraphImpact::ID,
+            &json!({"kind": "HOST", "name": "h1"}),
+        )
+        .await;
+    let Outcome::Failed {
+        operation,
+        error_class,
+    } = outcome
+    else {
+        panic!("expected a refusal, got {outcome:?}");
+    };
+    assert_eq!(error_class, "definite");
+    let reader = bare.database.reader().expect("reader");
+    let failure = last_payload_of(&reader, operation, "operation.failed")
+        .expect("read")
+        .expect("the failure");
+    assert_eq!(
+        failure["reason"],
+        "no knowledge schema is enabled in this workspace"
+    );
 }

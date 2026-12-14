@@ -12,6 +12,8 @@
 //!   filters every relation, entity and name (`delego_ledger::knowledge_graph`). Nothing in the
 //!   arguments widens that. An entity the run may not see answers as one that does not exist.
 //! - An entity is named by its id or by its kind and a name the run may see; nothing else is read.
+//!   The kind is the enabled schema's, written in any case (M8 T8.9's live run: a model writes
+//!   it as the question does); a refusal names the schema's entity kinds.
 //! - Documents are named as Delego names them to models: by file name and version, never a local
 //!   path ([`origin_for_model`]).
 //! - Every answer is bounded: by the ledger's limits, and by [`GRAPH_ANSWER_MAX_BYTES`], so the
@@ -25,8 +27,8 @@ use crate::tool::{
 use delego_domain::{DataClass, SideEffectClass, WorkspaceId};
 use delego_ledger::{
     At, ENTITY_NAME_MAX_CHARS, EntityRecord, EntityRelationRecord, ImpactChain, LedgerError,
-    NEIGHBOURS_STEPS_MAX, Neighbourhood, NeighboursQuery, Tier, knowledge_entity_named,
-    knowledge_impact, knowledge_neighbours, knowledge_source_versions,
+    NEIGHBOURS_STEPS_MAX, Neighbourhood, NeighboursQuery, Tier, enabled_knowledge_schema,
+    knowledge_entity_named, knowledge_impact, knowledge_neighbours, knowledge_source_versions,
 };
 use delego_storage::rusqlite::{Connection, Transaction};
 use serde_json::{Value, json};
@@ -71,12 +73,15 @@ fn start_of(
     match (id, kind, name) {
         (Some(id), None, None) => Ok(id.to_string()),
         (None, Some(kind), Some(name)) => {
-            knowledge_entity_named(reader, workspace, kind, name, ceiling)
+            let kinds = entity_kinds(reader, workspace)?;
+            let declared = declared_kind(kind, &kinds)?;
+            knowledge_entity_named(reader, workspace, &declared, name, ceiling)
                 .map_err(read_failure)?
                 .ok_or_else(|| {
                     ToolFailure::Definite(format!(
-                        "no {kind} named `{name}` that this task may read: check the name, or \
-                         find the entity with workspace.search"
+                        "no {declared} named `{name}` that this task may read: check the name \
+                         and the kind (the entity kinds are {})",
+                        kinds.join(", ")
                     ))
                 })
         }
@@ -84,6 +89,38 @@ fn start_of(
             "name the entity by `entity_id`, or by `kind` and `name`".to_string(),
         )),
     }
+}
+
+/// The entity kinds of the workspace's enabled schema, in the order it declares them. The
+/// schema is not secret: any run may read it (`knowledge.schema`).
+fn entity_kinds(reader: &Connection, workspace: WorkspaceId) -> Result<Vec<String>, ToolFailure> {
+    let enabled = enabled_knowledge_schema(reader, workspace).map_err(read_failure)?;
+    let Some(enabled) = enabled else {
+        return Err(ToolFailure::Definite(
+            "no knowledge schema is enabled in this workspace".to_string(),
+        ));
+    };
+    Ok(enabled
+        .schema
+        .entity_kinds
+        .iter()
+        .map(|declared| declared.kind.clone())
+        .collect())
+}
+
+/// The schema's kind that `kind` names. A schema's kinds are upper-case letters, digits and `_`
+/// only (`delego_ledger::parse_knowledge_schema`), so a kind written in another case, as a
+/// question writes it ("server"), can mean only the one it upper-cases to. Matching it changes
+/// only which kind is looked up: what the run may read is still the ledger's to decide.
+fn declared_kind(kind: &str, kinds: &[String]) -> Result<String, ToolFailure> {
+    let upper = kind.to_ascii_uppercase();
+    if kinds.contains(&upper) {
+        return Ok(upper);
+    }
+    Err(ToolFailure::Definite(format!(
+        "`{kind}` is not an entity kind of the enabled knowledge schema: its entity kinds are {}",
+        kinds.join(", ")
+    )))
 }
 
 /// A refusal is the model's to correct; anything else is a read that may work again.
