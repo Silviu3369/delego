@@ -681,6 +681,15 @@ Done when: W5 passes scripted on every protocol family, and the live run is reco
 
 Done when: the gate passes.
 
+**Status (18 Dec 2026).** Done, but for the gate's CI run and Silviu's confirmation of the walkthrough.
+- **Gate tests named by id.** `quality-gates.md`'s new section "Gate tests by id" names Q25's and Q26's 91 tests, per gate and per file; Q25's row names Core's gate for decisions (`apps/engine/src/knowledge_decide.rs`) and Q26's the impact check (`crates/delego-skills/src/evals.rs`).
+  - **Enforced:** `tests/architecture`'s `check_gate_tests_named` (rule `t810_gate_tests_named_by_id_in_quality_gates` on the real workspace) fails when a `q25_` or `q26_` test is not named there, or a name there has no test; its unit test covers a missing name, a name kept after its test went, another gate's tests and a name in prose, and builds its test names at run time so the rule's own file defines no gate test. `ci/check-gate-tests.sh` still fails when one is removed or ignored.
+  - The rule failed on the real workspace before the list was written (91 not named).
+- **The suites** (18 Dec 2026, on `476d64a` with this task's changes, started 16:20 UTC): `ci/recovery-suite.sh 20` passed 20 consecutive runs in 38 minutes, `ci/network-suite.sh 20` in 16, `ci/ui-suite.sh 20` (24 tests with the real window, T8.5's import and T8.7's review among them) in 107. None was run again.
+- **Authority unchanged** since M7's gate (`fc52fae`): no change in `delego-policy`, `delego-win`, `delego-package` or the dispatcher (`delego-tools/src/dispatcher.rs`); Q4 to Q6's tests are as they were. Every change to `delego-ledger` and to the tools had its independent review: 9 in all (T8.4, T8.5, T8.6, T8.7 and T8.8 once each, T8.9 four times), each recorded above with its findings.
+- **The walkthrough** is `docs/review/M8-organizational-knowledge.md`, written for Silviu on 18 Dec 2026; its intro links the security-critical functions to read.
+- **The repository made public** (Silviu, 18 Dec 2026, to finish the gate: December's $12 of Actions was spent, 101% after T8.8, and standard runners in a public repository are free). Before it, the whole history was searched (every remote branch, 4,063 files, 236 commit messages): no key or token (the only hits were Windows' Common Controls `publicKeyToken`, a credential target's name, the secret scanner's own fake key and a test of numbers), no path of Silviu's computer, nothing from `research/`, which was never committed; Actions has no secrets. What became public with it: the code, the docs, the fixtures, 108 CI runs with their logs, and the commit author's name and email on all 236 commits (kept: rewriting them would change every commit id the docs cite). The draft release of M7's clean-machine files stays visible only to people with push access. `AGENTS.md`'s CI rule and the two workflows' comments say so.
+
 ---
 
 ## Exit gate

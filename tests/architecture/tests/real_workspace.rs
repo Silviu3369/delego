@@ -227,6 +227,23 @@ fn workflow_files() -> Vec<arch::SourceFile> {
     files
 }
 
+/// M8 T8.10: every `q25_*` and `q26_*` test is named by id in `docs/quality-gates.md`, and every
+/// name there is a test.
+#[test]
+fn t810_gate_tests_named_by_id_in_quality_gates() {
+    let doc = std::fs::read_to_string(workspace_root().join(arch::QUALITY_GATES))
+        .expect("the quality gates");
+    let files = rust_files();
+    assert!(
+        arch::gate_tests_defined(&files, arch::GATES_NAMED_BY_ID).len() >= 90,
+        "M8's gate tests are found"
+    );
+    assert_clean(
+        "gate tests named by id",
+        arch::check_gate_tests_named(&files, &doc, arch::GATES_NAMED_BY_ID),
+    );
+}
+
 #[test]
 fn t714_clean_machine_workflow_runs_only_by_hand() {
     assert_clean(

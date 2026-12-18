@@ -1585,6 +1585,74 @@ pub fn check_pinned_actions(files: &[SourceFile]) -> Vec<Violation> {
     violations
 }
 
+// ---------------------------------------------------------------------------------------------
+// M8 T8.10: the gate tests `docs/quality-gates.md` names one by one.
+// ---------------------------------------------------------------------------------------------
+
+/// Where the quality gates are written.
+pub const QUALITY_GATES: &str = "docs/quality-gates.md";
+
+/// The gates whose tests `docs/quality-gates.md` names by id (M8 T8.10: Q25 and Q26). A test of
+/// these gates that the document does not name could be dropped from the gate unseen, and a name
+/// the document keeps for a test that no longer exists would claim a check that is not made.
+pub const GATES_NAMED_BY_ID: &[&str] = &["q25", "q26"];
+
+/// Whether `name` is a test name of one of `gates`: `qNN_` and letters, digits and `_` only.
+fn gate_test_name(name: &str, gates: &[&str]) -> bool {
+    gates.iter().any(|gate| {
+        name.strip_prefix(gate)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|rest| {
+                !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+    })
+}
+
+/// The gate tests of `gates` that `files` define (`fn qNN_...`).
+pub fn gate_tests_defined(files: &[SourceFile], gates: &[&str]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for file in files {
+        let mut rest = file.content.as_str();
+        while let Some(at) = rest.find("fn ") {
+            rest = &rest[at + 3..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if gate_test_name(&name, gates) {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
+/// The gate tests of `gates` that `doc` names whole, in backquotes (`q25_...`; `q25_*` names no
+/// test).
+pub fn gate_tests_named(doc: &str, gates: &[&str]) -> BTreeSet<String> {
+    doc.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|quoted| gate_test_name(quoted, gates))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every test of `gates` the sources define is named in the quality gates' document, and every
+/// one the document names is defined.
+pub fn check_gate_tests_named(files: &[SourceFile], doc: &str, gates: &[&str]) -> Vec<Violation> {
+    let defined = gate_tests_defined(files, gates);
+    let named = gate_tests_named(doc, gates);
+    let mut violations: Vec<Violation> = defined
+        .difference(&named)
+        .map(|name| format!("{QUALITY_GATES}: the gate test `{name}` is not named"))
+        .collect();
+    violations.extend(named.difference(&defined).map(|name| {
+        format!("{QUALITY_GATES}: `{name}` is named, but no test of that name exists")
+    }));
+    violations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2473,5 +2541,47 @@ const ID: &str = \"github.contents\";
         // Only Rust source is scanned.
         let markdown = format!("A \"quoted{wide}phrase\" in prose.");
         assert!(check_stray_spaces_in_strings(&[file("docs/a.md", &markdown)]).is_empty());
+    }
+
+    #[test]
+    fn t810_a_gate_test_the_quality_gates_do_not_name_is_reported() {
+        let gates = &["q25", "q26"];
+        // Written with `format!`, so this file defines no gate test itself.
+        let define = |prefix: &str, name: &str| format!("{prefix}fn {name}() {{}}\n");
+        let content = [
+            define("#[test]\n", "q25_one"),
+            define("async ", "q26_two_2"),
+            define("", "q24_other"),
+            define("", "helper"),
+        ]
+        .concat();
+        let code = rust("crates/a/tests/k.rs", &content);
+        let doc = "| **Q25** | ... | `q25_*` |\n\n- `crates/a/tests/k.rs`: `q25_one`, `q26_two_2`, `q24_other`\n";
+        assert!(check_gate_tests_named(std::slice::from_ref(&code), doc, gates).is_empty());
+        // A test the document does not name; `q25_*` names none.
+        let found = check_gate_tests_named(
+            std::slice::from_ref(&code),
+            "`q25_*` and `q26_two_2`",
+            gates,
+        );
+        assert_eq!(
+            found,
+            vec!["docs/quality-gates.md: the gate test `q25_one` is not named".to_string()]
+        );
+        // A name the document keeps for a test that no longer exists.
+        let found = check_gate_tests_named(
+            std::slice::from_ref(&code),
+            &format!("{doc} `q26_gone`"),
+            gates,
+        );
+        assert_eq!(
+            found,
+            vec![
+                "docs/quality-gates.md: `q26_gone` is named, but no test of that name exists"
+                    .to_string()
+            ]
+        );
+        // Another gate's tests, and a name in prose without backquotes, are not counted.
+        assert!(gate_tests_named("q25_one in prose, `q24_other`", gates).is_empty());
     }
 }
