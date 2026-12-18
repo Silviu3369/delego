@@ -1,6 +1,6 @@
 # M8 — Organizational knowledge, step one
 
-Status: **task list written on 11 Dec 2026** (T8.0), the day M7's gate passed (Windows CI run 48836232362, the clean-machine run 48836608958 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T8.1.
+Status: **gate passed on 18 Dec 2026** (Windows CI run 50371128804 on 7a367f7, and Silviu's confirmation of the walkthrough); M9 is next. The task list was written on 11 Dec 2026 (T8.0), the day M7's gate passed (Windows CI run 48836232362, the clean-machine run 48836608958 and Silviu's confirmation of the walkthrough).
 
 ## Goal
 
@@ -681,7 +681,8 @@ Done when: W5 passes scripted on every protocol family, and the live run is reco
 
 Done when: the gate passes.
 
-**Status (18 Dec 2026).** Done, but for the gate's CI run and Silviu's confirmation of the walkthrough.
+**Status (18 Dec 2026).** Done, and with it M8's gate: Silviu confirmed the walkthrough on 18 Dec 2026. The gate's commit is 7a367f7.
+- **Windows CI on the gate's commit** (`7a367f7`, run 50371128804, the repository's first public run): green. Its first attempt passed every build and test step, and its `cargo deny` step failed only because the runner could not reach github.com to fetch the advisory database ("Failed to connect to github.com:443"); `cargo deny check` passed locally on the same commit with a fresh fetch, so only the failed job was run again, and passed (fmt, clippy, every test, the development engine build, `cargo deny` and `cargo audit`).
 - **Gate tests named by id.** `quality-gates.md`'s new section "Gate tests by id" names Q25's and Q26's 91 tests, per gate and per file; Q25's row names Core's gate for decisions (`apps/engine/src/knowledge_decide.rs`) and Q26's the impact check (`crates/delego-skills/src/evals.rs`).
   - **Enforced:** `tests/architecture`'s `check_gate_tests_named` (rule `t810_gate_tests_named_by_id_in_quality_gates` on the real workspace) fails when a `q25_` or `q26_` test is not named there, or a name there has no test; its unit test covers a missing name, a name kept after its test went, another gate's tests and a name in prose, and builds its test names at run time so the rule's own file defines no gate test. `ci/check-gate-tests.sh` still fails when one is removed or ignored.
   - The rule failed on the real workspace before the list was written (91 not named).
@@ -694,14 +695,14 @@ Done when: the gate passes.
 
 ## Exit gate
 
-- [ ] ADR-035 is accepted, and `security.md` holds the knowledge threat review.
-- [ ] Q25 and Q26 pass: provenance and tiers hold, the hostile document gains nothing, and the SOURCE import and the scripted answers are exact against the ground truth.
-- [ ] W5 runs end to end through `ctl` on every protocol family, and once live from the window on DeepSeek, within 1 dollar, its measures recorded.
-- [ ] `graph.neighbours` meets ADR-020's target, measured.
-- [ ] Every earlier gate still passes: Windows CI on the gate's commit.
-- [ ] The recovery, network and UI suites pass 20 consecutive runs each.
-- [ ] Each change to `delego-ledger`, the dispatcher, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
-- [ ] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
-- [ ] Silviu confirms the walkthrough.
+- [x] ADR-035 is accepted, and `security.md` holds the knowledge threat review.
+- [x] Q25 and Q26 pass: provenance and tiers hold, the hostile document gains nothing, and the SOURCE import and the scripted answers are exact against the ground truth.
+- [x] W5 runs end to end through `ctl` on every protocol family, and once live from the window on DeepSeek, within 1 dollar, its measures recorded.
+- [x] `graph.neighbours` meets ADR-020's target, measured.
+- [x] Every earlier gate still passes: Windows CI on the gate's commit.
+- [x] The recovery, network and UI suites pass 20 consecutive runs each.
+- [x] Each change to `delego-ledger`, the dispatcher, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
+- [x] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
+- [x] Silviu confirms the walkthrough.
 
 Then M9 is planned with what M8 taught us.

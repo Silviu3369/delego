@@ -198,7 +198,7 @@ The one answer not exact is Mailroom's: its contract's relation was never propos
 
 - **The suites, 20 consecutive runs each** (18 December 2026, on `476d64a` with T8.10's changes): recovery in 38 minutes, network in 16 and the UI suite, with the real window, in 107. Each passed every run, none was run again.
 - **The repository is public since 18 December 2026**, your decision, so that the gate's Windows CI runs free: this month's $12 of Actions was spent. Before it was made public its whole history was searched (every branch, 4,063 files and 236 commit messages): no key, token or path of your computer, and nothing from `research/`, which was never committed. What is public: the code, the documents, the fixtures, the CI runs with their logs, and your name and email as the author of every commit. The draft release with M7's clean-machine files stays visible only to you.
-- **Windows CI on the gate's commit** and `cargo deny check` and `cargo audit`: the milestone records their results.
+- **Windows CI on the gate's commit** (`7a367f7`, run 50371128804): green, with `cargo deny check` and `cargo audit`. Its first attempt failed only at fetching the advisory database (the runner could not reach github.com); every test had passed, and the job run again passed whole. You confirmed this walkthrough on 18 December 2026, and with it M8's gate passed.
 
 ---
 
