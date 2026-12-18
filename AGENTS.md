@@ -16,7 +16,7 @@ You are helping build **Delego**, a local-first Windows desktop platform where A
 
 `docs/ideas.md` holds proposals that are **not** accepted. Do not implement anything from it unless a milestone task says so.
 
-**Current milestone: M9 — expansion by evidence, the next capability (`docs/architecture.md` §21).** It has no task list yet: its first task (T9.0) writes `docs/milestones/` M9's file with Silviu's decisions, from what M8 taught and from the milestone's list of what is left; nothing of M9 is built before that. (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584; M5's on 1 Dec 2026, Windows CI run 46649720238; M6's on 7 Dec 2026, Windows CI run 47703582321; M7's on 11 Dec 2026, Windows CI run 48836232362 and the clean-machine run 48836608958; M8's on 18 Dec 2026, Windows CI run 50371128804; M5's to M8's each with Silviu's confirmation of its walkthrough.)
+**Current milestone: M9 — sources that sync (`docs/architecture.md` §21; completes `ideas.md` I-15's step 1).** Its task list, `docs/milestones/M9-sources-that-sync.md`, was written on 18 Dec 2026 with Silviu's decisions (T9.0); its tasks are done in order, from T9.1, and ADR-036 is accepted before any code of a source (T9.3). (M0 and M1 gates passed on 1 Nov 2026; M2's and M3's on 13 Nov 2026; M4's on 14 Nov 2026, Windows CI run 43622359584; M5's on 1 Dec 2026, Windows CI run 46649720238; M6's on 7 Dec 2026, Windows CI run 47703582321; M7's on 11 Dec 2026, Windows CI run 48836232362 and the clean-machine run 48836608958; M8's on 18 Dec 2026, Windows CI run 50371128804; M5's to M8's each with Silviu's confirmation of its walkthrough.)
 Update this line when a milestone gate passes.
 
 ## How to work

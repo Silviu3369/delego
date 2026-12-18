@@ -22,7 +22,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-12 | Agent plans: agents coordinated by a plan Core runs, with an optional reviewer | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams (`milestones/M6-agent-teams.md`), with I-13 and I-14 |
 | I-13 | The shared state of one piece of work, known to each of its agents | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams |
 | I-14 | Agents that work together without overlapping: who does what, how they talk, what they share | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams; its phases A to D are M6's tasks |
-| I-15 | Organizational knowledge: a governed intelligence layer for a team or a company | Step 1 accepted 11 Dec 2026 (Silviu, M8 T8.0) as M8 (`milestones/M8-organizational-knowledge.md`): W5 and ADR-035 for an entity layer. Steps 2 and 3 stay ideas; decide them with what M8 measured |
+| I-15 | Organizational knowledge: a governed intelligence layer for a team or a company | Step 1 accepted 11 Dec 2026 (Silviu, M8 T8.0) as M8 (`milestones/M8-organizational-knowledge.md`): W5 and ADR-035 for an entity layer; its read connector taken into M9 (Silviu, 18 Dec 2026, `milestones/M9-sources-that-sync.md`). Steps 2 and 3 stay ideas; decide them with what M8 and M9 measured |
 | I-16 | A notification clicked in the Windows notification centre opens Delego at its item | Decided 11 Dec 2026 (Silviu, M8 T8.0): stays an idea until he installs Delego for his daily use; decide then |
 
 ---
@@ -234,6 +234,8 @@ Silviu's question (21 Nov 2026): two or more agents working on things that belon
 ## I-15 — Organizational knowledge: a governed intelligence layer for a team or a company
 
 **Decided 11 Dec 2026 (Silviu, M8 T8.0):** step 1 below is M8, with W5 as its workload and ADR-035 for the entity layer. SOURCE relations are imported by code, INFERRED ones are confirmed by the person in batches, and an answer's chain of impact rests only on SOURCE and CONFIRMED relations. Steps 2 and 3 stay ideas.
+
+**Decided 18 Dec 2026 (Silviu, M9 T9.0):** step 1's read connector is M9, "sources that sync": one folder of a repository kept in sync on demand and by a routine, its content untrusted, one data class per source, a change marking the relations it touches for the person to decide (W6, ADR-036). Freshness, which M8 did not measure, is measured there.
 
 Silviu's idea (25 Nov 2026), discussed and kept as an idea, to develop if the occasion arises; the current plan (M5, then M6 and M7) does not change. The question: can Delego evolve into the governed intelligence layer through which an organization understands its own knowledge, operations, relationships and processes, independent of any AI model? The answer recorded: yes, in steps, as long as Delego stays a system of verified evidence and relations in which the model reads and proposes, never an oracle that "knows" the company. The proven risks are not the model but source-level permissions, the accuracy and freshness of what is kept, and the move from one user to many.
 
