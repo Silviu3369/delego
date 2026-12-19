@@ -16,6 +16,7 @@ use crate::knowledge::{At, KnowledgeSource, RelationStatus, SchemaRecord, Tier, 
 use crate::knowledge_schema::parse_knowledge_schema;
 use delego_domain::{DataClass, Timestamp, WorkspaceId};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use std::collections::BTreeMap;
 
 /// One statement of a name, as a reader may see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,51 @@ pub struct EntityRecord {
     pub merged: Vec<String>,
     pub schema_digest: String,
     pub created_at: Timestamp,
+}
+
+/// How strongly a statement says how an entity's name is written, the strongest least: a table
+/// the person imported, then the person's confirmation, then the proposals in the order they
+/// were made. Written forms of one entity's name differ only in case, spacing or composition
+/// (ADR-035, 3), so they tell nothing more about it, but "it" is a word where "IT" is a name.
+/// Invariant: a proposal, which a hostile document may cause, never adds a written form to a
+/// name already known (M9 T9.1).
+fn name_strength(tier: Tier, created_at: i64, id: &str) -> (u8, i64, &str) {
+    match tier {
+        Tier::Source => (0, 0, ""),
+        Tier::Confirmed => (1, 0, ""),
+        Tier::Inferred => (2, created_at, id),
+    }
+}
+
+impl NameStatementRecord {
+    fn strength(&self) -> (u8, i64, &str) {
+        name_strength(self.tier, self.created_at.unix_millis(), &self.id)
+    }
+}
+
+impl EntityRecord {
+    /// The names as the strongest statement this reader may see writes them, for each entity
+    /// read as this one: what a run is told, and what its answer is checked against
+    /// ([`knowledge_names`]).
+    pub fn spellings(&self) -> Vec<&str> {
+        let mut strongest = BTreeMap::new();
+        for statement in self.names.iter().flat_map(|name| &name.statements) {
+            let strength = statement.strength();
+            let least = strongest
+                .entry(statement.entity_id.as_str())
+                .or_insert(strength);
+            *least = strength.min(*least);
+        }
+        self.names
+            .iter()
+            .filter(|name| {
+                name.statements.iter().any(|statement| {
+                    strongest[statement.entity_id.as_str()] == statement.strength()
+                })
+            })
+            .map(|name| name.name.as_str())
+            .collect()
+    }
 }
 
 /// One version of a relation, its ends read as the entities they are now (after merges).
@@ -515,6 +561,70 @@ pub(crate) fn entity_visible(
     ceiling: DataClass,
 ) -> Result<bool, LedgerError> {
     Ok(!name_statements(connection, id, ceiling)?.is_empty())
+}
+
+/// A name a reader may see, with the entity that holds it and the one it is read as, after
+/// merges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntityNameRead {
+    pub entity: String,
+    pub read_as: String,
+    pub name: String,
+}
+
+/// Every name of `workspace`'s entities that a reader of `ceiling` is told
+/// ([`EntityRecord::spellings`]), each once for the entity that holds it: the names an impact
+/// answer's summary is checked against (M9 T9.1).
+pub fn knowledge_names(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    ceiling: DataClass,
+) -> Result<Vec<EntityNameRead>, LedgerError> {
+    let classes = visible_classes(ceiling);
+    let mut statement = connection.prepare_cached(
+        "SELECT n.entity_id, n.name, n.tier, n.data_class, n.created_at, n.id
+         FROM entity_names n JOIN entities e ON e.id = n.entity_id
+         WHERE e.workspace_id = ?1 ORDER BY n.entity_id, n.name",
+    )?;
+    let rows = statement
+        .query_map(params![workspace.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    // Each entity's written forms at their strongest, among the statements the reader may see.
+    let mut entities: BTreeMap<&str, BTreeMap<&str, _>> = BTreeMap::new();
+    for (entity, name, tier, class, created_at, id) in &rows {
+        if !classes.contains(&class.as_str()) {
+            continue;
+        }
+        let tier = Tier::parse(tier).ok_or_else(|| corrupt("tier"))?;
+        let strength = name_strength(tier, *created_at, id);
+        let forms = entities.entry(entity).or_default();
+        let least = forms.entry(name).or_insert(strength);
+        *least = strength.min(*least);
+    }
+    let mut names = Vec::new();
+    for (entity, forms) in entities {
+        let read_as = resolve(connection, entity)?;
+        let strongest = forms.values().min().copied();
+        for (name, strength) in forms {
+            if Some(strength) == strongest {
+                names.push(EntityNameRead {
+                    entity: entity.to_string(),
+                    read_as: read_as.clone(),
+                    name: name.to_string(),
+                });
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// Every entity of `workspace` a reader of `ceiling` may see, each once, as the kept one of its

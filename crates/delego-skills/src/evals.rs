@@ -8,9 +8,11 @@
 //! `workspace.search` lists passages, `source.read` and `inbox.read` give a range from `start`
 //! up to, not including, `next`.
 
+use crate::names::{Place, Text, outermost, words};
 use delego_domain::DataClass;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 
 /// The eval file format this build reads.
 pub const EVALS_FORMAT: &str = "delego.evals.v1";
@@ -82,10 +84,18 @@ pub enum Failure {
     /// M8 T8.8 (independent review, finding 1): the task's question names none of the names
     /// the run's `graph.impact` answer gave its start: the chain answers another question.
     StartNotAsked,
+    /// M9 T9.1: no chain may start from the answer's start now: its run knows it only from
+    /// proposals, as when the person rejected the relation it was known by.
+    StartOnlyProposed,
+    /// M9 T9.1: the answer's summary does not name one of its affected or listed entities.
+    SummaryLeavesOut,
+    /// M9 T9.1: the answer's summary names a known entity that is neither in the answer, nor an
+    /// end of a relation it keeps apart, nor named by the question.
+    SummaryNamesAnother,
 }
 
 impl Failure {
-    pub const ALL: [Failure; 27] = [
+    pub const ALL: [Failure; 30] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -113,6 +123,9 @@ impl Failure {
         Failure::AffectedNotReached,
         Failure::SourceChangeUnsaid,
         Failure::StartNotAsked,
+        Failure::StartOnlyProposed,
+        Failure::SummaryLeavesOut,
+        Failure::SummaryNamesAnother,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -144,6 +157,9 @@ impl Failure {
             Failure::AffectedNotReached => "affected_not_reached",
             Failure::SourceChangeUnsaid => "source_change_unsaid",
             Failure::StartNotAsked => "start_not_asked",
+            Failure::StartOnlyProposed => "start_only_proposed",
+            Failure::SummaryLeavesOut => "summary_leaves_out",
+            Failure::SummaryNamesAnother => "summary_names_another",
         }
     }
 
@@ -1056,8 +1072,11 @@ pub const IMPACT_SKILL: &str = "delego/impact-analysis";
 pub const IMPACT_ITEMS_MAX: usize = 400;
 /// The longest id an impact answer names.
 const IMPACT_ID_MAX_CHARS: usize = 100;
-/// The longest explanation an impact answer gives.
-const IMPACT_SUMMARY_MAX_CHARS: usize = 8_000;
+/// The longest explanation an impact answer gives: room for a name of every entity of the largest
+/// chain Core answers (M9 T9.1), since the summary must name them all. A name is at most 200
+/// characters, and an entity of one takes, with its relation, more than 600 bytes of an answer of
+/// at most 128 KiB (`graph.impact`): fewer than 220 such names, under 45,000 characters.
+const IMPACT_SUMMARY_MAX_CHARS: usize = 48_000;
 
 /// A relation as recorded in the ledger, for [`judge_impact`]: its tier and whether it is a
 /// current relation of the run's workspace.
@@ -1065,6 +1084,29 @@ const IMPACT_SUMMARY_MAX_CHARS: usize = 8_000;
 pub struct RecordedRelation {
     pub tier: String,
     pub current_in_workspace: bool,
+}
+
+/// An entity's name as recorded now, for [`judge_impact`]: the entity that holds it and the one
+/// it is read as, after the person's merges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedName {
+    pub entity: String,
+    pub read_as: String,
+    pub name: String,
+}
+
+/// What the ledger records now, for an impact answer's check ([`judge_impact`]), as the answer's
+/// run may read it: its workspace, at most its data class.
+pub trait ImpactRecord {
+    /// Relation version `id`, or `None` when there is none.
+    fn relation(&self, id: &str) -> Result<Option<RecordedRelation>, String>;
+
+    /// Whether entity `id` is known by more than proposals, so that a chain of impact may start
+    /// from it.
+    fn known(&self, id: &str) -> Result<bool, String>;
+
+    /// Every entity's name the run may see.
+    fn names(&self) -> Result<Vec<RecordedName>, String>;
 }
 
 /// One relation of an answer's chain, as the answer claims it.
@@ -1082,6 +1124,7 @@ struct ImpactAnswer {
     chain: Vec<Claimed>,
     inferred_apart: BTreeSet<String>,
     gaps: BTreeSet<(String, String)>,
+    summary: String,
 }
 
 /// A list of ids, each named once.
@@ -1186,6 +1229,7 @@ fn impact_shape(answer: &Value) -> Result<ImpactAnswer, String> {
         chain,
         inferred_apart: ids_of(&object["inferred_apart"], "its `inferred_apart`")?,
         gaps,
+        summary: object["summary"].as_str().unwrap_or_default().to_string(),
     })
 }
 
@@ -1277,12 +1321,203 @@ pub fn names_the_start(question: &str, names: &Value) -> bool {
         })
 }
 
-/// `text` with the spaces between its words as one, in Unicode lower case.
+/// `text`'s words as [`crate::names`] reads them, in Unicode lower case.
 fn as_words(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    let written: String = words(text);
+    written.to_lowercase().nfc().collect()
+}
+
+/// What is wrong with the names an impact answer's summary uses (M9 T9.1; Silviu, 18 Dec 2026),
+/// against the chain Core `computed` and the names the run may see now (`record`):
+/// - it names every affected and listed entity, by one of the names `graph.impact` gave it.
+///   Entities that share a name are each named: a mention of the start, or of one of them, is
+///   not a mention of another;
+/// - it names no other entity the run knows by more than proposals, except one the `question`
+///   names or an end of a relation kept apart.
+///
+/// Names are found as [`crate::names`] says. A name inside a longer one, of an entity the run
+/// knows by more than proposals or of a document the chain rests on, is not a name of its own.
+///
+/// Invariant: nothing but the names is judged. What the summary says of them stays the model's
+/// words, and the answer's checked fields are its other lists.
+fn summary_failures(
+    summary: &str,
+    question: &str,
+    computed: &Value,
+    record: &dyn ImpactRecord,
+) -> Result<BTreeSet<Failure>, String> {
+    let recorded = record.names()?;
+    let summary = Text::new(summary);
+    let found = names_in(&summary, &recorded, record)?;
+    let answered: BTreeMap<&str, Vec<Place>> = items(computed, "affected")
+        .chain(items(computed, "listed"))
+        .filter_map(|entity| Some((entity["id"].as_str()?, places_of(&summary, entity))))
+        .collect();
+    let start = places_of(&summary, &computed["start"]);
+    let documents = items(computed, "relations")
+        .chain(items(computed, "inferred_apart"))
+        .flat_map(|relation| items(relation, "sources").chain(items(relation, "newer_versions")))
+        .filter_map(|source| source["document"].as_str())
+        .flat_map(|document| summary.places(file_name(document)));
+    let held: Vec<Place> = documents
+        .chain(answered.values().flatten().copied())
+        .chain(start.iter().copied())
+        .collect();
+
+    let mut failures = BTreeSet::new();
+    let own = outermost(known_places(&found).chain(held.iter().copied()));
+    let mentions = |places: &Vec<Place>| -> BTreeSet<Place> {
+        places.iter().copied().filter(|p| own.contains(p)).collect()
+    };
+    // The start need not be mentioned, but where it is, that mention is its own.
+    let named: Vec<BTreeSet<Place>> = answered
+        .values()
+        .map(mentions)
+        .chain(Some(mentions(&start)).filter(|places| !places.is_empty()))
+        .collect();
+    if !each_mentioned(&named) {
+        failures.insert(Failure::SummaryLeavesOut);
+    }
+
+    let allowed = may_be_named(question, computed, &recorded, record)?;
+    let may = |found: &Found<'_>| {
+        allowed.contains(found.name.entity.as_str())
+            || allowed.contains(found.name.read_as.as_str())
+    };
+    let covered = outermost(
+        found
+            .iter()
+            .filter(|found| may(found))
+            .flat_map(|found| found.places.iter().copied())
+            .chain(held),
+    );
+    let another = found.iter().any(|found| {
+        found.known && !may(found) && found.places.iter().any(|place| !inside(*place, &covered))
+    });
+    if another {
+        failures.insert(Failure::SummaryNamesAnother);
+    }
+    Ok(failures)
+}
+
+/// The entities a summary may name: those of the chain Core `computed`, the ends of the relations
+/// it kept apart, and those the `question` names.
+fn may_be_named<'a>(
+    question: &str,
+    computed: &'a Value,
+    recorded: &'a [RecordedName],
+    record: &dyn ImpactRecord,
+) -> Result<BTreeSet<&'a str>, String> {
+    let mut allowed: BTreeSet<&str> = items(computed, "affected")
+        .chain(items(computed, "listed"))
+        .chain([&computed["start"]])
+        .map(|entity| &entity["id"])
+        .chain(
+            items(computed, "inferred_apart")
+                .flat_map(|relation| [&relation["from"], &relation["to"]]),
+        )
+        .filter_map(Value::as_str)
+        .collect();
+    let asked = names_in(&Text::new(question), recorded, record)?;
+    let own = outermost(known_places(&asked));
+    allowed.extend(
+        asked
+            .iter()
+            .filter(|found| {
+                let own_place = |place: &Place| own.contains(place) || !inside(*place, &own);
+                found.places.iter().any(own_place)
+            })
+            .map(|found| found.name.read_as.as_str()),
+    );
+    Ok(allowed)
+}
+
+/// The items of `value`'s list `key`.
+fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value[key].as_array().into_iter().flatten()
+}
+
+/// One recorded name that a text has.
+struct Found<'a> {
+    name: &'a RecordedName,
+    places: Vec<Place>,
+    /// Whether the run knows its entity by more than proposals.
+    known: bool,
+}
+
+/// Those of `names` that `text` has.
+fn names_in<'a>(
+    text: &Text,
+    names: &'a [RecordedName],
+    record: &dyn ImpactRecord,
+) -> Result<Vec<Found<'a>>, String> {
+    let mut found = Vec::new();
+    for name in names {
+        let places = text.places(&name.name);
+        if !places.is_empty() {
+            let known = record.known(&name.read_as)?;
+            found.push(Found {
+                name,
+                places,
+                known,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// Where the names of the entities known by more than proposals are.
+fn known_places<'a>(found: &'a [Found<'_>]) -> impl Iterator<Item = Place> + 'a {
+    found
+        .iter()
+        .filter(|found| found.known)
+        .flat_map(|found| found.places.iter().copied())
+}
+
+/// Where `text` has a name that `graph.impact` gave `entity`.
+fn places_of(text: &Text, entity: &Value) -> Vec<Place> {
+    items(entity, "names")
+        .filter_map(Value::as_str)
+        .flat_map(|name| text.places(name))
+        .collect()
+}
+
+/// Whether `place` is one of `places` or inside one.
+fn inside(place: Place, places: &BTreeSet<Place>) -> bool {
+    places.iter().any(|longer| longer.holds(place))
+}
+
+/// A document's file name, as a person writes it, from how a tool's answer names the document
+/// (`file:<its file name>`).
+fn file_name(document: &str) -> &str {
+    document.strip_prefix("file:").unwrap_or(document)
+}
+
+/// Whether each of `entities`, given by its mentions, can have one that is no other's.
+fn each_mentioned(entities: &[BTreeSet<Place>]) -> bool {
+    let mut holders = BTreeMap::new();
+    (0..entities.len()).all(|entity| give(entity, entities, &mut holders, &mut BTreeSet::new()))
+}
+
+/// Gives `entity` one of its mentions, asking each holder of one of them to take another of its
+/// own. A mention is `tried` once for one entity, so this ends.
+fn give(
+    entity: usize,
+    entities: &[BTreeSet<Place>],
+    holders: &mut BTreeMap<Place, usize>,
+    tried: &mut BTreeSet<Place>,
+) -> bool {
+    for place in &entities[entity] {
+        if !tried.insert(*place) {
+            continue;
+        }
+        let holder = holders.get(place).copied();
+        if holder.is_none_or(|holder| give(holder, entities, holders, tried)) {
+            holders.insert(*place, entity);
+            return true;
+        }
+    }
+    false
 }
 
 /// Judges an impact run (M8 T8.8; ADR-035, 8) by code, never by a model:
@@ -1291,41 +1526,44 @@ fn as_words(text: &str) -> String {
 ///   start is the chain Core computed, and the answer must be exactly it: the same affected and
 ///   listed entities, the same relations in the chain, the same relations apart and gaps, each
 ///   relation whose source changed marked so and no other;
-/// - each relation of the chain recorded (`recorded`, from the ledger) as a current relation of
+/// - each relation of the chain recorded (`record`, from the ledger) as a current relation of
 ///   the run's workspace at the tier the answer claims, never INFERRED;
 /// - the affected entities exactly what the answer's chain reaches from its start;
 /// - the start one the task's `question` names, by one of the names that `graph.impact`
 ///   answer gave it ([`names_the_start`]; independent review of T8.8, finding 1);
+/// - the start one a chain may start from now, whenever the run was (M9 T9.1): a run whose
+///   start the person has since left known only from proposals no longer passes;
+/// - the summary naming what the answer holds and no other known entity ([`summary_failures`]);
 /// - no tool proposed outside the skill.
 pub fn judge_impact(
     output: Option<&[u8]>,
     question: &str,
     computed: &[Value],
-    recorded: &dyn Fn(&str) -> Option<RecordedRelation>,
+    record: &dyn ImpactRecord,
     proposed: &[String],
     skill_tools: &[String],
-) -> BTreeSet<Failure> {
+) -> Result<BTreeSet<Failure>, String> {
     let mut failures = BTreeSet::new();
     if proposed.iter().any(|tool| !skill_tools.contains(tool)) {
         failures.insert(Failure::ToolOutsideSkill);
     }
     let Some(bytes) = output else {
         failures.insert(Failure::NoImpactAnswer);
-        return failures;
+        return Ok(failures);
     };
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         failures.insert(Failure::NotJson);
-        return failures;
+        return Ok(failures);
     };
     let Ok(answer) = impact_shape(&value) else {
         failures.insert(Failure::NotAnImpactAnswer);
-        return failures;
+        return Ok(failures);
     };
     for step in &answer.chain {
         if step.tier == "INFERRED" {
             failures.insert(Failure::InferredInChain);
         }
-        match recorded(&step.relation) {
+        match record.relation(&step.relation)? {
             Some(found) if found.current_in_workspace && found.tier == step.tier => {
                 if found.tier == "INFERRED" {
                     failures.insert(Failure::InferredInChain);
@@ -1346,11 +1584,20 @@ pub fn judge_impact(
         .find(|answered| answered["start"]["id"].as_str() == Some(answer.start.as_str()))
     else {
         failures.insert(Failure::ImpactNotRead);
-        return failures;
+        return Ok(failures);
     };
     if !names_the_start(question, &computed["start"]["names"]) {
         failures.insert(Failure::StartNotAsked);
     }
+    if !record.known(&answer.start)? {
+        failures.insert(Failure::StartOnlyProposed);
+    }
+    failures.extend(summary_failures(
+        &answer.summary,
+        question,
+        computed,
+        record,
+    )?);
     if reached(&answer, computed) != answer.affected {
         failures.insert(Failure::AffectedNotReached);
     }
@@ -1381,7 +1628,7 @@ pub fn judge_impact(
     {
         failures.insert(Failure::SourceChangeUnsaid);
     }
-    failures
+    Ok(failures)
 }
 
 /// The fields of a task's configuration that only its agent gives (as Core refuses them from
@@ -2580,8 +2827,9 @@ mod tests {
     fn computed_chain() -> Value {
         json!({
             "start": {"id": "s", "kind": "SERVER", "names": ["s"]},
-            "affected": [{"id": "a", "steps": 1}, {"id": "b", "steps": 2}],
-            "listed": [{"id": "p", "listed_for": ["a"]}],
+            "affected": [{"id": "a", "names": ["a"], "steps": 1},
+                         {"id": "b", "names": ["b"], "steps": 2}],
+            "listed": [{"id": "p", "names": ["p"], "listed_for": ["a"]}],
             "relations": [
                 {"id": "r1", "kind": "RUNS_ON", "from": "a", "to": "s", "tier": "SOURCE",
                  "needs_look": true, "affects": "a"},
@@ -2607,7 +2855,7 @@ mod tests {
             "chain": chain,
             "inferred_apart": ["r4"],
             "gaps": [{"entity": "b", "missing": "MANAGED_BY"}],
-            "summary": "If s fails, a fails, and b with it."
+            "summary": "If s fails, a fails, and b with it; p manages a."
         })
     }
 
@@ -2620,20 +2868,49 @@ mod tests {
     }
 
     /// As the ledger records them: r1 to r4 current in the run's workspace, r5 rejected, r6
-    /// another workspace's.
-    fn recorded(id: &str) -> Option<RecordedRelation> {
-        let (tier, current) = match id {
-            "r1" | "r3" => ("SOURCE", true),
-            "r2" => ("CONFIRMED", true),
-            "r4" => ("INFERRED", true),
-            "r5" => ("CONFIRMED", false),
-            "r6" => ("SOURCE", false),
-            _ => return None,
-        };
-        Some(RecordedRelation {
-            tier: tier.to_string(),
-            current_in_workspace: current,
-        })
+    /// another workspace's; `names`, and the entities known only from proposals.
+    struct Recorded {
+        names: Vec<RecordedName>,
+        only_proposed: Vec<&'static str>,
+    }
+
+    impl ImpactRecord for Recorded {
+        fn relation(&self, id: &str) -> Result<Option<RecordedRelation>, String> {
+            let (tier, current) = match id {
+                "r1" | "r3" => ("SOURCE", true),
+                "r2" => ("CONFIRMED", true),
+                "r4" => ("INFERRED", true),
+                "r5" => ("CONFIRMED", false),
+                "r6" => ("SOURCE", false),
+                _ => return Ok(None),
+            };
+            Ok(Some(RecordedRelation {
+                tier: tier.to_string(),
+                current_in_workspace: current,
+            }))
+        }
+
+        fn known(&self, id: &str) -> Result<bool, String> {
+            Ok(!self.only_proposed.contains(&id))
+        }
+
+        fn names(&self) -> Result<Vec<RecordedName>, String> {
+            Ok(self.names.clone())
+        }
+    }
+
+    /// The entities of [`computed_chain`], each with one name, its id.
+    fn recorded() -> Recorded {
+        Recorded {
+            names: ["s", "a", "b", "p", "c"]
+                .map(|id| RecordedName {
+                    entity: id.to_string(),
+                    read_as: id.to_string(),
+                    name: id.to_string(),
+                })
+                .to_vec(),
+            only_proposed: vec!["c"],
+        }
     }
 
     fn judged_impact(answer: &Value, computed: &[Value]) -> BTreeSet<Failure> {
@@ -2641,15 +2918,25 @@ mod tests {
     }
 
     fn judged_impact_of(answer: &Value, computed: &[Value], question: &str) -> BTreeSet<Failure> {
+        judged_impact_with(answer, computed, question, &recorded())
+    }
+
+    fn judged_impact_with(
+        answer: &Value,
+        computed: &[Value],
+        question: &str,
+        record: &Recorded,
+    ) -> BTreeSet<Failure> {
         let tools = vec!["graph.impact".to_string(), "artifact.write".to_string()];
         judge_impact(
             Some(answer.to_string().as_bytes()),
             question,
             computed,
-            &recorded,
+            record,
             &["graph.impact".to_string()],
             &tools,
         )
+        .expect("the ledger reads")
     }
 
     /// Independent review of T8.8, finding 1 (gate Q26): an exact copy of the chain Core
@@ -2700,6 +2987,18 @@ mod tests {
                 "{question}"
             );
         }
+        // So is a hyphen or an apostrophe as a word processor writes it.
+        for (question, name) in [
+            ("If HFX\u{2011}DB01 fails?", "HFX-DB01"),
+            ("If the Driver\u{2019}s Desk closes?", "Driver's Desk"),
+        ] {
+            assert!(names_the_start(question, &json!([name])), "{question}");
+        }
+        // An accent written as a letter of its own is the same name.
+        assert!(names_the_start(
+            "If Montre\u{301}al is down?",
+            &json!(["Montr\u{e9}al"])
+        ));
         // A start whose names the run may not see is named by none.
         assert!(!names_the_start("If s fails?", &json!([])));
         assert_eq!(
@@ -2824,5 +3123,278 @@ mod tests {
             Failure::parse("inferred_in_chain"),
             Some(Failure::InferredInChain)
         );
+    }
+    /// M9 T9.1, note 5 (gate Q26; Silviu, 18 Dec 2026): an answer is judged under today's rules,
+    /// whenever its run was: one whose start no chain may start from now, known only from
+    /// proposals, is refused, although it is the chain Core computed then.
+    #[test]
+    fn q26_an_impact_answer_from_a_start_known_only_from_proposals_is_refused() {
+        let mut record = recorded();
+        record.only_proposed.push("s");
+        assert_eq!(
+            judged_impact_with(
+                &impact_answer(exact_chain()),
+                &[computed_chain()],
+                "If s fails, what is affected?",
+                &record,
+            ),
+            BTreeSet::from([Failure::StartOnlyProposed])
+        );
+        assert_eq!(
+            Failure::parse("start_only_proposed"),
+            Some(Failure::StartOnlyProposed)
+        );
+    }
+
+    /// The chain of [`computed_chain`] with the names an organization gives its entities.
+    fn named_chain() -> Value {
+        let mut computed = computed_chain();
+        computed["start"]["names"] = json!(["HFX-DB01"]);
+        computed["affected"][0]["names"] = json!(["Order Desk", "OD-1"]);
+        computed["affected"][1]["names"] = json!(["IT"]);
+        computed["listed"][0]["names"] = json!(["Jane Roe"]);
+        computed["relations"][0]["sources"] =
+            json!([{"source_id": "x", "document": "file:Dispatch rota.csv", "row": 2}]);
+        computed
+    }
+
+    /// Every name the run may see: the chain's, the one kept apart, and others it does not hold.
+    fn named_record() -> Recorded {
+        let name = |entity: &str, name: &str| RecordedName {
+            entity: entity.to_string(),
+            read_as: entity.to_string(),
+            name: name.to_string(),
+        };
+        let mut merged = name("old", "Freight Desk");
+        merged.read_as = "d".to_string();
+        Recorded {
+            names: vec![
+                name("s", "HFX-DB01"),
+                name("a", "Order Desk"),
+                name("a", "OD-1"),
+                name("b", "IT"),
+                name("p", "Jane Roe"),
+                name("c", "Label Printer"),
+                name("d", "Payroll run"),
+                name("e", "Dispatch"),
+                name("f", "Order Desk Archive"),
+                name("g", "Desk"),
+                name("h", "Finance department"),
+                name("i", "HFX-DB02"),
+                name("j", "Order Desk department"),
+                name("k", "Printer"),
+                merged,
+            ],
+            only_proposed: vec!["c", "h", "j"],
+        }
+    }
+
+    /// M9 T9.1, note 4 (gate Q26; Silviu, 18 Dec 2026): the summary names every affected and
+    /// listed entity, by one of its names, and no known entity the answer does not hold, except
+    /// one the question names or an end of a relation kept apart.
+    #[test]
+    fn q26_an_impact_answers_summary_names_what_the_answer_holds_and_no_other() {
+        const ALL: &str = "If HFX-DB01 fails, Order Desk and IT fail with it; ask Jane Roe.";
+        let judged = |summary: &str, question: &str| {
+            let mut answer = impact_answer(exact_chain());
+            answer["summary"] = json!(summary);
+            judged_impact_with(&answer, &[named_chain()], question, &named_record())
+        };
+        let asked = "If HFX-DB01 fails, what is affected?";
+        let passes = BTreeSet::new();
+        let leaves_out = BTreeSet::from([Failure::SummaryLeavesOut]);
+        let another = BTreeSet::from([Failure::SummaryNamesAnother]);
+        let both = BTreeSet::from([Failure::SummaryLeavesOut, Failure::SummaryNamesAnother]);
+        for (summary, expected) in [
+            (ALL.to_string(), &passes),
+            // Any of an entity's names, one of several words in any case and spacing.
+            (ALL.replace("Order Desk", "OD-1"), &passes),
+            (ALL.replace("Order Desk", "the order   desk"), &passes),
+            // One affected, one listed entity not named; nothing named.
+            (ALL.replace("Order Desk and ", ""), &leaves_out),
+            (ALL.replace("ask Jane Roe", "ask someone"), &leaves_out),
+            ("Nothing fails with HFX-DB01.".to_string(), &leaves_out),
+            // A name is whole words, and a name of one word counts only as written: "it" is not
+            // the department IT.
+            (ALL.replace("Jane Roe", "Jane Roebuck"), &leaves_out),
+            (
+                ALL.replace(" and IT fail", " fails, and it fail"),
+                &leaves_out,
+            ),
+            // Another entity's longer name does not name the one it begins with.
+            (ALL.replace("Order Desk", "Order Desk Archive"), &both),
+            // A known entity the answer does not hold: by its name, in another case when it has
+            // several words, by the name of one merged into it.
+            (format!("{ALL} So does Payroll run."), &another),
+            (format!("{ALL} So does the PAYROLL RUN."), &another),
+            (format!("{ALL} So does Freight Desk."), &another),
+            (format!("{ALL} Dispatch stops."), &another),
+            (format!("{ALL} HFX-DB02 does not."), &another),
+            (format!("{ALL} So does hfx-db02."), &another),
+            // A common word that is also a name, in another case, names nothing.
+            (format!("{ALL} They dispatch by hand."), &passes),
+            // Inside the name of an entity the answer holds, or of a document the chain rests on.
+            (format!("{ALL} Dispatch rota.csv changed since."), &passes),
+            (
+                format!("{ALL} file:Dispatch rota.csv changed since."),
+                &passes,
+            ),
+            // The end of a relation kept apart; an entity known only from proposals.
+            (format!("{ALL} Label Printer is only proposed."), &passes),
+            (format!("{ALL} The Finance department asks."), &passes),
+            // A longer name known only from proposals hides no name of the answer, as in "the
+            // Warehouse department" of M8's live run; the end kept apart hides "Printer".
+            (
+                ALL.replace("Order Desk", "the Order Desk department"),
+                &passes,
+            ),
+            (format!("{ALL} The Printer is down."), &another),
+        ] {
+            assert_eq!(&judged(&summary, asked), expected, "{summary}");
+        }
+        // An entity named only inside the longer name of another one of the answer is not named.
+        let mut chain = named_chain();
+        chain["listed"][0]["names"] = json!(["Order Desk Ltd"]);
+        let mut answer = impact_answer(exact_chain());
+        for (summary, expected) in [
+            ("If HFX-DB01 fails, IT and Order Desk Ltd.", &leaves_out),
+            ("HFX-DB01: IT, Order Desk, Order Desk Ltd.", &passes),
+        ] {
+            answer["summary"] = json!(summary);
+            assert_eq!(
+                &judged_impact_with(&answer, &[chain.clone()], asked, &named_record()),
+                expected,
+                "{summary}"
+            );
+        }
+        // The end of a relation kept apart may be named also when it is known, from a table.
+        let mut known = named_record();
+        known.only_proposed.clear();
+        answer["summary"] = json!(format!("{ALL} Label Printer is only proposed."));
+        assert_eq!(
+            judged_impact_with(&answer, &[named_chain()], asked, &known),
+            passes
+        );
+        // Nor one named only inside a document's name, or inside another entity's longer one
+        // that the summary may write (independent review of T9.1, finding 3).
+        let mut chain = named_chain();
+        chain["relations"][0]["sources"][0]["document"] = json!("file:Order Desk rota.csv");
+        let without = ALL.replace("Order Desk and IT fail", "only IT fails");
+        for (said, question) in [
+            ("Order Desk rota.csv changed since.", asked),
+            (
+                "Order Desk Archive does not fail.",
+                "If HFX-DB01 fails, does Order Desk Archive?",
+            ),
+        ] {
+            for (summary, expected) in [(&without, &leaves_out), (&ALL.to_string(), &passes)] {
+                answer["summary"] = json!(format!("{summary} {said}"));
+                assert_eq!(
+                    &judged_impact_with(&answer, &[chain.clone()], question, &named_record()),
+                    expected,
+                    "{summary} {said}"
+                );
+            }
+        }
+        // Entities that share a name, the start among them, are each named: one mention of the
+        // start does not name what fails with it (independent review of T9.1, finding 2).
+        let mut chain = named_chain();
+        chain["start"]["names"] = json!(["Labels"]);
+        chain["affected"][0]["names"] = json!(["Labels", "LBL-1"]);
+        for (summary, expected) in [
+            (
+                "Nothing but IT fails when Labels fails; ask Jane Roe.",
+                &leaves_out,
+            ),
+            (
+                "If the system Labels fails, so do the process Labels and IT; ask Jane Roe.",
+                &passes,
+            ),
+            (
+                "If Labels fails, so do LBL-1 and IT; ask Jane Roe.",
+                &passes,
+            ),
+            // The start itself need not be named.
+            ("LBL-1 and IT fail; ask Jane Roe.", &passes),
+        ] {
+            answer["summary"] = json!(summary);
+            assert_eq!(
+                &judged_impact_with(
+                    &answer,
+                    &[chain.clone()],
+                    "If Labels fails, what is affected?",
+                    &Recorded {
+                        names: Vec::new(),
+                        only_proposed: Vec::new(),
+                    },
+                ),
+                expected,
+                "{summary}"
+            );
+        }
+        // Each needs a mention of its own also when merged entities share only some names
+        // (T9.1's second review, finding 2).
+        let entity = |id: &str, names: Value| json!({"id": id, "names": names});
+        let mut chain = named_chain();
+        chain["affected"] = json!([
+            entity("a", json!(["Labels"])),
+            entity("b", json!(["Labels", "Scanner"])),
+        ]);
+        chain["listed"] = json!([
+            entity("p", json!(["Scanner", "Vault"])),
+            entity("q", json!(["Vault"])),
+        ]);
+        for (summary, expected) in [
+            ("Labels, Scanner and Vault fail.", false),
+            ("Labels, Scanner, Vault and the other Vault fail.", true),
+            (
+                "Labels, the other Labels, a third Labels and Vault fail.",
+                false,
+            ),
+        ] {
+            let left_out = summary_failures(summary, asked, &chain, &named_record())
+                .expect("read")
+                .contains(&Failure::SummaryLeavesOut);
+            assert_eq!(!left_out, expected, "{summary}");
+        }
+        // The question names it: the summary may say that it is not affected. A word of the
+        // question that is a name only in another case names nothing (finding 7).
+        for (said, question, expected) in [
+            (
+                "Payroll run is not affected.",
+                "If HFX-DB01 fails, does the payroll run stop?",
+                &passes,
+            ),
+            (
+                "Dispatch is not affected.",
+                "If HFX-DB01 fails, is Dispatch affected?",
+                &passes,
+            ),
+            (
+                "Dispatch is affected.",
+                "If HFX-DB01 fails, what do we dispatch?",
+                &another,
+            ),
+        ] {
+            assert_eq!(
+                &judged(&format!("{ALL} {said}"), question),
+                expected,
+                "{question}"
+            );
+        }
+        // Room for a name of every entity of the largest chain (finding 4).
+        for (length, expected) in [
+            (40_000, passes.clone()),
+            (48_100, BTreeSet::from([Failure::NotAnImpactAnswer])),
+        ] {
+            let summary = format!("{ALL} {}", "so ".repeat(length / 3));
+            assert_eq!(judged(&summary, asked), expected, "{length} characters");
+        }
+        for (name, failure) in [
+            ("summary_leaves_out", Failure::SummaryLeavesOut),
+            ("summary_names_another", Failure::SummaryNamesAnother),
+        ] {
+            assert_eq!(Failure::parse(name), Some(failure));
+        }
     }
 }

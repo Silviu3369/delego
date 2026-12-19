@@ -466,6 +466,15 @@ fn copied(computed: &Value) -> Value {
             .map(|item| item["id"].clone())
             .collect()
     };
+    let names = |key: &str| -> String {
+        computed[key]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|entity| entity["names"][0].as_str().expect("a name"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let chain: Vec<Value> = computed["relations"]
         .as_array()
         .expect("relations")
@@ -482,9 +491,13 @@ fn copied(computed: &Value) -> Value {
         "chain": chain,
         "inferred_apart": ids("inferred_apart"),
         "gaps": computed["gaps"],
-        "summary": "What fails with the start, in steps; the suppliers, contracts and people \
-                    responsible; the relations only proposed; those whose source changed; and \
-                    what is not known.",
+        "summary": format!(
+            "What fails with the start, in steps: {}. The suppliers, contracts and people \
+             responsible: {}. Some relations are only proposed, some rest on a source that \
+             changed, and some things are not known.",
+            names("affected"),
+            names("listed")
+        ),
     })
 }
 

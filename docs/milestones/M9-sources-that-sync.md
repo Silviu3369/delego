@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **task list written on 18 Dec 2026** (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T9.1.
+Status: **T9.0 and T9.1 done** (19 Dec 2026); next T9.2. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -118,6 +118,68 @@ The five notes in M8's walkthrough (§14), each test first. Where a note needs a
 5. **Old runs keep their check.** A run recorded before a rule keeps its check result. `ctl run check` says under which rules a result was reached, or checks again; Silviu decides which.
 
 Done when: each note is fixed or decided and written, its tests pass, and its reviews are recorded here.
+
+**Status (19 Dec 2026).** Done. `architecture.md` §13.5 says what is built, `security.md` §14 the threats, ADR-035 (7, 8) the decisions.
+
+**Silviu decided** (18 Dec 2026), each as recommended:
+- **Note 3.** A name alone is looked up among the schema's kinds. When entities of several kinds hold it, the call is refused and names those kinds, only the ones the run may see.
+- **Note 4.** The check reads the names in the summary. It names every affected and listed entity, and no other known entity except one the question names or an end of a relation kept apart.
+- **Note 5.** The check applies today's rule to a run of any date. Recorded events stay as they are. An answer that was right may fail later, after the person's decisions.
+
+**What is built:**
+1. **Kinds in any case.** `graph.neighbours` reads relation kinds, and `relation.propose` every kind, in any ASCII case. A kind the schema lacks is refused with the schema's kinds. In a proposal they follow the first item of an undeclared entity kind and the first of an undeclared relation kind.
+2. **Whole kinds in a refusal.** A refusal is at most 480 characters of the 500 a run keeps. It names whole kinds, then how many more there are, and repeats at most 60 characters of a name or kind the call gave. Tested with 50 kinds of 48 characters.
+3. **A name alone.** Each kind of the schema is asked exactly as a call with that kind would be, for the run's workspace and class, so the answer tells nothing those calls do not.
+4. **The summary's names** (`names.rs` and `summary_failures` in `delego-skills`): `summary_leaves_out` and `summary_names_another`. `impact-analysis` is version 1.2.0: its text asks for the names, and its summary may have 48,000 characters.
+5. **The start's rule in the check**: `start_only_proposed`. The check is computed each time it is asked, in one read transaction, under the rules of the build that runs it.
+
+`delego-skills` may not depend on `delego-ledger` (`architecture.md` §6), so the check gets the ledger's rules through `EntityLayer`, which `delego-tools` implements with the functions the graph tools use.
+
+**A gate test's expectation changed, by note 3's decision.** `q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas_kinds` expected a name without a kind to be refused; it now expects it found. The same test keeps every other refusal. No test was removed or ignored.
+
+**Measured on M8's live runs** (a copy of their data folder, checked again by this build):
+
+| | |
+|---|---|
+| Impact runs that wrote an answer | 44 |
+| Pass | 42 |
+| Refused | 2, both wrong answers |
+
+- "If Label Printing is down" (first try) started from the rejected proposal's PROCESS. It passed until now and fails with `start_only_proposed`.
+- "If Time Clock is down" (first try) failed before too (`impact_differs`, `affected_not_reached`).
+- The summary's two rules refuse none of the 44 and catch nothing new there. When Silviu was asked about note 4 he was told that they caught the Time Clock answer; that was wrong, the check already did.
+- The new text of the skill has not run with a live model. The 44 answers were written under its earlier text.
+
+**Broken on purpose:** 81 changes, one at a time (35 before the review, 46 on its fixes, a few of them again after a rewrite). Each failed a test, four of them only after its test was made stronger: a long kind repeated whole, a name told twice, the ends kept apart refused, a missing entity's name repeated whole.
+
+**Independent review** (`docs/review/security-review.md`): an agent that did not write the change and started without its author's context, on the working tree over `f52564d`. It found nothing critical: no path widened authority, told a run anything above its class or of another workspace, or lost a record. Each finding was verified and reproduced:
+
+| # | Severity | Finding | What became of it |
+|---|---|---|---|
+| 1 | Important | `graph.impact` names a document `file:<name>`, and the check looked for that whole text. A summary that wrote "Vault inventory.csv" was refused for naming an entity "Vault". The unit test had used a shape the tool never gives. | Fixed: the file name is looked for, and the test uses the tool's shape. |
+| 2 | Important | One mention counted for every entity of that name: "Nothing fails when Labels fails" passed though the process Labels was affected by the system Labels. | Fixed: entities that share a name, the start among them, each need a mention of their own. The skill's text says so. |
+| 3 | Important | An affected "Order Desk" counted as named when only "Order Desk rota.csv" or the question's "Order Desk Archive" was written. | Fixed: a name inside a longer one, of a document or of a known entity, names nothing. |
+| 4 | Minor | 16,000 characters are too few to name the largest chain's entities. | Fixed: 48,000. |
+| 5 | Minor | Names were compared without composing accents (NFC), as the ledger does; a typesetter's hyphen was not read as one. The question's names had the first gap before this change. | Fixed for both, with `unicode-normalization`, which the ledger already uses (`dependencies.md`). |
+| 6 | Minor | A proposal's refusal decided by its own words whether to add the kinds: words cut by a long name lost them, and a name that held those words got the list inside it. | Fixed: decided by the kinds the item names, never by text. |
+| 7 | Minor | The docs did not say that the question's words were matched in any case ("it" for the department IT), that a right answer may be refused, or that every rule applies to older runs. | Fixed: the question is read by the same rule as the summary, and the limits are in `security.md` §14. |
+| Note | | The check read the relations, the names and the start's rule one after the other, not at one instant. | Fixed: one read transaction. |
+
+**Found while fixing.** Finding 3's first fix let any longer name hide a shorter one. The live runs showed three right answers refused: they wrote "the Warehouse department", and a proposal had also named an entity "Warehouse department". A name known only from proposals now hides nothing, and the case is in the test.
+
+**The same reviewer read the fixes.** All seven findings are closed, and the rule found while fixing is right. It found three more; each was reproduced and fixed, with a test that failed before:
+
+| # | Severity | Finding | What became of it |
+|---|---|---|---|
+| 8 | Important | A proposal writes a known entity's name in another case, and the ledger keeps it as a second written form. A proposed "it" then made "it" a name of the department IT: right answers refused, and "people dispatch by hand" counted as naming the process Dispatch. The person could not undo it. | Fixed in the ledger: a run is told, and its answer is checked against, only the forms of the strongest statement it may see (a table's, else the person's, else the first proposal's). |
+| 9 | Minor | With merged entities whose names overlap, three mentions could pass for four entities. | Fixed: entities and mentions are matched one to one. |
+| 10 | Minor, since M8 | The question's start was not found when the question wrote a typesetter's hyphen or apostrophe ("HFX‑DB01"). | Fixed: the question is read as the summary is. |
+
+**It read those three fixes as well**, and they are closed. Over 6,765 entity records read at three classes, the new rule of written forms hid no entity, told no form above the reader's class and changed neither a lookup nor a start; the one-to-one matching agreed with a full check on 20,000 random cases. It found two minor things:
+- An entity the person knows only through a confirmed relation, its names still proposed, could gain a form from a later proposal. Fixed as the reviewer suggested: of proposed forms, the first counts. This last change has its test, which failed before, and was broken on purpose; the reviewer did not read it again.
+- The rule of written forms was in no document. It is now in `architecture.md` §13.5, ADR-035 (8) and `security.md` §14.
+
+**Known limits**, also in `security.md` §14: what a summary says of the entities it names is not checked; a name of one word without a digit is not found when written in another case; an entity whose name is an ordinary word or number the summary uses makes a right answer fail; a question that names several entities may be answered from any of them. A `graph.impact` answer recorded before this build keeps the written forms it had, so an old summary is read by those.
 
 ## T9.2 — Dependencies at the milestone's start
 

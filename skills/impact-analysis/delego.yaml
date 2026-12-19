@@ -3,7 +3,7 @@
 # differs from the chain.
 manifest: "1"
 id: delego/impact-analysis
-version: 1.1.0
+version: 1.2.0
 tools:
   - graph.impact
   - graph.neighbours

@@ -186,9 +186,17 @@ fn text_of(value: &Value, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("`{name}` is missing"))
 }
 
+/// An item's kind, in the schema's case. A schema's kinds are upper-case ASCII letters, digits
+/// and `_` only (`delego_ledger::parse_knowledge_schema`), so a kind written in another case, as
+/// a passage or a question writes it, can mean only the one it upper-cases to (M9 T9.1). Whether
+/// the schema declares it is the ledger's to decide.
+fn kind_of(value: &Value) -> Result<String, String> {
+    Ok(text_of(value, "kind")?.to_ascii_uppercase())
+}
+
 fn end_of(value: &Value) -> Result<NamedEntity, String> {
     Ok(NamedEntity {
-        kind: text_of(value, "kind")?,
+        kind: kind_of(value)?,
         name: text_of(value, "name")?,
     })
 }
@@ -209,7 +217,7 @@ fn proposals_of(arguments: &Value) -> Result<Proposals, String> {
     let mut entities = Vec::new();
     for item in items(arguments, "entities") {
         entities.push(ProposedEntity {
-            kind: text_of(item, "kind")?,
+            kind: kind_of(item)?,
             name: text_of(item, "name")?,
             source: passage_of(&item["source"])?,
         });
@@ -217,7 +225,7 @@ fn proposals_of(arguments: &Value) -> Result<Proposals, String> {
     let mut relations = Vec::new();
     for item in items(arguments, "relations") {
         relations.push(ProposedRelation {
-            kind: text_of(item, "kind")?,
+            kind: kind_of(item)?,
             from: end_of(&item["from"])?,
             to: end_of(&item["to"])?,
             sources: passages_of(&item["sources"])?,

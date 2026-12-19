@@ -13,11 +13,15 @@
 //! - Both read only the run's workspace, at most the run's data class, never SECRET: the ledger
 //!   filters every relation, entity and name (`delego_ledger::knowledge_graph`). Nothing in the
 //!   arguments widens that. An entity the run may not see answers as one that does not exist.
-//! - An entity is named by its id or by its kind and a name the run may see; nothing else is read.
-//!   The kind is the enabled schema's, written in any case (M8 T8.9's live run: a model writes
-//!   it as the question does); a refusal names the schema's entity kinds, also of a call that
-//!   names the entity neither by its id alone nor by a kind and a name (as when a question
-//!   writes no kind).
+//! - An entity is named by its id, by a name the run may see, or by its kind and such a name;
+//!   nothing else is read. A kind, of an entity or of a relation, is the enabled schema's,
+//!   written in any ASCII case (M8 T8.9's live run: a model writes it as the question does). A
+//!   name alone, as when a question writes no kind, is looked up in each of the schema's entity
+//!   kinds, as a call by each kind would, so it tells nothing those calls do not; a name that
+//!   entities of several kinds hold is refused with those kinds, never decided here (Silviu, 18
+//!   Dec 2026, M9 T9.1).
+//! - A refusal names the schema's kinds whole, as many as the run keeps of a refusal, then how
+//!   many more there are (`delego_ledger::refusal_naming`).
 //! - Documents are named as Delego names them to models: by file name and version, never a local
 //!   path ([`origin_for_model`]).
 //! - Every answer is bounded: by the ledger's limits, and by [`GRAPH_ANSWER_MAX_BYTES`], so the
@@ -32,8 +36,11 @@ use delego_domain::{DataClass, SideEffectClass, WorkspaceId};
 use delego_ledger::{
     At, ENTITY_NAME_MAX_CHARS, EntityRecord, EntityRelationRecord, ImpactChain, LedgerError,
     NEIGHBOURS_STEPS_MAX, Neighbourhood, NeighboursQuery, Tier, enabled_knowledge_schema,
-    knowledge_entity_named, knowledge_impact, knowledge_neighbours, knowledge_source_versions,
+    knowledge_entity_named, knowledge_impact, knowledge_known, knowledge_names,
+    knowledge_neighbours, knowledge_reader_of, knowledge_source_versions, refusal_naming, repeated,
 };
+use delego_skills::acceptance::EntityLayer;
+use delego_skills::evals::RecordedName;
 use delego_storage::rusqlite::{Connection, Transaction};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +53,7 @@ const KIND_MAX_CHARS: u64 = 100;
 /// The most relation kinds one call may ask for.
 const KINDS_MAX: u64 = 30;
 
-/// Where an entity is named in a call: its id, or its kind and a name.
+/// Where an entity is named in a call: its id, or a name, with its kind or alone.
 fn entity_properties() -> serde_json::Map<String, Value> {
     let mut properties = serde_json::Map::new();
     properties.insert(
@@ -82,30 +89,94 @@ fn start_of(
             knowledge_entity_named(reader, workspace, &declared, name, ceiling)
                 .map_err(read_failure)?
                 .ok_or_else(|| {
-                    ToolFailure::Definite(format!(
-                        "no {declared} named `{name}` that this task may read: check the name \
-                         and the kind (the entity kinds are {})",
-                        kinds.join(", ")
-                    ))
+                    refused(
+                        &format!(
+                            "no {declared} named `{}` that this task may read: check the name \
+                             and the kind (the entity kinds are ",
+                            repeated(name)
+                        ),
+                        &kinds,
+                        ")",
+                    )
                 })
         }
-        // Neither an id alone nor a kind and a name, as when a question writes no kind ("If
-        // Backup Manager is down"): the refusal names the kinds the model may choose from.
-        // Invariant: its text depends only on the workspace's enabled schema, never on the id or
-        // name given, so it tells nothing about any entity. Such a call can never succeed, so it
-        // is refused definitely, without the kinds when the schema cannot be read just now.
+        (None, None, Some(name)) => named_alone(
+            reader,
+            workspace,
+            ceiling,
+            name,
+            &entity_kinds(reader, workspace)?,
+        ),
+        // Neither an id alone nor a name: the refusal says how, and names the kinds the model
+        // may choose from. Invariant: its text depends only on the workspace's enabled schema,
+        // never on the id or name given, so it tells nothing about any entity. Such a call can
+        // never succeed, so it is refused definitely, without the kinds when the schema cannot
+        // be read just now.
         _ => {
-            const HOW: &str = "name the entity by `entity_id`, or by `kind` and `name`";
+            const HOW: &str = "name the entity by `entity_id`, by `name`, or by `kind` and `name`";
             match entity_kinds(reader, workspace) {
-                Ok(kinds) => Err(ToolFailure::Definite(format!(
-                    "{HOW} (the entity kinds are {})",
-                    kinds.join(", ")
-                ))),
+                Ok(kinds) => Err(refused(
+                    &format!("{HOW} (the entity kinds are "),
+                    &kinds,
+                    ")",
+                )),
                 Err(ToolFailure::Transient(_)) => Err(ToolFailure::Definite(HOW.to_string())),
                 Err(refusal) => Err(refusal),
             }
         }
     }
+}
+
+/// The entity a call names by its name alone (M9 T9.1; Silviu, 18 Dec 2026), looked up in each of
+/// the schema's `kinds` exactly as a call with that kind would be, for the run's workspace and
+/// class: so the answer tells nothing that those calls do not. Invariant: entities of several
+/// kinds that hold the name are never chosen between here; the refusal names only the kinds the
+/// run may see hold it, for the model to ask again with one.
+fn named_alone(
+    reader: &Connection,
+    workspace: WorkspaceId,
+    ceiling: DataClass,
+    name: &str,
+    kinds: &[String],
+) -> Result<String, ToolFailure> {
+    let mut holders: Vec<(String, String)> = Vec::new();
+    for kind in kinds {
+        let found =
+            knowledge_entity_named(reader, workspace, kind, name, ceiling).map_err(read_failure)?;
+        if let Some(entity) = found {
+            holders.push((kind.clone(), entity));
+        }
+    }
+    match holders.as_slice() {
+        [(_, entity)] => Ok(entity.clone()),
+        [] => Err(refused(
+            &format!(
+                "no entity named `{}` that this task may read: check the name (the entity kinds \
+                 are ",
+                repeated(name)
+            ),
+            kinds,
+            ")",
+        )),
+        several => {
+            let holding: Vec<String> = several.iter().map(|(kind, _)| kind.clone()).collect();
+            Err(refused(
+                &format!(
+                    "entities of several kinds that this task may read are named `{}`: name its \
+                     `kind` too, one of ",
+                    repeated(name)
+                ),
+                &holding,
+                "",
+            ))
+        }
+    }
+}
+
+/// A refusal the model may correct, with the schema's kinds it names ([`refusal_naming`]).
+fn refused(before: &str, kinds: &[String], after: &str) -> ToolFailure {
+    let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+    ToolFailure::Definite(refusal_naming(before, &kinds, after))
 }
 
 /// The entity kinds of the workspace's enabled schema, in the order it declares them. The
@@ -134,10 +205,14 @@ fn declared_kind(kind: &str, kinds: &[String]) -> Result<String, ToolFailure> {
     if kinds.contains(&upper) {
         return Ok(upper);
     }
-    Err(ToolFailure::Definite(format!(
-        "`{kind}` is not an entity kind of the enabled knowledge schema: its entity kinds are {}",
-        kinds.join(", ")
-    )))
+    Err(refused(
+        &format!(
+            "`{}` is not an entity kind of the enabled knowledge schema: its entity kinds are ",
+            repeated(kind)
+        ),
+        kinds,
+        "",
+    ))
 }
 
 /// A refusal is the model's to correct; anything else is a read that may work again.
@@ -154,14 +229,15 @@ fn not_found(id: &str) -> ToolFailure {
     ))
 }
 
-/// An entity as a model is told it: its id, its kind and the names the run may see. Never the
+/// An entity as a model is told it: its id, its kind and the names the run may see, as a table
+/// or the person writes them when one does (`EntityRecord::spellings`). Never the
 /// entities merged into it nor when it was made (T8.4's note): the ledger read them for the
 /// run's class, but they say nothing the answer needs.
 fn entity_json(entity: &EntityRecord) -> Value {
     json!({
         "id": entity.id,
         "kind": entity.kind,
-        "names": entity.names.iter().map(|name| name.name.clone()).collect::<Vec<_>>(),
+        "names": entity.spellings(),
     })
 }
 
@@ -284,6 +360,8 @@ fn tiers_of(arguments: &Value) -> Vec<Tier> {
         .collect()
 }
 
+/// A call's relation kinds, as written: the ledger reads them in any ASCII case and refuses one
+/// the schema does not declare with the schema's relation kinds.
 fn kinds_of(arguments: &Value) -> Vec<String> {
     arguments["relation_kinds"]
         .as_array()
@@ -339,7 +417,8 @@ impl Tool for GraphNeighbours {
             Self::ID,
             "read",
             "Answers the organization's recorded relations around an entity, named by \
-             `entity_id` or by `kind` and `name`: up to `steps` away (3 when it is not given), \
+             `entity_id`, or by `name` with its `kind` when you know it: up to `steps` away (3 \
+             when it is not given), \
              only of `relation_kinds` and `tiers` when given, at most 50 nearest first, with \
              `more` when there were more. Each relation has its tier (SOURCE: imported by code \
              from a structured document; CONFIRMED: by the person; INFERRED: a model's proposal, not confirmed), \
@@ -462,9 +541,10 @@ impl Tool for GraphImpact {
         descriptor(
             Self::ID,
             "read",
-            "Answers the chain of impact Delego computes from an entity, named by `entity_id` \
-             or by `kind` and `name`: what fails with it (`affected`, each with its fewest \
-             `steps`), what the knowledge schema says an answer lists for each entity of the \
+            "Answers the chain of impact Delego computes from an entity, named by `entity_id`, \
+             or by `name` with its `kind` when you know it: what fails with it (`affected`, each \
+             with its fewest `steps`), what the knowledge schema says an answer lists for each \
+             entity of the \
              chain (`listed`, with the entities it is `listed_for`), the SOURCE and CONFIRMED \
              relations it rests on \
              (`relations`, each dependency with the entity it `affects`), the INFERRED \
@@ -522,5 +602,39 @@ impl Tool for GraphImpact {
             },
             ToolFailure::Definite("the read stopped unexpectedly".to_string()),
         )
+    }
+}
+
+/// The entity layer as a run's graph tools read it, for the check of its impact answer by code
+/// (`delego_skills::acceptance::check_run`; M9 T9.1): the run's workspace, at most its class and
+/// never SECRET, as recorded now. It reads nothing above what the run could.
+pub struct RecordedGraph;
+
+impl RecordedGraph {
+    fn reader_of(connection: &Connection, run: &str) -> Result<(WorkspaceId, DataClass), String> {
+        knowledge_reader_of(connection, run)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("run `{run}` records no workspace and data class to read with"))
+    }
+}
+
+impl EntityLayer for RecordedGraph {
+    fn known(&self, connection: &Connection, run: &str, id: &str) -> Result<bool, String> {
+        let (workspace, ceiling) = Self::reader_of(connection, run)?;
+        knowledge_known(connection, workspace, id, ceiling).map_err(|error| error.to_string())
+    }
+
+    fn names(&self, connection: &Connection, run: &str) -> Result<Vec<RecordedName>, String> {
+        let (workspace, ceiling) = Self::reader_of(connection, run)?;
+        let names =
+            knowledge_names(connection, workspace, ceiling).map_err(|error| error.to_string())?;
+        Ok(names
+            .into_iter()
+            .map(|read| RecordedName {
+                entity: read.entity,
+                read_as: read.read_as,
+                name: read.name,
+            })
+            .collect())
     }
 }

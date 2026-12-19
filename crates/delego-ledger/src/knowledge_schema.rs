@@ -28,6 +28,13 @@ pub const KIND_MAX_CHARS: usize = 48;
 pub const SCHEMA_TEXT_MAX_CHARS: usize = 500;
 /// The longest reason a refusal gives, in characters.
 const REASON_MAX_CHARS: usize = 240;
+/// The most characters of a refusal a model is told to correct a call by. The dispatcher keeps
+/// at most 500 of a tool's words (`MAX_FAILURE_REASON_CHARS`), so a longer one would be cut
+/// (independent review of T8.6, finding 3; M9 T9.1).
+pub const REFUSAL_MAX_CHARS: usize = 480;
+/// The most characters of a kind or name a call gave that a refusal naming a schema's kinds
+/// repeats, so that the kinds keep their room.
+const REPEATED_MAX_CHARS: usize = 60;
 
 /// Which end of a dependency is affected when the other fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +95,29 @@ impl KnowledgeSchema {
             .find(|declared| declared.kind == kind)
     }
 
+    /// The relation kind a model wrote as `written`, in any ASCII case (M9 T9.1). A schema's
+    /// kinds are upper-case ASCII letters, digits and `_` only ([`parse_knowledge_schema`]), so
+    /// a kind written in another case can mean only the one it upper-cases to.
+    pub fn relation_kind_written(&self, written: &str) -> Option<&RelationKind> {
+        self.relation_kind(&written.to_ascii_uppercase())
+    }
+
+    /// The entity kinds, in the order the schema declares them.
+    pub fn entity_kind_names(&self) -> Vec<&str> {
+        self.entity_kinds
+            .iter()
+            .map(|declared| declared.kind.as_str())
+            .collect()
+    }
+
+    /// The relation kinds, in the order the schema declares them.
+    pub fn relation_kind_names(&self) -> Vec<&str> {
+        self.relation_kinds
+            .iter()
+            .map(|declared| declared.kind.as_str())
+            .collect()
+    }
+
     /// Whether relation kind `kind` joins an entity of `from` to one of `to`.
     pub fn joins(&self, kind: &str, from: &str, to: &str) -> bool {
         self.relation_kind(kind).is_some_and(|declared| {
@@ -97,6 +127,54 @@ impl KnowledgeSchema {
                 .any(|(start, end)| start == from && end == to)
         })
     }
+}
+
+/// `text`, cut to `max` characters.
+pub(crate) fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut kept: String = text.chars().take(max - 1).collect();
+    kept.push('…');
+    kept
+}
+
+/// A kind or name a call gave, as a refusal that names a schema's kinds repeats it.
+pub fn repeated(written: &str) -> String {
+    cut(written, REPEATED_MAX_CHARS)
+}
+
+/// `kinds` in their order, as many as `room` characters hold, then how many more there are: a
+/// kind is named whole or not at all, so a model never reads half of one as a kind (M9 T9.1).
+pub(crate) fn listed_kinds(kinds: &[&str], room: usize) -> String {
+    let all = kinds.join(", ");
+    if all.chars().count() <= room {
+        return all;
+    }
+    let mut text = String::new();
+    for (index, kind) in kinds.iter().enumerate() {
+        let separator = if index == 0 { "" } else { ", " };
+        let more = format!(" and {} more", kinds.len() - index - 1);
+        let length = text.chars().count() + separator.len() + kind.chars().count() + more.len();
+        if length > room {
+            return if index == 0 {
+                format!("{} kinds", kinds.len())
+            } else {
+                format!("{text} and {} more", kinds.len() - index)
+            };
+        }
+        text.push_str(separator);
+        text.push_str(kind);
+    }
+    text
+}
+
+/// A refusal that names a schema's kinds between `before` and `after`: at most
+/// [`REFUSAL_MAX_CHARS`] characters, so that nothing of it is cut where a run keeps it.
+pub fn refusal_naming(before: &str, kinds: &[&str], after: &str) -> String {
+    let words = before.chars().count() + after.chars().count();
+    let listed = listed_kinds(kinds, REFUSAL_MAX_CHARS.saturating_sub(words));
+    format!("{before}{listed}{after}")
 }
 
 /// The file as written: checked by [`parse_knowledge_schema`] before anything reads it.

@@ -18,6 +18,7 @@ use delego_protocol::{AgentListing, ErrorCode, Message, PlanAdded, PlanDefinitio
 use delego_runtime::RunConfig;
 use delego_storage::Database;
 use delego_tools::ToolDescriptor;
+use delego_tools::builtin::RecordedGraph;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -408,8 +409,9 @@ pub fn propose(
             ),
         ));
     }
-    let problems = delego_skills::acceptance::check_run(&reader, data_dir, &run.to_string())
-        .map_err(internal)?;
+    let problems =
+        delego_skills::acceptance::check_run(&reader, data_dir, &run.to_string(), &RecordedGraph)
+            .map_err(internal)?;
     drop(reader);
     if !problems.is_empty() {
         return Err(invalid(format!(

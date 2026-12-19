@@ -43,6 +43,7 @@ use delego_protocol::{
 use delego_runtime::{Handover, IssuePin, ItemPin, NotePin, PlanPin};
 use delego_storage::Database;
 use delego_tools::ToolDescriptor;
+use delego_tools::builtin::RecordedGraph;
 use delego_tools::connectors::connectors;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -1408,7 +1409,8 @@ fn close_of(
     run: RunId,
 ) -> Result<StepClose, String> {
     let reader = database.reader().map_err(|error| error.to_string())?;
-    let problems = delego_skills::acceptance::check_run(&reader, data_dir, &run.to_string())?;
+    let problems =
+        delego_skills::acceptance::check_run(&reader, data_dir, &run.to_string(), &RecordedGraph)?;
     // In Delego's words only (fourth independent review, 28 Nov 2026): a problem can carry a
     // key or a value the model chose, and this reason is shown as Core's, on the plan's card and
     // as the plan's own reason. The problems stay with the step's task, shown as its check's.

@@ -3389,8 +3389,13 @@ impl CoreState {
                 ),
             ));
         }
-        let mut problems = delego_skills::acceptance::check_run(&reader, &self.data, text)
-            .map_err(|reason| (ErrorCode::NotFound, reason))?;
+        let mut problems = delego_skills::acceptance::check_run(
+            &reader,
+            &self.data,
+            text,
+            &delego_tools::builtin::RecordedGraph,
+        )
+        .map_err(|reason| (ErrorCode::NotFound, reason))?;
         let chain = ledger::verify_chain(&reader, &StreamId::Run(id)).map_err(ledger_refusal)?;
         if chain.events == 0 {
             problems.push("no events in the run's stream".to_string());

@@ -19,10 +19,11 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge::{
     EntityStatement, KnowledgeSource, RelationStatement, ReturnedPassages, Statement,
-    check_statement, invalid, normalize_entity_name, proposed_under_key, state_entity_in,
-    state_relation_in,
+    check_statement, enabled_schema, invalid, normalize_entity_name, not_a_relation_kind,
+    not_an_entity_kind, proposed_under_key, state_entity_in, state_relation_in,
 };
 use crate::knowledge_read::names_visible;
+use crate::knowledge_schema::{KnowledgeSchema, REFUSAL_MAX_CHARS, cut, listed_kinds, repeated};
 use delego_domain::{
     DataClass, EntityId, EntityNameId, EntityRelationId, EventId, IdSource, MergeProposalId, RunId,
     Timestamp, WorkspaceId,
@@ -127,7 +128,7 @@ fn record<I: IdSource>(
     mut ids: I,
     now: Timestamp,
 ) -> Result<ProposalOutcome, LedgerError> {
-    let mut problems: Vec<String> = Vec::new();
+    let mut problems: Vec<Problem> = Vec::new();
     let mut returned = ReturnedPassages::default();
     // The entities this call names, by kind and normalized name: each one's entity id.
     let mut named: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -151,7 +152,11 @@ fn record<I: IdSource>(
                 );
             }
             Err(LedgerError::InvalidOperation(reason)) => {
-                problems.push(format!("entity {}: {reason}", index + 1));
+                problems.push(Problem {
+                    text: format!("entity {}: {reason}", index + 1),
+                    entity_kinds: vec![&entity.kind],
+                    relation_kind: None,
+                });
             }
             Err(other) => return Err(other),
         }
@@ -172,7 +177,11 @@ fn record<I: IdSource>(
         ) {
             Ok(version) => relations.push(version),
             Err(LedgerError::InvalidOperation(reason)) => {
-                problems.push(format!("relation {}: {reason}", index + 1));
+                problems.push(Problem {
+                    text: format!("relation {}: {reason}", index + 1),
+                    entity_kinds: vec![&relation.from.kind, &relation.to.kind],
+                    relation_kind: Some(&relation.kind),
+                });
             }
             Err(other) => return Err(other),
         }
@@ -192,14 +201,24 @@ fn record<I: IdSource>(
         ) {
             Ok(id) => merges.push(id),
             Err(LedgerError::InvalidOperation(reason)) => {
-                problems.push(format!("merge {}: {reason}", index + 1));
+                problems.push(Problem {
+                    text: format!("merge {}: {reason}", index + 1),
+                    entity_kinds: vec![&merge.one.kind, &merge.other.kind],
+                    relation_kind: None,
+                });
             }
             Err(other) => return Err(other),
         }
     }
     if !problems.is_empty() {
         // Returning an error rolls the whole transaction back: nothing of the call is recorded.
-        return Err(invalid(refusal(&problems)));
+        let schema = match enabled_schema(tx, proposal.workspace) {
+            Ok((_, schema)) => Some(schema),
+            // With no schema that reads, the problems are named without its kinds.
+            Err(LedgerError::InvalidOperation(_)) => None,
+            Err(other) => return Err(other),
+        };
+        return Err(invalid(refusal(&problems, schema.as_ref())));
     }
     Ok(ProposalOutcome {
         entities: proposal.entities.len(),
@@ -208,51 +227,109 @@ fn record<I: IdSource>(
     })
 }
 
-/// The most characters of a refusal. The dispatcher keeps at most 500 of a tool's words
-/// (`MAX_FAILURE_REASON_CHARS`), so a refusal that would be longer names the problems that fit
-/// and counts the others (independent review of T8.6, finding 3).
-const REFUSAL_MAX_CHARS: usize = 480;
-
 /// The most characters of one problem: a name or kind the model sent is repeated in it.
 const PROBLEM_MAX_CHARS: usize = 160;
 
-/// `text`, cut to `max` characters.
-fn cut(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
+/// The characters kept for a list of the schema's kinds, with the words around it: those of a
+/// small schema. The lists take what the problems leave, each at least this.
+const KINDS_RESERVED_CHARS: usize = 84;
+
+/// The words a refusal's later problems of a kind leave out: the first one said them.
+const OF_THE_SCHEMA: &str = " of the enabled schema";
+
+/// What a refusal starts with.
+const NOTHING_RECORDED: &str = "nothing was recorded: ";
+
+/// Why one item of a call was refused, and the kinds that item names.
+struct Problem<'a> {
+    text: String,
+    entity_kinds: Vec<&'a String>,
+    relation_kind: Option<&'a String>,
+}
+
+/// The kinds of a schema that a refusal lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kinds {
+    Entities,
+    Relations,
+}
+
+impl Problem<'_> {
+    /// Which of the schema's kinds the refused item should have chosen from: decided by the
+    /// kinds it names, never by the words of its refusal, which repeat what the run wrote
+    /// (independent review of T9.1, finding 6). A relation's own kind is checked first.
+    fn undeclared(&self, schema: &KnowledgeSchema) -> Option<Kinds> {
+        if self
+            .relation_kind
+            .is_some_and(|kind| schema.relation_kind(kind).is_none())
+        {
+            return Some(Kinds::Relations);
+        }
+        self.entity_kinds
+            .iter()
+            .any(|kind| schema.entity_kind(kind).is_none())
+            .then_some(Kinds::Entities)
     }
-    let mut kept: String = text.chars().take(max - 1).collect();
-    kept.push('…');
-    kept
 }
 
 /// What follows the problems a refusal names, when `left` more are not named.
 fn more(left: usize) -> String {
-    format!("; and {left} more, named once these are fixed")
+    match left {
+        0 => String::new(),
+        left => format!("; and {left} more, named once these are fixed"),
+    }
 }
 
 /// Why nothing of a call was recorded: each problem by its place in the call, as many as fit in
-/// [`REFUSAL_MAX_CHARS`], then how many more there are.
-fn refusal(problems: &[String]) -> String {
-    let mut text = String::from("nothing was recorded: ");
+/// [`REFUSAL_MAX_CHARS`], then how many more there are (independent review of T8.6, finding 3).
+/// The first item of an entity kind the schema lacks, and the first of a relation kind it lacks,
+/// is followed by the schema's kinds, whole, as many as the room left holds ([`listed_kinds`],
+/// M9 T9.1); a later one is named in fewer words, so that more of them fit.
+fn refusal(problems: &[Problem<'_>], schema: Option<&KnowledgeSchema>) -> String {
+    // Each problem named, with the list that follows it.
+    let mut named: Vec<(String, Option<Kinds>)> = Vec::new();
+    let mut lists: Vec<Kinds> = Vec::new();
+    let mut length = NOTHING_RECORDED.len();
     for (index, problem) in problems.iter().enumerate() {
-        let problem = cut(problem, PROBLEM_MAX_CHARS);
         let separator = if index == 0 { "" } else { "; " };
-        let after = problems.len() - index - 1;
-        let reserve = if after == 0 {
-            0
+        let undeclared = schema.and_then(|schema| problem.undeclared(schema));
+        let list = undeclared.filter(|kinds| !lists.contains(kinds));
+        let text = if undeclared.is_some() && list.is_none() {
+            problem.text.replace(OF_THE_SCHEMA, "")
         } else {
-            more(after).chars().count()
+            problem.text.clone()
         };
-        let length = text.chars().count() + separator.len() + problem.chars().count() + reserve;
-        if index > 0 && length > REFUSAL_MAX_CHARS {
-            text.push_str(&more(problems.len() - index));
-            return text;
+        let text = format!("{separator}{}", cut(&text, PROBLEM_MAX_CHARS));
+        let reserve = more(problems.len() - index - 1).len()
+            + (lists.len() + usize::from(list.is_some())) * KINDS_RESERVED_CHARS;
+        let longer = length + text.chars().count();
+        if index > 0 && longer + reserve > REFUSAL_MAX_CHARS {
+            break;
         }
-        text.push_str(separator);
-        text.push_str(&problem);
+        length = longer;
+        lists.extend(list);
+        named.push((text, list));
     }
-    text
+    let after = more(problems.len() - named.len());
+    let mut room = REFUSAL_MAX_CHARS.saturating_sub(length + after.len());
+    let mut lists_left = lists.len();
+    let mut refusal = String::from(NOTHING_RECORDED);
+    for (text, list) in named {
+        refusal.push_str(&text);
+        let (Some(list), Some(schema)) = (list, schema) else {
+            continue;
+        };
+        lists_left -= 1;
+        let (before, kinds) = match list {
+            Kinds::Entities => (" (entity kinds: ", schema.entity_kind_names()),
+            Kinds::Relations => (" (relation kinds: ", schema.relation_kind_names()),
+        };
+        let others = lists_left * KINDS_RESERVED_CHARS;
+        let listed = listed_kinds(&kinds, room.saturating_sub(others + before.len() + 1));
+        room = room.saturating_sub(before.len() + listed.chars().count() + 1);
+        refusal.push_str(&format!("{before}{listed})"));
+    }
+    refusal + &after
 }
 
 /// The class of what the run may see, when the run is one of the workspace's and may propose at
@@ -277,10 +354,12 @@ fn run_ceiling(
 
 /// The entity `named` refers to: one this call proposed, or an existing one of the workspace
 /// whose own names include one the run may see. Any other is answered as one that does not
-/// exist, so that the answer tells the run nothing above its class.
+/// exist, so that the answer tells the run nothing above its class; when the enabled schema does
+/// not declare its kind, that is what is wrong.
 fn entity_named(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
+    schema: &KnowledgeSchema,
     named: &NamedEntity,
     in_call: &BTreeMap<(String, String), String>,
     ceiling: Option<DataClass>,
@@ -290,9 +369,12 @@ fn entity_named(
         return Ok(entity.clone());
     }
     let missing = || {
+        if schema.entity_kind(&named.kind).is_none() {
+            return invalid(not_an_entity_kind(&repeated(&named.kind)));
+        }
         invalid(format!(
             "no entity `{}` of kind {}: propose it in the same call",
-            named.name.trim(),
+            repeated(named.name.trim()),
             named.kind
         ))
     };
@@ -330,15 +412,12 @@ fn propose_relation<I: IdSource>(
     if let Some(record) = proposed_under_key(tx, proposal.workspace, &key, Some(proposal.run))? {
         return Ok(record.id);
     }
-    let (_, schema) = crate::knowledge::enabled_schema(tx, proposal.workspace)?;
+    let (_, schema) = enabled_schema(tx, proposal.workspace)?;
     if schema.relation_kind(&relation.kind).is_none() {
-        return Err(invalid(format!(
-            "`{}` is not a relation kind of the enabled schema",
-            relation.kind
-        )));
+        return Err(invalid(not_a_relation_kind(&repeated(&relation.kind))));
     }
-    let from = entity_named(tx, proposal.workspace, &relation.from, in_call, ceiling);
-    let to = entity_named(tx, proposal.workspace, &relation.to, in_call, ceiling);
+    let end = |end| entity_named(tx, proposal.workspace, &schema, end, in_call, ceiling);
+    let (from, to) = (end(&relation.from), end(&relation.to));
     let (from, to) = match (from, to) {
         (Ok(from), Ok(to)) => (from, to),
         (Err(LedgerError::InvalidOperation(a)), Err(LedgerError::InvalidOperation(b))) => {
@@ -406,8 +485,9 @@ fn propose_merge<I: IdSource>(
         },
         returned,
     )?;
-    let one = entity_named(tx, proposal.workspace, &merge.one, in_call, ceiling);
-    let other = entity_named(tx, proposal.workspace, &merge.other, in_call, ceiling);
+    let (digest, schema) = enabled_schema(tx, proposal.workspace)?;
+    let end = |end| entity_named(tx, proposal.workspace, &schema, end, in_call, ceiling);
+    let (one, other) = (end(&merge.one), end(&merge.other));
     let (one, other) = match (one, other) {
         (Ok(one), Ok(other)) => (one, other),
         (Err(LedgerError::InvalidOperation(a)), Err(LedgerError::InvalidOperation(b))) => {
@@ -424,7 +504,6 @@ fn propose_merge<I: IdSource>(
     if one == other {
         return Err(invalid("these names are already one entity"));
     }
-    let (digest, _) = crate::knowledge::enabled_schema(tx, proposal.workspace)?;
     let id = MergeProposalId::new(ids).to_string();
     tx.execute(
         "INSERT INTO merge_proposals (id, workspace_id, one_entity, other_entity, data_class,

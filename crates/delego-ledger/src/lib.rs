@@ -59,8 +59,8 @@ pub use knowledge::{
 pub use knowledge_graph::{
     AffectedEntity, IMPACT_ENTITIES_MAX, IMPACT_GAPS_MAX, IMPACT_RELATIONS_MAX, ImpactChain,
     ImpactGap, ImpactRelation, ListedEntity, NEIGHBOURS_MAX, NEIGHBOURS_STEPS_MAX, Neighbour,
-    Neighbourhood, NeighboursQuery, knowledge_entity_named, knowledge_impact, knowledge_neighbours,
-    knowledge_source_versions,
+    Neighbourhood, NeighboursQuery, knowledge_entity_named, knowledge_impact, knowledge_known,
+    knowledge_neighbours, knowledge_reader_of, knowledge_source_versions,
 };
 pub use knowledge_import::{
     ChangedLine, IMPORT_FIRST_ROWS, IMPORT_MAPS_MAX, IMPORT_ROWS_MAX, IMPORT_SHOWN_MAX, ImportEnd,
@@ -71,9 +71,9 @@ pub use knowledge_propose::{
     ProposedRelation, propose_knowledge,
 };
 pub use knowledge_read::{
-    EntityRecord, EntityRelationRecord, NameRecord, NameStatementRecord, enabled_knowledge_schema,
-    knowledge_entities, knowledge_entity, knowledge_relation_versions, knowledge_relations,
-    knowledge_schemas,
+    EntityNameRead, EntityRecord, EntityRelationRecord, NameRecord, NameStatementRecord,
+    enabled_knowledge_schema, knowledge_entities, knowledge_entity, knowledge_names,
+    knowledge_relation_versions, knowledge_relations, knowledge_schemas,
 };
 pub use knowledge_review::{
     Listed, MergeProposalRecord, RELATED_KNOWLEDGE_MAX, REVIEW_MAX, RelationLook,
@@ -83,8 +83,8 @@ pub use knowledge_review::{
     reject_merge_proposal,
 };
 pub use knowledge_schema::{
-    End, EntityKind, Impact, KNOWLEDGE_SCHEMA_MAX_BYTES, KnowledgeSchema, RelationKind,
-    parse_knowledge_schema,
+    End, EntityKind, Impact, KNOWLEDGE_SCHEMA_MAX_BYTES, KnowledgeSchema, REFUSAL_MAX_CHARS,
+    RelationKind, parse_knowledge_schema, refusal_naming, repeated,
 };
 pub use leases::{Lease, claim, lease_holder, release, renew};
 pub use memory::{

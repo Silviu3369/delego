@@ -41,7 +41,7 @@ mod source;
 
 pub use artifact::ArtifactWrite;
 pub use artifact_read::ArtifactRead;
-pub use graph::{GRAPH_ANSWER_MAX_BYTES, GraphImpact, GraphNeighbours};
+pub use graph::{GRAPH_ANSWER_MAX_BYTES, GraphImpact, GraphNeighbours, RecordedGraph};
 pub use inbox::{INBOX_MAX_BYTES, InboxRead};
 pub use knowledge::{KnowledgeSchemaRead, RelationPropose};
 pub use memory::MemoryPropose;

@@ -13,6 +13,7 @@
 
 pub mod acceptance;
 pub mod evals;
+mod names;
 pub mod package;
 pub mod skill;
 pub mod store;

@@ -25,7 +25,7 @@ use crate::knowledge_read::{
     entity_visible, members, names_visible, of_workspace, read_relation_shown, resolve,
     visible_classes,
 };
-use crate::knowledge_schema::{End, Impact, KnowledgeSchema};
+use crate::knowledge_schema::{End, Impact, KnowledgeSchema, refusal_naming, repeated};
 use delego_domain::{DataClass, WorkspaceId};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -51,7 +51,7 @@ pub struct NeighboursQuery {
     pub start: String,
     /// 1 to [`NEIGHBOURS_STEPS_MAX`].
     pub steps: u32,
-    /// The relation kinds to read and follow; empty for every kind.
+    /// The relation kinds to read and follow, in any ASCII case; empty for every kind.
     pub kinds: Vec<String>,
     /// The tiers to read and follow; empty for every tier.
     pub tiers: Vec<Tier>,
@@ -317,16 +317,24 @@ pub fn knowledge_entity_named(
     Ok(Some(resolve(connection, &id)?))
 }
 
-/// The kinds of `kinds` the enabled schema declares; one it does not is refused by name.
-fn check_kinds(schema: &KnowledgeSchema, kinds: &[String]) -> Result<(), LedgerError> {
-    for kind in kinds {
-        if schema.relation_kind(kind).is_none() {
-            return Err(invalid(format!(
-                "`{kind}` is not a relation kind of the enabled knowledge schema"
-            )));
-        }
-    }
-    Ok(())
+/// The relation kinds `kinds` names, as the enabled schema writes them, read in any ASCII case;
+/// one it does not declare is refused with the schema's relation kinds (M9 T9.1).
+fn declared_kinds(schema: &KnowledgeSchema, kinds: &[String]) -> Result<Vec<String>, LedgerError> {
+    kinds
+        .iter()
+        .map(|kind| match schema.relation_kind_written(kind) {
+            Some(declared) => Ok(declared.kind.clone()),
+            None => Err(invalid(refusal_naming(
+                &format!(
+                    "`{}` is not a relation kind of the enabled knowledge schema: its relation \
+                     kinds are ",
+                    repeated(kind)
+                ),
+                &schema.relation_kind_names(),
+                "",
+            ))),
+        })
+        .collect()
 }
 
 /// The relations of entity `query.start` up to `query.steps` away, of the kinds and tiers asked
@@ -342,12 +350,14 @@ pub fn knowledge_neighbours(
             "a neighbourhood reaches 1 to {NEIGHBOURS_STEPS_MAX} steps"
         )));
     }
-    if !query.kinds.is_empty() {
+    let kinds = if query.kinds.is_empty() {
+        Vec::new()
+    } else {
         let Some(schema) = enabled_knowledge_schema(connection, query.workspace)? else {
             return Err(invalid("no knowledge schema is enabled in this workspace"));
         };
-        check_kinds(&schema.schema, &query.kinds)?;
-    }
+        declared_kinds(&schema.schema, &query.kinds)?
+    };
     let mut graph = Graph::new(connection, query.workspace, query.ceiling);
     let Some(start) = graph.start(query.workspace, &query.start)? else {
         return Ok(None);
@@ -362,7 +372,7 @@ pub fn knowledge_neighbours(
         for entity in &frontier {
             // One more than fits says that there are more.
             let want = NEIGHBOURS_MAX + 1 - found.len();
-            let edges = graph.edges(entity, &query.kinds, &query.tiers, &seen, Some(want))?;
+            let edges = graph.edges(entity, &kinds, &query.tiers, &seen, Some(want))?;
             for edge in edges {
                 seen.insert(edge.id.clone());
                 for end in [&edge.from, &edge.to] {
@@ -453,6 +463,43 @@ fn known_only_from_proposals(graph: &mut Graph<'_>, start: &str) -> Result<bool,
         Some(1),
     )?;
     Ok(stated.is_empty())
+}
+
+/// Whether the reader of `ceiling` knows entity `id` of `workspace`, read through merges, by more
+/// than proposals, as recorded now: whether a chain of impact may start from it
+/// ([`known_only_from_proposals`]). `false` for an entity of another workspace or one the reader
+/// may not see. An impact answer's check asks it (M9 T9.1).
+pub fn knowledge_known(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+    ceiling: DataClass,
+) -> Result<bool, LedgerError> {
+    let mut graph = Graph::new(connection, workspace, ceiling);
+    let Some(id) = graph.start(workspace, id)? else {
+        return Ok(false);
+    };
+    Ok(!known_only_from_proposals(&mut graph, &id)?)
+}
+
+/// The workspace and data class run `run` reads the entity layer with: its own, never SECRET
+/// (ADR-035, 5). `None` when there is no such run, or it records no class.
+pub fn knowledge_reader_of(
+    connection: &Connection,
+    run: &str,
+) -> Result<Option<(WorkspaceId, DataClass)>, LedgerError> {
+    let found: Option<(String, Option<String>)> = connection
+        .query_row(
+            "SELECT t.workspace_id, json_extract(r.pinned_config_json, '$.data_class')
+             FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = ?1",
+            params![run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.and_then(|(workspace, class)| {
+        let class = class.as_deref().and_then(DataClass::parse)?;
+        Some((workspace.parse().ok()?, class.min(DataClass::Confidential)))
+    }))
 }
 
 fn too_large() -> LedgerError {
@@ -659,17 +706,16 @@ pub fn knowledge_impact(
         return Ok(None);
     };
     if known_only_from_proposals(&mut graph, &start)? {
-        let kinds: Vec<&str> = schema
-            .entity_kinds
-            .iter()
-            .map(|declared| declared.kind.as_str())
-            .collect();
-        return Err(invalid(format!(
-            "no chain of impact starts from this {}: no name of it that this reader may see was \
-             imported, and no relation of it that this reader may see is imported or confirmed \
-             now. The entity asked about may be of another kind (the entity kinds are {})",
-            graph.entity(&start)?.kind,
-            kinds.join(", ")
+        return Err(invalid(refusal_naming(
+            &format!(
+                "no chain of impact starts from this {}: no name of it that this reader may see \
+                 was imported, and no relation of it that this reader may see is imported or \
+                 confirmed now. The entity asked about may be of another kind (the entity kinds \
+                 are ",
+                graph.entity(&start)?.kind
+            ),
+            &schema.entity_kind_names(),
+            ")",
         )));
     }
     let walked = walk_chain(&mut graph, schema, &start)?;

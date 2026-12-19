@@ -10,6 +10,7 @@ delego-domain = { path = "../delego-domain" }
 delego-storage = { path = "../delego-storage" }
 serde_json.workspace = true
 sha2.workspace = true
+unicode-normalization.workspace = true
 
 [lints]
 workspace = true

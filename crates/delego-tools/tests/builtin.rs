@@ -3,22 +3,24 @@
 
 use delego_artifacts::store::{ContentStore, NewSource, Step, ingest_source};
 use delego_domain::{
-    Clock, DataClass, EntityId, EntityNameId, EntityRelationId, EventId, RunId, SideEffectClass,
-    SystemIds, Taint, TaskId, Timestamp, WorkspaceId,
+    Clock, DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId, RunId,
+    SideEffectClass, SystemIds, Taint, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    At, EntityStatement, Fence, KnowledgeSource, Ledger, NewEvent, RelationStatement, Statement,
-    StreamId, add_knowledge_schema, enable_knowledge_schema, last_payload_of, state_entity,
-    state_relation,
+    At, EntityMerge, EntityStatement, Fence, KnowledgeSource, Ledger, NewEvent, RelationStatement,
+    Statement, StreamId, add_knowledge_schema, enable_knowledge_schema, knowledge_entity_named,
+    last_payload_of, merge_entities, state_entity, state_relation,
 };
 use delego_policy::Envelope;
 use delego_retrieval::index_source;
+use delego_skills::acceptance::EntityLayer;
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
 use delego_testkit::MemoryCredentials;
 use delego_tools::builtin::{
     ArtifactRead, ArtifactWrite, Builtins, GraphImpact, GraphNeighbours, InboxRead,
-    KnowledgeSchemaRead, READ_MAX_BYTES, SourceRead, WorkspaceSearch,
+    KnowledgeSchemaRead, READ_MAX_BYTES, RecordedGraph, RelationPropose, SourceRead,
+    WorkspaceSearch,
 };
 use delego_tools::{
     CallError, Dispatcher, Limits, Outcome, PinnedTool, ProposedCall, Registry, RunContext,
@@ -117,7 +119,8 @@ fn world(name: &str, limits: Limits, hold_first_write: bool) -> World {
                 tx.execute(
                     "INSERT INTO runs (id, task_id, status, phase, pinned_config_json, taint, fence,
                                        lease_owner, lease_expires_at, created_at)
-                     VALUES (?1, ?2, 'ACTIVE', 'ACTING', '{}', 0, 1, 'worker-a', ?3, 1)",
+                     VALUES (?1, ?2, 'ACTIVE', 'ACTING', '{\"data_class\":\"INTERNAL\"}', 0, 1,
+                             'worker-a', ?3, 1)",
                     params![r, t, NOW.unix_millis() + 600_000],
                 )?;
                 Ok(())
@@ -1895,17 +1898,30 @@ async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas
         );
         refusals.push(refused);
     }
-    // A call that names the entity neither by its id alone nor by a kind and a name, as a model
-    // does when the question writes no kind ("If Backup Manager is down", the live run's second
-    // batch), is refused with the schema's entity kinds, so the model can name one. The text is
-    // exactly that, whatever id or name the call gives and whether that id exists: it tells
-    // nothing about any entity (independent review of this change, finding 1).
-    let how = "name the entity by `entity_id`, or by `kind` and `name`";
+    // A call that names the entity by its name alone, as a model does when the question writes
+    // no kind ("If Backup Manager is down", the live run's second batch), finds it among the
+    // schema's kinds (Silviu, 18 Dec 2026, M9 T9.1: until then it was refused).
+    let alone = receipt(
+        world
+            .dispatch("m1", GraphImpact::ID, &json!({"name": "h1"}))
+            .await,
+    );
+    assert_eq!(alone["start"], upper["start"]);
+    assert_eq!(alone["affected"], upper["affected"]);
+    let alone = receipt(
+        world
+            .dispatch("m2", GraphNeighbours::ID, &json!({"name": "web shop"}))
+            .await,
+    );
+    assert_eq!(alone["start"], around["start"]);
+    // A call that names the entity neither by its id alone nor by a name, with or without its
+    // kind, is refused with the schema's entity kinds. The text is exactly that, whatever id or
+    // name the call gives and whether that id exists: it tells nothing about any entity
+    // (independent review of this change, finding 1).
+    let how = "name the entity by `entity_id`, by `name`, or by `kind` and `name`";
     let with_kinds = format!("{how} (the entity kinds are HOST, SERVICE, OWNER)");
     let known = upper["start"]["id"].as_str().expect("an id").to_string();
     for (step, tool, arguments) in [
-        ("m1", GraphImpact::ID, json!({"name": "h1"})),
-        ("m2", GraphNeighbours::ID, json!({"name": "web shop"})),
         ("m3", GraphImpact::ID, json!({"kind": "host"})),
         ("m4", GraphImpact::ID, json!({})),
         (
@@ -1947,7 +1963,11 @@ async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas
         )
         .expect("break the store");
     let unread = world
-        .dispatch("m9", GraphImpact::ID, &json!({"name": "h1"}))
+        .dispatch("m9", GraphImpact::ID, &json!({"kind": "host"}))
+        .await;
+    // A name alone can be found once the schema is read again: it is not refused definitely.
+    let later = world
+        .dispatch("m10", GraphImpact::ID, &json!({"name": "h1"}))
         .await;
     Connection::open(world.dir.join("delego.db"))
         .expect("raw")
@@ -1957,6 +1977,10 @@ async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas
         )
         .expect("mend the store");
     assert_eq!(reason(unread), how);
+    assert!(
+        matches!(&later, Outcome::Failed { error_class, .. } if error_class != "definite"),
+        "{later:?}"
+    );
 
     // Another workspace of the same database has a schema enabled; this run's has none. Its
     // kinds are never told (independent review of this change, finding 2).
@@ -2015,5 +2039,533 @@ async fn q25_the_graph_tools_read_a_kind_in_any_case_and_refuse_with_the_schemas
     assert_eq!(
         failure["reason"],
         "no knowledge schema is enabled in this workspace"
+    );
+}
+
+/// The reason the run keeps of a call refused definitely.
+fn kept_reason(world: &World, outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Failed {
+            operation,
+            error_class,
+        } => {
+            assert_eq!(error_class, "definite");
+            let reader = world.database.reader().expect("reader");
+            last_payload_of(&reader, operation, "operation.failed")
+                .expect("read")
+                .expect("the failure")["reason"]
+                .as_str()
+                .expect("a reason")
+                .to_string()
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// `schema` added and enabled in the world's workspace.
+fn enabled(world: &World, schema: &str) {
+    let added = add_knowledge_schema(&world.database, world.run.workspace, schema, event(), NOW)
+        .expect("schema");
+    enable_knowledge_schema(
+        &world.database,
+        world.run.workspace,
+        &added.digest,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("enabled");
+}
+
+/// Systems and processes, which may have the same name, and what one needs.
+fn systems_and_processes() -> String {
+    json!({
+        "name": "map",
+        "version": 1,
+        "description": "Systems, processes and teams.",
+        "entity_kinds": [
+            {"kind": "PROCESS", "expects": []},
+            {"kind": "SYSTEM", "expects": []},
+            {"kind": "TEAM", "expects": []}
+        ],
+        "relation_kinds": [
+            {"kind": "NEEDS", "ends": [["PROCESS", "SYSTEM"], ["SYSTEM", "SYSTEM"]],
+             "impact": "to_affects_from", "says": "the first needs the second"},
+            {"kind": "RUN_BY", "ends": [["PROCESS", "TEAM"]], "answer_lists": "to",
+             "says": "the team runs the process"}
+        ]
+    })
+    .to_string()
+}
+
+/// M9 T9.1, note 3 (gate Q25; Silviu, 18 Dec 2026): an entity named by its name alone is found
+/// among the kinds of the enabled schema, only as the run may see it. A name two kinds hold is
+/// refused naming those kinds, for the model to ask again with one; a kind that holds the name
+/// only above the run's class is never told, and a name the run may not see is refused as one
+/// that does not exist.
+#[tokio::test]
+async fn q25_an_entity_named_by_its_name_alone_is_found_among_the_kinds_the_run_may_see() {
+    let world = world("graph-name-alone", Limits::default(), false);
+    let workspace = world.run.workspace;
+    enabled(&world, &systems_and_processes());
+    let systems = world.document(
+        workspace,
+        "file:systems.csv",
+        DataClass::Internal,
+        "process,system\nPicking,Scanner\nLabels,Scanner\nPicking,Labels\n",
+    );
+    let secrets = world.document(
+        workspace,
+        "file:audit.csv",
+        DataClass::Confidential,
+        "process,system\nScanner,Vault\n",
+    );
+    let needs = [
+        (("PROCESS", "Picking"), ("SYSTEM", "Scanner"), &systems, 2),
+        (("PROCESS", "Labels"), ("SYSTEM", "Scanner"), &systems, 3),
+        (("PROCESS", "Picking"), ("SYSTEM", "Labels"), &systems, 4),
+        (("PROCESS", "Scanner"), ("SYSTEM", "Vault"), &secrets, 2),
+    ];
+    for (from, to, table, row) in needs {
+        imported_relation(&world, workspace, "NEEDS", from, to, table, row);
+    }
+
+    // One kind the run may see holds the name: the PROCESS of that name, known only from a
+    // CONFIDENTIAL document, changes nothing and is not told.
+    let by_kind = receipt(
+        world
+            .dispatch(
+                "a1",
+                GraphImpact::ID,
+                &json!({"kind": "SYSTEM", "name": "Scanner"}),
+            )
+            .await,
+    );
+    let by_name = receipt(
+        world
+            .dispatch("a2", GraphImpact::ID, &json!({"name": " scanner "}))
+            .await,
+    );
+    assert_eq!(by_name, by_kind);
+    assert_eq!(by_name["start"]["kind"], "SYSTEM");
+    let around = receipt(
+        world
+            .dispatch("a3", GraphNeighbours::ID, &json!({"name": "Picking"}))
+            .await,
+    );
+    assert_eq!(around["start"]["kind"], "PROCESS");
+
+    // Two kinds hold it: refused, naming both and no other, and each then answers by its kind.
+    for (step, tool) in [("b1", GraphImpact::ID), ("b2", GraphNeighbours::ID)] {
+        let refused = kept_reason(
+            &world,
+            world.dispatch(step, tool, &json!({"name": "labels"})).await,
+        );
+        assert_eq!(
+            refused,
+            "entities of several kinds that this task may read are named `labels`: name its \
+             `kind` too, one of PROCESS, SYSTEM"
+        );
+    }
+    for (step, kind) in [("b3", "process"), ("b4", "system")] {
+        let read = receipt(
+            world
+                .dispatch(
+                    step,
+                    GraphImpact::ID,
+                    &json!({"kind": kind, "name": "labels"}),
+                )
+                .await,
+        );
+        assert_eq!(read["start"]["kind"], kind.to_ascii_uppercase());
+    }
+
+    // No kind holds it, or only above the run's class: the same words.
+    let words = |name: &str| {
+        format!(
+            "no entity named `{name}` that this task may read: check the name (the entity kinds \
+             are PROCESS, SYSTEM, TEAM)"
+        )
+    };
+    for (step, name) in [("c1", "Vault"), ("c2", "No such thing")] {
+        let refused = kept_reason(
+            &world,
+            world
+                .dispatch(step, GraphImpact::ID, &json!({"name": name}))
+                .await,
+        );
+        assert_eq!(refused, words(name));
+    }
+
+    // Two names of one entity, merged by the person, are one entity, not two.
+    let reader = world.database.reader().expect("reader");
+    let id = |kind: &str, name: &str| {
+        knowledge_entity_named(&reader, workspace, kind, name, DataClass::Internal)
+            .expect("read")
+            .expect("an entity")
+    };
+    merge_entities(
+        &world.database,
+        EntityMerge {
+            workspace,
+            id: EntityMergeId::new(&mut SystemIds),
+            kept: id("PROCESS", "Picking"),
+            merged: id("PROCESS", "Labels"),
+            by: "silviu".to_string(),
+            proposal: None,
+        },
+        event(),
+        NOW,
+    )
+    .expect("merged");
+    let kept = receipt(
+        world
+            .dispatch(
+                "d1",
+                GraphNeighbours::ID,
+                &json!({"kind": "PROCESS", "name": "Labels"}),
+            )
+            .await,
+    );
+    assert_eq!(kept["start"]["id"], around["start"]["id"]);
+}
+
+/// M9 T9.1, note 1 (gate Q25): `graph.neighbours` reads a relation kind in any ASCII case, and
+/// refuses one the schema does not declare with the schema's relation kinds.
+#[tokio::test]
+async fn q25_neighbours_reads_a_relation_kind_in_any_case_and_refuses_with_the_schemas_kinds() {
+    let world = world("graph-relation-kinds", Limits::default(), false);
+    let workspace = world.run.workspace;
+    enabled(&world, &systems_and_processes());
+    let systems = world.document(
+        workspace,
+        "file:systems.csv",
+        DataClass::Internal,
+        "process,system,team\nPicking,Scanner,Floor\n",
+    );
+    imported_relation(
+        &world,
+        workspace,
+        "NEEDS",
+        ("PROCESS", "Picking"),
+        ("SYSTEM", "Scanner"),
+        &systems,
+        2,
+    );
+    imported_relation(
+        &world,
+        workspace,
+        "RUN_BY",
+        ("PROCESS", "Picking"),
+        ("TEAM", "Floor"),
+        &systems,
+        2,
+    );
+    for (step, kinds) in [
+        ("r1", json!(["RUN_BY"])),
+        ("r2", json!(["run_by"])),
+        ("r3", json!(["Run_By", "RUN_BY"])),
+    ] {
+        let read = receipt(
+            world
+                .dispatch(
+                    step,
+                    GraphNeighbours::ID,
+                    &json!({"name": "Picking", "relation_kinds": kinds}),
+                )
+                .await,
+        );
+        let found = read["relations"].as_array().expect("relations");
+        assert_eq!(found.len(), 1, "{step}: {read}");
+        assert_eq!(found[0]["kind"], "RUN_BY", "{step}");
+    }
+    // Only ASCII letters change case: the long s is no `S`.
+    for (step, kind) in [("r4", "owns"), ("r5", "needſ"), ("r6", "run by")] {
+        let refused = kept_reason(
+            &world,
+            world
+                .dispatch(
+                    step,
+                    GraphNeighbours::ID,
+                    &json!({"name": "Picking", "relation_kinds": ["NEEDS", kind]}),
+                )
+                .await,
+        );
+        assert_eq!(
+            refused,
+            format!(
+                "`{kind}` is not a relation kind of the enabled knowledge schema: its relation \
+                 kinds are NEEDS, RUN_BY"
+            )
+        );
+    }
+}
+
+/// The kinds a refusal names after `words`, and how many more it says there are.
+fn kinds_after(text: &str, words: &str) -> (Vec<String>, usize) {
+    let rest = text
+        .split_once(words)
+        .unwrap_or_else(|| panic!("`{words}` in `{text}`"))
+        .1;
+    let rest = rest.split(')').next().expect("a list");
+    let (kinds, more) = match rest.split_once(" and ") {
+        Some((kinds, more)) => (
+            kinds,
+            more.split(' ')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("how many more: `{text}`")),
+        ),
+        None => (rest, 0),
+    };
+    (kinds.split(", ").map(str::to_string).collect(), more)
+}
+
+/// M9 T9.1, note 2 (gate Q25): a run keeps at most 500 characters of a refusal, so one that
+/// names a schema's kinds names as many whole kinds as fit and says how many more there are,
+/// also with the largest schema (50 entity kinds and 100 relation kinds of 48 characters), the
+/// longest kind and the longest name a call may give.
+#[tokio::test]
+async fn q25_a_refusal_names_whole_kinds_within_what_the_run_keeps() {
+    let world = world("graph-many-kinds", Limits::default(), false);
+    let workspace = world.run.workspace;
+    let long = |prefix: &str, n: usize| format!("{prefix}{n:03}_{}", "K".repeat(48 - 5));
+    let entity_kinds: Vec<String> = (0..50).map(|n| long("E", n)).collect();
+    let relation_kinds: Vec<String> = (0..100).map(|n| long("R", n)).collect();
+    assert!(entity_kinds.iter().all(|kind| kind.chars().count() == 48));
+    enabled(
+        &world,
+        &json!({
+            "name": "many",
+            "version": 1,
+            "description": "As many kinds, as long, as a schema may declare.",
+            "entity_kinds": entity_kinds.iter()
+                .map(|kind| json!({"kind": kind, "expects": []})).collect::<Vec<_>>(),
+            "relation_kinds": relation_kinds.iter().map(|kind| json!({
+                "kind": kind,
+                "ends": [[entity_kinds[0], entity_kinds[1]]],
+                "impact": "to_affects_from",
+                "says": "x",
+            })).collect::<Vec<_>>(),
+        })
+        .to_string(),
+    );
+    let table = world.document(
+        workspace,
+        "file:t.csv",
+        DataClass::Internal,
+        "from,to\na,b\n",
+    );
+    imported_relation(
+        &world,
+        workspace,
+        &relation_kinds[0],
+        (&entity_kinds[0], "a"),
+        (&entity_kinds[1], "b"),
+        &table,
+        2,
+    );
+    let (name, kind) = ("n".repeat(200), "q".repeat(100));
+    let mut step = 0;
+    for (tool, arguments, words, all) in [
+        (
+            GraphImpact::ID,
+            json!({"kind": kind, "name": "a"}),
+            "entity kinds are ",
+            &entity_kinds,
+        ),
+        (
+            GraphImpact::ID,
+            json!({"kind": entity_kinds[3], "name": name}),
+            "entity kinds are ",
+            &entity_kinds,
+        ),
+        (
+            GraphImpact::ID,
+            json!({"name": name}),
+            "entity kinds are ",
+            &entity_kinds,
+        ),
+        (
+            GraphImpact::ID,
+            json!({}),
+            "entity kinds are ",
+            &entity_kinds,
+        ),
+        (
+            GraphNeighbours::ID,
+            json!({"name": "a", "relation_kinds": [kind]}),
+            "relation kinds are ",
+            &relation_kinds,
+        ),
+    ] {
+        step += 1;
+        let refused = kept_reason(
+            &world,
+            world.dispatch(&format!("f{step}"), tool, &arguments).await,
+        );
+        assert!(
+            refused.chars().count() <= 500 && !refused.ends_with('…'),
+            "{step}: {} characters: {refused}",
+            refused.chars().count()
+        );
+        let (named, more) = kinds_after(&refused, words);
+        // What the call gave is repeated short enough to leave the kinds their room.
+        assert!(named.len() >= 4, "{step}: {refused}");
+        assert_eq!(named, all[..named.len()], "{step}: whole kinds: {refused}");
+        assert_eq!(named.len() + more, all.len(), "{step}: {refused}");
+    }
+}
+
+/// T9.1's second review, finding 1: a proposal that writes a known entity's name in another case
+/// gives it no second name: not to a model, nor to the check of an impact answer, which would
+/// otherwise read "it" in a summary as the department IT.
+#[tokio::test]
+async fn q25_a_proposed_spelling_of_a_known_name_is_told_to_no_run() {
+    let world = world("propose-spelling", Limits::default(), false);
+    let workspace = world.run.workspace;
+    enabled(&world, &systems_and_processes());
+    let systems = world.document(
+        workspace,
+        "file:systems.csv",
+        DataClass::Internal,
+        "process,system\nPicking,IT\n",
+    );
+    imported_relation(
+        &world,
+        workspace,
+        "NEEDS",
+        ("PROCESS", "Picking"),
+        ("SYSTEM", "IT"),
+        &systems,
+        2,
+    );
+    let notes = world.document(
+        workspace,
+        "file:notes.md",
+        DataClass::Internal,
+        "Picking needs it. The Reader too.\n",
+    );
+    receipt(
+        world
+            .dispatch(
+                "p0",
+                SourceRead::ID,
+                &json!({"source_id": notes, "start": 0}),
+            )
+            .await,
+    );
+    let source = json!({"source_id": notes, "passage": 0});
+    receipt(
+        world
+            .dispatch(
+                "p1",
+                RelationPropose::ID,
+                &json!({"entities": [
+                    {"kind": "SYSTEM", "name": "it", "source": source},
+                    {"kind": "SYSTEM", "name": "Reader", "source": source}
+                ]}),
+            )
+            .await,
+    );
+    let read = receipt(
+        world
+            .dispatch("p2", GraphImpact::ID, &json!({"name": "it"}))
+            .await,
+    );
+    assert_eq!(read["start"]["names"], json!(["IT"]));
+    let reader = world.database.reader().expect("reader");
+    let names: Vec<String> = RecordedGraph
+        .names(&reader, &world.run.fence.run.to_string())
+        .expect("names")
+        .into_iter()
+        .map(|read| read.name)
+        .collect();
+    for (name, told) in [("IT", true), ("it", false), ("Reader", true)] {
+        assert_eq!(names.contains(&name.to_string()), told, "{name}");
+    }
+}
+
+/// M9 T9.1, note 1 (gate Q25): `relation.propose` reads its kinds in any ASCII case, an
+/// entity's, a relation's and both ends', and records them as the schema writes them; a kind
+/// the schema does not declare is refused with the schema's kinds, and nothing is recorded.
+#[tokio::test]
+async fn q25_a_proposals_kinds_are_read_in_any_case_and_refused_with_the_schemas_kinds() {
+    let world = world("propose-kinds", Limits::default(), false);
+    let workspace = world.run.workspace;
+    enabled(&world, &systems_and_processes());
+    let notes = world.document(
+        workspace,
+        "file:notes.md",
+        DataClass::Internal,
+        "Picking needs the Scanner. The Scanner is also called the Reader.\n",
+    );
+    receipt(
+        world
+            .dispatch(
+                "p0",
+                SourceRead::ID,
+                &json!({"source_id": notes, "start": 0}),
+            )
+            .await,
+    );
+    let source = json!({"source_id": notes, "passage": 0});
+    let call = |process: &str, system: &str, needs: &str| {
+        json!({
+            "entities": [
+                {"kind": process, "name": "Picking", "source": source},
+                {"kind": "System", "name": "Scanner", "source": source},
+                {"kind": "SYSTEM", "name": "Reader", "source": source}
+            ],
+            "relations": [{
+                "kind": needs,
+                "from": {"kind": "PROCESS", "name": "Picking"},
+                "to": {"kind": system, "name": "Scanner"},
+                "sources": [source]
+            }],
+            "merges": [{
+                "one": {"kind": system, "name": "Scanner"},
+                "other": {"kind": "system", "name": "Reader"},
+                "sources": [source]
+            }]
+        })
+    };
+    let refused = kept_reason(
+        &world,
+        world
+            .dispatch(
+                "p1",
+                RelationPropose::ID,
+                &call("workflow", "system", "uses"),
+            )
+            .await,
+    );
+    for words in [
+        "entity 1: `WORKFLOW` is not an entity kind of the enabled schema (entity kinds: \
+         PROCESS, SYSTEM, TEAM)",
+        "relation 1: `USES` is not a relation kind of the enabled schema (relation kinds: \
+         NEEDS, RUN_BY)",
+    ] {
+        assert!(refused.contains(words), "`{words}` in `{refused}`");
+    }
+    assert_eq!(world.count("SELECT COUNT(*) FROM entities"), 0);
+    let done = receipt(
+        world
+            .dispatch(
+                "p2",
+                RelationPropose::ID,
+                &call("process", "system", "Needs"),
+            )
+            .await,
+    );
+    assert_eq!(done["entities"], 3);
+    assert_eq!(done["merges"].as_array().expect("merges").len(), 1);
+    assert_eq!(
+        world.count("SELECT COUNT(*) FROM entities WHERE kind IN ('PROCESS', 'SYSTEM')"),
+        3
+    );
+    assert_eq!(
+        world.count("SELECT COUNT(*) FROM entity_relations WHERE kind = 'NEEDS'"),
+        1
     );
 }

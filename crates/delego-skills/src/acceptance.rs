@@ -12,8 +12,8 @@
 //! chain is checked by the ledger, next to this (`ctl run check`).
 
 use crate::evals::{
-    Failure, IMPACT_SKILL, PLAN_SKILL, PROPOSE_SKILL, Reads, RecordedRelation, TABLE_SKILL,
-    judge_impact, judge_output, judge_proposals, shape_problem,
+    Failure, IMPACT_SKILL, ImpactRecord, PLAN_SKILL, PROPOSE_SKILL, Reads, RecordedName,
+    RecordedRelation, TABLE_SKILL, judge_impact, judge_output, judge_proposals, shape_problem,
 };
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -110,13 +110,58 @@ fn json_written(connection: &Connection, run: &str) -> Result<Vec<Vec<u8>>, Stri
     Ok(hashes)
 }
 
+/// What the entity layer records now, as run `run` may read it: its workspace, at most its data
+/// class. This crate does not depend on the ledger, which holds those rules (architecture.md
+/// §6); `delego_tools::builtin::RecordedGraph` reads it through the same functions the run's
+/// graph tools do (M9 T9.1).
+pub trait EntityLayer {
+    /// Whether the run knows entity `id` by more than proposals, so that a chain of impact may
+    /// start from it.
+    fn known(&self, connection: &Connection, run: &str, id: &str) -> Result<bool, String>;
+
+    /// Every entity's name the run may see.
+    fn names(&self, connection: &Connection, run: &str) -> Result<Vec<RecordedName>, String>;
+}
+
+/// The ledger as [`judge_impact`] reads it for one run.
+pub struct RunRecord<'a> {
+    pub connection: &'a Connection,
+    pub run: &'a str,
+    pub layer: &'a dyn EntityLayer,
+}
+
+impl ImpactRecord for RunRecord<'_> {
+    fn relation(&self, id: &str) -> Result<Option<RecordedRelation>, String> {
+        recorded_relation(self.connection, self.run, id)
+    }
+
+    fn known(&self, id: &str) -> Result<bool, String> {
+        self.layer.known(self.connection, self.run, id)
+    }
+
+    fn names(&self) -> Result<Vec<RecordedName>, String> {
+        self.layer.names(self.connection, self.run)
+    }
+}
+
 /// Every way the run falls short of its skill's acceptance; empty when it passes. `data_dir`
-/// holds the content store (`artifacts/<aa>/<hash>`).
+/// holds the content store (`artifacts/<aa>/<hash>`); `layer` reads the entity layer for an
+/// impact run.
+///
+/// The result is computed each time it is asked for, under the rules of this build and from the
+/// ledger as it is now: an old run is judged as a new one would be (Silviu, 18 Dec 2026, M9
+/// T9.1). The run's events are never changed by it.
 pub fn check_run(
     connection: &Connection,
     data_dir: &Path,
     run: &str,
+    layer: &dyn EntityLayer,
 ) -> Result<Vec<String>, String> {
+    // One read transaction: what a check compares is one instant's, as a graph tool's answer is.
+    let snapshot = connection
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    let connection: &Connection = &snapshot;
     let mut problems = Vec::new();
     let pinned: Option<String> = connection
         .query_row(
@@ -194,6 +239,7 @@ pub fn check_run(
             run,
             &used,
             &skill_tools,
+            layer,
         )?);
         return Ok(problems);
     }
@@ -320,6 +366,7 @@ fn impact_problems(
     run: &str,
     used: &[String],
     skill_tools: &[String],
+    layer: &dyn EntityLayer,
 ) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     let hashes = json_written(connection, run)?;
@@ -336,25 +383,19 @@ fn impact_problems(
     };
     let computed = impact_receipts(connection, run)?;
     let question = run_question(connection, run)?;
-    let unreadable = std::cell::RefCell::new(None);
-    let recorded = |id: &str| match recorded_relation(connection, run, id) {
-        Ok(found) => found,
-        Err(error) => {
-            unreadable.borrow_mut().get_or_insert(error);
-            None
-        }
+    let record = RunRecord {
+        connection,
+        run,
+        layer,
     };
     let failures = judge_impact(
         answer.as_deref(),
         &question,
         &computed,
-        &recorded,
+        &record,
         used,
         skill_tools,
-    );
-    if let Some(error) = unreadable.into_inner() {
-        return Err(error);
-    }
+    )?;
     for failure in &failures {
         problems.push(format!("rubric: {}", failure.as_str()));
     }

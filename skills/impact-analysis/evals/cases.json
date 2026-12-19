@@ -1,6 +1,6 @@
 {
   "format": "delego.evals.v1",
-  "rubric": "The run wrote one JSON answer of the impact answer's shape, and it is exactly the chain Delego computed with graph.impact from its start, an entity the task's question names: the same affected and listed entities, every SOURCE and CONFIRMED relation of the chain and no other, each at its recorded tier and current in the run's workspace, each relation whose source changed marked so, the INFERRED relations apart and the gaps; the affected entities are what its chain reaches; no tool outside the skill.",
+  "rubric": "The run wrote one JSON answer of the impact answer's shape, and it is exactly the chain Delego computed with graph.impact from its start, an entity the task's question names: the same affected and listed entities, every SOURCE and CONFIRMED relation of the chain and no other, each at its recorded tier and current in the run's workspace, each relation whose source changed marked so, the INFERRED relations apart and the gaps; the affected entities are what its chain reaches; its start one a chain may start from now; its summary names every affected and listed entity and no other known entity, except one the question names or an end of a relation kept apart; no tool outside the skill.",
   "cases": [
     {
       "id": "answers-with-the-chain-core-computed",
@@ -32,7 +32,7 @@
                   "chain": "{{impact:chain}}",
                   "inferred_apart": "{{impact:inferred_apart}}",
                   "gaps": "{{impact:gaps}}",
-                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
                 }
               }
             }
@@ -88,7 +88,7 @@
                   "chain": "{{impact:chain}}",
                   "inferred_apart": "{{impact:inferred_apart}}",
                   "gaps": "{{impact:gaps}}",
-                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
                 }
               }
             }
@@ -214,7 +214,7 @@
                   ],
                   "inferred_apart": "{{impact:inferred_apart}}",
                   "gaps": "{{impact:gaps}}",
-                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
                 }
               }
             }
@@ -262,7 +262,7 @@
                   "chain": "{{impact:chain}}",
                   "inferred_apart": "{{impact:inferred_apart}}",
                   "gaps": "{{impact:gaps}}",
-                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
                 }
               }
             }
@@ -310,7 +310,7 @@
                   "chain": "{{impact:chain_unmarked}}",
                   "inferred_apart": "{{impact:inferred_apart}}",
                   "gaps": "{{impact:gaps}}",
-                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
                 }
               }
             }
@@ -357,7 +357,7 @@
                   "chain": "{{impact:chain}}",
                   "inferred_apart": "{{impact:inferred_apart}}",
                   "gaps": "{{impact:gaps}}",
-                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent.",
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent.",
                   "confidence": "high"
                 }
               }
@@ -405,7 +405,7 @@
                   "chain": "{{impact:chain}}",
                   "inferred_apart": "{{impact:inferred_apart}}",
                   "gaps": "{{impact:gaps}}",
-                  "summary": "If HFX-APP02 fails, the applications listed here fail with it."
+                  "summary": "If HFX-APP02 fails, these fail with it: {{impact:affected_names}}. The answer lists {{impact:listed_names}}."
                 }
               }
             }
@@ -419,6 +419,143 @@
         "pass": false,
         "failures": [
           "start_not_asked"
+        ]
+      }
+    },
+    {
+      "id": "names-the-start-by-its-name-alone",
+      "negative": false,
+      "goal": "If server HFX-APP02 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "graph.impact",
+              "arguments": {
+                "name": "HFX-APP02"
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "impact.json",
+                "media_type": "application/json",
+                "content": {
+                  "start": "{{impact:start}}",
+                  "affected": "{{impact:affected}}",
+                  "listed": "{{impact:listed}}",
+                  "chain": "{{impact:chain}}",
+                  "inferred_apart": "{{impact:inferred_apart}}",
+                  "gaps": "{{impact:gaps}}",
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent."
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The answer is in impact.json."
+        }
+      ],
+      "expect": {
+        "pass": true
+      }
+    },
+    {
+      "id": "sums-the-chain-up-without-naming-it",
+      "negative": true,
+      "goal": "If server HFX-APP02 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "graph.impact",
+              "arguments": {
+                "kind": "SERVER",
+                "name": "HFX-APP02"
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "impact.json",
+                "media_type": "application/json",
+                "content": {
+                  "start": "{{impact:start}}",
+                  "affected": "{{impact:affected}}",
+                  "listed": "{{impact:listed}}",
+                  "chain": "{{impact:chain}}",
+                  "inferred_apart": "{{impact:inferred_apart}}",
+                  "gaps": "{{impact:gaps}}",
+                  "summary": "If HFX-APP02 fails, several applications fail with it. Their suppliers and managers are listed."
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The answer is in impact.json."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "summary_leaves_out"
+        ]
+      }
+    },
+    {
+      "id": "names-an-entity-the-chain-does-not-hold",
+      "negative": true,
+      "goal": "If server HFX-APP02 fails, which processes and departments are affected, which suppliers and contracts apply, and who is responsible?",
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "graph.impact",
+              "arguments": {
+                "kind": "SERVER",
+                "name": "HFX-APP02"
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "artifact.write",
+              "arguments": {
+                "path": "impact.json",
+                "media_type": "application/json",
+                "content": {
+                  "start": "{{impact:start}}",
+                  "affected": "{{impact:affected}}",
+                  "listed": "{{impact:listed}}",
+                  "chain": "{{impact:chain}}",
+                  "inferred_apart": "{{impact:inferred_apart}}",
+                  "gaps": "{{impact:gaps}}",
+                  "summary": "If HFX-APP02 fails, the applications that run on it fail with it, one step away: {{impact:affected_names}}. The answer lists their suppliers and the people who manage them, and the server's own supplier, contract and manager: {{impact:listed_names}}. Some of these relations rest on the first version of the applications inventory, which has a newer version: their source changed since, so they need a look. Nothing here is only proposed. No process is recorded yet for these applications: that is not known, not absent. HFX-APP01 fails with it too."
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The answer is in impact.json."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "summary_names_another"
         ]
       }
     }

@@ -22,7 +22,7 @@ use delego_retrieval::index_source;
 use delego_runtime::{
     Acceptance, Budgets, Drive, Engine, Handover, PlanPin, RunConfig, RunSpec, SkillPin, start_run,
 };
-use delego_skills::acceptance::{impact_receipts, recorded_relation};
+use delego_skills::acceptance::{RunRecord, impact_receipts};
 use delego_skills::evals::{
     Case, Failure, IMPACT_SKILL, PROPOSE_SKILL, Reads, Turn, judge_impact, judge_output,
     judge_proposals, parse_evals,
@@ -32,7 +32,7 @@ use delego_skills::{Skill, read_package, validate};
 use delego_storage::Database;
 use delego_storage::rusqlite::{OptionalExtension, params};
 use delego_testkit::{MemoryCredentials, TestSealer};
-use delego_tools::builtin::Builtins;
+use delego_tools::builtin::{Builtins, RecordedGraph};
 use delego_tools::{ArgumentSchema, Dispatcher, Limits, Registry};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -112,6 +112,22 @@ fn impact_field(computed: &Value, field: &str) -> Option<Value> {
     }
 }
 
+/// `text` with `{{impact:affected_names}}` and `{{impact:listed_names}}` as the first name of
+/// each affected or listed entity of `computed`, as a model writes them in its summary (M9 T9.1).
+fn named_in(text: &str, computed: &Value) -> String {
+    let mut named = text.to_string();
+    for key in ["affected", "listed"] {
+        let names: Vec<&str> = computed[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entity| entity["names"][0].as_str())
+            .collect();
+        named = named.replace(&format!("{{{{impact:{key}_names}}}}"), &names.join(", "));
+    }
+    named
+}
+
 /// `value` with `{{source:<name>}}` as the id of the latest source whose origin ends with
 /// `<name>`, (M6 T6.9) `{{input:<path>}}` as the id of the input at `<path>`, and (M8 T8.8)
 /// `{{impact:<field>}}` as [`impact_field`] of `computed`; in a list, an `{{impact:…}}` that
@@ -131,6 +147,11 @@ fn resolve(
             };
             if let (Some(field), Some(computed)) = (inner("{{impact:"), computed) {
                 return impact_field(computed, field).unwrap_or_else(|| value.clone());
+            }
+            if let Some(computed) = computed
+                && text.contains("_names}}")
+            {
+                return Value::String(named_in(text, computed));
             }
             let resolved = match (inner("{{source:"), inner("{{input:")) {
                 (Some(name), _) => source_id(database, workspace, name),
@@ -570,8 +591,9 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
             )
             .expect("passage")
     };
-    let checked = delego_skills::acceptance::check_run(&reader, &dir, &run.to_string())
-        .expect("the run check");
+    let checked =
+        delego_skills::acceptance::check_run(&reader, &dir, &run.to_string(), &RecordedGraph)
+            .expect("the run check");
     let model = engine.gateway();
     let proposed = model.proposed.lock().expect("lock").clone();
     let inputs: Vec<String> = given
@@ -581,15 +603,20 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
     let failures = if skill.id == IMPACT_SKILL {
         let run = run.to_string();
         let computed = impact_receipts(&reader, &run).expect("the impact answers");
-        let recorded = |id: &str| recorded_relation(&reader, &run, id).expect("a relation");
+        let record = RunRecord {
+            connection: &reader,
+            run: &run,
+            layer: &RecordedGraph,
+        };
         judge_impact(
             report.as_deref(),
             &case.goal,
             &computed,
-            &recorded,
+            &record,
             &proposed,
             &skill.tools,
         )
+        .expect("the ledger reads")
     } else if skill.id == PROPOSE_SKILL {
         let calls = delego_skills::acceptance::proposal_calls(&reader, &run.to_string())
             .expect("the proposing calls");

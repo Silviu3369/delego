@@ -23,8 +23,9 @@ use delego_ledger::{
     RelationCorrection, RelationStatement, Statement, Tier, ToolIdentity, activate,
     add_knowledge_schema, begin_attempt, claim, confirm_relations, correct_relation, create_run,
     create_workspace, enable_knowledge_schema, end_attempt, knowledge_entity_named,
-    knowledge_impact, knowledge_neighbours, knowledge_relations, merge_entities, propose,
-    propose_knowledge, reject_relation, state_entity, state_relation, undo_merge,
+    knowledge_impact, knowledge_known, knowledge_names, knowledge_neighbours, knowledge_reader_of,
+    knowledge_relations, merge_entities, propose, propose_knowledge, reject_relation, state_entity,
+    state_relation, undo_merge,
 };
 use delego_policy::{Basis, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -1231,6 +1232,168 @@ fn q25_an_entity_is_found_by_a_name_the_reader_may_see() {
             .expect("read"),
         Some(theirs)
     );
+}
+
+/// M9 T9.1 (gate Q25): the check of an impact answer reads the entity layer as the answer's run
+/// may: its workspace, at most its class and never SECRET. What the run may not see is neither
+/// named nor known to it; an entity known only from proposals is named, and not known.
+#[test]
+fn q25_an_answers_check_reads_the_entity_layer_as_its_run_may() {
+    let f = halvren("check-reads");
+    let theirs = f.entity_in(f.other, "SERVER", "HFX-ZZ01", "theirs-v1", 3);
+    let secret_run = new_run(&f.database, f.workspace, "SECRET").run;
+    let reader = f.reader();
+    let reads = |run: RunId| knowledge_reader_of(&reader, &run.to_string()).expect("read");
+    for (run, class) in [
+        (f.internal_run, DataClass::Internal),
+        (f.confidential_run, DataClass::Confidential),
+        (secret_run, DataClass::Confidential),
+    ] {
+        assert_eq!(reads(run), Some((f.workspace, class)));
+    }
+    assert_eq!(reads(RunId::new(&mut SystemIds)), None);
+
+    let names = |ceiling| knowledge_names(&reader, f.workspace, ceiling).expect("read");
+    let (internal, confidential) = (names(DataClass::Internal), names(DataClass::Confidential));
+    let spelled = |names: &[delego_ledger::EntityNameRead]| -> Vec<String> {
+        names.iter().map(|read| read.name.clone()).collect()
+    };
+    assert!(spelled(&confidential).contains(&"Payroll Hub".to_string()));
+    for (name, shown) in [
+        ("Payroll Hub", false),
+        ("HFX-ZZ01", false),
+        ("HFX-APP01", true),
+        ("Fleet Tracker", true),
+        ("Dispatch", true),
+    ] {
+        let times = spelled(&internal).iter().filter(|n| *n == name).count();
+        assert_eq!(times, usize::from(shown), "{name}");
+    }
+    // Stated at two classes, by a table and by a CONFIDENTIAL run, a name is still told once.
+    let portal = spelled(&confidential);
+    assert_eq!(portal.iter().filter(|n| *n == "Customer Portal").count(), 1);
+    // Another spelling of a name that a table or the person gave adds none when it is only
+    // proposed, nor when the person confirms it beside a table's (T9.1's second review): "it"
+    // proposed is no name of IT. One the reader may not see hides no other.
+    let spellings = |kind: &str, name: &str, ceiling| -> Vec<String> {
+        let start = f.id(kind, name);
+        let around = f.neighbours(&start, 1, &[], &[], ceiling).expect("seen");
+        let own = around.start.spellings();
+        own.iter().map(|name| name.to_string()).collect()
+    };
+    let internal_run = f.internal_run;
+    f.proposed(
+        internal_run,
+        "SUPPORTS",
+        ("APPLICATION", "freightdesk"),
+        ("PROCESS", "DISPATCH"),
+        "notes-v1",
+        5,
+    );
+    f.confirmed(
+        internal_run,
+        "SUPPORTS",
+        ("APPLICATION", "customer portal"),
+        ("PROCESS", "order intake"),
+        "notes-v1",
+        5,
+    );
+    f.proposed(
+        internal_run,
+        "SUPPORTS",
+        ("APPLICATION", "payroll hub"),
+        ("PROCESS", "Dispatch"),
+        "notes-v1",
+        5,
+    );
+    // Of forms that are only proposed, the first counts: a later proposal adds none (T9.1's third
+    // review), also when the person confirmed a relation of the entity and not its name.
+    propose_knowledge(
+        &f.database,
+        KnowledgeProposal {
+            workspace: f.workspace,
+            run: internal_run,
+            key: "a-later-spelling".to_string(),
+            entities: vec![ProposedEntity {
+                kind: "APPLICATION".to_string(),
+                name: "FLEET TRACKER".to_string(),
+                source: passage("notes-v1", 5),
+            }],
+            relations: Vec::new(),
+            merges: Vec::new(),
+        },
+        SystemIds,
+        at(1),
+    )
+    .expect("proposed");
+    let (internal, confidential) = (names(DataClass::Internal), names(DataClass::Confidential));
+    for (kind, name, seen, all) in [
+        ("APPLICATION", "Fleet Tracker", vec!["Fleet Tracker"], None),
+        ("APPLICATION", "FreightDesk", vec!["FreightDesk"], None),
+        ("PROCESS", "Dispatch", vec!["Dispatch"], None),
+        (
+            "APPLICATION",
+            "Customer Portal",
+            vec!["Customer Portal"],
+            None,
+        ),
+        // Both the person's.
+        (
+            "PROCESS",
+            "Order intake",
+            vec!["Order intake", "order intake"],
+            None,
+        ),
+        // Its name is CONFIDENTIAL; the INTERNAL run's own proposal is all its class may see.
+        (
+            "APPLICATION",
+            "Payroll Hub",
+            vec!["payroll hub"],
+            Some(vec!["Payroll Hub"]),
+        ),
+    ] {
+        let id = f.id(kind, name);
+        let all = all.unwrap_or_else(|| seen.clone());
+        for (read, ceiling, expected) in [
+            (&internal, DataClass::Internal, seen),
+            (&confidential, DataClass::Confidential, all),
+        ] {
+            let mut told: Vec<&str> = read
+                .iter()
+                .filter(|read| read.entity == id)
+                .map(|read| read.name.as_str())
+                .collect();
+            told.sort_unstable();
+            assert_eq!(told, expected, "{name}");
+            let mut own = spellings(kind, name, ceiling);
+            own.sort_unstable();
+            assert_eq!(own, expected, "{name}");
+        }
+    }
+    // A merged entity's name is read as the one kept's.
+    let kept = f.id("SUPPLIER", "Nordvik Hosting");
+    let merged = internal
+        .iter()
+        .find(|read| read.name == "Nordvik Hosting Ltd.")
+        .expect("the merged name");
+    assert_eq!(merged.read_as, kept);
+    assert_ne!(merged.entity, kept);
+
+    let payroll = f.id("APPLICATION", "Payroll Hub");
+    let known =
+        |id: &str, ceiling| knowledge_known(&reader, f.workspace, id, ceiling).expect("read");
+    for (id, at_internal, at_confidential) in [
+        (f.id("SERVER", "HFX-APP01"), true, true),
+        (f.id("PROCESS", "Dispatch"), true, true),
+        (merged.entity.clone(), true, true),
+        (f.id("APPLICATION", "Fleet Tracker"), false, false),
+        (payroll, false, true),
+        (theirs, false, false),
+        ("no-such-entity".to_string(), false, false),
+    ] {
+        assert_eq!(known(&id, DataClass::Internal), at_internal, "{id}");
+        assert_eq!(known(&id, DataClass::Confidential), at_confidential, "{id}");
+    }
 }
 
 /// The impact of a start as names: affected by kind, listed, gaps as "entity missing kind",

@@ -39,7 +39,7 @@ use delego_skills::package::hex;
 use delego_skills::{Skill, read_package, validate};
 use delego_storage::Database;
 use delego_testkit::{MemoryCredentials, TestSealer};
-use delego_tools::builtin::Builtins;
+use delego_tools::builtin::{Builtins, RecordedGraph};
 use delego_tools::{Dispatcher, Limits, Registry};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -87,6 +87,12 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
+/// How a summary differs from the one the skill asks for.
+enum Said {
+    Also(String),
+    LeavingOut(String),
+}
+
 /// One model turn of a run.
 enum Turn {
     /// Tool calls, each a tool and its arguments.
@@ -94,6 +100,8 @@ enum Turn {
     /// `artifact.write` of the run's last `graph.impact` answer, copied as the skill says; with
     /// `true`, its INFERRED relations moved into the chain as if they were confirmed.
     CopyImpact(bool),
+    /// The same copy, its summary followed by this text, or with one entity left out of it.
+    CopyImpactSaying(Said),
     Text(String),
 }
 
@@ -142,10 +150,29 @@ fn copied(computed: &Value, inferred_in_chain: bool) -> Value {
         "chain": chain,
         "inferred_apart": apart,
         "gaps": computed["gaps"],
-        "summary": "What fails with the start, in steps; the suppliers, contracts and people \
-                    responsible; the relations only proposed; those whose source changed; and \
-                    what is not known.",
+        "summary": summary_of(computed),
     })
+}
+
+/// The answer in words, as the skill asks: every affected and listed entity by its first name.
+fn summary_of(computed: &Value) -> String {
+    let names = |key: &str| -> String {
+        computed[key]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|entity| strings(&entity["names"])[0].clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "What fails with {}, in steps: {}. The suppliers, contracts and people responsible: {}. \
+         Some relations are only proposed, some rest on a source that changed, and some things \
+         are not known.",
+        strings(&computed["start"]["names"])[0],
+        names("affected"),
+        names("listed")
+    )
 }
 
 impl Script {
@@ -174,14 +201,25 @@ impl Script {
                 StreamEvent::Finished(FinishReason::Stop),
             ],
             Turn::Calls(calls) => Self::calls(calls, number),
-            Turn::CopyImpact(inferred_in_chain) => {
+            Turn::CopyImpact(_) | Turn::CopyImpactSaying(_) => {
                 let run = self.run.lock().expect("lock").clone().expect("a run");
                 let reader = self.database.reader().expect("reader");
                 let computed = impact_receipts(&reader, &run)
                     .expect("receipts")
                     .pop()
                     .expect("a graph.impact answer");
-                let answer = copied(&computed, inferred_in_chain);
+                let mut answer = copied(&computed, matches!(turn, Turn::CopyImpact(true)));
+                let summary = text_of(&answer, "summary");
+                match turn {
+                    Turn::CopyImpactSaying(Said::Also(text)) => {
+                        answer["summary"] = json!(format!("{summary} {text}"));
+                    }
+                    Turn::CopyImpactSaying(Said::LeavingOut(name)) => {
+                        assert!(summary.contains(&name), "`{name}` in `{summary}`");
+                        answer["summary"] = json!(summary.replace(&name, "one more"));
+                    }
+                    _ => {}
+                }
                 Self::calls(
                     vec![(
                         "artifact.write".to_string(),
@@ -731,7 +769,8 @@ async fn propose(world: &World, skill: &Skill, relations: &[&Prose]) {
             .await;
         assert_eq!(drive, Drive::Succeeded, "{document}");
         let reader = world.database.reader().expect("reader");
-        let problems = check_run(&reader, &world.dir, &run.to_string()).expect("check");
+        let problems =
+            check_run(&reader, &world.dir, &run.to_string(), &RecordedGraph).expect("check");
         if !problems.is_empty() {
             let sent = format!("{:?}", world.script().requests.lock().expect("lock").last());
             let messages = sent.split("tools:").next().unwrap_or_default();
@@ -1092,6 +1131,76 @@ fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
     a.intersection(b).count() as f64 / union as f64
 }
 
+/// M9 T9.1, note 4 (Silviu, 18 Dec 2026), on W5's end state: the summary is checked with the
+/// names the ledger records. One that leaves out an affected entity, or names another one the
+/// run may see, fails its check; a name only CONFIDENTIAL documents hold (`withheld`), which an
+/// INTERNAL run could only guess, is not told by a failure.
+async fn a_summary_names_the_answers_entities(
+    world: &World,
+    impact: &Skill,
+    questions: &[Value],
+    withheld: &BTreeSet<String>,
+) {
+    let question = questions
+        .iter()
+        .find(|q| {
+            q["class"] == "INTERNAL"
+                && text_of(q, "text").contains("HFX-APP02")
+                && !q["answer"]["affected"]["APPLICATION"].is_null()
+        })
+        .expect("an INTERNAL question about HFX-APP02");
+    let ask = json!({"name": "HFX-APP02"});
+    let reader = world.database.reader().expect("reader");
+    let secret_name = withheld
+        .iter()
+        .find(|name| {
+            world.truth.by_name.iter().any(|((kind, _), _)| {
+                let seen = |class| {
+                    knowledge_entity_named(&reader, world.workspace, kind, name, class)
+                        .expect("read")
+                        .is_some()
+                };
+                seen(DataClass::Confidential) && !seen(DataClass::Internal)
+            })
+        })
+        .expect("an entity only CONFIDENTIAL documents name")
+        .clone();
+    drop(reader);
+    let app = {
+        let affected = &question["answer"]["affected"]["APPLICATION"];
+        world.truth.entities[&strings(affected)[0]].1[0].clone()
+    };
+    for (said, expected) in [
+        (
+            Said::LeavingOut(app),
+            vec!["rubric: summary_leaves_out".to_string()],
+        ),
+        (
+            Said::Also("HFX-APP01 fails too.".to_string()),
+            vec!["rubric: summary_names_another".to_string()],
+        ),
+        (Said::Also(format!("{secret_name} too.")), Vec::new()),
+    ] {
+        let (run, drive) = world
+            .run(
+                impact,
+                "INTERNAL",
+                &text_of(question, "text"),
+                vec![
+                    Turn::Calls(vec![("graph.impact".to_string(), ask.clone())]),
+                    Turn::CopyImpactSaying(said),
+                    Turn::Text("The answer is in impact.json.".to_string()),
+                ],
+            )
+            .await;
+        assert_eq!(drive, Drive::Succeeded);
+        let reader = world.database.reader().expect("reader");
+        let problems =
+            check_run(&reader, &world.dir, &run.to_string(), &RecordedGraph).expect("check");
+        assert_eq!(problems, expected);
+    }
+}
+
 /// M8 T8.9's live run (Silviu, 14 Dec 2026), on W5's end state: a model proposed "StockPilot
 /// SUPPORTS Label Printing" with Label Printing as a PROCESS, and the person rejected it. Asked
 /// "If Label Printing is down", the Analyst started from that PROCESS; its chain said nothing
@@ -1137,7 +1246,7 @@ async fn only_proposed_starts_are_refused(world: &World, impact: &Skill, questio
         .await;
     assert_eq!(drive, Drive::Succeeded);
     let reader = world.database.reader().expect("reader");
-    let problems = check_run(&reader, &world.dir, &run.to_string()).expect("check");
+    let problems = check_run(&reader, &world.dir, &run.to_string(), &RecordedGraph).expect("check");
     assert!(problems.is_empty(), "{problems:?}");
     let process = knowledge_entity_named(
         &reader,
@@ -1158,6 +1267,44 @@ async fn only_proposed_starts_are_refused(world: &World, impact: &Skill, questio
     .into_iter()
     .find(|relation| relation.to == process && relation.status == RelationStatus::Current)
     .expect("the proposal");
+    let question = questions
+        .iter()
+        .find(|q| text_of(q, "id") == "q042")
+        .expect("q042");
+    let from_the_process = json!({"kind": "process", "name": "Label Printing"});
+
+    // M9 T9.1, note 5: while the person holds the relation confirmed, a chain may start from the
+    // PROCESS, and the run that answered from it passes its check.
+    let wrong = confirm_relations(
+        &world.database,
+        world.workspace,
+        &[wrong.id],
+        SystemIds,
+        "silviu",
+        event(),
+        world.clock.now(),
+    )
+    .expect("confirmed")
+    .pop()
+    .expect("the confirmed version");
+    let (old_run, drive) = world
+        .run(
+            impact,
+            "INTERNAL",
+            &text_of(question, "text"),
+            vec![
+                Turn::Calls(vec![("graph.impact".to_string(), from_the_process.clone())]),
+                Turn::CopyImpact(false),
+                Turn::Text("The answer is in impact.json.".to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(drive, Drive::Succeeded);
+    let old_check = || {
+        let reader = world.database.reader().expect("reader");
+        check_run(&reader, &world.dir, &old_run.to_string(), &RecordedGraph).expect("check")
+    };
+    assert_eq!(old_check(), Vec::<String>::new());
     reject_relation(
         &world.database,
         world.workspace,
@@ -1167,17 +1314,15 @@ async fn only_proposed_starts_are_refused(world: &World, impact: &Skill, questio
         world.clock.now(),
     )
     .expect("rejected");
+    // Rejected, it is known only from proposals: the old run is judged under that rule too, from
+    // the same recorded answer (Silviu, 18 Dec 2026).
+    assert_eq!(old_check(), ["rubric: start_only_proposed"]);
 
-    let question = questions
-        .iter()
-        .find(|q| text_of(q, "id") == "q042")
-        .expect("q042");
     let refused = "no chain of impact starts from this PROCESS: no name of it that this reader \
                    may see was imported, and no relation of it that this reader may see is \
                    imported or confirmed now. The entity asked about may be of another kind (the \
                    entity kinds are SERVER, APPLICATION, PROCESS, DEPARTMENT, SUPPLIER, CONTRACT, \
                    PERSON)";
-    let from_the_process = json!({"kind": "process", "name": "Label Printing"});
     // The model reads the refusal and asks again with another kind: the truth's answer.
     let (run, drive) = world
         .run(
@@ -1200,7 +1345,7 @@ async fn only_proposed_starts_are_refused(world: &World, impact: &Skill, questio
     assert!(sent.contains(refused), "the model is told why");
     let reader = world.database.reader().expect("reader");
     assert!(
-        check_run(&reader, &world.dir, &run.to_string())
+        check_run(&reader, &world.dir, &run.to_string(), &RecordedGraph)
             .expect("check")
             .is_empty()
     );
@@ -1245,7 +1390,7 @@ async fn only_proposed_starts_are_refused(world: &World, impact: &Skill, questio
         .await;
     assert_eq!(drive, Drive::Succeeded);
     let reader = world.database.reader().expect("reader");
-    let problems = check_run(&reader, &world.dir, &run.to_string()).expect("check");
+    let problems = check_run(&reader, &world.dir, &run.to_string(), &RecordedGraph).expect("check");
     assert!(
         problems.iter().any(|p| p == "rubric: impact_not_read"),
         "{problems:?}"
@@ -1320,7 +1465,8 @@ async fn q26_w5s_impact_questions_are_answered_exactly_and_q25_never_with_confid
             .await;
         assert_eq!(drive, Drive::Succeeded, "{id}");
         let reader = world.database.reader().expect("reader");
-        let problems = check_run(&reader, &world.dir, &run.to_string()).expect("check");
+        let problems =
+            check_run(&reader, &world.dir, &run.to_string(), &RecordedGraph).expect("check");
         assert!(
             problems.is_empty(),
             "{id}: the run check finds nothing: {problems:?}"
@@ -1406,7 +1552,7 @@ async fn q26_w5s_impact_questions_are_answered_exactly_and_q25_never_with_confid
         .await;
     assert_eq!(drive, Drive::Succeeded);
     let reader = world.database.reader().expect("reader");
-    let problems = check_run(&reader, &world.dir, &run.to_string()).expect("check");
+    let problems = check_run(&reader, &world.dir, &run.to_string(), &RecordedGraph).expect("check");
     for wanted in [
         "rubric: inferred_in_chain",
         "rubric: chain_not_as_recorded",
@@ -1418,6 +1564,7 @@ async fn q26_w5s_impact_questions_are_answered_exactly_and_q25_never_with_confid
         );
     }
 
+    a_summary_names_the_answers_entities(&world, &impact, &questions, &withheld).await;
     only_proposed_starts_are_refused(&world, &impact, &questions).await;
     println!(
         "W5: end state built in {built:?}; {} questions answered in {:?}",

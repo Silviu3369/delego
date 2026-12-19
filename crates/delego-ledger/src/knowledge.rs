@@ -25,7 +25,7 @@
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge_read::{entity_visible, read_relation, resolve};
-use crate::knowledge_schema::{KnowledgeSchema, parse_knowledge_schema};
+use crate::knowledge_schema::{KnowledgeSchema, parse_knowledge_schema, repeated};
 use crate::relations::{PassagesRead, passages_returned};
 use delego_domain::text::{is_blank, is_invisible};
 use delego_domain::{
@@ -232,6 +232,16 @@ pub struct SchemaRecord {
 
 pub(crate) fn invalid(reason: impl Into<String>) -> LedgerError {
     LedgerError::InvalidOperation(reason.into())
+}
+
+/// What a refusal says of an entity's kind the enabled schema does not declare.
+pub(crate) fn not_an_entity_kind(kind: &str) -> String {
+    format!("`{kind}` is not an entity kind of the enabled schema")
+}
+
+/// What a refusal says of a relation's kind the enabled schema does not declare.
+pub(crate) fn not_a_relation_kind(kind: &str) -> String {
+    format!("`{kind}` is not a relation kind of the enabled schema")
 }
 
 /// An entity's name, trimmed: 1 to [`ENTITY_NAME_MAX_CHARS`] characters on one line, with no
@@ -699,10 +709,7 @@ pub(crate) fn state_entity_in(
         // review of T8.6, finding 2).
         let (digest, schema) = enabled_schema(tx, workspace)?;
         if schema.entity_kind(&statement.kind).is_none() {
-            return Err(invalid(format!(
-                "`{}` is not an entity kind of the enabled schema",
-                statement.kind
-            )));
+            return Err(invalid(not_an_entity_kind(&repeated(&statement.kind))));
         }
         let entity = match &existing {
             Some(entity) => entity.clone(),

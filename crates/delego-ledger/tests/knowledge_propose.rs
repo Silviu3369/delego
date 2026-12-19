@@ -1170,6 +1170,136 @@ fn q25_a_refusal_names_the_problems_that_fit_and_counts_the_rest() {
     assert!(!reason.contains("more"), "{reason}");
 }
 
+/// M9 T9.1, notes 1 and 2 (gate Q25): a refusal of a kind names the schema's kinds, so that the
+/// model can choose one: once for the entities' kinds and once for the relations', whole, also
+/// when there are more problems than fit; an end's kind is refused like an entity's.
+#[test]
+fn q25_a_refused_kind_is_answered_with_the_schemas_kinds() {
+    const ENTITIES: &str = "`PLANET-1` is not an entity kind of the enabled schema (entity \
+                            kinds: SERVER, APPLICATION, PROCESS, DEPARTMENT, SUPPLIER, CONTRACT, PERSON)";
+    const RELATIONS: &str = "`ORBITS` is not a relation kind of the enabled schema (\
+                             relation kinds: RUNS_ON, DEPENDS_ON, SUPPORTS, OWNED_BY, SUPPLIED_BY, COVERED_BY, \
+                             MANAGED_BY, HEADS, CONTRACT_WITH, MEMBER_OF)";
+    let f = fixture("refused-kinds");
+    let run = f.internal_run;
+    f.read(run, "notes-v1", 0, 6);
+    let planet = |n: usize| entity(&format!("PLANET-{n}"), "Kepler", passage("notes-v1", 1));
+    let orbits = || {
+        relation(
+            "ORBITS",
+            ("APPLICATION", "FreightDesk"),
+            ("SERVER", "HFX-APP01"),
+            vec![passage("notes-v1", 2)],
+        )
+    };
+    assert_eq!(
+        refused(
+            f.propose(run, "op-1", vec![planet(1)], Vec::new(), Vec::new()),
+            &[],
+        ),
+        format!("nothing was recorded: entity 1: {ENTITIES}")
+    );
+    assert_eq!(
+        refused(
+            f.propose(run, "op-2", Vec::new(), vec![orbits()], Vec::new()),
+            &[],
+        ),
+        format!("nothing was recorded: relation 1: {RELATIONS}")
+    );
+    // Each list once, after the first problem of its kind; the later ones in fewer words.
+    assert_eq!(
+        refused(
+            f.propose(
+                run,
+                "op-3",
+                vec![planet(1), planet(2)],
+                vec![orbits()],
+                Vec::new(),
+            ),
+            &[],
+        ),
+        format!(
+            "nothing was recorded: entity 1: {ENTITIES}; entity 2: `PLANET-2` is not an entity \
+             kind; relation 1: {RELATIONS}"
+        )
+    );
+    // An end of a kind the schema does not declare, in a relation and in a merge.
+    let reason = refused(
+        f.propose(
+            run,
+            "op-4",
+            vec![entity("SERVER", "HFX-APP01", passage("notes-v1", 2))],
+            vec![relation(
+                "RUNS_ON",
+                ("APP", "FreightDesk"),
+                ("SERVER", "HFX-APP01"),
+                vec![passage("notes-v1", 2)],
+            )],
+            vec![merge(
+                ("HOST", "HFX-APP01"),
+                ("HOST", "HFX-APP02"),
+                vec![passage("notes-v1", 2)],
+            )],
+        ),
+        &[
+            "relation 1: `APP` is not an entity kind of the enabled schema (entity kinds: \
+             SERVER, ",
+            "PERSON); merge 1: `HOST` is not an entity kind; `HOST` is not an entity kind",
+        ],
+    );
+    assert_eq!(reason.matches("(entity kinds").count(), 1, "{reason}");
+    // The kinds are there also when the problem's own words are cut, and are never put into a
+    // name the run wrote (independent review of T9.1, finding 6).
+    let long = "n".repeat(150);
+    let reason = refused(
+        f.propose(
+            run,
+            "op-5",
+            vec![entity(
+                "PROCESS",
+                "x is not a relation kind of the enabled schema",
+                passage("notes-v1", 99),
+            )],
+            vec![relation(
+                "RUNS_ON",
+                ("APPLICATION", &long),
+                (&"H".repeat(90), "HFX-APP01"),
+                vec![passage("notes-v1", 2)],
+            )],
+            Vec::new(),
+        ),
+        &[
+            "propose it in the same call; `HHH",
+            "PROCESS, DEPARTMENT, SUPPLIER, CONTRACT, PERSON)",
+        ],
+    );
+    assert_eq!(reason.matches("(entity kinds").count(), 1, "{reason}");
+    assert!(!reason.contains("(relation kinds"), "{reason}");
+    // More problems than fit: the kinds are still there, whole, and the rest is counted.
+    for planets in [5, 6, 7, 8, 30] {
+        let reason = refused(
+            f.propose(
+                run,
+                &format!("op-many-{planets}"),
+                (1..=planets).map(planet).collect(),
+                vec![orbits()],
+                Vec::new(),
+            ),
+            &[ENTITIES],
+        );
+        assert!(
+            reason.chars().count() <= 480,
+            "{planets}: {} characters: {reason}",
+            reason.chars().count()
+        );
+    }
+    assert!(
+        f.workspace_events()
+            .iter()
+            .all(|event| !event.contains("proposed"))
+    );
+}
+
 /// Independent review of T8.6, finding 1: a run learns nothing of a merge the person made between
 /// entities it may not see. Two CONFIDENTIAL servers, merged by the person in one workspace and
 /// not in another; an INTERNAL run names both from passages it read and proposes they are one.
