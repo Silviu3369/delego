@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0 and T9.1 done** (19 Dec 2026); next T9.2. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1 and T9.3 done** (20 Dec 2026); next T9.2, after 22 Dec 2026. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -202,7 +202,7 @@ Accepted by Silviu before any of M9's code. It decides, with facts read from the
   - Which files become documents: the four text types, a size limit, UTF-8.
   - What is skipped and said: a link, a submodule, a file outside the folder, a name the path rules refuse, two names that differ only in case.
   - How a rename is recorded.
-- **Checking what was received.** Whether each blob is checked against its id. A git blob id is SHA-1, which no dependency of Delego computes today, so checking would need a new dependency and Silviu's choice. Otherwise Delego records only the SHA-256 of what it received.
+- **Checking what was received.** Whether each blob is checked against its id. A git blob id is SHA-1, which no dependency of Delego computes today, so checking would need a new dependency and Silviu's choice. Otherwise Delego records only the SHA-256 of what it received. (Found at T9.3: `ring`, which Delego already uses for update packages, computes SHA-1, so no new crate is needed.)
 - **The account.** Whether a source may use an account whose token may also write (W2's), when it only ever sends reads, or needs its own token that may only read.
 - **Rate limits and failures.**
   - `retry-after` and `x-ratelimit-reset` honoured, never a blind retry.
@@ -212,6 +212,25 @@ Accepted by Silviu before any of M9's code. It decides, with facts read from the
 - **Threat review** in `security.md`: a hostile repository, meaning names, sizes, links, a tree that changes during a sync, and content that tells the model to act.
 
 Done when: ADR-036 is accepted and `security.md` holds its threat review.
+
+**Status (20 Dec 2026).** Done: Silviu accepted ADR-036. It was written before T9.2, which waits until serde 1.0.230 is two weeks old (after 22 Dec 2026); it holds no code and needs nothing of T9.2.
+
+**Silviu decided**, each as recommended:
+- **Where it runs.** Core syncs, outside the dispatcher, and can only read. A sync has its own durable record and no operation.
+- **The account.** A source may use any account of the connector, also one whose token may write.
+- **A rename** is a removed document and a new one, with a hint when their content is the same.
+- **Removing a source** keeps its documents, marked removed.
+
+**Written with them** and accepted with the ADR:
+- the limits (1 MiB a file, 1,000 files and 64 MiB a source, 10,000 entries in the folder), and a listing that is not whole changes nothing;
+- the repository's numeric id, so another repository under the same name is refused;
+- a file that can no longer be kept counts as removed, never left looking current;
+- after an incomplete sync no shortcut is taken from an earlier state;
+- a blob is checked against its id with `ring`, so no new crate. T9.0 had expected one.
+
+**Facts** are in `sources.md`, read from the service's documentation and confirmed with read-only requests to the real API on the public `delego` repository: the 304 that costs nothing, the tree's entries, a blob's id, and the answers for a branch or a tree that is not there. The endpoints a sync uses have no paging, so T9.6's contract tests the truncated tree in its place.
+
+**Threat review:** `security.md` §14 (12 rows), §3, §5.3 and §11.
 
 ## T9.4 — W6: W5 kept fresh
 
@@ -262,7 +281,7 @@ In the connector module that already reaches the service:
 Its contract runs against the fake server (`cargo test -p delego-tools --test repository`, extended):
 - an unchanged folder reads no blob;
 - a change reads only its blobs;
-- paging and a truncated tree;
+- a truncated tree (the endpoints used have no paging, T9.3);
 - `retry-after`, a primary limit at 0, and a secondary limit;
 - a cut-off connection;
 - a 401, 403 and 404 as account failures.
@@ -337,7 +356,7 @@ Done when: the gate passes.
 
 ## Exit gate
 
-- [ ] ADR-036 is accepted, and `security.md` holds the sources' threat review.
+- [x] ADR-036 is accepted, and `security.md` holds the sources' threat review.
 - [ ] Q27 and Q28 pass:
   - every change of W6's set is caught at the next sync;
   - a cut-off sync leaves no half file;
