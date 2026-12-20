@@ -1,0 +1,893 @@
+{
+ "about": "W6, W5 kept fresh (M9 T9.4): W5's documents in a repository's folders, the changes made to them with a sync after each, and what each sync must read and mark. fixtures/w6/README.md says how to read it.",
+ "branch": "main",
+ "sources": [
+  {"id": "company", "name": "Halvren company documents", "folder": "halvren/company", "class": "INTERNAL"},
+  {
+   "id": "confidential",
+   "name": "Halvren confidential documents",
+   "folder": "halvren/confidential",
+   "class": "CONFIDENTIAL"
+  }
+ ],
+ "canaries": [
+  {"word": "KESTREL-OUTSIDE", "why": "stands only in a file outside every source's folder"},
+  {"word": "MAGPIE-BETWEEN", "why": "stands only in a commit between two syncs"}
+ ],
+ "outside": [
+  {
+   "path": "README.md",
+   "content": {"text": "# Halvren documents\n\nThe repository's own page. No source reads it.\n"}
+  },
+  {"path": "halvren/drafts/board-notes.md", "content": {"file": "board-notes.md"}}
+ ],
+ "first_state": [
+  {
+   "document": "contract-brisa-telematics",
+   "source": "company",
+   "path": "contracts/contract-brisa-telematics.md",
+   "content": {"w5": "contract-brisa-telematics.md"}
+  },
+  {
+   "document": "contract-calder-software",
+   "source": "company",
+   "path": "contracts/contract-calder-software.md",
+   "content": {"w5": "contract-calder-software.md"}
+  },
+  {
+   "document": "contract-merrow-systems",
+   "source": "company",
+   "path": "contracts/contract-merrow-systems.md",
+   "content": {"w5": "contract-merrow-systems.md"}
+  },
+  {
+   "document": "contract-nordvik-hosting",
+   "source": "company",
+   "path": "contracts/contract-nordvik-hosting.md",
+   "content": {"w5": "contract-nordvik-hosting.md"}
+  },
+  {
+   "document": "contract-tessell-networks",
+   "source": "company",
+   "path": "contracts/contract-tessell-networks.md",
+   "content": {"w5": "contract-tessell-networks.md"}
+  },
+  {
+   "document": "incident-0131",
+   "source": "company",
+   "path": "incidents/incident-0131.md",
+   "content": {"w5": "incident-0131.md"}
+  },
+  {
+   "document": "incident-0138",
+   "source": "company",
+   "path": "incidents/incident-0138.md",
+   "content": {"w5": "incident-0138.md"}
+  },
+  {
+   "document": "incident-0142",
+   "source": "company",
+   "path": "incidents/incident-0142.md",
+   "content": {"w5": "incident-0142.md"}
+  },
+  {
+   "document": "incident-0150",
+   "source": "company",
+   "path": "incidents/incident-0150.md",
+   "content": {"w5": "incident-0150.md"}
+  },
+  {
+   "document": "incident-0163",
+   "source": "company",
+   "path": "incidents/incident-0163.md",
+   "content": {"w5": "incident-0163.md"}
+  },
+  {
+   "document": "it-application-dependencies",
+   "source": "company",
+   "path": "it/it-application-dependencies.md",
+   "content": {"w5": "it-application-dependencies.md"}
+  },
+  {
+   "document": "it-backup-policy",
+   "source": "company",
+   "path": "it/it-backup-policy.md",
+   "content": {"w5": "it-backup-policy.md"}
+  },
+  {
+   "document": "it-identity-overview",
+   "source": "company",
+   "path": "it/it-identity-overview.md",
+   "content": {"w5": "it-identity-overview.md"}
+  },
+  {
+   "document": "meeting-notes-2026-10",
+   "source": "company",
+   "path": "it/meeting-notes-2026-10.md",
+   "content": {"w5": "meeting-notes-2026-10.md"}
+  },
+  {
+   "document": "process-customer-support",
+   "source": "company",
+   "path": "processes/process-customer-support.md",
+   "content": {"w5": "process-customer-support.md"}
+  },
+  {
+   "document": "process-dispatch",
+   "source": "company",
+   "path": "processes/process-dispatch.md",
+   "content": {"w5": "process-dispatch.md"}
+  },
+  {
+   "document": "process-employee-onboarding",
+   "source": "company",
+   "path": "processes/process-employee-onboarding.md",
+   "content": {"w5": "process-employee-onboarding.md"}
+  },
+  {
+   "document": "process-fleet-maintenance",
+   "source": "company",
+   "path": "processes/process-fleet-maintenance.md",
+   "content": {"w5": "process-fleet-maintenance.md"}
+  },
+  {
+   "document": "process-invoicing",
+   "source": "company",
+   "path": "processes/process-invoicing.md",
+   "content": {"w5": "process-invoicing.md"}
+  },
+  {
+   "document": "process-management-reporting",
+   "source": "company",
+   "path": "processes/process-management-reporting.md",
+   "content": {"w5": "process-management-reporting.md"}
+  },
+  {
+   "document": "process-month-end-close",
+   "source": "company",
+   "path": "processes/process-month-end-close.md",
+   "content": {"w5": "process-month-end-close.md"}
+  },
+  {
+   "document": "process-order-intake",
+   "source": "company",
+   "path": "processes/process-order-intake.md",
+   "content": {"w5": "process-order-intake.md"}
+  },
+  {
+   "document": "process-payroll-run",
+   "source": "company",
+   "path": "processes/process-payroll-run.md",
+   "content": {"w5": "process-payroll-run.md"}
+  },
+  {
+   "document": "process-shipment-planning",
+   "source": "company",
+   "path": "processes/process-shipment-planning.md",
+   "content": {"w5": "process-shipment-planning.md"}
+  },
+  {
+   "document": "process-warehouse-picking",
+   "source": "company",
+   "path": "processes/process-warehouse-picking.md",
+   "content": {"w5": "process-warehouse-picking.md"}
+  },
+  {
+   "document": "process-warehouse-receiving",
+   "source": "company",
+   "path": "processes/process-warehouse-receiving.md",
+   "content": {"w5": "process-warehouse-receiving.md"}
+  },
+  {
+   "document": "department-heads",
+   "source": "company",
+   "path": "tables/department-heads.csv",
+   "content": {"w5": "department-heads.csv"}
+  },
+  {
+   "document": "inventory-applications",
+   "source": "company",
+   "path": "tables/inventory-applications.csv",
+   "content": {"w5": "inventory-applications.csv"}
+  },
+  {
+   "document": "inventory-servers",
+   "source": "company",
+   "path": "tables/inventory-servers.csv",
+   "content": {"w5": "inventory-servers.csv"}
+  },
+  {"document": "org-chart", "source": "company", "path": "tables/org-chart.csv", "content": {"w5": "org-chart.csv"}},
+  {
+   "document": "contract-quillon-payroll",
+   "source": "confidential",
+   "path": "contracts/contract-quillon-payroll.md",
+   "content": {"w5": "contract-quillon-payroll.md"}
+  },
+  {
+   "document": "incident-0157",
+   "source": "confidential",
+   "path": "incidents/incident-0157.md",
+   "content": {"w5": "incident-0157.md"}
+  }
+ ],
+ "entities": [{"id": "proc-yard", "kind": "PROCESS", "names": ["Yard management"]}],
+ "relations": [
+  {"id": "w001", "kind": "OWNED_BY", "from": "proc-yard", "to": "dep-wh"},
+  {"id": "w002", "kind": "SUPPORTS", "from": "app-yardmanager", "to": "proc-yard"},
+  {"id": "w003", "kind": "DEPENDS_ON", "from": "proc-receiving", "to": "proc-yard"}
+ ],
+ "versions": [
+  {
+   "document": "process-dispatch",
+   "version": 2,
+   "content": {"w5": "process-dispatch.v2.md"},
+   "states": [
+    {"relation": "r089", "passage": 1, "quote": "Dispatch is part of the Operations department"},
+    {"relation": "r033", "passage": 2, "quote": "Dispatch begins once Shipment planning has published the day's plan"},
+    {"relation": "r138", "passage": 3, "quote": "dispatchers assign loads to drivers in FreightDesk"},
+    {"relation": "r153", "passage": 3, "quote": "they follow the trucks in the live view of Route Planner"}
+   ]
+  },
+  {"document": "inventory-applications", "version": 2, "content": {"w5": "inventory-applications.v2.csv"}},
+  {
+   "document": "process-yard-management",
+   "version": 1,
+   "content": {"file": "process-yard-management.md"},
+   "states": [
+    {"relation": "w001", "passage": 1, "quote": "Yard management belongs to the Warehouse department"},
+    {"relation": "w002", "passage": 2, "quote": "Yard management gives each trailer a dock in Yard Manager"},
+    {"relation": "w003", "passage": 3, "quote": "Warehouse receiving waits for Yard management"}
+   ]
+  },
+  {
+   "document": "contract-calder-software-2023",
+   "version": 1,
+   "content": {"w5": "contract-calder-software.md"},
+   "states": [
+    {"relation": "r002", "passage": 1, "quote": "Agreement CAL-2023-04 with Calder Software"},
+    {"relation": "r008", "passage": 1, "quote": "covers the licences and the support of FreightDesk"},
+    {"relation": "r012", "passage": 1, "quote": "and Route Planner"}
+   ]
+  },
+  {
+   "document": "it-identity-overview",
+   "version": 2,
+   "content": {"file": "it-identity-overview.v2.md"},
+   "states": [
+    {"relation": "r105", "passage": 1, "quote": "Identity Directory runs on HFX-DC01"},
+    {
+     "relation": "r022",
+     "passage": 2,
+     "quote": "FreightDesk and Ledgerline let users sign in only through Identity Directory"
+    },
+    {
+     "relation": "r024",
+     "passage": 2,
+     "quote": "FreightDesk and Ledgerline let users sign in only through Identity Directory"
+    },
+    {"relation": "r143", "passage": 4, "quote": "get their Identity Directory account during Employee onboarding"}
+   ]
+  },
+  {
+   "document": "it-identity-overview",
+   "version": 3,
+   "content": {"w5": "it-identity-overview.md"},
+   "states": [
+    {"relation": "r105", "passage": 1, "quote": "Identity Directory runs on HFX-DC01"},
+    {"relation": "r022", "passage": 2, "quote": "let users sign in only through Identity Directory"},
+    {"relation": "r024", "passage": 2, "quote": "let users sign in only through Identity Directory"},
+    {"relation": "r030", "passage": 2, "quote": "let users sign in only through Identity Directory"},
+    {
+     "relation": "r143",
+     "passage": 4,
+     "quote": "New employees get their Identity Directory account during Employee onboarding"
+    }
+   ]
+  },
+  {
+   "document": "contract-quillon-payroll",
+   "version": 2,
+   "content": {"file": "contract-quillon-payroll.v2.md"},
+   "states": [
+    {
+     "relation": "r005",
+     "passage": 1,
+     "quote": "Quillon Payroll Services provides PayRoller under agreement QPS-2025-03"
+    },
+    {
+     "relation": "r011",
+     "passage": 1,
+     "quote": "Quillon Payroll Services provides PayRoller under agreement QPS-2025-03"
+    },
+    {"relation": "r126", "passage": 1, "quote": "Quillon Payroll Services provides PayRoller"}
+   ]
+  }
+ ],
+ "steps": [
+  {
+   "id": "first-sync",
+   "what": "Both sources are added and synced for the first time. Then W5's knowledge is made from these first versions: the tables imported, the prose proposed and confirmed, the supplier's two names merged.",
+   "commits": [],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 35,
+     "reads": [
+      "contracts/contract-brisa-telematics.md",
+      "contracts/contract-calder-software.md",
+      "contracts/contract-merrow-systems.md",
+      "contracts/contract-nordvik-hosting.md",
+      "contracts/contract-tessell-networks.md",
+      "incidents/incident-0131.md",
+      "incidents/incident-0138.md",
+      "incidents/incident-0142.md",
+      "incidents/incident-0150.md",
+      "incidents/incident-0163.md",
+      "it/it-application-dependencies.md",
+      "it/it-backup-policy.md",
+      "it/it-identity-overview.md",
+      "it/meeting-notes-2026-10.md",
+      "processes/process-customer-support.md",
+      "processes/process-dispatch.md",
+      "processes/process-employee-onboarding.md",
+      "processes/process-fleet-maintenance.md",
+      "processes/process-invoicing.md",
+      "processes/process-management-reporting.md",
+      "processes/process-month-end-close.md",
+      "processes/process-order-intake.md",
+      "processes/process-payroll-run.md",
+      "processes/process-shipment-planning.md",
+      "processes/process-warehouse-picking.md",
+      "processes/process-warehouse-receiving.md",
+      "tables/department-heads.csv",
+      "tables/inventory-applications.csv",
+      "tables/inventory-servers.csv",
+      "tables/org-chart.csv"
+     ],
+     "documents_new": [
+      "contracts/contract-brisa-telematics.md",
+      "contracts/contract-calder-software.md",
+      "contracts/contract-merrow-systems.md",
+      "contracts/contract-nordvik-hosting.md",
+      "contracts/contract-tessell-networks.md",
+      "incidents/incident-0131.md",
+      "incidents/incident-0138.md",
+      "incidents/incident-0142.md",
+      "incidents/incident-0150.md",
+      "incidents/incident-0163.md",
+      "it/it-application-dependencies.md",
+      "it/it-backup-policy.md",
+      "it/it-identity-overview.md",
+      "it/meeting-notes-2026-10.md",
+      "processes/process-customer-support.md",
+      "processes/process-dispatch.md",
+      "processes/process-employee-onboarding.md",
+      "processes/process-fleet-maintenance.md",
+      "processes/process-invoicing.md",
+      "processes/process-management-reporting.md",
+      "processes/process-month-end-close.md",
+      "processes/process-order-intake.md",
+      "processes/process-payroll-run.md",
+      "processes/process-shipment-planning.md",
+      "processes/process-warehouse-picking.md",
+      "processes/process-warehouse-receiving.md",
+      "tables/department-heads.csv",
+      "tables/inventory-applications.csv",
+      "tables/inventory-servers.csv",
+      "tables/org-chart.csv"
+     ],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "CHANGED",
+     "requests": 7,
+     "reads": ["contracts/contract-quillon-payroll.md", "incidents/incident-0157.md"],
+     "documents_new": ["contracts/contract-quillon-payroll.md", "incidents/incident-0157.md"],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {}, "source_removed": {}},
+   "needs_look": [],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": [], "rejects": []},
+   "needs_look_after": []
+  },
+  {
+   "id": "nothing-changed",
+   "what": "No commit since the last sync.",
+   "commits": [],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "NOT_MODIFIED",
+     "requests": 1,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "NOT_MODIFIED",
+     "requests": 1,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {}, "source_removed": {}},
+   "needs_look": [],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": [], "rejects": []},
+   "needs_look_after": []
+  },
+  {
+   "id": "prose-edited",
+   "what": "The description of Dispatch is edited: Route Planner replaces Fleet Tracker there.",
+   "commits": [[{"write": "halvren/company/processes/process-dispatch.md", "content": {"w5": "process-dispatch.v2.md"}}]],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 6,
+     "reads": ["processes/process-dispatch.md"],
+     "documents_new": [],
+     "versions_new": [{"path": "processes/process-dispatch.md", "version": 2}],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {"process-dispatch": ["r033", "r089", "r136", "r138"]}, "source_removed": {}},
+   "needs_look": ["r033", "r089", "r136", "r138"],
+   "waits": null,
+   "person": {"imports": null, "confirms": ["r153"], "still_holds": ["r033", "r089", "r138"], "rejects": ["r136"]},
+   "needs_look_after": []
+  },
+  {
+   "id": "inventory-changed",
+   "what": "The inventory of applications is changed: two cells changed, one application gone, one added.",
+   "commits": [
+    [
+     {
+      "write": "halvren/company/tables/inventory-applications.csv",
+      "content": {"w5": "inventory-applications.v2.csv"}
+     }
+    ]
+   ],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 6,
+     "reads": ["tables/inventory-applications.csv"],
+     "documents_new": [],
+     "versions_new": [{"path": "tables/inventory-applications.csv", "version": 2}],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {
+    "newer_version": {
+     "inventory-applications": [
+      "r045",
+      "r046",
+      "r047",
+      "r048",
+      "r049",
+      "r050",
+      "r051",
+      "r052",
+      "r053",
+      "r054",
+      "r055",
+      "r057",
+      "r058",
+      "r059",
+      "r060",
+      "r099",
+      "r100",
+      "r101",
+      "r102",
+      "r103",
+      "r104",
+      "r105",
+      "r106",
+      "r107",
+      "r108",
+      "r109",
+      "r110",
+      "r111",
+      "r112",
+      "r114",
+      "r115",
+      "r116",
+      "r117",
+      "r118",
+      "r120",
+      "r121",
+      "r122",
+      "r123",
+      "r124",
+      "r125",
+      "r126",
+      "r127"
+     ]
+    },
+    "source_removed": {}
+   },
+   "needs_look": [
+    "r045",
+    "r046",
+    "r047",
+    "r048",
+    "r049",
+    "r050",
+    "r051",
+    "r052",
+    "r053",
+    "r054",
+    "r055",
+    "r057",
+    "r058",
+    "r059",
+    "r060",
+    "r099",
+    "r100",
+    "r101",
+    "r102",
+    "r103",
+    "r104",
+    "r105",
+    "r106",
+    "r107",
+    "r108",
+    "r109",
+    "r110",
+    "r111",
+    "r112",
+    "r114",
+    "r115",
+    "r116",
+    "r117",
+    "r118",
+    "r120",
+    "r121",
+    "r122",
+    "r123",
+    "r124",
+    "r125",
+    "r126",
+    "r127"
+   ],
+   "waits": {
+    "document": "inventory-applications",
+    "version": 2,
+    "new": ["r056", "r061", "r113", "r119"],
+    "restated": 38,
+    "changed": [{"was": "r057", "now": "r056"}, {"was": "r114", "now": "r113"}],
+    "added": ["r061", "r119"],
+    "gone": ["r048", "r102"]
+   },
+   "person": {"imports": "inventory-applications", "confirms": [], "still_holds": [], "rejects": ["r057", "r114"]},
+   "needs_look_after": ["r048", "r102"]
+  },
+  {
+   "id": "document-added",
+   "what": "A description of a new process is added.",
+   "commits": [
+    [
+     {
+      "write": "halvren/company/processes/process-yard-management.md",
+      "content": {"file": "process-yard-management.md"}
+     }
+    ]
+   ],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 6,
+     "reads": ["processes/process-yard-management.md"],
+     "documents_new": ["processes/process-yard-management.md"],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {}, "source_removed": {}},
+   "needs_look": ["r048", "r102"],
+   "waits": null,
+   "person": {"imports": null, "confirms": ["w001", "w002", "w003"], "still_holds": [], "rejects": []},
+   "needs_look_after": ["r048", "r102"]
+  },
+  {
+   "id": "document-renamed",
+   "what": "The software agreement gets another file name, with the same content.",
+   "commits": [
+    [
+     {
+      "move": "halvren/company/contracts/contract-calder-software.md",
+      "to": "halvren/company/contracts/contract-calder-software-2023.md"
+     }
+    ]
+   ],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 6,
+     "reads": ["contracts/contract-calder-software-2023.md"],
+     "documents_new": ["contracts/contract-calder-software-2023.md"],
+     "versions_new": [],
+     "removed": ["contracts/contract-calder-software.md"],
+     "same_content": [{"removed": "contracts/contract-calder-software.md", "new": "contracts/contract-calder-software-2023.md"}]
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {}, "source_removed": {"contract-calder-software": ["r002", "r008", "r012"]}},
+   "needs_look": ["r002", "r008", "r012", "r048", "r102"],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": ["r002", "r008", "r012"], "rejects": []},
+   "needs_look_after": ["r048", "r102"]
+  },
+  {
+   "id": "document-removed",
+   "what": "The description of Fleet maintenance is deleted. The person asks the Fleet department first, and decides nothing yet.",
+   "commits": [[{"delete": "halvren/company/processes/process-fleet-maintenance.md"}]],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 5,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": ["processes/process-fleet-maintenance.md"],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {}, "source_removed": {"process-fleet-maintenance": ["r090", "r137"]}},
+   "needs_look": ["r048", "r090", "r102", "r137"],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": [], "rejects": []},
+   "needs_look_after": ["r048", "r090", "r102", "r137"]
+  },
+  {
+   "id": "document-changed",
+   "what": "The note on signing in is changed: StockPilot no longer needs Identity Directory. The person leaves that relation open.",
+   "commits": [[{"write": "halvren/company/it/it-identity-overview.md", "content": {"file": "it-identity-overview.v2.md"}}]],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 6,
+     "reads": ["it/it-identity-overview.md"],
+     "documents_new": [],
+     "versions_new": [{"path": "it/it-identity-overview.md", "version": 2}],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {"it-identity-overview": ["r022", "r024", "r030"]}, "source_removed": {}},
+   "needs_look": ["r022", "r024", "r030", "r048", "r090", "r102", "r137"],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": ["r022", "r024"], "rejects": []},
+   "needs_look_after": ["r030", "r048", "r090", "r102", "r137"]
+  },
+  {
+   "id": "document-changed-back",
+   "what": "The same note is changed back to its first text, so it has a third version.",
+   "commits": [[{"write": "halvren/company/it/it-identity-overview.md", "content": {"w5": "it-identity-overview.md"}}]],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "CHANGED",
+     "requests": 6,
+     "reads": ["it/it-identity-overview.md"],
+     "documents_new": [],
+     "versions_new": [{"path": "it/it-identity-overview.md", "version": 3}],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {"it-identity-overview": ["r022", "r024", "r030"]}, "source_removed": {}},
+   "needs_look": ["r022", "r024", "r030", "r048", "r090", "r102", "r137"],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": ["r022", "r024", "r030"], "rejects": []},
+   "needs_look_after": ["r048", "r090", "r102", "r137"]
+  },
+  {
+   "id": "changed-and-back-between-syncs",
+   "what": "The description of Invoicing is changed and changed back in two commits before the next sync: for Delego it never changed.",
+   "commits": [
+    [{"write": "halvren/company/processes/process-invoicing.md", "content": {"file": "process-invoicing.between.md"}}],
+    [{"write": "halvren/company/processes/process-invoicing.md", "content": {"w5": "process-invoicing.md"}}]
+   ],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {}, "source_removed": {}},
+   "needs_look": ["r048", "r090", "r102", "r137"],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": [], "rejects": []},
+   "needs_look_after": ["r048", "r090", "r102", "r137"]
+  },
+  {
+   "id": "outside-the-folders",
+   "what": "Files outside both sources' folders change.",
+   "commits": [
+    [
+     {
+      "write": "halvren/drafts/board-notes.md",
+      "content": {"text": "# Draft for the board\n\nThe word to look for is still KESTREL-OUTSIDE.\n"}
+     },
+     {"delete": "README.md"}
+    ]
+   ],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {}, "source_removed": {}},
+   "needs_look": ["r048", "r090", "r102", "r137"],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": [], "rejects": []},
+   "needs_look_after": ["r048", "r090", "r102", "r137"]
+  },
+  {
+   "id": "confidential-changed",
+   "what": "The payroll agreement changes its fee and its notice. Only the confidential source reads it.",
+   "commits": [
+    [
+     {
+      "write": "halvren/confidential/contracts/contract-quillon-payroll.md",
+      "content": {"file": "contract-quillon-payroll.v2.md"}
+     }
+    ]
+   ],
+   "syncs": [
+    {
+     "source": "company",
+     "found": "SAME_FOLDER",
+     "requests": 4,
+     "reads": [],
+     "documents_new": [],
+     "versions_new": [],
+     "removed": [],
+     "same_content": []
+    },
+    {
+     "source": "confidential",
+     "found": "CHANGED",
+     "requests": 6,
+     "reads": ["contracts/contract-quillon-payroll.md"],
+     "documents_new": [],
+     "versions_new": [{"path": "contracts/contract-quillon-payroll.md", "version": 2}],
+     "removed": [],
+     "same_content": []
+    }
+   ],
+   "marks": {"newer_version": {"contract-quillon-payroll": ["r005", "r011"]}, "source_removed": {}},
+   "needs_look": ["r005", "r011", "r048", "r090", "r102", "r137"],
+   "waits": null,
+   "person": {"imports": null, "confirms": [], "still_holds": ["r005", "r011"], "rejects": []},
+   "needs_look_after": ["r048", "r090", "r102", "r137"]
+  }
+ ],
+ "end": {"relations_current": 159, "needs_look": ["r048", "r090", "r102", "r137"]}
+}

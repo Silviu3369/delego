@@ -975,6 +975,7 @@ dependencies = [
  "delego-observability",
  "delego-retrieval",
  "delego-secrets",
+ "delego-storage",
  "delego-tools",
  "serde_json",
  "tokio",

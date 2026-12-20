@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1 and T9.3 done** (20 Dec 2026); next T9.2, after 22 Dec 2026. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1, T9.3 and T9.4 done** (20 Dec 2026); next T9.2, after 22 Dec 2026. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -254,6 +254,26 @@ Written before the code it measures, in `fixtures/w6/`, all synthetic:
 - **A self-check:** every expected mark follows from the change and from W5's truth.
 
 Done when: the fixtures pass their self-check and the secret scan.
+
+**Status (20 Dec 2026).** Done, before T9.2 as T9.3 was: it adds test data and no code Delego runs. `fixtures/w6/README.md` describes it.
+- **The change set** (`truth.json`): 12 steps on two sources, one per data class, since W5 has documents of two classes.
+  - W5's documents are read from `fixtures/w5`, not copied. Its own second versions are two of the changes.
+  - Beside the six changes asked for: a step with no change, one that changes and changes back between two syncs, one outside both folders, and one only the CONFIDENTIAL source reads.
+  - For each step: what each source's sync reads and in how many requests, what it makes, every relation that needs a look and why, the import that waits, and the person's decisions.
+- **The hostile repository** (`hostile.json`): 42 files in one listing, the document that tells the model to act, and 15 scenarios.
+- **The self-check** (`w6_fixtures.rs`, 7 tests) computes all of it again from a small model of ADR-036 and W5's truth. 54 changes made on purpose, one at a time, were all caught.
+- The reading of W5's truth moved from `w5_fixtures.rs` to a module both checks use (`tests/w5_truth/`); W5's 7 tests are unchanged.
+
+**Silviu decided**, each as recommended, two points the hostile repository raised (ADR-036, 5 and 6):
+- a name with a backslash is refused, since the path rules would read it as another path;
+- a file whose size is not the listing's stops the sync, since the limits are checked on the listing.
+
+**Also made precise in ADR-036 (3):** a file read and skipped for its text is not read again while it stays the same, as Q27 asks of any unchanged file.
+
+**For the code that follows:**
+- T9.5 keeps the blob id of a skipped file too.
+- T9.6 keeps only the four names ADR-036 (5) lists. `text_media_type`, which documents the person adds go through, also takes `.markdown`.
+- T9.6's fake must send a listing exactly as `hostile.json` writes it, names twice included, and not from a map of paths.
 
 ## T9.5 — Sources and their versions in the ledger
 

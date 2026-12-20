@@ -18,6 +18,8 @@ tokio.workspace = true
 [dev-dependencies]
 # M8 T8.3: W5's self-check splits documents into passages as Core does.
 delego-retrieval = { path = "../delego-retrieval" }
+# M9 T9.4: W6's self-check holds hostile names against the path rules documents pass.
+delego-storage = { path = "../delego-storage" }
 
 [lints]
 workspace = true
