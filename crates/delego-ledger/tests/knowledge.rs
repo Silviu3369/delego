@@ -14,13 +14,13 @@ use delego_domain::{
 };
 use delego_ledger::{
     At, AttemptResult, EntityMerge, EntityRelationRecord, EntityStatement, Fence, KnowledgeSource,
-    LedgerError, NewOperation, NewRun, OperationKind, RelationCorrection, RelationStatement,
-    RelationStatus, Statement, StreamId, Tier, ToolIdentity, activate, add_knowledge_schema,
-    begin_attempt, check_entity_name, claim, confirm_relations, correct_relation, create_run,
-    create_workspace, enable_knowledge_schema, end_attempt, knowledge_entities, knowledge_entity,
-    knowledge_relation_versions, knowledge_relations, knowledge_schemas, merge_entities,
-    normalize_entity_name, parse_knowledge_schema, propose, reject_relation, state_entity,
-    state_relation, stream_events, taint, undo_merge, verify_chain,
+    LedgerError, NewOperation, NewRun, OperationKind, PersonDecision, RelationCorrection,
+    RelationStatement, RelationStatus, Statement, StreamId, Tier, ToolIdentity, activate,
+    add_knowledge_schema, begin_attempt, check_entity_name, claim, confirm_relations,
+    correct_relation, create_run, create_workspace, enable_knowledge_schema, end_attempt,
+    knowledge_entities, knowledge_entity, knowledge_relation_versions, knowledge_relations,
+    knowledge_schemas, merge_entities, normalize_entity_name, parse_knowledge_schema, propose,
+    reject_relation, state_entity, state_relation, stream_events, taint, undo_merge, verify_chain,
 };
 use delego_policy::{Basis, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -48,6 +48,14 @@ fn at(offset_ms: i64) -> Timestamp {
 
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
+}
+
+/// A decision of `name` whose confirmation showed no removal.
+fn by(name: &str) -> PersonDecision<'_> {
+    PersonDecision {
+        by: name,
+        removals: &[],
+    }
 }
 
 struct Fixture {
@@ -422,7 +430,7 @@ fn q25_every_change_is_an_event_on_the_workspace_chain() {
         f.workspace,
         std::slice::from_ref(&inferred.id),
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         NOW,
     )
@@ -437,6 +445,7 @@ fn q25_every_change_is_an_event_on_the_workspace_chain() {
             from: application.clone(),
             to: other_server.clone(),
             by: "silviu".to_string(),
+            removals: Vec::new(),
         },
         event(),
         NOW,
@@ -712,7 +721,7 @@ fn q25_no_tier_rises_by_itself() {
             f.workspace,
             versions,
             SystemIds,
-            "silviu",
+            by("silviu"),
             event(),
             NOW,
         )
@@ -1305,6 +1314,7 @@ fn q25_a_correction_supersedes_and_the_words_are_the_persons() {
         from: from.to_string(),
         to: to.to_string(),
         by: "silviu".to_string(),
+        removals: Vec::new(),
     };
     refused(
         correct_relation(
@@ -1772,6 +1782,7 @@ fn q25_a_decided_source_relation_is_not_brought_back_by_its_rows() {
             from: tracker.clone(),
             to: other.clone(),
             by: "silviu".to_string(),
+            removals: Vec::new(),
         },
         event(),
         NOW,
@@ -1897,7 +1908,7 @@ fn q25_a_confirmation_needs_its_kind_in_the_enabled_schema() {
             f.workspace,
             std::slice::from_ref(&proposal.id),
             SystemIds,
-            "silviu",
+            by("silviu"),
             event(),
             NOW,
         ),
@@ -1931,7 +1942,7 @@ fn q25_a_confirmation_needs_its_kind_in_the_enabled_schema() {
             f.workspace,
             std::slice::from_ref(&proposal.id),
             SystemIds,
-            "silviu",
+            by("silviu"),
             event(),
             NOW,
         ),

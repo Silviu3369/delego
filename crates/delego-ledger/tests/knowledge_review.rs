@@ -14,20 +14,24 @@
 //! enabled. The core crates hold none of them (gate Q22).
 
 use delego_domain::{
-    AttemptId, Clock, DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId,
-    OperationId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
+    AttemptId, Clock, ConnectionId, DataClass, DocumentRemovalId, EntityId, EntityMergeId,
+    EntityNameId, EntityRelationId, EventId, OperationId, RunId, SourceId, SyncId, SyncSourceId,
+    SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
     At, AttemptResult, EntityMerge, EntityRelationRecord, EntityStatement, Fence,
-    KnowledgeProposal, KnowledgeSource, LedgerError, NamedEntity, NewOperation, NewRun,
-    OperationKind, ProposedEntity, ProposedMerge, ProposedRelation, RelationLook,
-    RelationStatement, RelationStatus, Statement, StreamId, Tier, ToolIdentity, activate,
-    add_knowledge_schema, begin_attempt, claim, confirm_relations, create_run, create_workspace,
-    enable_knowledge_schema, end_attempt, knowledge_entity, knowledge_merge_proposal,
+    KnowledgeProposal, KnowledgeSource, LedgerError, NamedEntity, NewAccount, NewOperation, NewRun,
+    NewSyncSource, OperationKind, PersonDecision, ProposedEntity, ProposedMerge, ProposedRelation,
+    RelationCorrection, RelationLook, RelationStatement, RelationStatus, RemovalReason, Statement,
+    StreamId, SyncEnd, SyncStartedBy, SyncStop, SyncedFile, Tier, ToolIdentity, UnderSync,
+    activate, add_account, add_knowledge_schema, add_sync_source, begin_attempt, begin_sync, claim,
+    confirm_relations, correct_relation, create_run, create_workspace, enable_knowledge_schema,
+    end_attempt, end_sync, keep_synced_file, knowledge_entity, knowledge_merge_proposal,
     knowledge_merge_proposals, knowledge_proposed_by, knowledge_relation_versions,
     knowledge_resting_on, knowledge_to_look_at, knowledge_waiting, look_at_relations,
-    merge_entities, propose, propose_knowledge, reject_merge_proposal, reject_relation,
-    state_entity, state_relation, stream_events, undo_merge,
+    merge_entities, propose, propose_knowledge, record_repository, reject_merge_proposal,
+    reject_relation, remove_sync_source, remove_synced_file, state_entity, state_relation,
+    stream_events, synced_origin, undo_merge,
 };
 use delego_policy::{Basis, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -55,6 +59,14 @@ fn at(offset_ms: i64) -> Timestamp {
 
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
+}
+
+/// A decision of `name` whose confirmation showed no removal.
+fn by(name: &str) -> PersonDecision<'_> {
+    PersonDecision {
+        by: name,
+        removals: &[],
+    }
 }
 
 struct Fixture {
@@ -510,7 +522,7 @@ fn q25_confirming_a_proposal_confirms_the_names_its_run_stated_from_its_document
         f.workspace,
         &made[..1],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         at(1_000),
     )
@@ -576,7 +588,7 @@ fn q25_confirming_a_proposal_confirms_the_names_its_run_stated_from_its_document
         f.workspace,
         &made[1..],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         at(2_000),
     )
@@ -624,7 +636,7 @@ fn q25_a_confirmed_proposal_that_repeats_a_source_relation_stands_beside_it() {
         f.workspace,
         &made[..1],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         at(1_000),
     )
@@ -690,6 +702,7 @@ fn q25_a_look_clears_each_document_the_person_saw_and_changes_nothing_else() {
                 workspace: f.workspace,
                 versions: vec![imported.id.clone()],
                 newer_versions: vec!["servers-v1".to_string()],
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -727,6 +740,7 @@ fn q25_a_look_clears_each_document_the_person_saw_and_changes_nothing_else() {
             workspace: f.workspace,
             versions: vec![before.id.clone()],
             newer_versions: before.newer_versions.clone(),
+            removals: Vec::new(),
             by: "silviu".to_string(),
         },
         event(),
@@ -822,6 +836,7 @@ fn q25_a_look_holds_only_for_the_versions_the_person_saw() {
                 workspace: f.workspace,
                 versions: vec![shown.id.clone()],
                 newer_versions: seen.iter().map(|id| (*id).to_string()).collect(),
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -907,6 +922,7 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
                 workspace: f.workspace,
                 versions: made[..1].to_vec(),
                 newer_versions: vec!["notes-v2".to_string()],
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -919,7 +935,7 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
         f.workspace,
         &made[..1],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         at(2_000),
     )
@@ -932,6 +948,7 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
                 workspace: f.workspace,
                 versions: vec![confirmed[0].id.clone()],
                 newer_versions: vec!["notes-v2".to_string()],
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -955,6 +972,7 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
                 workspace: f.workspace,
                 versions: vec![rejected.id.clone()],
                 newer_versions: vec!["notes-v2".to_string()],
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -969,6 +987,7 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
                 workspace: f.other,
                 versions: vec![confirmed[0].id.clone()],
                 newer_versions: vec!["notes-v2".to_string()],
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -983,6 +1002,7 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
                 workspace: f.workspace,
                 versions: Vec::new(),
                 newer_versions: vec!["notes-v2".to_string()],
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -998,6 +1018,7 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
                 workspace: f.workspace,
                 versions: twice,
                 newer_versions: vec!["notes-v2".to_string()],
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -1299,7 +1320,7 @@ fn q25_related_gains_the_relations_resting_on_a_document_and_a_runs_proposals() 
         f.workspace,
         &made[..1],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         NOW,
     )
@@ -1353,4 +1374,642 @@ fn q25_related_gains_the_relations_resting_on_a_document_and_a_runs_proposals() 
     let waiting =
         knowledge_waiting(&f.reader(), f.workspace, DataClass::Confidential, 10).expect("waiting");
     assert_eq!((waiting.items.len(), waiting.more), (10, true));
+}
+
+/// ADR-036 (8): "a relation resting on an older version needs a look". A run read version 1; a
+/// sync brought version 2 while it worked; then it proposed on what it had read.
+#[test]
+fn q27_a_proposal_made_on_a_version_already_replaced_needs_a_look() {
+    let f = fixture("late");
+    let run = f.internal_run;
+    f.read(run, "notes-v1");
+    add_version(
+        &f.database,
+        f.workspace,
+        "notes-v2",
+        "file:it-notes.md",
+        2,
+        "INTERNAL",
+        at(-1_000),
+    );
+    let made = f.propose(
+        run,
+        "op-late",
+        vec![
+            entity("APPLICATION", "FreightDesk", passage("notes-v1", 1)),
+            entity("SERVER", "HFX-APP01", passage("notes-v1", 1)),
+        ],
+        vec![relation(
+            "RUNS_ON",
+            ("APPLICATION", "FreightDesk"),
+            ("SERVER", "HFX-APP01"),
+            vec![passage("notes-v1", 1)],
+        )],
+        Vec::new(),
+    );
+    let waiting =
+        knowledge_waiting(&f.reader(), f.workspace, DataClass::Confidential, 10).expect("waiting");
+    assert_eq!(waiting.items.len(), 1);
+    assert_eq!(waiting.items[0].id, made[0]);
+    assert_eq!(waiting.items[0].newer_versions, ["notes-v2"]);
+    assert!(waiting.items[0].needs_look);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A removed document (M9 T9.5; ADR-036, 7, 8 and 13; gate Q27)
+// ---------------------------------------------------------------------------------------------
+
+/// A source that syncs, with the syncs a test runs on it.
+struct Synced<'a> {
+    f: &'a Fixture,
+    source: String,
+}
+
+impl Fixture {
+    /// An INTERNAL source of another account, so each test may add several.
+    fn source_that_syncs(&self, name: &str) -> Synced<'_> {
+        let account = add_account(
+            &self.database,
+            self.workspace,
+            NewAccount {
+                id: ConnectionId::new(&mut SystemIds),
+                name: name.to_string(),
+                connector: "example".to_string(),
+                destination: format!("halvren/{name}"),
+            },
+            event(),
+            NOW,
+        )
+        .expect("account");
+        let source = add_sync_source(
+            &self.database,
+            self.workspace,
+            NewSyncSource {
+                id: SyncSourceId::new(&mut SystemIds),
+                name: name.to_string(),
+                account_id: account.id,
+                branch: "main".to_string(),
+                folder: String::new(),
+                data_class: DataClass::Internal,
+                by: "silviu".to_string(),
+            },
+            event(),
+            NOW,
+        )
+        .expect("source");
+        Synced {
+            f: self,
+            source: source.id,
+        }
+    }
+
+    fn looked_at(
+        &self,
+        version: &str,
+        newer: &[String],
+        removals: &[String],
+        when: i64,
+    ) -> Result<Vec<EntityRelationRecord>, LedgerError> {
+        look_at_relations(
+            &self.database,
+            RelationLook {
+                workspace: self.workspace,
+                versions: vec![version.to_string()],
+                newer_versions: newer.to_vec(),
+                removals: removals.to_vec(),
+                by: "silviu".to_string(),
+            },
+            event(),
+            at(when),
+        )
+    }
+
+    /// The person confirms `versions`, with the confirmation showing `removals`.
+    fn confirm(
+        &self,
+        versions: &[String],
+        removals: &[String],
+        when: i64,
+    ) -> Vec<EntityRelationRecord> {
+        let decision = PersonDecision {
+            by: "silviu",
+            removals,
+        };
+        confirm_relations(
+            &self.database,
+            self.workspace,
+            versions,
+            SystemIds,
+            decision,
+            event(),
+            at(when),
+        )
+        .expect("confirmed")
+    }
+
+    /// The relations that wait in "Needs a look", by their ids.
+    fn to_look_at(&self) -> Vec<String> {
+        knowledge_to_look_at(&self.reader(), self.workspace, DataClass::Confidential, 100)
+            .expect("listed")
+            .items
+            .into_iter()
+            .map(|relation| relation.relation_id)
+            .collect()
+    }
+}
+
+impl Synced<'_> {
+    /// One sync at `when`: each file with its text, or `None` for a file that is gone.
+    fn sync(&self, files: &[(&str, Option<&str>)], when: i64) {
+        let (f, when) = (self.f, at(when));
+        let sync = begin_sync(
+            &f.database,
+            f.workspace,
+            &self.source,
+            SyncId::new(&mut SystemIds),
+            SyncStartedBy::OnDemand,
+            event(),
+            when,
+        )
+        .expect("sync")
+        .sync
+        .id;
+        let under = || UnderSync {
+            workspace: f.workspace,
+            sync: sync.clone(),
+            event: event(),
+            now: when,
+        };
+        let id_of = |text: &str| {
+            Sha256::digest(text.as_bytes())[..20]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        record_repository(&f.database, under(), &self.source).expect("repository");
+        for (path, text) in files {
+            match text {
+                Some(text) => {
+                    let file = SyncedFile {
+                        path: (*path).to_string(),
+                        blob_id: id_of(text),
+                        version_id: SourceId::new(&mut SystemIds),
+                        sha256: Sha256::digest(text.as_bytes()).into(),
+                        size: text.len() as u64,
+                        media_type: "text/markdown".to_string(),
+                        passages: vec![(*text).to_string(); 6],
+                    };
+                    keep_synced_file(&f.database, under(), file).expect("kept");
+                }
+                None => {
+                    remove_synced_file(
+                        &f.database,
+                        under(),
+                        path,
+                        RemovalReason::Gone,
+                        DocumentRemovalId::new(&mut SystemIds),
+                    )
+                    .expect("removed");
+                }
+            }
+        }
+        let end = SyncEnd::Incomplete {
+            because: SyncStop::Failed,
+            detail: String::new(),
+        };
+        end_sync(&f.database, under(), end).expect("ended");
+    }
+
+    /// The latest version of the document at `path`.
+    fn latest(&self, path: &str) -> String {
+        self.f
+            .reader()
+            .query_row(
+                "SELECT id FROM sources WHERE origin = ?1 ORDER BY version DESC LIMIT 1",
+                params![synced_origin(&self.source, path)],
+                |row| row.get(0),
+            )
+            .expect("version")
+    }
+}
+
+/// The removals a relation version shows, as (document version it rests on, reason).
+fn removed(relation: &EntityRelationRecord) -> Vec<(String, RemovalReason)> {
+    relation
+        .removals
+        .iter()
+        .map(|removal| (removal.source_id.clone(), removal.reason))
+        .collect()
+}
+
+fn removal_ids(relation: &EntityRelationRecord) -> Vec<String> {
+    relation
+        .removals
+        .iter()
+        .map(|removal| removal.removal_id.clone())
+        .collect()
+}
+
+#[test]
+fn q27_a_relation_on_a_removed_document_needs_a_look_with_the_reason() {
+    let f = fixture("removed");
+    let docs = f.source_that_syncs("company");
+    docs.sync(
+        &[
+            ("servers.csv", Some("a table")),
+            ("notes.md", Some("what the notes say")),
+            ("kept.csv", Some("another table")),
+        ],
+        0,
+    );
+    let (servers, notes) = (docs.latest("servers.csv"), docs.latest("notes.md"));
+    let kept = docs.latest("kept.csv");
+    let server = f.imported_entity("SERVER", "HFX-APP01", &servers, 2);
+    let app = f.imported_entity("APPLICATION", "FreightDesk", &kept, 2);
+    let ana = f.imported_entity("PERSON", "Ana Weiss", &kept, 3);
+    // One of each tier on a document that goes, and one on a document that stays.
+    let imported = f.imported_relation("RUNS_ON", &app, &server, vec![row(&servers, 2)], NOW);
+    let stays = f.imported_relation("MANAGED_BY", &server, &ana, vec![row(&kept, 2)], NOW);
+    let made = f.propose(
+        f.internal_run,
+        "op-1",
+        vec![
+            entity("APPLICATION", "FreightDesk", passage(&notes, 1)),
+            entity("SERVER", "HFX-APP02", passage(&notes, 1)),
+            entity("SERVER", "HFX-APP03", passage(&notes, 1)),
+        ],
+        vec![
+            relation(
+                "RUNS_ON",
+                ("APPLICATION", "FreightDesk"),
+                ("SERVER", "HFX-APP02"),
+                vec![passage(&notes, 1)],
+            ),
+            relation(
+                "RUNS_ON",
+                ("APPLICATION", "FreightDesk"),
+                ("SERVER", "HFX-APP03"),
+                vec![passage(&notes, 1)],
+            ),
+        ],
+        Vec::new(),
+    );
+    let confirm = |version: &String, shown: &[String], when: i64| {
+        let versions = std::slice::from_ref(version);
+        f.confirm(versions, shown, when).remove(0)
+    };
+    let confirmed = confirm(&made[0], &[], 500);
+    assert!(f.to_look_at().is_empty());
+
+    docs.sync(&[("servers.csv", None), ("notes.md", None)], 1_000);
+    for (relation, on) in [(&imported, &servers), (&confirmed, &notes)] {
+        let now = f.current(&relation.relation_id);
+        // The same version, still current and still in the chain, marked with the reason.
+        assert_eq!(
+            (&now.id, now.status),
+            (&relation.id, RelationStatus::Current)
+        );
+        assert!(now.needs_look && now.newer_versions.is_empty());
+        assert_eq!(removed(&now), [(on.clone(), RemovalReason::Gone)]);
+        assert_eq!(now.removals[0].removed_at, at(1_000));
+    }
+    assert!(!f.current(&stays.relation_id).needs_look);
+    assert_eq!(
+        f.to_look_at(),
+        [imported.relation_id.clone(), confirmed.relation_id.clone()]
+    );
+    // A proposal waits for its answer, marked; it is never looked at.
+    let waiting = knowledge_waiting(&f.reader(), f.workspace, DataClass::Confidential, 10)
+        .expect("waiting")
+        .items;
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].needs_look);
+    assert_eq!(removed(&waiting[0]), [(notes.clone(), RemovalReason::Gone)]);
+    refused(
+        f.looked_at(&made[1], &[], &removal_ids(&waiting[0]), 2_000),
+        "is a proposal",
+    );
+
+    // The person's look clears it, and changes nothing else.
+    let before = f.current(&imported.relation_id);
+    let looked = f
+        .looked_at(&before.id, &[], &removal_ids(&before), 2_000)
+        .expect("looked")
+        .remove(0);
+    assert!(!looked.needs_look && looked.removals.is_empty());
+    assert_eq!(
+        (&looked.id, looked.tier, &looked.sources),
+        (&before.id, before.tier, &before.sources)
+    );
+    let (kind, payload) = f.workspace_events().pop().expect("an event");
+    assert_eq!(kind, "knowledge.relations_looked");
+    assert_eq!(
+        payload["looked"][0]["removals"],
+        json!(removal_ids(&before))
+    );
+    // So does a correction, and the confirmation of a proposal.
+    let corrected = correct_relation(
+        &f.database,
+        RelationCorrection {
+            workspace: f.workspace,
+            version: confirmed.id.clone(),
+            id: EntityRelationId::new(&mut SystemIds),
+            kind: "RUNS_ON".to_string(),
+            from: confirmed.from.clone(),
+            to: server.clone(),
+            by: "silviu".to_string(),
+            removals: removal_ids(&f.current(&confirmed.relation_id)),
+        },
+        event(),
+        at(2_000),
+    )
+    .expect("corrected");
+    assert!(!corrected.needs_look);
+    let shown = removal_ids(&waiting[0]);
+    assert!(!confirm(&made[1], &shown, 2_000).needs_look);
+    assert!(f.to_look_at().is_empty());
+
+    // The same file back, then gone again: another removal, which none of them covers.
+    docs.sync(&[("servers.csv", Some("a table"))], 3_000);
+    assert!(f.to_look_at().is_empty());
+    docs.sync(&[("servers.csv", None)], 4_000);
+    assert_eq!(f.to_look_at(), std::slice::from_ref(&imported.relation_id));
+    assert_eq!(f.current(&imported.relation_id).id, imported.id);
+}
+
+/// The person's look is at exactly the removals the confirmation showed, as at the newer
+/// versions (independent review of T8.7, finding 1), and is recorded, never compared by time.
+#[test]
+fn q27_a_look_is_at_the_removals_the_person_saw() {
+    let f = fixture("removals-seen");
+    let docs = f.source_that_syncs("company");
+    docs.sync(
+        &[
+            ("servers.csv", Some("a table")),
+            ("apps.csv", Some("another table")),
+        ],
+        0,
+    );
+    let (servers, apps) = (docs.latest("servers.csv"), docs.latest("apps.csv"));
+    let server = f.imported_entity("SERVER", "HFX-APP01", &servers, 2);
+    let app = f.imported_entity("APPLICATION", "FreightDesk", &apps, 2);
+    let rows = vec![row(&servers, 2), row(&apps, 2)];
+    let imported = f.imported_relation("RUNS_ON", &app, &server, rows, NOW);
+    let look = |newer: &[String], removals: &[String], when: i64| {
+        f.looked_at(&imported.id, newer, removals, when)
+    };
+    let shown = || removal_ids(&f.current(&imported.relation_id));
+
+    docs.sync(&[("servers.csv", None)], 1_000);
+    let first = shown();
+    assert_eq!(first.len(), 1);
+    // While the confirmation is open the file comes back and goes again: another removal.
+    docs.sync(&[("servers.csv", Some("a table"))], 1_100);
+    refused(look(&[], &first, 1_200), "needs no look");
+    docs.sync(&[("servers.csv", None)], 1_300);
+    let second = shown();
+    assert_ne!(first, second);
+    refused(look(&[], &first, 2_000), "removed since");
+    // Nor one it rests on since: both must have been shown, each once, and no other.
+    docs.sync(&[("apps.csv", None)], 1_400);
+    refused(look(&[], &second, 2_000), "removed since");
+    let both = shown();
+    assert_eq!(both.len(), 2);
+    let twice = [both.clone(), second.clone()].concat();
+    refused(look(&[], &twice, 2_000), "twice");
+    let more = [both.clone(), first.clone()].concat();
+    refused(look(&[], &more, 2_000), "need no look for");
+    refused(look(&[], &[], 2_000), "names the newer versions");
+    look(&[], &both, 2_000).expect("looked");
+    assert!(!f.current(&imported.relation_id).needs_look);
+
+    // Back with other content: a newer version needs a look. Gone before the person looked: the
+    // removal is the reason, and the newer version counts again when the file is there again.
+    docs.sync(&[("servers.csv", Some("a table, changed"))], 3_000);
+    let changed = docs.latest("servers.csv");
+    let now = f.current(&imported.relation_id);
+    assert_eq!(now.newer_versions, std::slice::from_ref(&changed));
+    assert!(now.removals.is_empty(), "the other removal was seen");
+    docs.sync(&[("servers.csv", None)], 3_100);
+    let now = f.current(&imported.relation_id);
+    assert!(now.newer_versions.is_empty());
+    assert_eq!(removed(&now), [(servers.clone(), RemovalReason::Gone)]);
+    look(&[], &shown(), 3_200).expect("looked");
+    docs.sync(&[("servers.csv", Some("a table, changed"))], 3_300);
+    let now = f.current(&imported.relation_id);
+    assert_eq!(now.newer_versions, std::slice::from_ref(&changed));
+    look(std::slice::from_ref(&changed), &[], 3_400).expect("looked");
+    assert!(!f.current(&imported.relation_id).needs_look);
+
+    // Gone again, with the clock gone back to before every look: still a look.
+    docs.sync(&[("servers.csv", None)], 10);
+    assert_eq!(f.to_look_at(), std::slice::from_ref(&imported.relation_id));
+}
+
+/// A look at one relation covers no other that rests on the same removed document.
+#[test]
+fn q27_a_look_at_one_relation_clears_no_other() {
+    let f = fixture("removal-seen-for-one");
+    let docs = f.source_that_syncs("company");
+    docs.sync(&[("servers.csv", Some("a table"))], 0);
+    let servers = docs.latest("servers.csv");
+    let server = f.imported_entity("SERVER", "HFX-APP01", &servers, 2);
+    let one = f.imported_entity("APPLICATION", "FreightDesk", &servers, 2);
+    let two = f.imported_entity("APPLICATION", "Payroll", &servers, 3);
+    let first = f.imported_relation("RUNS_ON", &one, &server, vec![row(&servers, 2)], NOW);
+    let second = f.imported_relation("RUNS_ON", &two, &server, vec![row(&servers, 3)], NOW);
+    docs.sync(&[("servers.csv", None)], 1_000);
+    let shown = removal_ids(&f.current(&first.relation_id));
+    assert_eq!(shown, removal_ids(&f.current(&second.relation_id)));
+    f.looked_at(&first.id, &[], &shown, 2_000).expect("looked");
+    assert_eq!(f.to_look_at(), std::slice::from_ref(&second.relation_id));
+    assert_eq!(removal_ids(&f.current(&second.relation_id)), shown);
+}
+
+/// T9.5's independent review, finding 2: a document removed while the confirmation was open is
+/// not one the person saw. What they confirmed or corrected then still needs a look.
+#[test]
+fn q27_a_decision_covers_only_the_removals_it_showed() {
+    let f = fixture("removed-unseen");
+    let docs = f.source_that_syncs("company");
+    docs.sync(
+        &[
+            ("notes.md", Some("what the notes say")),
+            ("more.md", Some("what more notes say")),
+        ],
+        0,
+    );
+    let (notes, more) = (docs.latest("notes.md"), docs.latest("more.md"));
+    let made = f.propose(
+        f.internal_run,
+        "op-1",
+        vec![
+            entity("APPLICATION", "FreightDesk", passage(&notes, 1)),
+            entity("SERVER", "HFX-APP02", passage(&notes, 1)),
+            entity("SERVER", "HFX-APP03", passage(&more, 1)),
+        ],
+        vec![
+            relation(
+                "RUNS_ON",
+                ("APPLICATION", "FreightDesk"),
+                ("SERVER", "HFX-APP02"),
+                vec![passage(&notes, 1), passage(&more, 1)],
+            ),
+            relation(
+                "RUNS_ON",
+                ("APPLICATION", "FreightDesk"),
+                ("SERVER", "HFX-APP03"),
+                vec![passage(&more, 1)],
+            ),
+        ],
+        Vec::new(),
+    );
+    let shown = |version: &str| {
+        let waiting = knowledge_waiting(&f.reader(), f.workspace, DataClass::Confidential, 10)
+            .expect("waiting")
+            .items;
+        let found = waiting.iter().find(|relation| relation.id == version);
+        removal_ids(found.expect("it waits"))
+    };
+    // The person is shown that the notes are gone. Then the other document goes too.
+    docs.sync(&[("notes.md", None)], 1_000);
+    let seen = shown(&made[0]);
+    assert_eq!(seen.len(), 1);
+    docs.sync(&[("more.md", None)], 1_100);
+    let confirmed = f.confirm(&made[..1], &seen, 2_000).remove(0);
+    assert_eq!(confirmed.tier, Tier::Confirmed);
+    assert_eq!(removed(&confirmed), [(more.clone(), RemovalReason::Gone)]);
+    assert_eq!(f.to_look_at(), std::slice::from_ref(&confirmed.relation_id));
+    let (kind, payload) = f.workspace_events().pop().expect("an event");
+    assert_eq!(kind, "knowledge.relations_confirmed");
+    assert_eq!(payload["confirmed"][0]["removals"], json!(seen));
+
+    // A correction the same: here nothing was shown.
+    let correct = |removals: Vec<String>, version: &str, to: &str| {
+        correct_relation(
+            &f.database,
+            RelationCorrection {
+                workspace: f.workspace,
+                version: version.to_string(),
+                id: EntityRelationId::new(&mut SystemIds),
+                kind: "RUNS_ON".to_string(),
+                from: confirmed.from.clone(),
+                to: to.to_string(),
+                by: "silviu".to_string(),
+                removals,
+            },
+            event(),
+            at(3_000),
+        )
+        .expect("corrected")
+    };
+    let unseen = shown(&made[1]);
+    let corrected = correct(Vec::new(), &made[1], &confirmed.to);
+    assert_eq!(removal_ids(&corrected), unseen);
+    let (kind, payload) = f.workspace_events().pop().expect("an event");
+    assert_eq!(kind, "knowledge.relation_corrected");
+    assert_eq!(payload["removals"], json!([]));
+    // Shown: it covers it, and the event names it.
+    let other = f.imported_entity("SERVER", "HFX-APP09", "servers-v1", 2);
+    let corrected = correct(unseen.clone(), &corrected.id, &other);
+    assert!(!corrected.needs_look);
+    let (_, payload) = f.workspace_events().pop().expect("an event");
+    assert_eq!(payload["removals"], json!(unseen));
+}
+
+/// Of a document a relation rests on in two versions, the removal names the newer one.
+#[test]
+fn q27_a_removal_names_the_newest_version_a_relation_rests_on() {
+    let f = fixture("removal-version");
+    let docs = f.source_that_syncs("company");
+    docs.sync(&[("servers.csv", Some("a table"))], 0);
+    let first = docs.latest("servers.csv");
+    docs.sync(&[("servers.csv", Some("a table, changed"))], 0);
+    let second = docs.latest("servers.csv");
+    let server = f.imported_entity("SERVER", "HFX-APP01", &first, 2);
+    let app = f.imported_entity("APPLICATION", "FreightDesk", &first, 2);
+    let rows = vec![row(&first, 2), row(&second, 2)];
+    let imported = f.imported_relation("RUNS_ON", &app, &server, rows, NOW);
+    docs.sync(&[("servers.csv", None)], 1_000);
+    assert_eq!(
+        removed(&f.current(&imported.relation_id)),
+        [(second, RemovalReason::Gone)]
+    );
+}
+
+#[test]
+fn q27_a_source_the_person_removed_marks_what_rests_on_it() {
+    let f = fixture("source-removed");
+    let (docs, others) = (f.source_that_syncs("company"), f.source_that_syncs("other"));
+    docs.sync(&[("servers.csv", Some("a table"))], 0);
+    others.sync(&[("servers.csv", Some("a table"))], 0);
+    let (servers, theirs) = (docs.latest("servers.csv"), others.latest("servers.csv"));
+    let server = f.imported_entity("SERVER", "HFX-APP01", &servers, 2);
+    let app = f.imported_entity("APPLICATION", "FreightDesk", &servers, 2);
+    let ana = f.imported_entity("PERSON", "Ana Weiss", &theirs, 2);
+    let mine = f.imported_relation("RUNS_ON", &app, &server, vec![row(&servers, 2)], NOW);
+    f.imported_relation("MANAGED_BY", &server, &ana, vec![row(&theirs, 2)], NOW);
+    remove_sync_source(
+        &f.database,
+        f.workspace,
+        &docs.source,
+        "silviu",
+        SystemIds,
+        at(1_000),
+    )
+    .expect("removed");
+    assert_eq!(f.to_look_at(), std::slice::from_ref(&mine.relation_id));
+    assert_eq!(
+        removed(&f.current(&mine.relation_id)),
+        [(servers, RemovalReason::SourceRemoved)]
+    );
+}
+
+/// ADR-036 (7): no run rests a proposal on a removed document, also one it read before.
+#[test]
+fn q27_no_proposal_rests_on_a_removed_document() {
+    let f = fixture("removed-proposal");
+    let docs = f.source_that_syncs("company");
+    docs.sync(&[("notes.md", Some("what the notes say"))], 0);
+    let notes = docs.latest("notes.md");
+    f.read(f.internal_run, &notes);
+    docs.sync(&[("notes.md", None)], 10);
+    let try_propose = |key: &str| {
+        propose_knowledge(
+            &f.database,
+            KnowledgeProposal {
+                workspace: f.workspace,
+                run: f.internal_run,
+                key: key.to_string(),
+                entities: vec![entity("SERVER", "HFX-APP02", passage(&notes, 1))],
+                relations: Vec::new(),
+                merges: Vec::new(),
+            },
+            SystemIds,
+            NOW,
+        )
+    };
+    refused(try_propose("op-1"), "was removed");
+    // And nothing is imported from one, whatever code asks.
+    refused(
+        state_entity(
+            &f.database,
+            EntityStatement {
+                workspace: f.workspace,
+                entity: EntityId::new(&mut SystemIds),
+                name_id: EntityNameId::new(&mut SystemIds),
+                kind: "SERVER".to_string(),
+                name: "HFX-APP02".to_string(),
+                statement: Statement::Imported {
+                    by: "silviu".to_string(),
+                    sources: vec![row(&notes, 2)],
+                },
+            },
+            event(),
+            NOW,
+        ),
+        "was removed",
+    );
+    docs.sync(&[("notes.md", Some("what the notes say"))], 20);
+    try_propose("op-1").expect("there again");
 }

@@ -10,6 +10,7 @@
 
 use crate::paths::{LogicalPath, PathError, check_logical_path, resolve_under};
 use delego_domain::{ArtifactId, DataClass, RunId, SourceId, Timestamp, WorkspaceId};
+use delego_storage::documents::{NewVersion, record_version};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use delego_storage::{Database, StorageError};
 use sha2::{Digest, Sha256};
@@ -469,68 +470,29 @@ pub fn ingest_source(
         data_class,
     } = new;
     let content = store.put(Kind::Source, bytes, &media_type)?;
+    let version = NewVersion {
+        id: SourceId::new(&mut delego_domain::SystemIds),
+        workspace,
+        origin,
+        sha256: content.sha256,
+        size: content.size,
+        media_type,
+        taint,
+        data_class,
+        added_at: now,
+    };
     let record = database.writer().transact(move |tx| {
-        let latest = tx
-            .query_row(
-                "SELECT id, version, sha256, media_type, size, taint, data_class FROM sources
-                 WHERE workspace_id = ?1 AND origin = ?2 ORDER BY version DESC LIMIT 1",
-                params![workspace.to_string(), origin],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, u32>(1)?,
-                        row.get::<_, Vec<u8>>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((id, version, sha, media, size, tainted, class)) = &latest
-            && sha.as_slice() == content.sha256
-        {
-            let data_class = DataClass::parse(class)
-                .ok_or_else(|| StoreError::Corrupt(format!("data class `{class}`")))?;
-            return Ok::<_, StoreError>(SourceRecord {
-                id: id.clone(),
-                origin,
-                version: *version,
-                sha256: content.sha256,
-                media_type: media.clone(),
-                size: u64::try_from(*size).unwrap_or(0),
-                taint: *tainted == 1,
-                data_class,
-            });
-        }
-        let version = latest.map_or(1, |(_, version, ..)| version + 1);
-        let id = SourceId::new(&mut delego_domain::SystemIds).to_string();
-        tx.execute(
-            "INSERT INTO sources (id, workspace_id, origin, version, sha256, media_type, size,
-                                  taint, fetched_at, data_class)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                id,
-                workspace.to_string(),
-                origin,
-                version,
-                content.sha256.to_vec(),
-                media_type,
-                i64::try_from(content.size).unwrap_or(i64::MAX),
-                i64::from(taint),
-                now.unix_millis(),
-                data_class.as_str()
-            ],
-        )?;
-        Ok(SourceRecord {
-            id,
-            origin,
-            version,
-            sha256: content.sha256,
-            media_type,
-            size: content.size,
-            taint,
+        let stored = record_version(tx, &version)?;
+        let data_class = DataClass::parse(&stored.data_class)
+            .ok_or_else(|| StoreError::Corrupt(format!("data class `{}`", stored.data_class)))?;
+        Ok::<_, StoreError>(SourceRecord {
+            id: stored.id,
+            origin: version.origin,
+            version: stored.version,
+            sha256: version.sha256,
+            media_type: stored.media_type,
+            size: u64::try_from(stored.size).unwrap_or(0),
+            taint: stored.taint,
             data_class,
         })
     })?;

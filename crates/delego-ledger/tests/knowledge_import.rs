@@ -184,6 +184,54 @@ fn fixture(name: &str) -> Fixture {
     }
 }
 
+/// Marks the document `origin` removed, or, with `returned`, there again, as a sync records it
+/// (M9 T9.5; `tests/sync_sources.rs` tests the syncs themselves).
+fn mark_removed(
+    database: &Database,
+    workspace: WorkspaceId,
+    removal: &str,
+    origin: &str,
+    returned: bool,
+) {
+    let (removal, origin, workspace) = (
+        removal.to_string(),
+        origin.to_string(),
+        workspace.to_string(),
+    );
+    database
+        .writer()
+        .write(move |tx| {
+            if returned {
+                tx.execute(
+                    "UPDATE document_removals SET returned_at = 1 WHERE id = ?1",
+                    params![removal],
+                )?;
+                return Ok(());
+            }
+            let source = format!("source-of-{workspace}");
+            tx.execute(
+                "INSERT OR IGNORE INTO accounts (id, workspace_id, name, connector, destination,
+                                                 credential_ref, created_at)
+                 VALUES (?1, ?2, ?1, 'example', 'halvren/documents', 'delego/account/' || ?1, 0)",
+                params![source, workspace],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_sources (id, workspace_id, name, account_id, branch,
+                                                     folder, data_class, added_by, added_at)
+                 VALUES (?1, ?2, ?1, ?1, 'main', '', 'INTERNAL', 'silviu', 0)",
+                params![source, workspace],
+            )?;
+            tx.execute(
+                "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                                removed_at)
+                 VALUES (?1, ?2, ?3, ?4, 'GONE', 0)",
+                params![removal, workspace, origin, source],
+            )?;
+            Ok(())
+        })
+        .expect("removal");
+}
+
 fn map(from: (&str, &str), relation: &str, to: (&str, &str)) -> ImportMap {
     ImportMap {
         from: ImportEnd {
@@ -1480,4 +1528,17 @@ fn q26_a_name_that_mixes_alphabets_is_refused() {
     assert!(check_entity_name("Nordv\u{456}k Hosting").is_err());
     assert!(check_entity_name("Bj\u{f8}rn \u{c5}sheim").is_ok());
     assert!(check_entity_name("\u{396}\u{3b5}\u{3cd}\u{3c2} \u{39b}\u{3c4}\u{3b4}").is_ok());
+}
+
+/// ADR-036 (7): nothing is imported from a removed document, in the preview as in the import;
+/// and it is imported again once the file is there again.
+#[test]
+fn q27_a_removed_document_is_not_imported() {
+    let f = fixture("removed");
+    f.csv("servers-v1", "file:servers.csv", 1, "INTERNAL", SERVERS);
+    mark_removed(&f.database, f.workspace, "r-1", "file:servers.csv", false);
+    let reason = refused_import(&f, "servers-v1", SERVERS, server_maps());
+    assert!(reason.contains("was removed"), "{reason}");
+    mark_removed(&f.database, f.workspace, "r-1", "file:servers.csv", true);
+    import(&f, "servers-v1", SERVERS, server_maps());
 }

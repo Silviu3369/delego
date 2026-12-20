@@ -122,6 +122,13 @@ pub enum LedgerError {
     ToolServerExists,
     /// The tool server does not list a tool of this name.
     UnknownTool,
+    /// No active source that syncs with this id in the workspace (M9 T9.5).
+    UnknownSyncSource,
+    /// Another repository answers under the name of the source's (ADR-036, 3).
+    AnotherRepository,
+    /// The source's folder overlaps that of this other source of the same repository, by its
+    /// name (ADR-036, 1).
+    SourcesOverlap(String),
     /// The tool is listed now with another digest than the one the review was given for.
     ToolChanged,
 }
@@ -185,6 +192,16 @@ impl fmt::Display for LedgerError {
             LedgerError::ToolServerExists => write!(
                 f,
                 "a tool server with this name exists; remove it first or choose another name"
+            ),
+            LedgerError::UnknownSyncSource => write!(f, "no active source with this id"),
+            LedgerError::AnotherRepository => write!(
+                f,
+                "another repository answers under this name: nothing of it is read"
+            ),
+            LedgerError::SourcesOverlap(name) => write!(
+                f,
+                "this folder overlaps `{name}`, another source of the same repository: a file has \
+                 one data class and is kept once"
             ),
             LedgerError::UnknownTool => write!(f, "the tool server lists no tool of this name"),
             LedgerError::ToolChanged => write!(

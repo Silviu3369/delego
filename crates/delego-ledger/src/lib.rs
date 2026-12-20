@@ -25,6 +25,8 @@ pub mod relations;
 pub mod retention;
 pub mod routines;
 pub mod runs;
+pub mod sync_sources;
+pub mod synced_files;
 pub mod toolservers;
 
 pub use accounts::{
@@ -136,6 +138,19 @@ pub use runs::{
     follows, input_for, last_stream_event, operations_of, provide_input, recent_runs,
     record_run_event, refusal_for, request_cancel, requeue, run, runnable_runs, runs_to_close,
     runs_waiting, stream_events, taint, wait,
+};
+pub use sync_sources::{
+    LeftOut, NewSyncSource, RemovedSource, SYNC_SKIPPED_LISTED, SYNC_SOURCE_NAME_MAX_CHARS,
+    SkippedFile, SyncEnd, SyncFound, SyncRecord, SyncSourceRecord, SyncStart, SyncStartedBy,
+    SyncStatus, SyncStop, SyncedState, UnderSync, account_has_new_token, add_sync_source,
+    begin_sync, check_sync_branch, check_sync_folder, close_interrupted_syncs, end_sync,
+    record_repository, remove_sync_source, sync_source, sync_sources, syncs,
+};
+pub use synced_files::{
+    DocumentRemoved, FileChange, KeptFile, PersonDecision, RemovalReason, SyncChangeRecord,
+    SyncedFile, SyncedFileRecord, bring_back_synced_file, check_synced_path, keep_synced_file,
+    refuse_synced_text, remove_synced_file, same_content_in_sync, sync_changes, synced_files,
+    synced_origin,
 };
 pub use toolservers::{
     ListedTool, NewToolServer, ReviewDecision, ServerToolRecord, ToolApproval, ToolServerRecord,

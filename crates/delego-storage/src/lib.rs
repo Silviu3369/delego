@@ -10,6 +10,7 @@
 //! from the caller (the migration runner takes the time from an injected [`Clock`]).
 
 mod connection;
+pub mod documents;
 mod migrations;
 pub mod paths;
 mod writer;

@@ -12,7 +12,8 @@
 //!   data class at most the run's. Secret data is never kept.
 //! - EXPIRED and REVIEW are derived when an item is read, never stored: a kept item past its
 //!   expiry, and a kept item citing a document that has a newer version, added after the item
-//!   was last decided. Keeping it again after a look clears the review.
+//!   was last decided, or that is removed, with a removal the person's decision on the item does
+//!   not cover (ADR-036, 8). Keeping it again after a look clears the review.
 //! - Every change is an event on the workspace stream, in the same transaction.
 //! - A step's note becomes a candidate only by the person's act ([`propose_note_as_memory`], M6
 //!   T6.8): only an observation, with exactly its text, its class, the run that wrote it and that
@@ -20,6 +21,9 @@
 
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
+use crate::synced_files::{
+    DocumentRemoved, PersonDecision, RestingOn, check_not_removed, removals_to_see, see_removals,
+};
 use delego_domain::{DataClass, EventId, MemoryItemId, PlanRunId, RunId, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
@@ -120,6 +124,9 @@ pub struct MemoryRecord {
     pub created_at: Timestamp,
     /// The note it comes from, if the person proposed a step's note (M6 T6.8).
     pub note: Option<MemoryNote>,
+    /// Each document it rests on that is removed now and the person has not seen removed, by the
+    /// document's origin (M9 T9.5).
+    pub removals: Vec<DocumentRemoved>,
 }
 
 fn invalid(reason: impl Into<String>) -> LedgerError {
@@ -188,6 +195,7 @@ fn check_sources(
                 source.passage, source.source_id
             )));
         }
+        check_not_removed(tx, &source.source_id)?;
     }
     Ok(())
 }
@@ -475,20 +483,29 @@ fn check_expiry(expires_at: Option<Timestamp>, now: Timestamp) -> Result<(), Led
 }
 
 /// The person keeps an item, proposed or kept (to look at it again after a review, or to set
-/// its expiry), with `memory.kept`.
+/// its expiry), with `memory.kept`. A document of its removed unseen by `decision` leaves it in
+/// REVIEW.
 pub fn keep_memory(
     database: &Database,
     workspace: WorkspaceId,
     id: &str,
-    decided_by: &str,
+    decision: PersonDecision<'_>,
     expires_at: Option<Timestamp>,
     event_id: EventId,
     now: Timestamp,
 ) -> Result<MemoryRecord, LedgerError> {
     check_expiry(expires_at, now)?;
-    let (id, decided_by) = (id.to_string(), decided_by.to_string());
+    let (id, decided_by) = (id.to_string(), decision.by.to_string());
+    let removals = decision.removals.to_vec();
     database.writer().transact(move |tx| {
         decidable(tx, workspace, &id)?;
+        let item = read(tx, &id, now)?.ok_or_else(|| invalid("the item is gone"))?;
+        let decision = PersonDecision {
+            by: &decided_by,
+            removals: &removals,
+        };
+        let seen = RestingOn::Memory(&item.memory_id);
+        let seen = see_removals(tx, workspace, seen, &item.removals, decision, now)?;
         tx.execute(
             "UPDATE memory_items SET status = 'KEPT', decided_by = ?2, decided_at = ?3,
                     expires_at = ?4
@@ -506,6 +523,7 @@ pub fn keep_memory(
             "memory_id": record.memory_id,
             "by": decided_by,
             "expires_at_ms": expires_at.map(Timestamp::unix_millis),
+            "removals": seen,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "memory.kept", &payload, now)?;
@@ -553,7 +571,7 @@ pub fn correct_memory(
     id: &str,
     new_id: MemoryItemId,
     statement: &str,
-    decided_by: &str,
+    decision: PersonDecision<'_>,
     expires_at: Option<Timestamp>,
     event_id: EventId,
     now: Timestamp,
@@ -563,8 +581,9 @@ pub fn correct_memory(
     let (id, statement, decided_by) = (
         id.to_string(),
         statement.to_string(),
-        decided_by.to_string(),
+        decision.by.to_string(),
     );
+    let removals = decision.removals.to_vec();
     database.writer().transact(move |tx| {
         decidable(tx, workspace, &id)?;
         let old = read(tx, &id, now)?.ok_or_else(|| invalid("the item is gone"))?;
@@ -602,6 +621,12 @@ pub fn correct_memory(
                 old.note.as_ref().map(|note| note_json(note).to_string())
             ],
         )?;
+        let decision = PersonDecision {
+            by: &decided_by,
+            removals: &removals,
+        };
+        let seen = RestingOn::Memory(&old.memory_id);
+        let seen = see_removals(tx, workspace, seen, &old.removals, decision, now)?;
         let payload = json!({
             "memory_item_id": new,
             "memory_id": old.memory_id,
@@ -610,6 +635,7 @@ pub fn correct_memory(
             "by": decided_by,
             "statement": statement,
             "expires_at_ms": expires_at.map(Timestamp::unix_millis),
+            "removals": seen,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "memory.corrected", &payload, now)?;
@@ -753,10 +779,18 @@ fn read(
             })
         }
     };
+    let removals = match stored {
+        MemoryStatus::Proposed | MemoryStatus::Kept => {
+            let item = RestingOn::Memory(&row.memory_id);
+            removals_to_see(connection, item, versions_of(&sources))?
+        }
+        _ => Vec::new(),
+    };
     let decided_at = row.decided_at.map(Timestamp::from_unix_millis);
     let expires_at = row.expires_at.map(Timestamp::from_unix_millis);
     let status = match stored {
         MemoryStatus::Kept if expires_at.is_some_and(|at| at <= now) => MemoryStatus::Expired,
+        MemoryStatus::Kept if !removals.is_empty() => MemoryStatus::Review,
         MemoryStatus::Kept
             if rests_on_a_newer_document(connection, &workspace, &sources, decided_at)? =>
         {
@@ -780,7 +814,13 @@ fn read(
         supersedes: row.supersedes,
         created_at: Timestamp::from_unix_millis(row.created_at),
         note,
+        removals,
     }))
+}
+
+/// The document versions an item rests on.
+fn versions_of(sources: &[MemorySource]) -> impl Iterator<Item = &str> {
+    sources.iter().map(|source| source.source_id.as_str())
 }
 
 /// Whether a document a kept item rests on has a newer version, added after the item was last

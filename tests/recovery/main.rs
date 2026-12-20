@@ -1788,7 +1788,8 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     let before = pending_approvals(&dir);
     assert_eq!(before.len(), 1);
     drop(core);
-    // The database as M6's last build left it: migration 37 only added the looks' table (M8
+    // The database as M6's last build left it: migration 38 only added the sources' six tables
+    // (M9 T9.5), empty here, migration 37 only the looks' table (M8
     // T8.7), empty here, migration 36 only the merge proposals' two
     // tables (M8 T8.6), empty here, migration 35 only the entity layer's six
     // tables (M8 T8.4), empty here, migration 34 only the relations' two tables (M7 T7.13),
@@ -1797,13 +1798,17 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     // files).
     let known = delego_storage::MIGRATIONS.last().expect("one").version;
     assert_eq!(
-        known, 37,
-        "this test undoes migrations 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        known, 38,
+        "this test undoes migrations 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     Connection::open(dir.join("delego.db"))
         .expect("database")
         .execute_batch(
-            "DROP TABLE entity_relation_looks;
+            "DROP TABLE removals_seen; DROP TABLE sync_changes; DROP TABLE document_removals;
+             DROP TABLE synced_files; DROP TABLE syncs; DROP TABLE sync_accounts;
+             DROP TABLE sync_sources;
+             DELETE FROM schema_migrations WHERE version = 38;
+             DROP TABLE entity_relation_looks;
              DELETE FROM schema_migrations WHERE version = 37;
              DROP TABLE merge_proposal_sources; DROP TABLE merge_proposals;
              DELETE FROM schema_migrations WHERE version = 36;
@@ -1818,7 +1823,7 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
              DELETE FROM schema_migrations WHERE version = 33;
              DROP TABLE backups; DELETE FROM schema_migrations WHERE version = 32;",
         )
-        .expect("migrations 37, 36, 35, 34, 33 and 32 undone");
+        .expect("migrations 38, 37, 36, 35, 34, 33 and 32 undone");
 
     let points = dir.join("failpoints");
     std::fs::create_dir_all(&points).expect("failpoints");

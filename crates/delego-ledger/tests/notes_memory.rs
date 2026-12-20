@@ -11,8 +11,9 @@ use delego_domain::{
 };
 use delego_ledger::{
     LedgerError, MemoryNote, MemorySource, MemoryStatus, NewNote, NewRun, NoteForMemory, NoteKind,
-    PlanFields, PlanLimits, PlanStep, add_plan, correct_memory, create_workspace, keep_memory,
-    memory_item, post_note, propose_note_as_memory, reject_memory, start_plan_run, start_step,
+    PersonDecision, PlanFields, PlanLimits, PlanStep, add_plan, correct_memory, create_workspace,
+    keep_memory, memory_item, post_note, propose_note_as_memory, reject_memory, start_plan_run,
+    start_step,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
@@ -32,6 +33,14 @@ impl Clock for FixedClock {
 
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
+}
+
+/// A decision of `name` whose confirmation showed no removal.
+fn by(name: &str) -> PersonDecision<'_> {
+    PersonDecision {
+        by: name,
+        removals: &[],
+    }
 }
 
 fn refused(result: Result<impl std::fmt::Debug, LedgerError>, words: &str) {
@@ -287,7 +296,7 @@ fn an_observation_becomes_a_candidate_with_its_note_as_source_and_is_kept_only_o
         &fixture.database,
         fixture.workspace,
         &id,
-        "user",
+        by("user"),
         None,
         event(),
         NOW,
@@ -300,7 +309,7 @@ fn an_observation_becomes_a_candidate_with_its_note_as_source_and_is_kept_only_o
         &id,
         MemoryItemId::new(&mut SystemIds),
         "Revenue grew 12% in Q3.",
-        "user",
+        by("user"),
         None,
         event(),
         NOW,
@@ -438,7 +447,7 @@ fn a_rejected_note_stays_rejected_and_a_tainted_run_makes_a_tainted_candidate() 
             &fixture.database,
             fixture.workspace,
             &id,
-            "user",
+            by("user"),
             None,
             event(),
             NOW,
@@ -465,7 +474,7 @@ fn proposing_a_corrected_note_again_answers_its_latest_version() {
         &fixture.database,
         fixture.workspace,
         &first,
-        "user",
+        by("user"),
         None,
         event(),
         NOW,
@@ -477,7 +486,7 @@ fn proposing_a_corrected_note_again_answers_its_latest_version() {
         &first,
         MemoryItemId::new(&mut SystemIds),
         "Revenue grew 12% in Q3.",
-        "user",
+        by("user"),
         None,
         event(),
         NOW,

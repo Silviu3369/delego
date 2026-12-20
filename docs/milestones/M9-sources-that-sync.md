@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1, T9.3 and T9.4 done** (20 Dec 2026); next T9.2, after 22 Dec 2026. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1, T9.3, T9.4 and T9.5 done** (20 Dec 2026); next T9.2, after 22 Dec 2026, then T9.6. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -289,6 +289,83 @@ ADR-036's records, tests first:
 - **Retention and backup.** A source and its documents are backed up and restored, and retention keeps what provenance needs, as for added documents.
 
 Done when: the ledger's tests and `q27_*` for the records pass, with this task's independent review recorded.
+
+**Status (20 Dec 2026).** Done, before T9.2 as T9.3 and T9.4 were: it adds no dependency. `architecture.md` §13.6 says what is built, `security.md` §14 the threats.
+
+**Silviu decided**, each as recommended:
+- **No overlap** (ADR-036, 1). In one repository, on any branch, a source's folder may not be another's, lie inside it or hold it. Without this rule one file could have two data classes and show twice in a search.
+- **A late proposal is marked** (ADR-035 (10), ADR-036 (8)). A run that read version 1 and proposes after version 2 was added makes a proposal that needs a look, with version 2 named. Until now it was shown as if its document had not changed. The rule for imported and confirmed relations is as it was.
+
+**What is built:**
+- **Migration 0038:** `sync_sources`, `sync_accounts`, `syncs`, `synced_files`, `document_removals`, `sync_changes`, `removals_seen`.
+- **`sync_sources` and `synced_files`** in `delego-ledger`: adding and removing a source, a sync from its start to its end, each file kept, brought back, removed or refused, and the removals the person has seen. Eleven kinds of event on the workspace stream.
+- **`documents`** in `delego-storage`: the one place that writes a document version and its passages, and that says whether a document is removed. `delego-artifacts` and `delego-retrieval` now use it.
+- **The effects:** a removed document is not found, read, imported, or used by a new proposal or memory item. Relations and memory items resting on it say so, and a decision of the person covers only the removals its confirmation showed.
+
+**One name changed for a gate.** A sync the person starts was first recorded as `PERSON`. Gate Q22 refused the word, which is a kind of W5's schema, in the core crates. It is `ON_DEMAND`; the gate is unchanged.
+
+**Broken on purpose:** 76 rules, one at a time, each caught by a test that names it. Four were caught only after a test was made stronger:
+- a removal the person has seen for one item counts as seen for every item;
+- a removal of another workspace counts;
+- a new token of another workspace makes an account ready;
+- a new token of one account counts for another one's running sync.
+
+After the last fix (finding 16), the 12 rules about the account's wait were broken again; the other 64 were not, as their code did not change.
+
+**Independent review** (20 Dec 2026, by an agent that did not write the change and did not have my context, following `docs/review/security-review.md`). It read a copy of the change, and tried to break it with its own tests. Ten findings; nine were real and are fixed, each with a test that fails without the fix:
+
+| # | Severity | Finding | What became of it |
+|---|---|---|---|
+| 1 | Important | A rate limit's wait was switched off (`&& false`). | Not a defect of the change: I made the reviewer's copy while a deliberate break was in place. The repository never had it. The second copy was compared file by file, with no break running. |
+| 2 | Important | A confirmation, a correction and a memory item kept or corrected counted as seen every removal there was at that moment, also one that came while the confirmation was open. | Fixed: a decision carries the removals its confirmation showed and covers only those (`PersonDecision`). The same gap for newer versions, there since M8, can be reached only once syncs run: it is T9.8's work, and a limit in `security.md` until then. |
+| 3 | Important | After a repository was renamed, a source added by its new name could overlap one added by the old name, with another class. | Fixed: the first sync that sees the repository's id refuses it where another source of that repository overlaps. |
+| 4 | Minor | The events did not name the removals a decision covered, a return ended or a removed source made. | Fixed. |
+| 5 | Minor | A token entered while a sync still ran with the old one was forgotten: the source waited for another. | Fixed. |
+| 6 | Minor | A refused account and a rate limit stopped one source, not the others of the account; removing the source and adding it again went around the wait; a time already past was no wait. | Fixed. A cap on a very distant time is a question for Silviu at T9.6. |
+| 7 | Minor | A path could hold a line separator or a blank Braille pattern, and two sources could have names that read the same. | Fixed, for a source's folder too. A no-break space and an ideographic space show as a space, and are kept. |
+| 8 | Minor | A document kept under a name that a later build refuses could never be removed. | Fixed: only keeping checks the name. |
+| 9 | Minor | Seven rules had no test. | Tests added. |
+| 10 | Minor | Two sentences of `architecture.md` and three comments no longer said what the code does; "not modified" was accepted with no `etag` to ask with; the restore test did not compare the last state. | Fixed. |
+
+**The same reviewer read the fixes** on a clean copy, and broke 13 of the new rules itself. All ten findings are closed. It found five more:
+
+| # | Severity | Finding | What became of it |
+|---|---|---|---|
+| 11 | Important | The gap for newer versions of finding 2 needs no race: a newer version hidden by a removal counts as seen by a decision that showed only the removal, and needs no look when the file comes back. | T9.8's work, with that case named, and a limit in `security.md`. Nothing can reach it before syncs run (T9.7). |
+| 12 | Minor | A limit or a refusal that arrives after the person removed the source is recorded nowhere, so another source of the account may ask. | Not changed: it asks once, gets the same answer, and that answer is recorded. T9.7 checks the account's wait before each request. |
+| 13 | Minor | With no time named, the wait doubled for each source and not for the account, and started over when the source was removed and added again. | Fixed: what an account waits for is a record of the account (`sync_accounts`). |
+| 14 | Minor | Three of the account's rules had no test. | Tests added. |
+| 15 | Minor | Nine gate tests were not yet named in `quality-gates.md`. | Named. |
+
+**It read the account's record as well**, and found the table right in every case, with three minor things:
+- One limit answered to several syncs of an account already running counted as several in a row: seven at once gave an hour's wait instead of a minute. Fixed (finding 16): while the account already waits, the same limit counts once.
+- No test kept a complete sync to its own account's row. Test added.
+- `sync_accounts` was missing from ADR-036's list of tables. Added.
+
+The reviewer had tried that fix itself; it did not read my version again. It has its tests, and was broken on purpose.
+
+**Speed.** Reading the removals costs little: three steps on 10,000 entities and 50,000 relations take at most 39 ms (36 ms at T8.8; the limit is 200 ms).
+
+**For the code that follows:**
+- **T9.6:**
+  - applies the limits of ADR-036 (4) and the four file names of (5);
+  - asks Silviu whether a time the service names is cut, for example at one day. ADR-036 (11) says nothing is sent before it, and the wait now holds for every source of the account, so one wrong header (milliseconds for seconds) would stop them all for years. Only adding another account and its sources again would end it. The same question settles one wording of (11): it says that the source waits for its account, and the code stops every source of that account.
+- **T9.7:**
+  - Core calls `close_interrupted_syncs` at its start, before any sync, and `account_has_new_token` as soon as the person has entered a token, also while a sync runs;
+  - `record_repository` refused ends the sync as `ANOTHER_REPOSITORY` or `OVERLAP`, from the ledger's own errors, with the other source's name for the person;
+  - it stores a file's content with the content store's own discipline (staging, hash, rename, the lock a backup and a sweep respect) before `keep_synced_file`;
+  - it checks before each request that the source and its account are still active, and that the account waits for nothing: another source's sync may have been limited or refused meanwhile;
+  - "the folder is gone" fails the first sync and removes the files in a later one;
+  - a file whose blob id is `refused_blob_id` is not read again: `refuse_synced_text` removes its document when it has one;
+  - a model is told the source's name and the path, not the source's id (`origin_for_model`).
+- **T9.8:**
+  - the protocol's relation, look, preview and memory item carry the removals, and the digest of every confirmation (a look, a confirmation, a correction, an item kept or corrected) covers the marks it shows. Until then Core passes no removal: it refuses a look at a relation that needs one, and its other decisions cover none;
+  - **the same for newer versions** (T9.5's independent review, finding 2): today a relation confirmed or corrected, and an item kept, count every version added before the decision as seen, by its time. A sync may add one while the confirmation is open. It needs no race: when version 2 came and the file was then removed, the person is shown the removal alone, and a file that comes back as version 2 needs no look. The decisions carry the versions shown too, a version not shown leaves the relation or the item marked (also one that a removal hides), and the ledger stops comparing times for them. `security.md` §14 records the limit until then;
+  - the graph tools and the answer's check say "source removed";
+  - the confirmation of an import says the table came from a source.
+- **T9.9:**
+  - Library shows a synced document's source and path, and a removed one as removed (today its list shows every document alike);
+  - names from a repository are shown escaped, and Memory says why an item is in REVIEW.
 
 ## T9.6 — The repository read connector
 

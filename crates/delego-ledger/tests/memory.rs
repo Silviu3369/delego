@@ -7,9 +7,9 @@ use delego_domain::{
     Clock, DataClass, EventId, MemoryItemId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    LedgerError, MemoryProposal, MemorySource, MemoryStatus, NewRun, StreamId, claim,
-    correct_memory, create_run, create_workspace, keep_memory, memory_item, memory_items,
-    propose_memory, reject_memory, taint, verify_chain,
+    LedgerError, MemoryProposal, MemorySource, MemoryStatus, NewRun, PersonDecision, StreamId,
+    claim, correct_memory, create_run, create_workspace, keep_memory, memory_item, memory_items,
+    propose_memory, reject_memory, stream_events, taint, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::params;
@@ -34,6 +34,14 @@ fn at(offset_ms: i64) -> Timestamp {
 
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
+}
+
+/// A decision of `name` whose confirmation showed no removal.
+fn by(name: &str) -> PersonDecision<'_> {
+    PersonDecision {
+        by: name,
+        removals: &[],
+    }
 }
 
 struct Fixture {
@@ -138,6 +146,54 @@ fn add_source(
         .expect("source");
 }
 
+/// Marks the document `origin` removed, or, with `returned`, there again, as a sync records it
+/// (M9 T9.5; `tests/sync_sources.rs` tests the syncs themselves).
+fn mark_removed(
+    database: &Database,
+    workspace: WorkspaceId,
+    removal: &str,
+    origin: &str,
+    returned: bool,
+) {
+    let (removal, origin, workspace) = (
+        removal.to_string(),
+        origin.to_string(),
+        workspace.to_string(),
+    );
+    database
+        .writer()
+        .write(move |tx| {
+            if returned {
+                tx.execute(
+                    "UPDATE document_removals SET returned_at = 1 WHERE id = ?1",
+                    params![removal],
+                )?;
+                return Ok(());
+            }
+            let source = format!("source-of-{workspace}");
+            tx.execute(
+                "INSERT OR IGNORE INTO accounts (id, workspace_id, name, connector, destination,
+                                                 credential_ref, created_at)
+                 VALUES (?1, ?2, ?1, 'example', 'halvren/documents', 'delego/account/' || ?1, 0)",
+                params![source, workspace],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_sources (id, workspace_id, name, account_id, branch,
+                                                     folder, data_class, added_by, added_at)
+                 VALUES (?1, ?2, ?1, ?1, 'main', '', 'INTERNAL', 'silviu', 0)",
+                params![source, workspace],
+            )?;
+            tx.execute(
+                "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                                removed_at)
+                 VALUES (?1, ?2, ?3, ?4, 'GONE', 0)",
+                params![removal, workspace, origin, source],
+            )?;
+            Ok(())
+        })
+        .expect("removal");
+}
+
 fn proposal(fixture: &Fixture, statement: &str, sources: Vec<MemorySource>) -> MemoryProposal {
     MemoryProposal {
         id: MemoryItemId::new(&mut SystemIds),
@@ -202,7 +258,7 @@ fn a_model_only_proposes_and_nothing_is_kept_without_the_persons_yes() {
         &f.database,
         f.workspace,
         &proposed.id,
-        "ctl (dev-approvals)",
+        by("ctl (dev-approvals)"),
         None,
         event(),
         at(1_000),
@@ -232,7 +288,7 @@ fn a_model_only_proposes_and_nothing_is_kept_without_the_persons_yes() {
             &f.database,
             f.workspace,
             &kept.id,
-            "ctl",
+            by("ctl"),
             None,
             event(),
             at(3_000)
@@ -367,7 +423,7 @@ fn a_correction_supersedes_and_never_overwrites() {
         &f.database,
         f.workspace,
         &proposed.id,
-        "ctl",
+        by("ctl"),
         None,
         event(),
         at(1),
@@ -379,7 +435,7 @@ fn a_correction_supersedes_and_never_overwrites() {
         &proposed.id,
         MemoryItemId::new(&mut SystemIds),
         "Revenue grew 12% in Q3 2026.",
-        "ctl",
+        by("ctl"),
         None,
         event(),
         at(2),
@@ -407,7 +463,7 @@ fn a_correction_supersedes_and_never_overwrites() {
             &proposed.id,
             MemoryItemId::new(&mut SystemIds),
             "Again.",
-            "ctl",
+            by("ctl"),
             None,
             event(),
             at(4),
@@ -419,7 +475,7 @@ fn a_correction_supersedes_and_never_overwrites() {
             &f.database,
             f.workspace,
             &proposed.id,
-            "ctl",
+            by("ctl"),
             None,
             event(),
             at(4)
@@ -447,7 +503,7 @@ fn a_kept_item_expires() {
             &f.database,
             f.workspace,
             &proposed.id,
-            "ctl",
+            by("ctl"),
             Some(at(-1)),
             event(),
             NOW
@@ -459,7 +515,7 @@ fn a_kept_item_expires() {
         &f.database,
         f.workspace,
         &proposed.id,
-        "ctl",
+        by("ctl"),
         Some(at(7 * DAY)),
         event(),
         NOW,
@@ -507,7 +563,7 @@ fn a_newer_version_of_a_cited_document_sends_the_item_back_for_review() {
             &f.database,
             f.workspace,
             &item.id,
-            "ctl",
+            by("ctl"),
             None,
             event(),
             at(1),
@@ -538,7 +594,7 @@ fn a_newer_version_of_a_cited_document_sends_the_item_back_for_review() {
         &f.database,
         f.workspace,
         &q3.id,
-        "ctl",
+        by("ctl"),
         None,
         event(),
         at(4),
@@ -566,7 +622,7 @@ fn a_proposal_may_be_corrected_without_being_kept_first() {
         &proposed.id,
         MemoryItemId::new(&mut SystemIds),
         "Costs rose 4% in Q3, mainly from energy prices.",
-        "desktop (native confirmation)",
+        by("desktop (native confirmation)"),
         None,
         event(),
         at(1),
@@ -584,4 +640,234 @@ fn a_proposal_may_be_corrected_without_being_kept_first() {
         Some("desktop (native confirmation)")
     );
     assert_eq!(old.decided_at, Some(at(1)));
+}
+
+/// ADR-036 (7 and 8): a kept item resting on a removed document is in REVIEW, with the removal
+/// that is why, until the person decides on it again; a later removal sends it back, whatever
+/// the clock says.
+#[test]
+fn q27_an_item_resting_on_a_removed_document_is_in_review() {
+    let f = fixture("removed");
+    let read = |id: &str| {
+        memory_item(&f.database.reader().expect("reader"), id, at(9_000))
+            .expect("read")
+            .expect("item")
+    };
+    // As the person decides: with the removals the item shows.
+    let shown = |id: &str| -> Vec<String> {
+        let removals = read(id).removals.into_iter();
+        removals.map(|removal| removal.removal_id).collect()
+    };
+    let keep = |id: &str, when: i64| {
+        let decision = PersonDecision {
+            by: "silviu",
+            removals: &shown(id),
+        };
+        let when = at(when);
+        keep_memory(&f.database, f.workspace, id, decision, None, event(), when).expect("kept")
+    };
+    let proposed = propose_memory(
+        &f.database,
+        proposal(&f, "Revenue grew 12% in Q3.", cites("s-q3-v1", 1)),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    let unrelated = propose_memory(
+        &f.database,
+        proposal(&f, "Reports go to ops.", Vec::new()),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    let beside = propose_memory(
+        &f.database,
+        proposal(&f, "Q3 was a good quarter.", cites("s-q3-v1", 1)),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    keep(&proposed.id, 1_000);
+    keep(&unrelated.id, 1_000);
+    keep(&beside.id, 1_000);
+    mark_removed(&f.database, f.workspace, "r-1", "file:q3.md", false);
+    let item = read(&proposed.id);
+    assert_eq!(item.status, MemoryStatus::Review);
+    assert_eq!(item.removals.len(), 1);
+    assert_eq!(item.removals[0].removal_id, "r-1");
+    assert_eq!(item.removals[0].source_id, "s-q3-v1");
+    assert_eq!(read(&unrelated.id).status, MemoryStatus::Kept);
+
+    // No run rests a new item on it.
+    let refused = propose_memory(
+        &f.database,
+        proposal(&f, "Costs fell.", cites("s-q3-v1", 0)),
+        event(),
+        NOW,
+    )
+    .expect_err("removed");
+    assert!(refused.to_string().contains("was removed"), "{refused}");
+
+    // Kept again after a look; and the same document removed again is another removal.
+    let kept = keep(&proposed.id, 2_000);
+    assert_eq!(kept.status, MemoryStatus::Kept);
+    assert!(kept.removals.is_empty());
+    // The decision on one item covers no other that rests on the same document.
+    assert_eq!(read(&beside.id).status, MemoryStatus::Review);
+    mark_removed(&f.database, f.workspace, "r-1", "file:q3.md", true);
+    assert_eq!(read(&proposed.id).status, MemoryStatus::Kept);
+    mark_removed(&f.database, f.workspace, "r-2", "file:q3.md", false);
+    assert_eq!(read(&proposed.id).status, MemoryStatus::Review);
+
+    // A correction is a decision too.
+    let corrected = correct_memory(
+        &f.database,
+        f.workspace,
+        &proposed.id,
+        MemoryItemId::new(&mut SystemIds),
+        "Revenue grew 12% in Q3, the old report said.",
+        PersonDecision {
+            by: "silviu",
+            removals: &shown(&proposed.id),
+        },
+        None,
+        event(),
+        at(3_000),
+    )
+    .expect("corrected");
+    assert_eq!(corrected.status, MemoryStatus::Kept);
+    assert!(corrected.removals.is_empty());
+}
+
+/// T9.5's independent review, finding 2: a document removed while the confirmation was open is
+/// not one the person saw, so the item they kept or corrected is in REVIEW, not told to a run.
+#[test]
+fn q27_keeping_an_item_covers_only_the_removals_it_showed() {
+    let f = fixture("removed-unseen");
+    let propose = |statement: &str| {
+        propose_memory(
+            &f.database,
+            proposal(&f, statement, cites("s-q3-v1", 1)),
+            event(),
+            NOW,
+        )
+        .expect("proposed")
+    };
+    let (one, two) = (
+        propose("Revenue grew 12% in Q3."),
+        propose("Q3 was a good quarter."),
+    );
+    assert!(one.removals.is_empty(), "what the person was shown");
+    mark_removed(&f.database, f.workspace, "r-1", "file:q3.md", false);
+    let keep = |removals: &[String], when: i64| {
+        let decision = PersonDecision {
+            by: "silviu",
+            removals,
+        };
+        let when = at(when);
+        keep_memory(
+            &f.database,
+            f.workspace,
+            &one.id,
+            decision,
+            None,
+            event(),
+            when,
+        )
+        .expect("kept")
+    };
+    let payload = || {
+        stream_events(
+            &f.database.reader().expect("reader"),
+            &StreamId::Workspace(f.workspace),
+            0,
+        )
+        .expect("events")
+        .pop()
+        .expect("an event")
+        .payload
+        .expect("payload")
+    };
+    let kept = keep(&[], 1_000);
+    assert_eq!(kept.status, MemoryStatus::Review);
+    assert_eq!(kept.removals.len(), 1);
+    assert_eq!(payload()["removals"], json!([]));
+    let corrected = correct_memory(
+        &f.database,
+        f.workspace,
+        &two.id,
+        MemoryItemId::new(&mut SystemIds),
+        "Q3 was good.",
+        by("silviu"),
+        None,
+        event(),
+        at(1_000),
+    )
+    .expect("corrected");
+    assert_eq!(corrected.status, MemoryStatus::Review);
+    // Nor does an id of another document's removal count for this one.
+    assert_eq!(
+        keep(&["r-9".to_string()], 2_000).status,
+        MemoryStatus::Review
+    );
+    // Shown, and kept: the event names it.
+    assert_eq!(keep(&["r-1".to_string()], 3_000).status, MemoryStatus::Kept);
+    assert_eq!(payload()["removals"], json!(["r-1"]));
+    // A correction of what was looked at asks for no look again: it rests on the same document.
+    let corrected = correct_memory(
+        &f.database,
+        f.workspace,
+        &one.id,
+        MemoryItemId::new(&mut SystemIds),
+        "Revenue grew 12% in the third quarter.",
+        by("silviu"),
+        None,
+        event(),
+        at(4_000),
+    )
+    .expect("corrected");
+    assert_eq!(corrected.status, MemoryStatus::Kept);
+}
+
+/// Another workspace's removal of the same origin marks nothing here.
+#[test]
+fn q28_another_workspaces_removal_marks_nothing_here() {
+    let f = fixture("removed-elsewhere");
+    let other = WorkspaceId::new(&mut SystemIds);
+    create_workspace(&f.database, other, "other", event(), NOW).expect("workspace");
+    let proposed = propose_memory(
+        &f.database,
+        proposal(&f, "Revenue grew 12% in Q3.", cites("s-q3-v1", 1)),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    keep_memory(
+        &f.database,
+        f.workspace,
+        &proposed.id,
+        by("silviu"),
+        None,
+        event(),
+        at(1_000),
+    )
+    .expect("kept");
+    // After the decision, which would have covered it.
+    mark_removed(&f.database, other, "r-1", "file:q3.md", false);
+    let kept = memory_item(
+        &f.database.reader().expect("reader"),
+        &proposed.id,
+        at(2_000),
+    )
+    .expect("read")
+    .expect("item");
+    assert_eq!(kept.status, MemoryStatus::Kept);
+    assert!(kept.removals.is_empty());
+    propose_memory(
+        &f.database,
+        proposal(&f, "Costs fell.", cites("s-q3-v1", 0)),
+        event(),
+        NOW,
+    )
+    .expect("not removed here");
 }

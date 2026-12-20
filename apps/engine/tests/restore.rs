@@ -546,3 +546,29 @@ fn q15_core_does_not_start_on_a_folder_a_restore_still_copies() {
     let _core = Core::start(&into);
     ctl_ok(&into, &["document", "list"]);
 }
+
+/// ADR-036 (14): a source and its documents are in a backup and come back with it as they were:
+/// the source and its last state, each sync and what it did, each version with its content and
+/// passages, and the removed mark. Core starts on both folders and leaves them so.
+#[test]
+fn q27_a_source_and_its_documents_are_backed_up_and_restored() {
+    let dir = fresh_dir("engine-restore", "sources-from");
+    drop(Core::start(&dir));
+    common::synced::a_source_that_synced(&dir, delego_domain::Timestamp::from_unix_millis(1));
+    let before = common::synced::all_of_the_sources(&dir);
+    // Core's start removes content no row names: every synced version's stays.
+    let core = Core::start(&dir);
+    let (_, folder) = backup_now(&dir);
+    drop(core);
+    assert_eq!(common::synced::all_of_the_sources(&dir), before);
+
+    let into = fresh_dir("engine-restore", "sources-into");
+    restored(&into, &folder);
+    assert_eq!(common::synced::all_of_the_sources(&into), before);
+    let core = Core::start(&into);
+    let workspace = workspace_of(&into);
+    let verified = ctl_ok(&into, &["events", "verify", &workspace]);
+    assert_eq!(verified["broken"], Value::Null, "{verified}");
+    drop(core);
+    assert_eq!(common::synced::all_of_the_sources(&into), before);
+}

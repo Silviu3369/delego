@@ -8,12 +8,15 @@
 //!   the ceiling, with only those statements shown.
 //! - An entity merged into another is read as the kept one, with the names and relations of both,
 //!   until the merge is undone.
-//! - "Needs a look" is derived when read, never stored: a current version none of whose sources
-//!   is its document's latest version, counting only versions added after it was last decided.
+//! - "Needs a look" is derived when read, never stored: a current version one of whose documents
+//!   has a newer version than it rests on, added after it was last decided (for a proposal, any
+//!   newer version), or is removed, with a removal no decision of the person on it covers
+//!   (ADR-036, 8).
 
 use crate::events::LedgerError;
 use crate::knowledge::{At, KnowledgeSource, RelationStatus, SchemaRecord, Tier, invalid};
 use crate::knowledge_schema::parse_knowledge_schema;
+use crate::synced_files::{DocumentRemoved, RestingOn, removals_to_see};
 use delego_domain::{DataClass, Timestamp, WorkspaceId};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use std::collections::BTreeMap;
@@ -120,11 +123,15 @@ pub struct EntityRelationRecord {
     pub supersedes: Option<String>,
     pub schema_digest: String,
     pub created_at: Timestamp,
-    /// A current version whose document changed since it was last decided (ADR-035, 10).
+    /// A current version whose document changed since it was last decided (ADR-035, 10), or is
+    /// removed (ADR-036, 8).
     pub needs_look: bool,
     /// For each document it needs a look for, that document's newest version (a source id),
     /// by the document's origin (M8 T8.7). Empty when it needs none.
     pub newer_versions: Vec<String>,
+    /// Each removed document it needs a look for, by the document's origin (M9 T9.5). A document
+    /// is here or in `newer_versions`, never in both.
+    pub removals: Vec<DocumentRemoved>,
 }
 
 fn corrupt(what: &str) -> LedgerError {
@@ -237,6 +244,18 @@ impl VersionsShown {
     }
 }
 
+/// Who decided a relation version, and so since when a newer version of its documents counts.
+#[derive(Clone, Copy, Debug)]
+enum Decided {
+    /// Nobody yet: an INFERRED version.
+    Proposal,
+    /// A SOURCE version, by imports alone, each of a document's latest version: each document's
+    /// own time counts.
+    ByImports,
+    /// The person, then, on every document it rests on.
+    ByThePerson(i64),
+}
+
 /// The documents relation version `version` (of relation `relation_id`) needs a look for
 /// (ADR-035, 10), each as its newest version's source id, in the order of their origins: a
 /// document it rests on got a newer version, added after the relation was last decided for that
@@ -250,11 +269,16 @@ impl VersionsShown {
 /// another document states the relation again but decides nothing about this one, so it clears
 /// no look this one owes. Only versions `shown` names count, so a run is never told of a version
 /// above its class (independent review of T8.8, finding 2).
-pub(crate) fn stale_documents(
+///
+/// For a proposal (`decided` is [`Decided::Proposal`]) any newer version counts, whenever it was
+/// added (Silviu, 20 Dec 2026): a run may propose on a version replaced while it worked, and
+/// nobody has decided anything yet. A document removed now counts by its removal alone
+/// (ADR-036, 8); a newer version nobody saw counts again when the file is there again.
+fn stale_documents(
     connection: &Connection,
     version: &str,
     relation_id: &str,
-    person_since: i64,
+    decided: Decided,
     shown: VersionsShown,
 ) -> Result<Vec<String>, LedgerError> {
     let mut statement = connection.prepare_cached(
@@ -281,21 +305,31 @@ pub(crate) fn stale_documents(
                AND later.version > used.version
                AND (CASE later.data_class WHEN 'PUBLIC' THEN 0 WHEN 'INTERNAL' THEN 1
                       WHEN 'CONFIDENTIAL' THEN 2 ELSE 3 END) <= ?4
-               AND later.fetched_at > MAX(?3, (
+               AND (?5 OR later.fetched_at > MAX(?3, (
                  SELECT MIN(first.created_at) FROM entity_relations first
                  JOIN entity_relation_sources rs3 ON rs3.relation_version = first.id
-                 WHERE first.relation_id = ?2 AND rs3.source_id = used.id))
+                 WHERE first.relation_id = ?2 AND rs3.source_id = used.id)))
                AND later.version > COALESCE((
                  SELECT MAX(seen.version) FROM entity_relation_looks look
                  JOIN sources seen ON seen.id = look.source_id
                  WHERE look.relation_id = ?2 AND look.workspace_id = used.workspace_id
                    AND look.origin = used.origin), 0))
+           -- A removed document counts by its removal (`removals_to_see`).
+           AND NOT EXISTS (
+             SELECT 1 FROM document_removals gone
+             WHERE gone.workspace_id = used.workspace_id AND gone.origin = used.origin
+               AND gone.returned_at IS NULL)
          GROUP BY used.origin
          ORDER BY used.origin",
     )?;
+    let (person_since, any_time) = match decided {
+        Decided::Proposal => (i64::MIN, true),
+        Decided::ByImports => (i64::MIN, false),
+        Decided::ByThePerson(when) => (when, false),
+    };
     let newest = statement
         .query_map(
-            params![version, relation_id, person_since, shown.rank()],
+            params![version, relation_id, person_since, shown.rank(), any_time],
             |row| row.get::<_, String>(1),
         )?
         .collect::<Result<Vec<String>, _>>()?;
@@ -376,26 +410,24 @@ pub(crate) fn read_relation_shown(
     };
     let status = RelationStatus::parse(&stored.status).ok_or_else(|| corrupt("status"))?;
     let tier = Tier::parse(&stored.tier).ok_or_else(|| corrupt("tier"))?;
-    // A SOURCE version is decided by imports alone, each of a document's latest version: each
-    // document's own time counts (`needs_look`). Any other version by the run that proposed it
-    // or by the person, whose decision covers every document it rests on.
-    let person_since = match tier {
-        Tier::Source => i64::MIN,
-        Tier::Inferred | Tier::Confirmed => stored.decided_at.unwrap_or(stored.created_at),
+    let decided = match tier {
+        Tier::Source => Decided::ByImports,
+        Tier::Inferred => Decided::Proposal,
+        Tier::Confirmed => Decided::ByThePerson(stored.decided_at.unwrap_or(stored.created_at)),
     };
-    let newer_versions = if status == RelationStatus::Current {
-        stale_documents(
-            connection,
-            &stored.id,
-            &stored.relation_id,
-            person_since,
-            shown,
-        )?
+    let sources = relation_sources(connection, &stored.id)?;
+    let (newer_versions, removals) = if status == RelationStatus::Current {
+        let relation = RestingOn::Relation(&stored.relation_id);
+        let versions = sources.iter().map(|source| source.source_id.as_str());
+        (
+            stale_documents(connection, &stored.id, &stored.relation_id, decided, shown)?,
+            removals_to_see(connection, relation, versions)?,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let record = EntityRelationRecord {
-        sources: relation_sources(connection, &stored.id)?,
+        sources,
         from: resolve(connection, &stored.from)?,
         to: resolve(connection, &stored.to)?,
         version: u32::try_from(stored.version).map_err(|_| corrupt("version"))?,
@@ -406,8 +438,9 @@ pub(crate) fn read_relation_shown(
         by_person: stored.by_person == 1,
         decided_at: stored.decided_at.map(Timestamp::from_unix_millis),
         created_at: Timestamp::from_unix_millis(stored.created_at),
-        needs_look: !newer_versions.is_empty(),
+        needs_look: !newer_versions.is_empty() || !removals.is_empty(),
         newer_versions,
+        removals,
         id: stored.id,
         relation_id: stored.relation_id,
         kind: stored.kind,

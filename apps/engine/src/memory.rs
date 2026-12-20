@@ -168,7 +168,8 @@ pub fn keep(
         database,
         workspace,
         &keep.memory_item_id,
-        by,
+        // A confirmation shows no removal yet (M9 T9.8), so it covers none.
+        ledger::PersonDecision { by, removals: &[] },
         keep.expires_at_ms.map(Timestamp::from_unix_millis),
         event(),
         now,
@@ -248,7 +249,8 @@ pub fn correct(
         &correct.memory_item_id,
         MemoryItemId::new(&mut SystemIds),
         &correct.statement,
-        by,
+        // A confirmation shows no removal yet (M9 T9.8), so it covers none.
+        ledger::PersonDecision { by, removals: &[] },
         correct.expires_at_ms.map(Timestamp::from_unix_millis),
         event(),
         now,

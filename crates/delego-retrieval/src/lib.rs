@@ -7,12 +7,14 @@
 //!   result limit. Secret data is never retrievable for a model, whatever the scope says.
 //! - Authorisation comes again before materialisation: each hit is checked against the scope
 //!   once more when its text is read, so a source that left the scope in between is dropped.
-//! - Only the latest version of a source is searched.
+//! - Only the latest version of a source is searched, and nothing of a document removed from its
+//!   source (ADR-036, 7).
 //! - The query is reduced to plain words: search syntax in a model's or user's text cannot
 //!   change what the query does.
 //! - Passages are packed in rank order within a token budget.
 
 use delego_domain::{DataClass, WorkspaceId};
+use delego_storage::documents::{NOT_REMOVED, record_passages};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use delego_storage::{Database, StorageError};
 use std::collections::BTreeSet;
@@ -91,28 +93,9 @@ pub fn index_source(
     text: &str,
 ) -> Result<usize, RetrievalError> {
     let (source_id, passages) = (source_id.to_string(), passages_of(text));
-    let count = database.writer().transact(move |tx| {
-        let existing: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM passages WHERE source_id = ?1",
-            params![source_id],
-            |row| row.get(0),
-        )?;
-        if existing > 0 {
-            return Ok::<_, RetrievalError>(existing as usize);
-        }
-        for (ordinal, passage) in passages.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO passages (source_id, ordinal, text) VALUES (?1, ?2, ?3)",
-                params![source_id, ordinal as i64, passage],
-            )?;
-            let id = tx.last_insert_rowid();
-            tx.execute(
-                "INSERT INTO passages_fts (rowid, text) VALUES (?1, ?2)",
-                params![id, passage],
-            )?;
-        }
-        Ok(passages.len())
-    })?;
+    let count = database
+        .writer()
+        .write(move |tx| record_passages(tx, &source_id, &passages))?;
     Ok(count)
 }
 
@@ -158,6 +141,7 @@ fn scope_condition(scope: &Scope, values: &mut Vec<String>) -> String {
         " AND s.version = (SELECT MAX(s2.version) FROM sources s2 \
          WHERE s2.workspace_id = s.workspace_id AND s2.origin = s.origin)",
     );
+    condition.push_str(&format!(" AND {NOT_REMOVED}"));
     if let Some(sources) = &scope.sources {
         let ids: Vec<String> = sources
             .iter()

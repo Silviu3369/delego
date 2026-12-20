@@ -713,3 +713,21 @@ fn t79_what_needs_a_deleted_runs_content_says_it_was_deleted() {
     assert!(message.contains("deleted under retention"), "{message}");
     assert!(message.contains(&trial_run), "{message}");
 }
+
+/// ADR-036 (14): retention deletes what old runs held, and nothing of a source: not its
+/// documents, also the replaced and the removed ones, nor what each sync did. A report, a
+/// relation or a memory item still shows what it rested on.
+#[test]
+fn q27_a_sweep_leaves_the_sources_and_their_documents() {
+    let dir = fresh_dir("engine-retention", "sources");
+    drop(Core::start(&dir));
+    common::synced::a_source_that_synced(&dir, delego_domain::Timestamp::from_unix_millis(1));
+    let before = common::synced::all_of_the_sources(&dir);
+    let core = Core::start(&dir);
+    let run = finished_short_run(&dir, "An old answer");
+    let swept = sweep_at(&dir, ended_at(&dir, &run) + 400 * DAY_MS);
+    assert_eq!(swept["runs"], 1, "{swept}");
+    assert!(!in_payloads(&dir, &run, "An old answer"));
+    assert_eq!(common::synced::all_of_the_sources(&dir), before);
+    drop(core);
+}

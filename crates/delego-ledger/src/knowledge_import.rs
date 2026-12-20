@@ -26,6 +26,7 @@ use crate::knowledge::{
     state_relation_in,
 };
 use crate::knowledge_read::resolve;
+use crate::synced_files::check_not_removed;
 use delego_domain::text::{is_blank, is_invisible};
 use delego_domain::{
     DataClass, EntityId, EntityNameId, EntityRelationId, EventId, IdSource, Timestamp, WorkspaceId,
@@ -253,6 +254,7 @@ fn document_of(tx: &Connection, request: &ImportRequest) -> Result<Document, Led
             request.source_id
         )));
     }
+    check_not_removed(tx, &request.source_id)?;
     if media_type != CSV_MEDIA_TYPE {
         return Err(invalid(format!(
             "only a CSV document is imported: {} is {media_type}",

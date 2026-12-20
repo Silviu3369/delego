@@ -1,6 +1,8 @@
 //! Starting Core and running `ctl` against it, each test in its own data directory.
 #![allow(dead_code)]
 
+pub mod synced;
+
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};

@@ -186,6 +186,18 @@ define_id!(
     /// A run's proposal that two entities are one (M8 T8.6, ADR-035).
     MergeProposalId
 );
+define_id!(
+    /// A source that syncs: one folder of one account's repository (M9 T9.5; ADR-036).
+    SyncSourceId
+);
+define_id!(
+    /// One sync of a source.
+    SyncId
+);
+define_id!(
+    /// One removal of a document whose file is gone from its source.
+    DocumentRemovalId
+);
 
 #[cfg(test)]
 mod tests {

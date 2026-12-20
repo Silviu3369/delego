@@ -14,11 +14,11 @@ use delego_ledger::retention::{
 };
 use delego_ledger::{
     AttemptResult, Fence, MemoryStatus, NewApproval, NewNote, NewOperation, NewRun, NoteForMemory,
-    NoteKind, OperationKind, PlanFields, PlanLimits, PlanStep, StreamId, ToolIdentity, activate,
-    add_plan, begin_attempt, claim, create_workspace, decide_approval, end_attempt, finish,
-    insert_grant, keep_memory, memory_item, post_note, propose, propose_note_as_memory,
-    provide_input, receipt_of, record_decision, requeue, start_plan_run, start_step, stop_plan_run,
-    verify_chain, wait,
+    NoteKind, OperationKind, PersonDecision, PlanFields, PlanLimits, PlanStep, StreamId,
+    ToolIdentity, activate, add_plan, begin_attempt, claim, create_workspace, decide_approval,
+    end_attempt, finish, insert_grant, keep_memory, memory_item, post_note, propose,
+    propose_note_as_memory, provide_input, receipt_of, record_decision, requeue, start_plan_run,
+    start_step, stop_plan_run, verify_chain, wait,
 };
 use delego_policy::{ApprovalDecision, ApprovalReason, Basis, Decision, Grant, POLICY_VERSION};
 use delego_storage::Database;
@@ -989,7 +989,11 @@ fn a_plan_runs_notes_and_its_steps_content_go_only_once_it_ended() {
         NOW,
     )
     .expect("propose");
-    keep_memory(&database, workspace, &kept.id, "user", None, event(), NOW).expect("keep");
+    let user = PersonDecision {
+        by: "user",
+        removals: &[],
+    };
+    keep_memory(&database, workspace, &kept.id, user, None, event(), NOW).expect("keep");
     let reader = || database.reader().expect("reader");
     let memory = |at| {
         memory_item(&reader(), &kept.id, at)

@@ -85,6 +85,54 @@ fn document(
     id
 }
 
+/// Marks the document `origin` removed, or, with `returned`, there again, as a sync records it
+/// (M9 T9.5; `delego-ledger/tests/sync_sources.rs` tests the syncs themselves).
+fn mark_removed(
+    database: &Database,
+    workspace: WorkspaceId,
+    removal: &str,
+    origin: &str,
+    returned: bool,
+) {
+    let (removal, origin, workspace) = (
+        removal.to_string(),
+        origin.to_string(),
+        workspace.to_string(),
+    );
+    database
+        .writer()
+        .write(move |tx| {
+            if returned {
+                tx.execute(
+                    "UPDATE document_removals SET returned_at = 1 WHERE id = ?1",
+                    params![removal],
+                )?;
+                return Ok(());
+            }
+            let source = format!("source-of-{workspace}");
+            tx.execute(
+                "INSERT OR IGNORE INTO accounts (id, workspace_id, name, connector, destination,
+                                                 credential_ref, created_at)
+                 VALUES (?1, ?2, ?1, 'example', 'halvren/documents', 'delego/account/' || ?1, 0)",
+                params![source, workspace],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_sources (id, workspace_id, name, account_id, branch,
+                                                     folder, data_class, added_by, added_at)
+                 VALUES (?1, ?2, ?1, ?1, 'main', '', 'INTERNAL', 'silviu', 0)",
+                params![source, workspace],
+            )?;
+            tx.execute(
+                "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                                removed_at)
+                 VALUES (?1, ?2, ?3, ?4, 'GONE', 0)",
+                params![removal, workspace, origin, source],
+            )?;
+            Ok(())
+        })
+        .expect("removal");
+}
+
 fn scope(workspace: WorkspaceId, max: DataClass) -> Scope {
     Scope {
         workspace,
@@ -441,4 +489,48 @@ fn a_source_is_read_in_whole_passages_within_the_limit_and_only_in_scope() {
             .expect("read")
             .is_none()
     );
+}
+
+/// ADR-036 (7): a removed document is neither found nor read, also one the run was given and one
+/// found before it was removed; it comes back as it was.
+#[test]
+fn q27_a_removed_document_is_neither_found_nor_read() {
+    let database = fresh("removed");
+    let (mine, other) = (workspace(&database), workspace(&database));
+    let text = "Revenue grew in the third quarter.";
+    let gone = document(&database, mine, "file:a.md", DataClass::Internal, text);
+    let kept = document(
+        &database,
+        mine,
+        "file:b.md",
+        DataClass::Internal,
+        "Revenue fell.",
+    );
+    let theirs = document(&database, other, "file:a.md", DataClass::Internal, text);
+    let internal = scope(mine, DataClass::Internal);
+    let mut given = scope(mine, DataClass::Internal);
+    given.sources = Some(BTreeSet::from([gone.clone()]));
+    let reader = || database.reader().expect("reader");
+    let before = find(&reader(), &internal, "revenue", 10).expect("find");
+    assert_eq!(before.len(), 2);
+
+    mark_removed(&database, mine, "r-1", "file:a.md", false);
+    assert_eq!(ids(&database, &internal, "revenue", 10), [kept.as_str()]);
+    assert!(ids(&database, &given, "revenue", 10).is_empty());
+    let read: Vec<String> = materialise(&reader(), &internal, &before, 1_000)
+        .expect("materialise")
+        .into_iter()
+        .map(|passage| passage.source_id)
+        .collect();
+    assert_eq!(read, [kept.as_str()], "found before it was removed");
+    for scope in [&internal, &given] {
+        let read = read_source(&reader(), scope, &gone, 0, 1_000).expect("read");
+        assert!(read.is_none(), "{read:?}");
+    }
+    // Only in the workspace whose document it is.
+    let found = ids(&database, &scope(other, DataClass::Internal), "revenue", 10);
+    assert_eq!(found, [theirs.as_str()]);
+
+    mark_removed(&database, mine, "r-1", "file:a.md", true);
+    assert_eq!(ids(&database, &internal, "revenue", 10).len(), 2);
 }

@@ -27,6 +27,9 @@ use crate::events::{LedgerError, StreamId};
 use crate::knowledge_read::{entity_visible, read_relation, resolve};
 use crate::knowledge_schema::{KnowledgeSchema, parse_knowledge_schema, repeated};
 use crate::relations::{PassagesRead, passages_returned};
+use crate::synced_files::{
+    PersonDecision, RestingOn, check_not_removed, removals_to_see, see_removals,
+};
 use delego_domain::text::{is_blank, is_invisible};
 use delego_domain::{
     DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId, IdSource, RunId,
@@ -188,6 +191,8 @@ pub struct RelationCorrection {
     pub from: String,
     pub to: String,
     pub by: String,
+    /// The removals the confirmation showed ([`PersonDecision::removals`]).
+    pub removals: Vec<String>,
 }
 
 /// The person's merge of entity `merged` into entity `kept`.
@@ -397,6 +402,7 @@ fn check_rows(
                 source.source_id
             )));
         }
+        check_not_removed(tx, &source.source_id)?;
         class = class.max(stored);
         let taint: i64 = tx.query_row(
             "SELECT taint FROM sources WHERE id = ?1",
@@ -502,6 +508,9 @@ fn check_passages(
                 source.source_id
             )));
         }
+        // Said only of a passage the run read: one read before its document was removed is refused
+        // too (ADR-036, 7).
+        check_not_removed(tx, &source.source_id)?;
         let stored = document(tx, &source.source_id)?
             .map(|(_, stored)| stored)
             .ok_or_else(|| invalid("the document is gone"))?;
@@ -1297,6 +1306,22 @@ pub(crate) fn state_relation_in(
     }
 }
 
+/// The person decides on relation `relation_id`: the decision covers each removal of a document it
+/// rests on that its confirmation showed (ADR-036, 8). Answers their ids.
+fn see_the_removals(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    relation_id: &str,
+    sources: &[KnowledgeSource],
+    decision: PersonDecision<'_>,
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    let relation = RestingOn::Relation(relation_id);
+    let versions = sources.iter().map(|source| source.source_id.as_str());
+    let to_see = removals_to_see(tx, relation, versions)?;
+    see_removals(tx, workspace, relation, &to_see, decision, now)
+}
+
 fn read_version(
     tx: &Connection,
     id: &str,
@@ -1310,14 +1335,14 @@ fn read_version(
 /// becomes a CONFIRMED version of the same relation, resting on the same sources, and the
 /// proposal is SUPERSEDED. The names of its two ends that the proposing run stated from a
 /// document version the relation rests on are confirmed with it (Silviu, 13 Dec 2026, M8 T8.7):
-/// each gets a CONFIRMED statement on the same passage. One `knowledge.relations_confirmed`
-/// event for the batch.
+/// each gets a CONFIRMED statement on the same passage. A document of theirs removed unseen by
+/// `decision` still needs a look. One `knowledge.relations_confirmed` event for the batch.
 pub fn confirm_relations<I>(
     database: &Database,
     workspace: WorkspaceId,
     versions: &[String],
     mut ids: I,
-    by: &str,
+    decision: PersonDecision<'_>,
     event_id: EventId,
     now: Timestamp,
 ) -> Result<Vec<crate::knowledge_read::EntityRelationRecord>, LedgerError>
@@ -1337,11 +1362,16 @@ where
             return Err(invalid("a confirmation names the same proposal twice"));
         }
     }
-    if by.trim().is_empty() {
+    if decision.by.trim().is_empty() {
         return Err(invalid("a confirmation names who confirmed it"));
     }
-    let (versions, by) = (versions.to_vec(), by.to_string());
+    let (versions, by) = (versions.to_vec(), decision.by.to_string());
+    let removals = decision.removals.to_vec();
     database.writer().transact(move |tx| {
+        let decision = PersonDecision {
+            by: &by,
+            removals: &removals,
+        };
         let (digest, schema) = enabled_schema(tx, workspace)?;
         let mut confirmed = Vec::new();
         let mut made = Vec::new();
@@ -1373,6 +1403,8 @@ where
                 )));
             }
             let sources = sources_of(tx, version)?;
+            let relation = &stored.relation_id;
+            let seen = see_the_removals(tx, workspace, relation, &sources, decision, now)?;
             supersede(tx, version, &by, now)?;
             let id = EntityRelationId::new(&mut ids).to_string();
             insert_version(
@@ -1399,6 +1431,7 @@ where
                 "relation_version": id,
                 "version": stored.version + 1,
                 "names": names,
+                "removals": seen,
             }));
             made.push(id);
         }
@@ -1459,6 +1492,11 @@ pub fn correct_relation(
             return Err(invalid("a correction changes the kind or an end"));
         }
         let sources = sources_of(tx, &correction.version)?;
+        let decision = PersonDecision {
+            by: &correction.by,
+            removals: &correction.removals,
+        };
+        let seen = see_the_removals(tx, workspace, &old.relation_id, &sources, decision, now)?;
         supersede(tx, &correction.version, &correction.by, now)?;
         let id = correction.id.to_string();
         let carried = StoredVersion {
@@ -1490,6 +1528,7 @@ pub fn correct_relation(
             "from": carried.from,
             "to": carried.to,
             "by": correction.by,
+            "removals": seen,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(

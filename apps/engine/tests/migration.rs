@@ -128,7 +128,8 @@ fn built_from_files(dir: &Path, version: u32) -> Connection {
     connection
 }
 
-/// Makes the stopped Core's database the one M6's last build left: migration 37 added only the
+/// Makes the stopped Core's database the one M6's last build left: migration 38 added only the
+/// sources' six tables (M9 T9.5), empty until the person adds a source, migration 37 only the
 /// looks' table (M8 T8.7), empty until the person looks at a relation, migration 36 only the
 /// merge proposals' two tables (M8 T8.6), empty until a run proposes, migration 35 only the
 /// entity layer's six tables (M8 T8.4), empty until the person imports or a run proposes,
@@ -139,14 +140,22 @@ fn built_from_files(dir: &Path, version: u32) -> Connection {
 fn as_m6_left_it(dir: &Path) {
     assert_eq!(
         known(),
-        37,
-        "this test undoes migrations 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        38,
+        "this test undoes migrations 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
     // holds the database, closing the connection below would leave the write-ahead log behind.
     released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
+        connection
+            .execute_batch(
+                "DROP TABLE removals_seen; DROP TABLE sync_changes; DROP TABLE document_removals;
+                 DROP TABLE synced_files; DROP TABLE syncs; DROP TABLE sync_accounts;
+                 DROP TABLE sync_sources;
+                 DELETE FROM schema_migrations WHERE version = 38;",
+            )
+            .expect("migration 38 undone");
         connection
             .execute_batch(
                 "DROP TABLE entity_relation_looks;

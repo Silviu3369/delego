@@ -871,7 +871,8 @@ pub fn confirm(
         workspace,
         &confirm.relation_version_ids,
         SystemIds,
-        by,
+        // A confirmation shows no removal yet (M9 T9.8), so it covers none.
+        ledger::PersonDecision { by, removals: &[] },
         event(),
         now,
     )
@@ -894,6 +895,9 @@ pub fn look(
             workspace,
             versions: look.relation_version_ids.clone(),
             newer_versions: look.newer_versions.clone(),
+            // Until a look carries the removals it shows (M9 T9.8), one that needs any is
+            // refused by the ledger, never cleared unseen.
+            removals: Vec::new(),
             by: by.to_string(),
         },
         event(),
@@ -921,6 +925,7 @@ pub fn correct(
             from: correct.from.clone(),
             to: correct.to.clone(),
             by: by.to_string(),
+            removals: Vec::new(),
         },
         event(),
         now,

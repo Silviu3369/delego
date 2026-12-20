@@ -19,10 +19,10 @@ use delego_domain::{
 use delego_ledger::{
     At, AttemptResult, EntityMerge, EntityStatement, Fence, IMPACT_ENTITIES_MAX, IMPACT_GAPS_MAX,
     ImpactChain, KnowledgeProposal, KnowledgeSource, LedgerError, NEIGHBOURS_MAX, NamedEntity,
-    NeighboursQuery, NewOperation, NewRun, OperationKind, ProposedEntity, ProposedRelation,
-    RelationCorrection, RelationStatement, Statement, Tier, ToolIdentity, activate,
-    add_knowledge_schema, begin_attempt, claim, confirm_relations, correct_relation, create_run,
-    create_workspace, enable_knowledge_schema, end_attempt, knowledge_entity_named,
+    NeighboursQuery, NewOperation, NewRun, OperationKind, PersonDecision, ProposedEntity,
+    ProposedRelation, RelationCorrection, RelationStatement, Statement, Tier, ToolIdentity,
+    activate, add_knowledge_schema, begin_attempt, claim, confirm_relations, correct_relation,
+    create_run, create_workspace, enable_knowledge_schema, end_attempt, knowledge_entity_named,
     knowledge_impact, knowledge_known, knowledge_names, knowledge_neighbours, knowledge_reader_of,
     knowledge_relations, merge_entities, propose, propose_knowledge, reject_relation, state_entity,
     state_relation, undo_merge,
@@ -54,6 +54,14 @@ fn at(offset_ms: i64) -> Timestamp {
 
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
+}
+
+/// A decision of `name` whose confirmation showed no removal.
+fn by(name: &str) -> PersonDecision<'_> {
+    PersonDecision {
+        by: name,
+        removals: &[],
+    }
 }
 
 struct Fixture {
@@ -398,7 +406,7 @@ impl Fixture {
             self.workspace,
             &[proposal],
             SystemIds,
-            "silviu",
+            by("silviu"),
             event(),
             NOW,
         )
@@ -1097,6 +1105,80 @@ fn q25_neighbours_marks_a_relation_whose_source_changed() {
     assert_eq!(looks, set(&["COVERED_BY HFX-APP01 -> Hosting agreement"]));
 }
 
+/// Marks the document `origin` removed (ADR-036, 7), as a sync does.
+fn mark_removed(f: &Fixture, origin: &str, when: Timestamp) {
+    let (workspace, origin) = (f.workspace.to_string(), origin.to_string());
+    f.database
+        .writer()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO accounts (id, workspace_id, name, connector, destination,
+                                       credential_ref, created_at)
+                 VALUES ('a-1', ?1, 'a-1', 'example', 'halvren/documents', 'delego/account/a-1', 0)",
+                params![workspace],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_sources (id, workspace_id, name, account_id, branch, folder,
+                                           data_class, added_by, added_at)
+                 VALUES ('s-1', ?1, 's-1', 'a-1', 'main', '', 'INTERNAL', 'silviu', 0)",
+                params![workspace],
+            )?;
+            tx.execute(
+                "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                                removed_at)
+                 VALUES ('r-1', ?1, ?2, 's-1', 'GONE', ?3)",
+                params![workspace, origin, when.unix_millis()],
+            )?;
+            Ok(())
+        })
+        .expect("removed");
+}
+
+/// ADR-036 (8): a relation resting on a removed document stays in what a run is told, around an
+/// entity and in a chain of impact, marked with the removal.
+#[test]
+fn q27_a_run_is_told_that_a_relation_rests_on_a_removed_document() {
+    let f = halvren("removed");
+    let names = f.names();
+    let app01 = f.id("SERVER", "HFX-APP01");
+    let before = f.impact(&app01, DataClass::Internal);
+    assert!(before.relations.iter().all(|r| !r.relation.needs_look));
+    mark_removed(&f, "file:apps.csv", at(1_000));
+    let marked = |relations: &mut dyn Iterator<Item = &delego_ledger::EntityRelationRecord>| {
+        relations
+            .filter(|relation| relation.needs_look)
+            .map(|relation| {
+                assert!(relation.newer_versions.is_empty());
+                let removals: Vec<_> = relation.removals.iter().collect();
+                assert_eq!(removals.len(), 1);
+                assert_eq!(removals[0].removal_id, "r-1");
+                assert_eq!(removals[0].source_id, "apps-v1");
+                triple(&names, &relation.kind, &relation.from, &relation.to)
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let on_app01 = set(&[
+        "RUNS_ON FreightDesk -> HFX-APP01",
+        "RUNS_ON Customer Portal -> HFX-APP01",
+    ]);
+    let around = f
+        .neighbours(&app01, 1, &[], &[Tier::Source], DataClass::Internal)
+        .expect("app01");
+    assert_eq!(
+        marked(&mut around.relations.iter().map(|n| &n.relation)),
+        on_app01
+    );
+    // The chain is the same one, with the marks.
+    let chain = f.impact(&app01, DataClass::Internal);
+    let ids = |chain: &ImpactChain| -> BTreeSet<String> {
+        let relations = chain.relations.iter();
+        relations.map(|r| r.relation.id.clone()).collect()
+    };
+    assert_eq!(ids(&chain), ids(&before));
+    let in_chain = marked(&mut chain.relations.iter().map(|r| &r.relation));
+    assert!(in_chain.is_superset(&on_app01), "{in_chain:?}");
+}
+
 /// Independent review of T8.8, finding 2: each version of a document has its own class, so a
 /// reader is told a relation needs a look only for a newer version it may read, and of that
 /// document the newest such version; one above its class is never named, nor that one exists.
@@ -1569,7 +1651,7 @@ fn q25_impact_keeps_inferred_relations_apart_until_the_person_confirms_them() {
         f.workspace,
         &[fleet],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         NOW,
     )
@@ -1654,7 +1736,7 @@ fn q25_impact_never_starts_from_an_entity_known_only_from_proposals() {
         f.workspace,
         &[fleet_runs_on],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         NOW,
     )
@@ -1697,6 +1779,7 @@ fn q25_impact_never_starts_from_an_entity_known_only_from_proposals() {
             from: f.id("APPLICATION", "FreightDesk"),
             to: desk.clone(),
             by: "silviu".to_string(),
+            removals: Vec::new(),
         },
         event(),
         NOW,
@@ -1785,6 +1868,7 @@ fn q25_impact_starts_from_an_imported_name_or_a_current_stated_relation() {
             from: f.id("APPLICATION", "Customer Portal"),
             to: f.id("PROCESS", "Order intake"),
             by: "silviu".to_string(),
+            removals: Vec::new(),
         },
         event(),
         NOW,
@@ -1868,6 +1952,7 @@ fn q25_impact_starts_from_an_imported_name_or_a_current_stated_relation() {
             from: f.id("APPLICATION", "Payroll Hub"),
             to: payroll_desk.clone(),
             by: "silviu".to_string(),
+            removals: Vec::new(),
         },
         event(),
         NOW,

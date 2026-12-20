@@ -9,9 +9,9 @@
 //!   nothing, so its existence is not revealed.
 //! - A reader sees only what its data class allows, never SECRET (`knowledge_read`).
 //! - A look changes no tier, source or class. It records, for each document a current SOURCE or
-//!   CONFIRMED version needs a look for, that document's newest version the person saw, and
-//!   when. A proposal is confirmed or rejected, never looked at; a version that needs no look is
-//!   refused, so a look is always the person's answer to a change.
+//!   CONFIRMED version needs a look for, that document's newest version the person saw, or its
+//!   removal (ADR-036, 8), and when. A proposal is confirmed or rejected, never looked at; a
+//!   version that needs no look is refused, so a look is always the person's answer to a change.
 //! - A merge proposal is decided only by the person: rejected here, or merged by
 //!   `merge_entities`, which marks it. One whose two entities are already read as one is said
 //!   so, derived when read, so undoing that merge brings it back as a proposal.
@@ -21,9 +21,9 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge::{At, CONFIRM_BATCH_MAX, KnowledgeSource, RelationStatus, Tier, invalid};
 use crate::knowledge_read::{
-    EntityRelationRecord, VersionsShown, entity_visible, read_relation, relation_visible, resolve,
-    stale_documents,
+    EntityRelationRecord, entity_visible, read_relation, relation_visible, resolve,
 };
+use crate::synced_files::{PersonDecision, RestingOn, see_removals};
 use delego_domain::{DataClass, EventId, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
@@ -125,25 +125,30 @@ pub fn knowledge_waiting(
 
 /// The relations of `workspace` that need the person's look, a reader of `ceiling` may see,
 /// oldest first: current SOURCE and CONFIRMED versions a document of which has a newer version
-/// since they were decided (ADR-035, 10). A proposal whose document changed is among
-/// [`knowledge_waiting`], marked.
+/// since they were decided (ADR-035, 10), or is removed (ADR-036, 8). A proposal whose document
+/// changed or is removed is among [`knowledge_waiting`], marked.
 pub fn knowledge_to_look_at(
     connection: &Connection,
     workspace: WorkspaceId,
     ceiling: DataClass,
     limit: usize,
 ) -> Result<Listed<EntityRelationRecord>, LedgerError> {
-    // Only versions resting on a document that has any newer version are read in full.
+    // Only versions resting on a document that has any newer version, or is removed, are read in
+    // full.
     let ids = ids_of(
         connection,
         "SELECT r.id FROM entity_relations r
          WHERE r.workspace_id = ?1 AND r.status = 'CURRENT' AND r.tier IN ('SOURCE', 'CONFIRMED')
            AND EXISTS (
              SELECT 1 FROM entity_relation_sources rs JOIN sources used ON used.id = rs.source_id
-             WHERE rs.relation_version = r.id AND EXISTS (
+             WHERE rs.relation_version = r.id AND (EXISTS (
                SELECT 1 FROM sources later
                WHERE later.workspace_id = used.workspace_id AND later.origin = used.origin
-                 AND later.version > used.version))
+                 AND later.version > used.version)
+               OR EXISTS (
+               SELECT 1 FROM document_removals gone
+               WHERE gone.workspace_id = used.workspace_id AND gone.origin = used.origin
+                 AND gone.returned_at IS NULL)))
          ORDER BY r.created_at, r.id",
         &[&workspace.to_string()],
     )?;
@@ -404,8 +409,9 @@ fn origin_of(tx: &Connection, source_id: &str) -> Result<String, LedgerError> {
     origin.ok_or_else(|| invalid("the document is gone"))
 }
 
-/// The person's look at relations whose document has a newer version (ADR-035, 10; M8 T8.7):
-/// named fields, so the relations and the document versions shown can never be swapped.
+/// The person's look at relations whose document has a newer version (ADR-035, 10; M8 T8.7) or
+/// is removed (ADR-036, 8; M9 T9.5): named fields, so the relations, the document versions and
+/// the removals shown can never be swapped.
 #[derive(Clone, Debug)]
 pub struct RelationLook {
     pub workspace: WorkspaceId,
@@ -414,14 +420,14 @@ pub struct RelationLook {
     /// The newer document versions the native confirmation showed them against: for each
     /// document a relation needs a look for, its newest version.
     pub newer_versions: Vec<String>,
+    /// The removals it showed them against, by their ids: each document removed now that a
+    /// relation rests on and the person had not seen removed.
+    pub removals: Vec<String>,
     pub by: String,
 }
 
-/// A list of ids for a look: at least one, at most a batch, none twice.
+/// A list of ids for a look: at most a batch, none twice.
 fn check_look_ids(ids: &[String], what: &str) -> Result<(), LedgerError> {
-    if ids.is_empty() {
-        return Err(invalid(format!("a look names {what}")));
-    }
     if ids.len() > CONFIRM_BATCH_MAX {
         return Err(invalid(format!(
             "a look names at most {CONFIRM_BATCH_MAX} of {what}"
@@ -435,16 +441,17 @@ fn check_look_ids(ids: &[String], what: &str) -> Result<(), LedgerError> {
     Ok(())
 }
 
-/// The person looks at relations whose document has a newer version and says each still holds
-/// (ADR-035, 10; M8 T8.7, in the native confirmation). For each relation of `look`, it records
-/// the newest version of each document it needs a look for, and clears that need until a later
-/// version of that document. Nothing else of the relation changes. One
-/// `knowledge.relations_looked` event for the batch.
+/// The person looks at relations whose document has a newer version, or is removed, and says
+/// each still holds (ADR-035, 10; ADR-036, 8; in the native confirmation). For each relation of
+/// `look`, it records the newest version, or the removal, of each document it needs a look for,
+/// and clears that need until a later version of that document or another removal. Nothing else
+/// of the relation changes. One `knowledge.relations_looked` event for the batch.
 ///
 /// Invariant (independent review of T8.7, finding 1): a look holds for exactly the document
-/// versions the person was shown, `look.newer_versions`. A newer version added while the
-/// confirmation was open, or a document a relation started to need a look for, refuses the
-/// whole look; so does a version shown that none of the relations needs a look for.
+/// versions and removals the person was shown, `look.newer_versions` and `look.removals`. A
+/// newer version added or a document removed while the confirmation was open, or a document a
+/// relation started to need a look for, refuses the whole look; so does a version or a removal
+/// shown that none of the relations needs a look for.
 pub fn look_at_relations(
     database: &Database,
     look: RelationLook,
@@ -464,10 +471,16 @@ pub fn look_at_relations(
             return Err(invalid("a look names the same relation twice"));
         }
     }
+    if look.newer_versions.is_empty() && look.removals.is_empty() {
+        return Err(invalid(
+            "a look names the newer versions of documents, or the removals, it was shown",
+        ));
+    }
     check_look_ids(
         &look.newer_versions,
         "the newer versions of documents it was shown",
     )?;
+    check_look_ids(&look.removals, "the removals of documents it was shown")?;
     if look.by.trim().is_empty() {
         return Err(invalid("a look names who looked"));
     }
@@ -475,11 +488,13 @@ pub fn look_at_relations(
         workspace,
         versions,
         newer_versions: shown,
+        removals: shown_removals,
         by,
     } = look;
     database.writer().transact(move |tx| {
         let mut looked = Vec::new();
         let mut needed: Vec<String> = Vec::new();
+        let mut needed_removals: Vec<String> = Vec::new();
         for version in &versions {
             let Some((record, owner)) = read_relation(tx, version)? else {
                 return Err(invalid(format!(
@@ -501,31 +516,31 @@ pub fn look_at_relations(
                     "`{version}` is a proposal: confirm, correct or reject it"
                 )));
             }
-            let person_since = match record.tier {
-                Tier::Source => i64::MIN,
-                Tier::Inferred | Tier::Confirmed => record
-                    .decided_at
-                    .map_or(record.created_at.unix_millis(), Timestamp::unix_millis),
-            };
-            let newest = stale_documents(
-                tx,
-                version,
-                &record.relation_id,
-                person_since,
-                VersionsShown::Every,
-            )?;
-            if newest.is_empty() {
+            if !record.needs_look {
                 return Err(invalid(format!(
                     "`{version}` needs no look: none of its documents changed since it was decided"
                 )));
             }
             // Only the versions the person was shown: one added since was never looked at.
+            let newest = &record.newer_versions;
             if newest.iter().any(|source_id| !shown.contains(source_id)) {
                 return Err(invalid(format!(
                     "a document `{version}` rests on changed since the look was shown: look again"
                 )));
             }
-            for source_id in &newest {
+            // And only the removals: a document removed since, or again since, was never seen so.
+            let gone: Vec<String> = record
+                .removals
+                .iter()
+                .map(|removal| removal.removal_id.clone())
+                .collect();
+            if gone.iter().any(|removal| !shown_removals.contains(removal)) {
+                return Err(invalid(format!(
+                    "a document `{version}` rests on was removed since the look was shown: look \
+                     again"
+                )));
+            }
+            for source_id in newest {
                 tx.execute(
                     "INSERT INTO entity_relation_looks
                        (relation_id, workspace_id, origin, source_id, looked_by, looked_at)
@@ -543,14 +558,34 @@ pub fn look_at_relations(
                     needed.push(source_id.clone());
                 }
             }
+            let relation = RestingOn::Relation(&record.relation_id);
+            let decision = PersonDecision {
+                by: &by,
+                removals: &shown_removals,
+            };
+            see_removals(tx, workspace, relation, &record.removals, decision, now)?;
             looked.push(json!({
                 "relation_id": record.relation_id,
                 "relation_version": version,
                 "documents": newest,
+                "removals": gone,
             }));
+            for removal in gone {
+                if !needed_removals.contains(&removal) {
+                    needed_removals.push(removal);
+                }
+            }
         }
-        // And no version shown that none of them needs: the confirmation said no more than this.
-        if let Some(extra) = shown.iter().find(|source_id| !needed.contains(source_id)) {
+        // And nothing shown that none of them needs: the confirmation said no more than this.
+        let extra = shown
+            .iter()
+            .find(|source_id| !needed.contains(source_id))
+            .or_else(|| {
+                shown_removals
+                    .iter()
+                    .find(|id| !needed_removals.contains(id))
+            });
+        if let Some(extra) = extra {
             return Err(invalid(format!(
                 "these relations need no look for `{extra}`"
             )));

@@ -108,6 +108,7 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "data_policies",
             // Tools disabled in the catalogue (M5 T5.13).
             "disabled_tools",
+            "document_removals",
             // The entity layer (M8 T8.4, ADR-035): entities, their names, the relations between
             // them and the rows or passages each version rests on, merges, knowledge schemas.
             "entities",
@@ -156,6 +157,7 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             // The relationship view's records and how far they are read (M7 T7.13).
             "relations",
             "relations_progress",
+            "removals_seen",
             "request_log",
             // The retention rule (M7 T7.9).
             "retention_settings",
@@ -169,6 +171,11 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "skill_files",
             "skills",
             "sources",
+            "sync_accounts",
+            "sync_changes",
+            "sync_sources",
+            "synced_files",
+            "syncs",
             "task_links",
             "tasks",
             "tool_servers",

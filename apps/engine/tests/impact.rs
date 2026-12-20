@@ -26,7 +26,7 @@ use delego_domain::{
     Clock, DataClass, EntityMergeId, EventId, RunId, SystemIds, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    EntityMerge, ImportMap, ImportRequest, RelationStatus, Tier, confirm_relations,
+    EntityMerge, ImportMap, ImportRequest, PersonDecision, RelationStatus, Tier, confirm_relations,
     create_workspace, enable_knowledge_schema, import_rows, knowledge_entities,
     knowledge_entity_named, knowledge_relations, merge_entities, normalize_entity_name,
     reject_relation,
@@ -65,6 +65,14 @@ impl TickClock {
 
 fn event() -> EventId {
     EventId::new(&mut SystemIds)
+}
+
+/// A decision of `name` whose confirmation showed no removal.
+fn by(name: &str) -> PersonDecision<'_> {
+    PersonDecision {
+        by: name,
+        removals: &[],
+    }
 }
 
 fn w5() -> PathBuf {
@@ -600,7 +608,7 @@ impl World {
             self.workspace,
             &to_confirm,
             SystemIds,
-            "silviu",
+            by("silviu"),
             event(),
             self.clock.now(),
         )
@@ -624,6 +632,7 @@ impl World {
                 workspace: self.workspace,
                 versions,
                 newer_versions: newer.into_iter().collect(),
+                removals: Vec::new(),
                 by: "silviu".to_string(),
             },
             event(),
@@ -1280,7 +1289,7 @@ async fn only_proposed_starts_are_refused(world: &World, impact: &Skill, questio
         world.workspace,
         &[wrong.id],
         SystemIds,
-        "silviu",
+        by("silviu"),
         event(),
         world.clock.now(),
     )
