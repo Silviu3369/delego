@@ -51,6 +51,9 @@ const BRANCH_MAX_BYTES: usize = 255;
 /// to an hour (ADR-036, 11).
 const FIRST_WAIT_MS: i64 = 60_000;
 const LONGEST_WAIT_MS: i64 = 3_600_000;
+/// The longest wait a time the service names makes (Silviu, 20 Dec 2026, M9 T9.6): a wrong header
+/// would otherwise stop every source of the account for years.
+const LONGEST_NAMED_WAIT_MS: i64 = 86_400_000;
 
 /// A source as the person adds it: named fields, so no two texts can be swapped.
 #[derive(Clone, Debug)]
@@ -1231,9 +1234,9 @@ fn wait_for_a_token(tx: &Connection, sync: &SyncRecord) -> Result<(), LedgerErro
 }
 
 /// The service limited the account of `sync` (ADR-036, 11): the time before which none of its
-/// sources sends anything. `named` is the time the service named, if any; one already past names
-/// none, since this computer's clock may run ahead. Then it is one minute, doubled for each limit
-/// since a sync of the account was last complete, up to an hour.
+/// sources sends anything. `named` is the time the service named, if any, cut at one day; one
+/// already past names none, since this computer's clock may run ahead. Then it is one minute,
+/// doubled for each limit since a sync of the account was last complete, up to an hour.
 ///
 /// While the account already waits, this sync asked before it was told to: the same limit, so it
 /// counts once, and the longer wait stays.
@@ -1256,7 +1259,11 @@ fn wait_for_the_limit(
         )
         .optional()?;
     let (in_a_row, not_before) = known.unwrap_or_default();
-    let named = named.filter(|until| *until > now);
+    let a_day_on =
+        Timestamp::from_unix_millis(now.unix_millis().saturating_add(LONGEST_NAMED_WAIT_MS));
+    let named = named
+        .filter(|until| *until > now)
+        .map(|until| until.min(a_day_on));
     let waiting = not_before
         .map(Timestamp::from_unix_millis)
         .filter(|until| *until > now);

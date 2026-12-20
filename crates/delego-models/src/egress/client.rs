@@ -11,7 +11,7 @@
 //! - HTTPS, or plain HTTP only to loopback, for a local server the user configured; such a
 //!   client can reach nothing but loopback.
 //! - Redirects only within the same origin, a few hops at most; each hop goes through the same
-//!   resolver.
+//!   resolver. A client allowed none follows none: it is given the redirect itself (M9 T9.6).
 //! - Request and response sizes are bounded; connect, first byte, idle and total times too.
 
 use super::address::classify;
@@ -282,7 +282,7 @@ impl HttpClient {
         }
         install_crypto_provider();
         let max_redirects = limits.max_redirects;
-        let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+        let follow = reqwest::redirect::Policy::custom(move |attempt| {
             let same_origin = attempt
                 .previous()
                 .last()
@@ -298,6 +298,11 @@ impl HttpClient {
                 attempt.follow()
             }
         });
+        let redirects = if max_redirects == 0 {
+            reqwest::redirect::Policy::none()
+        } else {
+            follow
+        };
         let client = reqwest::Client::builder()
             .no_proxy()
             .dns_resolver(Arc::new(CheckedResolver {

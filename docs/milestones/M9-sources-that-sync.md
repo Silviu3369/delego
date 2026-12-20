@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1, T9.3, T9.4 and T9.5 done** (20 Dec 2026); next T9.2, after 22 Dec 2026, then T9.6. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1, T9.3, T9.4, T9.5 and T9.6 done** (20 Dec 2026); next T9.2, after 22 Dec 2026, then T9.7. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -384,6 +384,68 @@ Its contract runs against the fake server (`cargo test -p delego-tools --test re
 - a 401, 403 and 404 as account failures.
 
 Done when: its contract passes on the fake server, with this task's independent review recorded.
+
+**Status (20 Dec 2026).** Done, before T9.2: Silviu chose to start it first ("Începe"). It adds `ring` as a direct dependency of `delego-tools` at the version already in the graph (=0.17.14), so nothing new enters it (`dependencies.md`). `architecture.md` §13.6 says what is built, `security.md` §14 the threats, ADR-036 (4, 11) what was made precise.
+
+**Silviu decided**, each as recommended (20 Dec 2026), the question T9.5's review left (finding 6):
+- a time the service names is waited for one day at most. One wrong header would otherwise stop every source of the account for years;
+- `x-ratelimit-reset` counts only when no request is left (`x-ratelimit-remaining` 0); otherwise the wait doubles from a minute;
+- ADR-036 (11) says that a refused token or a limit stops every source of the account, as the ledger already does.
+
+**What was built.**
+- **`connectors::listing`**, which names no service, sorts a whole listing out before any file is read:
+  - the limits of ADR-036 (4), counting every entry of the folder, its folders too;
+  - the four names of (5), in any case (`.markdown` is not one);
+  - each file kept, skipped with its reason in a fixed order, or only counted;
+  - an id that is not 40 lowercase hexadecimal digits, or a file without a size, makes the whole listing unusable;
+  - git's blob id (SHA-1 with `ring`), and the files whose bytes are not known.
+- **`RepositoryReader`** in the connector's module. A reading is one sync's requests, one after another:
+  - Core's check is asked before each request;
+  - only `GET`, with the token in `Authorization` alone;
+  - no redirect followed;
+  - each answer bounded and checked: 1 MiB for a branch or the repository, 16 MiB for a tree, a file's listed size, 64 KiB for any other answer; read into the fields the documentation names, never into a generic value; a tree's answer about the tree asked for and said whole; a file's bytes of the listed size and id;
+  - a branch's name one part of the address (`/` as `%2F`, confirmed on the real API, `sources.md`);
+  - an `etag` kept only when it is plain;
+  - a stop says what happened in Delego's words, never the service's text, a file's path or the token.
+- **The fake repository** is a model of git, a listing sent as `hostile.json` writes it (names twice included):
+  - commits of files, git's blob ids, trees by content, a branch with an `etag` and 304, the primary rate limit;
+  - the lies W6's hostile scenarios need, a connection dropped or cut off.
+- **The egress client** gives a client allowed no redirect the redirect itself. It used to refuse it as too many redirects, so a sync could not say the repository may have been renamed (`a_client_that_follows_no_redirect_gets_the_redirect_itself`).
+- **The ledger** cuts a named time at one day (`q28_a_time_named_far_away_is_waited_for_one_day_at_most`). Both tests were written first and seen failing.
+
+**The contract** (`cargo test -p delego-tools --test repository`, its `read` module; Q27 and Q28 name each test). A small driver there follows ADR-036 (3) with what Delego keeps held in memory:
+- W6's 12 steps for both sources, with the exact requests, reads, new documents, versions, removals and renames of `truth.json`. An unchanged branch is one request, an unchanged folder reads no file, a change reads only its files;
+- the hostile repository's first sync (12 requests, its 7 reads, every refusal with its reason, nothing asked outside the folder), and its 15 scenarios with the sync after each;
+- rate limits: `retry-after`, the primary limit at 0 with its reset (also reached in the middle of a sync), a secondary limit, a reset with requests left, a `retry-after` that is no number or very far;
+- a connection dropped, cut off or silent at the branch, the listing and a file;
+- 401, 403 and 404 as account failures, and the service's text never echoed;
+- only `GET`, the token only in `Authorization`; no redirect followed; no answer read past its limit; Core asked before each request;
+- a branch as one part of an address, an answer about another tree, a folder named twice, a folder with an empty part, a file listed larger than its bytes, other bytes of the listed size;
+- from the review: a limit named only in its message at any request; nothing unchecked into an address; each stop's cause; an answer not of the documented shape.
+
+**Broken on purpose:** 49 rules, one at a time, each caught by a test that names it: 14 of the listing, 33 of the reader (10 of them the review's fixes), the egress client's and the ledger's cap. Three were caught only after a test was made stronger:
+- a file's id not checked, only its size: no scenario gave other bytes of the listed size;
+- a 403 taken as a failure, not the account's: a 403 came only at the first request;
+- after the review's fixes, a redirect taken for the account: the test's redirect came only at the branch, which now has its own words.
+
+**Independent review** (20 Dec 2026, by an agent that did not write the change and did not have my context, following `docs/review/security-review.md`). It read a copy of the change made while no rule was broken on purpose, compared file by file, and ran its tests. Nothing critical. Six findings, all real and fixed, each with a test that fails without the fix; the sixth's fix holds by construction:
+
+| # | Severity | Finding | What became of it |
+|---|---|---|---|
+| 1 | Important | Every answer to a file's request was read only up to the file's size, error answers too. A secondary limit that says so only in its message, at a small file, became a refused account: every source of the account would wait for a new token, and the person would be told to give it more permissions. | Fixed: only the answer hoped for is read up to its own limit, any other up to 64 KiB (`q28_a_limit_named_only_in_its_message_is_a_limit_at_any_request`). |
+| 2 | Minor | `Reading::file` put any blob id into the address; only its caller made sure it was checked. A branch named `.` or `..` would leave its part of the address. Neither was reachable. | Fixed: the id is checked where it goes in, and such a branch is refused (`q28_nothing_unchecked_goes_into_an_address`). |
+| 3 | Minor | The checks of the ids in a branch's answer and in a folder's entry had no test. | Tested, in the same test. |
+| 4 | Minor | Another repository under the name without the branch ended as a branch gone; a renamed branch's redirect named only the repository; a 304 not asked for was called a redirect. | Fixed: a reading is given the id recorded and compares it, also when the branch is not found (`q28_a_stop_names_its_cause`). |
+| 5 | Minor | A stop's detail named a file's path, which is the repository's text. | Fixed: no detail names a path. |
+| 6 | Minor | A tree's answer of 16 MiB was read into a generic JSON value and copied: a hostile service could make Core hold about 3 GB before the first entry was refused. | Fixed: answers are read into the fields the documentation names and never copied, so 16 MiB costs at most about 100 MB. |
+
+**The same reviewer read the fixes** on a refreshed copy: all six are closed, nothing is new, and nothing else broke (the publishing connector, the egress client, W6 and the hostile scenarios).
+
+**For the code that follows:**
+- **T9.7:**
+  - Core's driver does what the contract's driver does: the `etag` and the folder's tree only from a complete sync; a reading given the repository's id recorded, and `record_repository` with the id `Reading::repository` gave; a file read kept at once, removals only from a whole listing; a folder gone at the first sync is `FOLDER_GONE`; `ReadStop` into `SyncEnd` with `From`;
+  - the check a reading asks before each request is T9.5's: the source and its account still active, and the account waiting for nothing.
+- **T9.9:** a skipped name is shown escaped.
 
 ## T9.7 — Syncing in Core: on demand and by a routine
 

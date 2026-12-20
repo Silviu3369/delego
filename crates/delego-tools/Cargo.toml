@@ -21,6 +21,8 @@ delego-secrets = { path = "../delego-secrets" }
 # `skill.read` (M5 T5.13): a pinned skill's own files, through the store's digest check.
 delego-skills = { path = "../delego-skills" }
 delego-storage = { path = "../delego-storage" }
+# Git's blob ids (SHA-1) of a source's files, which a sync checks its bytes against (M9 T9.6).
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

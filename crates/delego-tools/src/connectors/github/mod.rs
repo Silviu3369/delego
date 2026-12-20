@@ -26,9 +26,14 @@
 
 #[cfg(feature = "dev-fakes")]
 mod fake;
+mod read;
 
 #[cfg(feature = "dev-fakes")]
-pub use fake::{FakeRepository, RepositoryFault, SeenRequest};
+pub use fake::{FakeChange, FakeRepository, Lies, RepositoryFault, SeenRequest};
+pub use read::{
+    FileRead, FolderTree, Head, HeadAt, ReadStop, Reading, RepositoryReader, TREE_ANSWER_BYTES,
+    reader_limits,
+};
 
 use super::ConnectorInfo;
 use super::base64;

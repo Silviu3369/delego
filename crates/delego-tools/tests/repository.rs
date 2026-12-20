@@ -6,6 +6,11 @@
 //! the operation the other. Nothing here leaves the machine; the token is a test value.
 //!
 //! No service is named here (ADR-027 amendment): the connector is `repository.publish`.
+//!
+//! The read side a sync uses (M9 T9.6) has its contract in `repository/read.rs`.
+
+#[path = "repository/read.rs"]
+mod read;
 
 use delego_artifacts::store::{ArtifactRecord, ContentStore, NewArtifact, create_artifact};
 use delego_domain::{

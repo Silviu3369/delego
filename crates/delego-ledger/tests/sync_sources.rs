@@ -1487,6 +1487,34 @@ fn q28_a_rate_limit_is_waited_for_and_nothing_is_tried_before() {
     assert_eq!(limited(now, None) - now, 240_000);
 }
 
+/// A time the service names is waited for, up to one day (Silviu, 20 Dec 2026, M9 T9.6): one wrong
+/// header, milliseconds for seconds, would otherwise stop every source of the account for years.
+#[test]
+fn q28_a_time_named_far_away_is_waited_for_one_day_at_most() {
+    const DAY: i64 = 86_400_000;
+    let f = fixture("far");
+    let company = f.company();
+    let limited = |when: i64, until: i64| {
+        let sync = f.begin(&company, at(when));
+        let end = SyncEnd::RateLimited {
+            until: Some(at(until)),
+            detail: "the service's limit is used up".to_string(),
+        };
+        f.end(&sync, end, at(when)).expect("closed");
+        f.not_before(&company).expect("a time").unix_millis() - NOW.unix_millis() - when
+    };
+    assert_eq!(limited(0, DAY), DAY, "a day is waited for whole");
+    assert_eq!(
+        limited(DAY, DAY + DAY + 1),
+        DAY,
+        "one millisecond more is cut"
+    );
+    let years = 1_000 * DAY;
+    assert_eq!(limited(2 * DAY, years), DAY);
+    refused(f.try_begin(&company, at(3 * DAY - 1)), "asked to wait");
+    f.try_begin(&company, at(3 * DAY)).expect("after one day");
+}
+
 /// The service limits and refuses a token, not a folder: what it answered one source holds for
 /// every source of that account (T9.5's independent review, finding 6).
 #[test]

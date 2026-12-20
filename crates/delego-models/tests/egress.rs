@@ -356,6 +356,36 @@ async fn redirects_stay_within_the_origin_and_are_bounded() {
     assert!(reason.contains("too many redirects"), "{reason}");
 }
 
+/// A client that may follow no redirect is given the redirect itself, to say what it means (a
+/// source's repository that was renamed, M9 T9.6), and connects nowhere else.
+#[tokio::test]
+async fn a_client_that_follows_no_redirect_gets_the_redirect_itself() {
+    let server = fake_server(routes).await;
+    let lookup = FakeLookup::new(&[
+        ("provider.test", &[&["127.0.0.1"]]),
+        ("other.test", &[&["127.0.0.1"]]),
+    ]);
+    let limits = EgressLimits {
+        max_redirects: 0,
+        ..EgressLimits::default()
+    };
+    let client = HttpClient::new(EgressRules::loopback(), limits, lookup).expect("client");
+    let base = format!("http://provider.test:{}", server.port);
+    for path in ["/same", "/cross", "/loop"] {
+        let before = server.connections.load(Ordering::SeqCst);
+        let answer = client
+            .send(get(format!("{base}{path}")))
+            .await
+            .expect("the redirect");
+        assert_eq!(answer.status, 302, "{path}");
+        assert_eq!(
+            server.connections.load(Ordering::SeqCst),
+            before + 1,
+            "{path}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn sizes_and_times_are_bounded() {
     let server = fake_server(routes).await;

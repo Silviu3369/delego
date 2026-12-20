@@ -5,14 +5,21 @@
 //!
 //! Each connector gives Core what it needs to add an account for it (its id, its label and the
 //! check of the one destination an account may write to, T4.2) and its tool (T4.3): the
-//! repository connector's is [`RepositoryPublish`], `repository.publish`.
+//! repository connector's is [`RepositoryPublish`], `repository.publish`. The repository
+//! connector also reads a source's folder for a sync (M9 T9.6): [`RepositoryReader`], which only
+//! Core uses, never a tool. What a source keeps of a listing is decided in [`listing`], which
+//! names no service.
 
 mod base64;
 mod github;
+pub mod listing;
 
 #[cfg(feature = "dev-fakes")]
-pub use github::{FakeRepository, RepositoryFault, SeenRequest};
-pub use github::{RepositoryPublish, TOOL_ID as REPOSITORY_PUBLISH, connector_limits};
+pub use github::{FakeChange, FakeRepository, Lies, RepositoryFault, SeenRequest};
+pub use github::{
+    FileRead, FolderTree, Head, HeadAt, ReadStop, Reading, RepositoryPublish, RepositoryReader,
+    TOOL_ID as REPOSITORY_PUBLISH, TREE_ANSWER_BYTES, connector_limits, reader_limits,
+};
 
 /// What Core and the window know about a connector.
 #[derive(Clone, Copy, Debug)]
