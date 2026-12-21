@@ -116,6 +116,13 @@
             "null"
           ]
         },
+        "sync_source_id": {
+          "description": "The source each firing syncs instead of creating a task (M9 T9.7): its agent is then\nempty, at version 0, and its goal empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "time_zone": {
           "type": "string"
         },

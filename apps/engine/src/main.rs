@@ -33,6 +33,7 @@ mod retention;
 mod routines;
 mod schedule;
 mod sealer;
+mod sources;
 mod studio;
 mod tools;
 mod toolservers;

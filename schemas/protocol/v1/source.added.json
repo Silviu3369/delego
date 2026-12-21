@@ -1,0 +1,242 @@
+{
+  "$defs": {
+    "SkippedFileView": {
+      "additionalProperties": false,
+      "description": "A file a listing left out, and why.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SourceView": {
+      "additionalProperties": false,
+      "description": "A source as clients see it. Its name, folder and branch are the person's; nothing of it\nholds a token.",
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "account_name": {
+          "description": "The account's name, and the repository it acts on.",
+          "type": "string"
+        },
+        "account_removed": {
+          "description": "Its account was removed: it no longer syncs.",
+          "type": "boolean"
+        },
+        "added_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "added_by": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "last_sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SyncView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "not_before_ms": {
+          "description": "The service asked to send nothing before this time.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "removed_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "repository": {
+          "type": "string"
+        },
+        "repository_id": {
+          "description": "The service's own id of the repository, once a sync saw it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sync_source_id": {
+          "type": "string"
+        },
+        "waits_for_account": {
+          "description": "The service refused its account: no source of the account syncs until the person enters\na new token.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sync_source_id",
+        "name",
+        "account_id",
+        "account_name",
+        "repository",
+        "branch",
+        "folder",
+        "data_class",
+        "added_by",
+        "added_at_ms",
+        "account_removed",
+        "waits_for_account"
+      ],
+      "type": "object"
+    },
+    "SyncView": {
+      "additionalProperties": false,
+      "description": "One sync of a source.",
+      "properties": {
+        "because": {
+          "description": "Why an incomplete sync stopped, as ADR-036 (11) names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changes": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Its changes, counted by kind: `NEW`, `VERSION`, `BACK`, `REMOVED`.",
+          "type": "object"
+        },
+        "commit_id": {
+          "description": "The commit a complete sync read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "description": "What happened, in Delego's words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ended_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "found": {
+          "description": "A complete sync's: `NOT_MODIFIED`, `SAME_FOLDER` or `CHANGED`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "description": "Of its source, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "What its listing left out, counted by reason; `OTHER_TYPE` for files of other types.",
+          "type": "object"
+        },
+        "skipped_files": {
+          "description": "The first files it left out, with their reasons. Their names are the repository's text.",
+          "items": {
+            "$ref": "#/$defs/SkippedFileView"
+          },
+          "type": "array"
+        },
+        "started_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "started_by": {
+          "description": "`ADDED`, `ON_DEMAND` or `ROUTINE`.",
+          "type": "string"
+        },
+        "status": {
+          "description": "`RUNNING`, `COMPLETE` or `INCOMPLETE`.",
+          "type": "string"
+        },
+        "sync_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sync_id",
+        "number",
+        "started_by",
+        "status",
+        "changes",
+        "skipped",
+        "skipped_files",
+        "started_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `source.added`.",
+  "properties": {
+    "not_started": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "$ref": "#/$defs/SourceView"
+    },
+    "sync": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SyncView"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Its first sync, begun; absent when it could not begin, with why in `not_started`."
+    }
+  },
+  "required": [
+    "source"
+  ],
+  "title": "SourceAdded",
+  "type": "object"
+}

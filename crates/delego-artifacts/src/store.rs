@@ -229,6 +229,14 @@ impl ContentStore {
         Ok(bytes)
     }
 
+    /// Stores `bytes` the way every write does (`staging → hash → validate → atomic rename`)
+    /// and answers their hash, without a row: the caller records one that refers to them (M9
+    /// T9.7: a synced file, kept by the ledger after this). Bytes no row refers to are removed
+    /// when Core starts again ([`reconcile`]), so a write cut off leaves no half file behind.
+    pub fn store(&self, kind: Kind, bytes: &[u8], media_type: &str) -> Result<Content, StoreError> {
+        self.put(kind, bytes, media_type)
+    }
+
     /// `staging → hash → validate → atomic rename`, without the row: the caller writes it.
     fn put(&self, kind: Kind, bytes: &[u8], media_type: &str) -> Result<Content, StoreError> {
         if bytes.len() > MAX_CONTENT_BYTES {

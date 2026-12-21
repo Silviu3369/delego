@@ -25,10 +25,10 @@
 
 use crate::approvals::Client;
 use crate::schedule::{self, Decision, MissedPolicy, Trigger};
-use delego_domain::{EventId, RoutineId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId};
+use delego_domain::{EventId, RoutineId, RunId, SyncId, SystemIds, TaskId, Timestamp, WorkspaceId};
 use delego_ledger::{
     self as ledger, Firing, FiringOutcome, FiringRecord, LedgerError, NewRun, RoutineFields,
-    RoutineRecord, RoutineStatus,
+    RoutineRecord, RoutineStatus, SyncFiring,
 };
 use delego_observability::failpoint;
 use delego_protocol::{
@@ -270,6 +270,7 @@ fn invalid(reason: impl Into<String>) -> Refusal {
 fn refusal(error: LedgerError) -> Refusal {
     match error {
         LedgerError::InvalidOperation(reason) => (ErrorCode::InvalidBody, reason),
+        LedgerError::UnknownSyncSource => (ErrorCode::NotFound, error.to_string()),
         other => internal(other),
     }
 }
@@ -335,6 +336,7 @@ pub fn view(record: &RoutineRecord, clock_now: i64) -> RoutineView {
                 destination: tool.destination.clone(),
             })
             .collect(),
+        sync_source_id: record.fields.sync_source_id.clone(),
     }
 }
 
@@ -360,6 +362,7 @@ fn firing_view(record: &FiringRecord) -> FiringView {
         attempts: record.attempts,
         retry_at_ms: record.retry_at,
         decided_at_ms: record.firing.decided_at,
+        sync_id: record.sync_id.clone(),
     }
 }
 
@@ -478,6 +481,36 @@ fn fields_of(
             )));
         }
     };
+    // M9 T9.7 (ADR-036, 10): a routine that syncs a source names nothing of a task.
+    if let Some(source) = &definition.sync_source_id {
+        let names_a_task = !definition.agent_id.is_empty()
+            || !definition.goal.is_empty()
+            || !definition.config.is_null()
+            || !definition.acceptance.is_null()
+            || definition.retries != 0
+            || inbox.is_some();
+        if names_a_task {
+            return Err(invalid(
+                "a routine that syncs a source names no agent, goal, config or acceptance, tries \
+                 nothing again and reads no inbox",
+            ));
+        }
+        check_source(database, workspace, source)?;
+        return Ok(RoutineFields {
+            name: definition.name.clone(),
+            agent_id: String::new(),
+            agent_version: 0,
+            goal: String::new(),
+            task: Value::Null,
+            trigger: trigger.to_json(),
+            time_zone: zone_name,
+            missed: missed.to_string(),
+            retries: 0,
+            inbox: None,
+            tools: Vec::new(),
+            sync_source_id: Some(source.clone()),
+        });
+    }
     let config = match &definition.config {
         Value::Null => json!({}),
         Value::Object(fields) if fields.contains_key("agent") => {
@@ -501,6 +534,7 @@ fn fields_of(
         retries: definition.retries,
         inbox,
         tools: Vec::new(),
+        sync_source_id: None,
     };
     // What enabling it shows, and all a firing may use.
     fields.tools = task_now(maker, &fields, &fields.goal)?.tools;
@@ -612,10 +646,31 @@ fn agent_changed(fields: &RoutineFields, now: u32) -> String {
     )
 }
 
+/// Whether `source` may be synced by a routine now: an active source of the workspace whose
+/// account was not removed (ADR-036, 10 and 12).
+fn check_source(database: &Database, workspace: WorkspaceId, source: &str) -> Result<(), Refusal> {
+    let reader = database.reader().map_err(internal)?;
+    let found = delego_ledger::sync_sources::sync_source(&reader, workspace, source)
+        .map_err(internal)?
+        .filter(|record| record.removed_at.is_none());
+    match found {
+        None => Err((
+            ErrorCode::NotFound,
+            format!("no source `{source}` that syncs: it was removed, or never added"),
+        )),
+        Some(record) if record.account_removed => Err((
+            ErrorCode::Conflict,
+            "this routine's source no longer syncs: its account was removed".to_string(),
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Whether the latest version may be enabled, checked whole before the native confirmation is
 /// asked for: it is the latest and not enabled already, its agent is the version the person
 /// saw, every tool of that agent is read-only (M5) and the task each firing would create is one
-/// Core accepts now, read-only too.
+/// Core accepts now, read-only too. A version that syncs a source needs only its source to sync
+/// (M9 T9.7).
 pub fn check_enable(
     database: &Database,
     workspace: WorkspaceId,
@@ -639,6 +694,9 @@ pub fn check_enable(
             ErrorCode::Conflict,
             format!("version {} is enabled already", latest.version),
         ));
+    }
+    if let Some(source) = &latest.fields.sync_source_id {
+        return check_source(database, workspace, source);
     }
     let agent = crate::agents::current(database, workspace, tools, &latest.fields.agent_id)?;
     if agent.version != latest.fields.agent_version {
@@ -867,12 +925,47 @@ fn task_for(
     )
 }
 
+/// Records a firing that runs of a version that syncs a source, its sync begun with it in one
+/// transaction, then runs that sync on its own thread (M9 T9.7; ADR-036, 10). Returns why the
+/// version is held: its source or its account was removed, so it never syncs again. A Core that
+/// stops between the two leaves the sync to `close_interrupted`: the instant is decided, so it
+/// never begins another (gate Q14).
+fn sync_firing(
+    database: &Database,
+    workspace: WorkspaceId,
+    syncing: &crate::sources::Syncing,
+    firing: Firing,
+    now: Timestamp,
+) -> Result<Option<String>, String> {
+    let sync = SyncId::new(&mut SystemIds);
+    let fired =
+        ledger::record_sync_firing(database, workspace, firing, sync, [event(), event()], now)
+            .map_err(|error| error.to_string())?;
+    failpoint::hit(failpoints::AFTER_FIRING);
+    match fired {
+        SyncFiring::Began(start) => {
+            // A thread that cannot start ends the sync at once, incomplete; the instant stays
+            // decided, and the next firing syncs again.
+            if let Err(error) = crate::sources::drive(syncing, *start) {
+                tracing::warn!(%error, "a routine's sync could not start");
+            }
+            Ok(None)
+        }
+        SyncFiring::Refused {
+            reason,
+            for_good: true,
+        } => Ok(Some(reason)),
+        SyncFiring::Decided | SyncFiring::Overlap | SyncFiring::Refused { .. } => Ok(None),
+    }
+}
+
 /// Decides every instant of `routine` that came due by `clock_now`, then moves its mark there.
 /// Returns whether a task was created.
 #[allow(clippy::too_many_arguments)]
 fn fire_due(
     database: &Database,
     workspace: WorkspaceId,
+    syncing: &crate::sources::Syncing,
     tools: Result<&Tools, &str>,
     builtins: &Tools,
     maker: &dyn TaskMaker,
@@ -935,6 +1028,39 @@ fn fire_due(
             decided_at: clock_now,
             inputs: json!([]),
         };
+        // A firing that runs of a version that syncs begins its sync instead of a task.
+        if routine.fields.sync_source_id.is_some() && decision != Decision::Missed {
+            let outcome = if decision == Decision::OnTime {
+                FiringOutcome::OnTime
+            } else {
+                FiringOutcome::Late
+            };
+            failpoint::hit(failpoints::BEFORE_FIRING);
+            let held = match sync_firing(database, workspace, syncing, firing(outcome, None), now) {
+                Ok(held) => held,
+                // Not recorded: decided again at the next look, as any firing.
+                Err(error) => {
+                    let late = decision == Decision::Late;
+                    deferred.met(&key, clock_now, late, &error, false);
+                    return Err(error);
+                }
+            };
+            deferred.forget(&key);
+            if let Some(reason) = held {
+                ledger::hold_routine(
+                    database,
+                    workspace,
+                    &routine.id,
+                    routine.version,
+                    &reason,
+                    event(),
+                    now,
+                )
+                .map_err(|error| error.to_string())?;
+                return Ok(created);
+            }
+            continue;
+        }
         let mut hold = None;
         // Missed after its agent could not be read all the while: the routine is held, as when
         // a late firing's wait ends (eighteenth independent review).
@@ -1192,6 +1318,7 @@ fn retry_due(
 pub fn tick(
     database: &Database,
     workspace: WorkspaceId,
+    syncing: &crate::sources::Syncing,
     tools: Result<&Tools, &str>,
     builtins: &Tools,
     maker: &dyn TaskMaker,
@@ -1208,7 +1335,8 @@ pub fn tick(
     let mut created = false;
     for routine in enabled {
         match fire_due(
-            database, workspace, tools, builtins, maker, inbox, &routine, deferred, clock_now, now,
+            database, workspace, syncing, tools, builtins, maker, inbox, &routine, deferred,
+            clock_now, now,
         ) {
             Ok(made) => created |= made,
             Err(error) => {

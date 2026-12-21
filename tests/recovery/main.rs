@@ -1772,6 +1772,33 @@ fn q16_backups(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The SQL SQLite records for `names` in a database built from the migration files 1 to
+/// `version`: what a rebuilt table is made again from, word for word (as in
+/// `apps/engine/tests/migration.rs`).
+fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
+    let connection = Connection::open_in_memory().expect("in memory");
+    for migration in delego_storage::MIGRATIONS
+        .iter()
+        .filter(|m| m.version <= version)
+    {
+        connection
+            .execute_batch(migration.sql)
+            .expect(migration.name);
+    }
+    names
+        .iter()
+        .map(|name| {
+            connection
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = ?1",
+                    [name],
+                    |row| row.get(0),
+                )
+                .expect(name)
+        })
+        .collect()
+}
+
 #[test]
 fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup_next_time() {
     let dir = fresh_dir("recovery-q16", "migration");
@@ -1788,8 +1815,9 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     let before = pending_approvals(&dir);
     assert_eq!(before.len(), 1);
     drop(core);
-    // The database as M6's last build left it: migration 38 only added the sources' six tables
-    // (M9 T9.5), empty here, migration 37 only the looks' table (M8
+    // The database as M6's last build left it: migration 39 rebuilt the routines' two tables
+    // (M9 T9.7), made again as migration 38 left them (empty here), migration 38 only added the
+    // sources' six tables (M9 T9.5), empty here, migration 37 only the looks' table (M8
     // T8.7), empty here, migration 36 only the merge proposals' two
     // tables (M8 T8.6), empty here, migration 35 only the entity layer's six
     // tables (M8 T8.4), empty here, migration 34 only the relations' two tables (M7 T7.13),
@@ -1798,11 +1826,36 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     // files).
     let known = delego_storage::MIGRATIONS.last().expect("one").version;
     assert_eq!(
-        known, 38,
-        "this test undoes migrations 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        known, 39,
+        "this test undoes migrations 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
-    Connection::open(dir.join("delego.db"))
-        .expect("database")
+    let connection = Connection::open(dir.join("delego.db")).expect("database");
+    for table in ["routines", "routine_firings"] {
+        let rows: i64 = connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect(table);
+        assert_eq!(rows, 0, "{table}: nothing to carry back");
+    }
+    let mut undo = String::from("DROP TABLE routine_firings; DROP TABLE routines;");
+    for sql in sql_as_built(
+        38,
+        &[
+            "routines",
+            "routines_one_enabled",
+            "routines_by_workspace",
+            "routine_firings",
+        ],
+    ) {
+        undo.push_str(&sql);
+        undo.push(';');
+    }
+    undo.push_str("DELETE FROM schema_migrations WHERE version = 39;");
+    connection
+        .execute_batch(&undo)
+        .expect("migration 39 undone");
+    connection
         .execute_batch(
             "DROP TABLE removals_seen; DROP TABLE sync_changes; DROP TABLE document_removals;
              DROP TABLE synced_files; DROP TABLE syncs; DROP TABLE sync_accounts;
@@ -1824,6 +1877,7 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
              DROP TABLE backups; DELETE FROM schema_migrations WHERE version = 32;",
         )
         .expect("migrations 38, 37, 36, 35, 34, 33 and 32 undone");
+    drop(connection);
 
     let points = dir.join("failpoints");
     std::fs::create_dir_all(&points).expect("failpoints");
@@ -2037,4 +2091,345 @@ fn q16_an_update_to_a_newer_build_loses_no_run_or_approval_and_reconciles_a_cut_
         assert_eq!(code, Some(0));
         assert_eq!(lines[0]["body"]["broken"], Value::Null, "{run}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// M9 T9.7, gate Q27: Core killed during a sync. What it wrote is whole; the sync is closed as
+// interrupted when Core starts again, and the next one completes it, reading nothing twice.
+// ---------------------------------------------------------------------------------------------
+
+use delego_tools::connectors::FakeChange;
+
+/// A company's folder of three text files, and one outside it.
+fn sync_company() -> Vec<FakeChange> {
+    let write = |path: &str, bytes: &[u8]| FakeChange::Write {
+        path: path.to_string(),
+        mode: "100644".to_string(),
+        bytes: bytes.to_vec(),
+    };
+    vec![
+        write("docs/policy.md", b"Every invoice is approved by finance.\n"),
+        write("docs/suppliers.csv", b"supplier,country\nAcme,BE\n"),
+        write("docs/notes/meeting.txt", b"Met the supplier on Monday.\n"),
+        write("outside/private.md", b"Not in the folder.\n"),
+    ]
+}
+
+/// `source show` once sync `number` of `source` has ended.
+fn wait_for_source_sync(dir: &Path, source: &str, number: u64) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let shown = ok(dir, &["source", "show", source]);
+        let ended = shown["syncs"]
+            .as_array()
+            .expect("syncs")
+            .iter()
+            .any(|sync| sync["number"] == number && sync["status"] != "RUNNING");
+        if ended {
+            return shown;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "sync {number} never ended: {shown}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn source_blob_requests(repository: &FakeRepository) -> usize {
+    repository
+        .requests()
+        .iter()
+        .filter(|request| request.path.contains("/git/blobs/"))
+        .count()
+}
+
+/// Core aborted at `failpoint` during a source's first sync, then started again: the first sync
+/// is closed as interrupted, a second one completes the folder, each file one version, and no
+/// staging file is left. `kept_before`: how many files the first sync kept before it was cut.
+fn killed_during_sync_case(name: &str, failpoint: &str, kept_before: i64) {
+    let dir = fresh_dir("recovery-q27", name);
+    let state = dir.join("failpoints");
+    std::fs::create_dir_all(&state).expect("state dir");
+    let spec = format!("{failpoint}=abort-once");
+    let state_text = state.to_string_lossy().into_owned();
+    let token = format!("q27-token-{}-{name}", std::process::id());
+    let repository = fake_repository(&token);
+    repository.commit(&sync_company());
+    let api = repository.base_url();
+    let env = [
+        ("DELEGO_DEV_REPOSITORY_API", api.as_str()),
+        ("DELEGO_FAILPOINTS", spec.as_str()),
+        ("DELEGO_FAILPOINTS_STATE", state_text.as_str()),
+    ];
+    let mut core = Core::start_with_env(&dir, &env);
+    let connector = ok(&dir, &["account", "list"])["connectors"][0]["connector"]
+        .as_str()
+        .expect("connector")
+        .to_string();
+    let account_name = format!("q27-{name}-{}", std::process::id());
+    let added = ok(
+        &dir,
+        &[
+            "account",
+            "add",
+            &account_name,
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    let account = added["account"]["account_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let credential = added["account"]["credential_ref"].as_str().expect("ref");
+    let _token = TestToken::store(credential, &token);
+    let (code, lines, stderr) = ctl(
+        &dir,
+        &[
+            "source",
+            "add",
+            "Company",
+            "--account",
+            &account,
+            "--folder",
+            "docs",
+            "--class",
+            "INTERNAL",
+        ],
+    );
+    // Core may be cut off before it answers: the source is read from the list after its restart.
+    let _ = (code, lines, stderr);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while core.child.try_wait().expect("wait").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{name}: Core never reached {failpoint}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(state.join(format!("{failpoint}.hit")).exists(), "{name}");
+    drop(core);
+    let read_before = source_blob_requests(&repository);
+
+    let _core = Core::start_with_env(&dir, &env);
+    let listed = ok(&dir, &["source", "list"]);
+    let source = listed["sources"][0]["sync_source_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{name}: {listed}"))
+        .to_string();
+    let shown = ok(&dir, &["source", "show", &source]);
+    assert_eq!(shown["syncs"][0]["status"], "INCOMPLETE", "{name}: {shown}");
+    assert_eq!(
+        shown["syncs"][0]["because"], "INTERRUPTED",
+        "{name}: {shown}"
+    );
+    assert_eq!(shown["documents"], kept_before, "{name}: {shown}");
+
+    let started = ok(&dir, &["source", "sync", &source]);
+    assert_eq!(started["sync"]["number"], 2, "{name}: {started}");
+    let shown = wait_for_source_sync(&dir, &source, 2);
+    assert_eq!(shown["syncs"][0]["status"], "COMPLETE", "{name}: {shown}");
+    assert_eq!(shown["syncs"][0]["found"], "CHANGED", "{name}: {shown}");
+    assert_eq!(shown["documents"], 3, "{name}: {shown}");
+    let made = shown["changes"].as_array().expect("changes").len();
+    assert_eq!(made as i64, 3 - kept_before, "{name}: {shown}");
+    // A file kept before Core stopped is not read again.
+    assert_eq!(
+        source_blob_requests(&repository) - read_before,
+        usize::try_from(3 - kept_before).expect("count"),
+        "{name}"
+    );
+    // Each document has one version, and no staging file is left.
+    let versions: i64 = database(&dir)
+        .query_row(
+            "SELECT count(*) FROM sources WHERE origin LIKE 'sync:%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("versions");
+    assert_eq!(versions, 3, "{name}");
+    let staging = dir.join("staging");
+    let left = std::fs::read_dir(&staging)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "{name}: staging files left");
+    // Every stored file of a document is one a row refers to: none half written, none orphaned.
+    let referenced: i64 = database(&dir)
+        .query_row("SELECT count(DISTINCT sha256) FROM sources", [], |row| {
+            row.get(0)
+        })
+        .expect("referenced");
+    let stored = std::fs::read_dir(dir.join("sources"))
+        .expect("the documents' folder")
+        .flatten()
+        .flat_map(|folder| std::fs::read_dir(folder.path()).expect("a hash folder"))
+        .count();
+    assert_eq!(
+        stored as i64, referenced,
+        "{name}: stored files and rows differ"
+    );
+}
+
+#[test]
+fn q27_core_killed_as_a_file_is_stored_leaves_no_half_file_and_the_next_sync_completes() {
+    killed_during_sync_case("stored", "sync.file_stored", 0);
+}
+
+#[test]
+fn q27_core_killed_after_a_file_is_kept_resumes_with_the_next_sync_reading_it_not_again() {
+    killed_during_sync_case("kept", "sync.file_kept", 1);
+}
+
+/// Gate Q14 for a routine that syncs a source (M9 T9.7; ADR-036, 10): Core cut off just before,
+/// or just after, it records a firing. Before: the firing is decided again after the restart and
+/// syncs once. After: the firing and its sync were recorded together; the sync is closed as
+/// interrupted at the restart, nothing is read for it, and that instant never begins another;
+/// the next day's firing syncs and completes what it left. One sync per firing, always.
+fn q14_sync_routine_case(name: &str, failpoint: &str) {
+    let dir = fresh_dir("recovery-q14-sync", name);
+    let state = dir.join("failpoints");
+    std::fs::create_dir_all(&state).expect("state dir");
+    let spec = format!("{failpoint}=abort-once");
+    let state_text = state.to_string_lossy().into_owned();
+    let token = format!("q14-sync-token-{}-{name}", std::process::id());
+    let repository = fake_repository(&token);
+    repository.commit(&sync_company());
+    let api = repository.base_url();
+    let env = [
+        ("DELEGO_DEV_REPOSITORY_API", api.as_str()),
+        ("DELEGO_FAILPOINTS", spec.as_str()),
+        ("DELEGO_FAILPOINTS_STATE", state_text.as_str()),
+    ];
+    let mut core = Core::start_with_env(&dir, &env);
+    let connector = ok(&dir, &["account", "list"])["connectors"][0]["connector"]
+        .as_str()
+        .expect("connector")
+        .to_string();
+    let account_name = format!("q14-sync-{name}-{}", std::process::id());
+    let added = ok(
+        &dir,
+        &[
+            "account",
+            "add",
+            &account_name,
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    let account = added["account"]["account_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let credential = added["account"]["credential_ref"].as_str().expect("ref");
+    let _token = TestToken::store(credential, &token);
+    let added = ok(
+        &dir,
+        &[
+            "source",
+            "add",
+            "Company",
+            "--account",
+            &account,
+            "--folder",
+            "docs",
+            "--class",
+            "INTERNAL",
+        ],
+    );
+    let source = added["source"]["sync_source_id"]
+        .as_str()
+        .expect("source")
+        .to_string();
+    let shown = wait_for_source_sync(&dir, &source, 1);
+    assert_eq!(shown["syncs"][0]["status"], "COMPLETE", "{name}: {shown}");
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    let routine = add_and_enable_routine(
+        &dir,
+        &json!({
+            "name": "Company each morning",
+            "trigger": daily_nine(),
+            "time_zone": "Europe/Brussels",
+            "sync_source_id": source,
+        }),
+    );
+    repository.commit(&[FakeChange::Write {
+        path: "docs/policy.md".to_string(),
+        mode: "100644".to_string(),
+        bytes: b"Every invoice is approved by finance and the owner.\n".to_vec(),
+    }]);
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while core.child.try_wait().expect("wait").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{name}: Core never reached {failpoint}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(state.join(format!("{failpoint}.hit")).exists(), "{name}");
+    drop(core);
+    let read_before = source_blob_requests(&repository);
+
+    let _core = Core::start_with_env(&dir, &env);
+    let firings = wait_for_firings(&dir, &routine, 1);
+    assert_eq!(outcomes(&firings), ["ON_TIME"], "{name}: {firings:?}");
+    let first = firings[0]["sync_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{name}: no sync: {firings:?}"))
+        .to_string();
+    let shown = wait_for_source_sync(&dir, &source, 2);
+    let sync = &shown["syncs"][0];
+    assert_eq!(sync["sync_id"], json!(first), "{name}: {shown}");
+    assert_eq!(sync["started_by"], "ROUTINE", "{name}: {shown}");
+    if failpoint == "routine.after_firing" {
+        // Recorded with its firing, never run: closed at the restart, nothing read for it.
+        assert_eq!(sync["status"], "INCOMPLETE", "{name}: {shown}");
+        assert_eq!(sync["because"], "INTERRUPTED", "{name}: {shown}");
+        assert_eq!(source_blob_requests(&repository), read_before, "{name}");
+        let_the_scheduler_look();
+        assert_eq!(firings_of(&dir, &routine).len(), 1, "{name}");
+        set_clock(&dir, instant("2027-01-12T08:00:01Z"));
+        let firings = wait_for_firings(&dir, &routine, 2);
+        assert_eq!(outcomes(&firings), ["ON_TIME", "ON_TIME"], "{name}");
+        wait_for_source_sync(&dir, &source, 3);
+    }
+    let shown = ok(&dir, &["source", "show", &source]);
+    let sync = &shown["syncs"][0];
+    assert_eq!(sync["status"], "COMPLETE", "{name}: {shown}");
+    assert_eq!(sync["found"], "CHANGED", "{name}: {shown}");
+    assert_eq!(shown["changes"][0]["path"], "policy.md", "{name}: {shown}");
+    assert_eq!(shown["changes"][0]["change"], "VERSION", "{name}: {shown}");
+    assert_eq!(source_blob_requests(&repository) - read_before, 1, "{name}");
+    let_the_scheduler_look();
+    // One sync per firing that ran, and none for an instant decided before.
+    let per_firing: (i64, i64) = database(&dir)
+        .query_row(
+            "SELECT (SELECT count(*) FROM syncs WHERE started_by = 'ROUTINE'),
+                    (SELECT count(*) FROM routine_firings WHERE sync_id IS NOT NULL)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("counts");
+    let expected = if failpoint == "routine.after_firing" {
+        2
+    } else {
+        1
+    };
+    assert_eq!(per_firing, (expected, expected), "{name}");
+    assert_eq!(routine_tasks(&dir), 0, "{name}");
+}
+
+#[test]
+fn q14_core_killed_before_a_sync_firing_is_recorded_syncs_once_after_its_restart() {
+    q14_sync_routine_case("before-firing", "routine.before_firing");
+}
+
+#[test]
+fn q14_core_killed_after_a_sync_firing_is_recorded_begins_no_second_sync() {
+    q14_sync_routine_case("after-firing", "routine.after_firing");
 }

@@ -1504,7 +1504,7 @@ async fn an_account_binding_is_used_only_while_its_account_is_active_and_unchang
     w.run
         .connections
         .insert("test.publish".to_string(), bind("owner/repository"));
-    remove_account(&w.database, w.run.workspace, &added.id, event(), w.now()).expect("remove");
+    remove_account(&w.database, w.run.workspace, &added.id, SystemIds, w.now()).expect("remove");
     add_account(&w.database, w.run.workspace, account(), event(), w.now()).expect("again");
     let outcome = approved(&w, "removed", &call).await;
     assert!(unavailable(&outcome), "{outcome:?}");
@@ -1807,7 +1807,7 @@ async fn an_operation_waiting_for_a_removed_account_fails() {
     let w = &a.w;
     let (_, outcome) = w.approved("write", "test.account_write", NOTE).await;
     let (op, _) = awaiting_account(&outcome);
-    delego_ledger::remove_account(&w.database, w.run.workspace, &a.account, event(), w.now())
+    delego_ledger::remove_account(&w.database, w.run.workspace, &a.account, SystemIds, w.now())
         .expect("remove");
     let outcome = w.dispatch("write", "test.account_write", NOTE).await;
     assert!(

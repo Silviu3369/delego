@@ -67,6 +67,7 @@ fn weekly() -> RoutineFields {
         retries: 1,
         inbox: None,
         tools: Vec::new(),
+        sync_source_id: None,
     }
 }
 

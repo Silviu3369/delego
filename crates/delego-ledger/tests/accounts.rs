@@ -114,7 +114,7 @@ fn an_account_name_is_taken_once_while_its_account_is_active() {
         Err(LedgerError::AccountExists)
     ));
     // Removed, its name (and so its token's name) may serve a new account.
-    remove_account(&database, workspace, &first.id, event(), LATER).expect("remove");
+    remove_account(&database, workspace, &first.id, SystemIds, LATER).expect("remove");
     let again = add_account(&database, workspace, new_account("a"), event(), LATER).expect("again");
     assert_ne!(again.id, first.id);
     let reader = database.reader().expect("reader");
@@ -125,7 +125,8 @@ fn an_account_name_is_taken_once_while_its_account_is_active() {
 fn a_removed_account_is_no_longer_listed_and_its_removal_is_recorded() {
     let (database, path, workspace) = workspace("remove");
     let added = add_account(&database, workspace, new_account("b"), event(), NOW).expect("add");
-    let removed = remove_account(&database, workspace, &added.id, event(), LATER).expect("remove");
+    let removed =
+        remove_account(&database, workspace, &added.id, SystemIds, LATER).expect("remove");
     assert_eq!(removed.removed_at, Some(LATER));
     let reader = database.reader().expect("reader");
     assert!(accounts(&reader).expect("list").is_empty());
@@ -152,11 +153,21 @@ fn a_removed_account_is_no_longer_listed_and_its_removal_is_recorded() {
         ConnectionId::new(&mut SystemIds).to_string(),
     ] {
         assert!(matches!(
-            remove_account(&database, workspace, &id, event(), LATER),
+            remove_account(&database, workspace, &id, SystemIds, LATER),
             Err(LedgerError::UnknownAccount)
         ));
     }
     assert_eq!(workspace_events(&path, workspace).len(), events.len());
+
+    // T9.7's independent review: another workspace removes none of this one's accounts.
+    let kept = add_account(&database, workspace, new_account("c"), event(), NOW).expect("add");
+    let other = WorkspaceId::new(&mut SystemIds);
+    assert!(matches!(
+        remove_account(&database, other, &kept.id, SystemIds, LATER),
+        Err(LedgerError::UnknownAccount)
+    ));
+    let reader = database.reader().expect("reader");
+    assert_eq!(accounts(&reader).expect("list"), vec![kept]);
 }
 
 #[test]

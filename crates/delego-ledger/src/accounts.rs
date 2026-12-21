@@ -15,7 +15,8 @@
 
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
-use delego_domain::{ConnectionId, EventId, Timestamp, WorkspaceId};
+use crate::sync_sources::stop_the_syncs_of_account;
+use delego_domain::{ConnectionId, EventId, IdSource, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
@@ -149,18 +150,27 @@ pub fn add_account(
 
 /// Removes an active account with the event `account.removed`; its record stays, marked
 /// removed. Refused for an account that does not exist or is already removed.
-pub fn remove_account(
+pub fn remove_account<I>(
     database: &Database,
     workspace: WorkspaceId,
     id: &str,
-    event_id: EventId,
+    mut ids: I,
     now: Timestamp,
-) -> Result<AccountRecord, LedgerError> {
+) -> Result<AccountRecord, LedgerError>
+where
+    I: IdSource + Send + 'static,
+{
     let id = id.to_string();
     database.writer().transact(move |tx| {
+        // Only this workspace's account: its sources, whose syncs end here, are this
+        // workspace's too (T9.7's independent review).
         let current = account_in(tx, &id)?
             .filter(|account| account.removed_at.is_none())
+            .filter(|account| account.workspace_id == workspace.to_string())
             .ok_or(LedgerError::UnknownAccount)?;
+        // Its sources no longer sync (ADR-036, 12): a sync running now ends in this same
+        // transaction, so nothing it received afterwards is kept (T9.7's independent review).
+        stop_the_syncs_of_account(tx, workspace, &id, &mut ids, now)?;
         tx.execute(
             "UPDATE accounts SET removed_at = ?2 WHERE id = ?1",
             params![id, now.unix_millis()],
@@ -171,6 +181,7 @@ pub fn remove_account(
             "credential_ref": current.credential_ref,
         });
         let stream = StreamId::Workspace(workspace);
+        let event_id = EventId::new(&mut ids);
         append_with_payload(tx, event_id, stream, "account.removed", &payload, now)?;
         account_in(tx, &id)?.ok_or(LedgerError::UnknownAccount)
     })

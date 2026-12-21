@@ -333,11 +333,22 @@ pub enum Message {
     KnowledgeMergeProposalRejected(KnowledgeMergeProposalRejected),
     KnowledgeRelated(KnowledgeRelated),
     KnowledgeRelatedListing(KnowledgeRelatedListing),
+    SourceAdd(SourceAdd),
+    /// Boxed, as `SourceShown`: a source's and its sync's views are the largest bodies.
+    SourceAdded(Box<SourceAdded>),
+    SourceList(SourceList),
+    SourceListing(SourceListing),
+    SourceGet(SourceGet),
+    SourceShown(Box<SourceShown>),
+    SourceSync(SourceSync),
+    SourceSyncStarted(SourceSyncStarted),
+    SourceRemove(SourceRemove),
+    SourceRemoved(SourceRemoved),
 }
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 211] = [
+    pub const KINDS: [&'static str; 221] = [
         "error",
         "health.get",
         "health.status",
@@ -549,6 +560,16 @@ impl Message {
         "knowledge.merge_proposal_rejected",
         "knowledge.related",
         "knowledge.related_listing",
+        "source.add",
+        "source.added",
+        "source.list",
+        "source.listing",
+        "source.get",
+        "source.shown",
+        "source.sync",
+        "source.sync_started",
+        "source.remove",
+        "source.removed",
     ];
 
     /// The `kind` field for this message.
@@ -765,6 +786,16 @@ impl Message {
             Message::KnowledgeMergeProposalRejected(_) => "knowledge.merge_proposal_rejected",
             Message::KnowledgeRelated(_) => "knowledge.related",
             Message::KnowledgeRelatedListing(_) => "knowledge.related_listing",
+            Message::SourceAdd(_) => "source.add",
+            Message::SourceAdded(_) => "source.added",
+            Message::SourceList(_) => "source.list",
+            Message::SourceListing(_) => "source.listing",
+            Message::SourceGet(_) => "source.get",
+            Message::SourceShown(_) => "source.shown",
+            Message::SourceSync(_) => "source.sync",
+            Message::SourceSyncStarted(_) => "source.sync_started",
+            Message::SourceRemove(_) => "source.remove",
+            Message::SourceRemoved(_) => "source.removed",
         }
     }
 
@@ -981,6 +1012,16 @@ impl Message {
             Message::KnowledgeMergeProposalRejected(body) => serde_json::to_value(body),
             Message::KnowledgeRelated(body) => serde_json::to_value(body),
             Message::KnowledgeRelatedListing(body) => serde_json::to_value(body),
+            Message::SourceAdd(body) => serde_json::to_value(body),
+            Message::SourceAdded(body) => serde_json::to_value(body),
+            Message::SourceList(body) => serde_json::to_value(body),
+            Message::SourceListing(body) => serde_json::to_value(body),
+            Message::SourceGet(body) => serde_json::to_value(body),
+            Message::SourceShown(body) => serde_json::to_value(body),
+            Message::SourceSync(body) => serde_json::to_value(body),
+            Message::SourceSyncStarted(body) => serde_json::to_value(body),
+            Message::SourceRemove(body) => serde_json::to_value(body),
+            Message::SourceRemoved(body) => serde_json::to_value(body),
             Message::DatabaseChecked(body) => serde_json::to_value(body),
         };
         body.map_err(|error| ProtocolError::Encode(error.to_string()))
@@ -1280,6 +1321,22 @@ impl Message {
             "knowledge.related_listing" => {
                 parse("knowledge.related_listing", body).map(Message::KnowledgeRelatedListing)
             }
+            "source.add" => parse("source.add", body).map(Message::SourceAdd),
+            "source.added" => {
+                parse("source.added", body).map(|b| Message::SourceAdded(Box::new(b)))
+            }
+            "source.list" => parse("source.list", body).map(Message::SourceList),
+            "source.listing" => parse("source.listing", body).map(Message::SourceListing),
+            "source.get" => parse("source.get", body).map(Message::SourceGet),
+            "source.shown" => {
+                parse("source.shown", body).map(|b| Message::SourceShown(Box::new(b)))
+            }
+            "source.sync" => parse("source.sync", body).map(Message::SourceSync),
+            "source.sync_started" => {
+                parse("source.sync_started", body).map(Message::SourceSyncStarted)
+            }
+            "source.remove" => parse("source.remove", body).map(Message::SourceRemove),
+            "source.removed" => parse("source.removed", body).map(Message::SourceRemoved),
             other => Err(ProtocolError::UnknownKind {
                 kind: other.to_string(),
             }),
@@ -1973,8 +2030,11 @@ pub struct MemoryNoteProposed {
 #[serde(deny_unknown_fields)]
 pub struct RoutineDefinition {
     pub name: String,
-    /// The agent each firing's task follows, at its current version.
+    /// The agent each firing's task follows, at its current version. Empty, with no goal, config
+    /// or acceptance, for a routine that syncs a source.
+    #[serde(default)]
     pub agent_id: String,
+    #[serde(default)]
     pub goal: String,
     /// The person's choices for each firing's task, as `task.submit` takes them from the
     /// desktop, without `agent` (the routine names it).
@@ -1997,6 +2057,10 @@ pub struct RoutineDefinition {
     /// files, up to 20, and creates no task when none is new (M5 T5.10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<String>,
+    /// The source each firing syncs instead of creating a task (M9 T9.7; ADR-036, 10). Such a
+    /// routine names no agent, goal, config or acceptance, retries nothing and reads no inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_source_id: Option<String>,
 }
 
 /// One version of a routine as clients see it.
@@ -2035,6 +2099,10 @@ pub struct RoutineView {
     /// review, 28 Nov 2026): what enabling it shows, and all a firing may use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<PlanToolView>,
+    /// The source each firing syncs instead of creating a task (M9 T9.7): its agent is then
+    /// empty, at version 0, and its goal empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_source_id: Option<String>,
 }
 
 /// One firing: what became of one scheduled instant of one version.
@@ -2059,6 +2127,9 @@ pub struct FiringView {
     pub attempts: u32,
     pub retry_at_ms: Option<i64>,
     pub decided_at_ms: i64,
+    /// The sync it began, for a routine that syncs a source (M9 T9.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_id: Option<String>,
 }
 
 /// Body of `routine.add`: version 1, a draft. Nothing fires until it is enabled.
@@ -3808,6 +3879,216 @@ pub struct KnowledgeRelatedListing {
     pub documents: Vec<KnowledgeDocumentView>,
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sources that sync (M9 T9.7; ADR-036)
+// ---------------------------------------------------------------------------------------------
+
+/// Body of `source.add` (M9 T9.7; ADR-036, 1): one folder of one branch of an account's
+/// repository, synced into the workspace. It widens what Delego reads, so it is completed only
+/// in the desktop's native confirmation (or `ctl` in development builds). Nothing is sent before
+/// it; its first sync follows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAdd {
+    /// One line of 1 to 80 characters.
+    pub name: String,
+    /// An account the person added, of a connector that can read.
+    pub account_id: String,
+    /// The branch it reads, by git's rules. `ctl` sends `main` when the person names none
+    /// (Silviu, 21 Dec 2026); the confirmation always shows it.
+    pub branch: String,
+    /// The folder in the repository, written with `/`; empty for the repository's root.
+    pub folder: String,
+    /// `PUBLIC`, `INTERNAL` or `CONFIDENTIAL`: every file of the source has it.
+    pub data_class: String,
+    /// What the desktop's native confirmation showed for this change: its
+    /// [`crate::change_subject`]. Added only by the shell after the person confirmed; absent
+    /// from `ctl` in development builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Value>,
+}
+
+/// Body of `source.added`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAdded {
+    pub source: SourceView,
+    /// Its first sync, begun; absent when it could not begin, with why in `not_started`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_started: Option<String>,
+}
+
+/// Body of `source.list`: no fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceList {}
+
+/// Body of `source.listing`: the active sources, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceListing {
+    pub sources: Vec<SourceView>,
+}
+
+/// Body of `source.get`: one source, also a removed one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceGet {
+    pub sync_source_id: String,
+}
+
+/// Body of `source.shown`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceShown {
+    pub source: SourceView,
+    /// Its latest syncs, the latest first, at most 20.
+    pub syncs: Vec<SyncView>,
+    /// What its latest sync changed, by path.
+    pub changes: Vec<SyncChangeView>,
+    /// Each document its latest sync removed, with one it made that holds the same content:
+    /// probably a file renamed. A hint only, which changes nothing.
+    pub same_content: Vec<SameContentView>,
+    /// Its documents not removed.
+    pub documents: u32,
+    /// Its documents removed.
+    pub removed_documents: u32,
+}
+
+/// Body of `source.sync`: "Sync now". Answered without a request while the source's account
+/// waits, and while a sync of the source runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSync {
+    pub sync_source_id: String,
+}
+
+/// Body of `source.sync_started`: the sync is recorded and runs; `source.get` follows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSyncStarted {
+    pub sync: SyncView,
+}
+
+/// Body of `source.remove` (ADR-036, 13): its documents are marked removed, nothing is deleted.
+/// It narrows, so any client may send it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceRemove {
+    pub sync_source_id: String,
+}
+
+/// Body of `source.removed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceRemoved {
+    pub source: SourceView,
+    /// The documents it marked removed.
+    pub documents: u32,
+}
+
+/// A source as clients see it. Its name, folder and branch are the person's; nothing of it
+/// holds a token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceView {
+    pub sync_source_id: String,
+    pub name: String,
+    pub account_id: String,
+    /// The account's name, and the repository it acts on.
+    pub account_name: String,
+    pub repository: String,
+    pub branch: String,
+    pub folder: String,
+    pub data_class: String,
+    pub added_by: String,
+    pub added_at_ms: i64,
+    /// The service's own id of the repository, once a sync saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+    /// Its account was removed: it no longer syncs.
+    pub account_removed: bool,
+    /// The service refused its account: no source of the account syncs until the person enters
+    /// a new token.
+    pub waits_for_account: bool,
+    /// The service asked to send nothing before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<SyncView>,
+}
+
+/// One sync of a source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncView {
+    pub sync_id: String,
+    /// Of its source, from 1.
+    pub number: u32,
+    /// `ADDED`, `ON_DEMAND` or `ROUTINE`.
+    pub started_by: String,
+    /// `RUNNING`, `COMPLETE` or `INCOMPLETE`.
+    pub status: String,
+    /// A complete sync's: `NOT_MODIFIED`, `SAME_FOLDER` or `CHANGED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
+    /// Why an incomplete sync stopped, as ADR-036 (11) names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub because: Option<String>,
+    /// What happened, in Delego's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The commit a complete sync read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    /// Its changes, counted by kind: `NEW`, `VERSION`, `BACK`, `REMOVED`.
+    pub changes: std::collections::BTreeMap<String, u32>,
+    /// What its listing left out, counted by reason; `OTHER_TYPE` for files of other types.
+    pub skipped: std::collections::BTreeMap<String, u32>,
+    /// The first files it left out, with their reasons. Their names are the repository's text.
+    pub skipped_files: Vec<SkippedFileView>,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
+}
+
+/// A file a listing left out, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkippedFileView {
+    pub path: String,
+    pub reason: String,
+}
+
+/// One change of one sync.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncChangeView {
+    pub path: String,
+    /// `NEW`, `VERSION`, `BACK` or `REMOVED`.
+    pub change: String,
+    /// The document's latest version then.
+    pub source_id: String,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_id: Option<String>,
+    /// Why a document was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// A document removed and one made in the same sync with the same content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SameContentView {
+    pub removed: String,
+    pub new: String,
+}
+
 /// That a run's content or a plan run's notes were deleted under retention (M7 T7.9): when, and
 /// under a rule of how many days.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -4935,6 +5216,16 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "connector": add.connector,
             "destination": add.destination,
         })),
+        // M9 T9.7 (ADR-036, 1): a source widens what Delego reads and keeps. The account names
+        // the repository, which never changes.
+        Message::SourceAdd(add) => Some(serde_json::json!({
+            "change": "source.add",
+            "name": add.name,
+            "account_id": add.account_id,
+            "branch": add.branch,
+            "folder": add.folder,
+            "data_class": add.data_class,
+        })),
         // M5 T5.11: a new tool server, and a tool approved for use, widen what agents may do.
         Message::ToolServerAdd(add) => Some(serde_json::json!({
             "change": "tool_server.add",
@@ -5073,6 +5364,53 @@ mod change_tests {
             "confirmed is not part of what it confirms"
         );
         assert_eq!(change_subject(&Message::HealthGet(HealthGet {})), None);
+    }
+
+    /// M9 T9.7 (ADR-036, 1): adding a source is confirmed natively, and the confirmation binds
+    /// each field the person saw: another name, account, branch, folder or class is another
+    /// change. Syncing and removing one are not changes to confirm.
+    #[test]
+    fn adding_a_source_is_a_change_that_binds_each_field() {
+        let add = SourceAdd {
+            name: "Company".to_string(),
+            account_id: "a".to_string(),
+            branch: "main".to_string(),
+            folder: "docs".to_string(),
+            data_class: "INTERNAL".to_string(),
+            confirmed: None,
+        };
+        let subject = change_subject(&Message::SourceAdd(add.clone())).expect("a change");
+        assert_eq!(subject["change"], "source.add");
+        let others: [fn(&mut SourceAdd); 5] = [
+            |add| add.name = "Other".to_string(),
+            |add| add.account_id = "b".to_string(),
+            |add| add.branch = "release".to_string(),
+            |add| add.folder = "docs/private".to_string(),
+            |add| add.data_class = "CONFIDENTIAL".to_string(),
+        ];
+        for (n, change) in others.iter().enumerate() {
+            let mut other = add.clone();
+            change(&mut other);
+            assert_ne!(
+                change_subject(&Message::SourceAdd(other)),
+                Some(subject.clone()),
+                "field {n} is bound"
+            );
+        }
+        let mut confirmed = add;
+        confirmed.confirmed = Some(subject.clone());
+        assert_eq!(
+            change_subject(&Message::SourceAdd(confirmed)),
+            Some(subject)
+        );
+        let sync = SourceSync {
+            sync_source_id: "s".to_string(),
+        };
+        assert_eq!(change_subject(&Message::SourceSync(sync)), None);
+        let remove = SourceRemove {
+            sync_source_id: "s".to_string(),
+        };
+        assert_eq!(change_subject(&Message::SourceRemove(remove)), None);
     }
 
     /// M5 T5.11: adding a tool server and approving a tool are confirmed natively; refusing a

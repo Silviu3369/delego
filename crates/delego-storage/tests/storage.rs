@@ -4,6 +4,7 @@
 use delego_domain::{
     Clock, IdSource, OperationStatus, Phase, RunStatus, SystemIds, Timestamp, WaitingReason,
 };
+use delego_storage::rusqlite::types::ValueRef;
 use delego_storage::rusqlite::{Connection, params};
 use delego_storage::{
     Database, MIGRATIONS, Pending, StorageError, data_version, pending_migrations, schema_version,
@@ -690,6 +691,244 @@ fn migration_12_keeps_every_operation_attempt_and_approval() {
             .is_err(),
         "an attempt of no operation"
     );
+}
+
+/// M9 T9.7 (its independent review, finding 7): migration 39 rebuilds `routines` and
+/// `routine_firings` to let a version sync a source. Every routine version and firing a person
+/// already has is carried over as it was, with its indexes and foreign keys; a version that syncs
+/// is held to its rules by the database too.
+#[test]
+fn migration_39_keeps_every_routine_and_firing() {
+    let path = fresh_path("migration-39");
+    database_at(&path, 38);
+    const ROUTINE: &str = "id, version, workspace_id, name, agent_id, agent_version, goal, task_json, \
+         trigger_json, time_zone, overlap, missed, retries, inbox, status, status_reason, \
+         enabled_by, enabled_at, considered_until, inbox_seen_json, created_at, tools_json";
+    const FIRING: &str = "routine_id, version, scheduled_at, local_time, outcome, reason, \
+         inputs_json, task_id, attempts, retry_at, decided_at";
+    let (workspace, before) = {
+        let connection = Connection::open(&path).expect("raw");
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .expect("foreign keys");
+        let workspace = id();
+        connection
+            .execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', 1)",
+                params![workspace],
+            )
+            .expect("workspace");
+        let tasks: Vec<String> = (0..2).map(|_| id()).collect();
+        for task in &tasks {
+            connection
+                .execute(
+                    "INSERT INTO tasks (id, workspace_id, owner, goal, acceptance_json, created_at)
+                     VALUES (?1, ?2, 'routine', 'g', '{}', 1)",
+                    params![task, workspace],
+                )
+                .expect("task");
+        }
+        let (daily, weekly) = (id(), id());
+        let version = |routine: &str,
+                       n: i64,
+                       status: &str,
+                       inbox: Option<&str>,
+                       tools: Option<&str>| {
+            let enabled = status != "DRAFT";
+            connection
+                .execute(
+                    &format!(
+                        "INSERT INTO routines ({ROUTINE}) VALUES (?1, ?2, ?3, 'Daily', 'agent', 1, 'g',
+                         '{{\"config\":{{}}}}', '{{\"every\":\"day\",\"at\":\"09:00\"}}',
+                         'Europe/Brussels', 'SKIP', 'LATEST_ONCE', 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                         3, ?11)"
+                    ),
+                    params![
+                        routine,
+                        n,
+                        workspace,
+                        inbox,
+                        status,
+                        (status == "NEEDS_REVIEW").then_some("its agent changed"),
+                        enabled.then_some("silviu"),
+                        enabled.then_some(2_i64),
+                        enabled.then_some(4_i64),
+                        inbox.map(|_| "{\"a.md\":\"00\"}"),
+                        tools,
+                    ],
+                )
+                .expect(status);
+        };
+        version(&daily, 1, "SUPERSEDED", None, None);
+        version(
+            &daily,
+            2,
+            "ENABLED",
+            Some("NEW"),
+            Some("[\"workspace.search\"]"),
+        );
+        version(&weekly, 1, "NEEDS_REVIEW", None, Some("[]"));
+        version(&weekly, 2, "DRAFT", None, Some("[]"));
+        let firing = |at: i64,
+                      outcome: &str,
+                      task: Option<&String>,
+                      attempts: i64,
+                      retry: Option<i64>| {
+            connection
+                .execute(
+                    &format!(
+                        "INSERT INTO routine_firings ({FIRING}) VALUES (?1, 2, ?2,
+                         '2027-01-11T09:00:00+01:00[Europe/Brussels]', ?3, ?4, '[]', ?5, ?6, ?7, ?2)"
+                    ),
+                    params![
+                        daily,
+                        at,
+                        outcome,
+                        task.is_none().then_some("a reason"),
+                        task,
+                        attempts,
+                        retry
+                    ],
+                )
+                .expect(outcome);
+        };
+        firing(10, "ON_TIME", Some(&tasks[0]), 2, Some(99));
+        firing(11, "LATE", Some(&tasks[1]), 1, None);
+        for (at, outcome) in [
+            (12, "MISSED"),
+            (13, "OVERLAP"),
+            (14, "REFUSED"),
+            (15, "NOTHING_NEW"),
+        ] {
+            firing(at, outcome, None, 0, None);
+        }
+        (workspace, as_built(&connection, ROUTINE, FIRING))
+    };
+
+    drop(Database::open(&path, &NOW).expect("upgrade"));
+
+    let connection = Connection::open(&path).expect("raw");
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .expect("foreign keys");
+    assert_eq!(schema_version(&connection).expect("version"), known());
+    let after = as_built(&connection, ROUTINE, FIRING);
+    assert_eq!(
+        after.rows, before.rows,
+        "every version and firing as it was"
+    );
+    assert_eq!(after.indexes, before.indexes, "the same indexes");
+    let mut keys = before.keys.clone();
+    keys.push("routine_firings: sync_id -> syncs(id)".to_string());
+    keys.push("routines: sync_source_id -> sync_sources(id)".to_string());
+    keys.sort();
+    assert_eq!(after.keys, keys, "the same foreign keys, and the sync ones");
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |r| r.get(0)).expect(sql) };
+    assert_eq!(
+        count("SELECT count(*) FROM routines WHERE sync_source_id IS NOT NULL"),
+        0
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM routine_firings WHERE sync_id IS NOT NULL"),
+        0
+    );
+    let broken = connection
+        .prepare("PRAGMA foreign_key_check")
+        .expect("check")
+        .query_map([], |_| Ok(()))
+        .expect("rows")
+        .count();
+    assert_eq!(broken, 0, "every foreign key holds");
+
+    // A version that syncs: no agent, goal, task, retries, inbox or tools, not even NULL ones.
+    let (account, source) = (id(), id());
+    connection
+        .execute(
+            "INSERT INTO accounts (id, workspace_id, name, connector, destination, credential_ref, created_at)
+             VALUES (?1, ?2, 'a', 'repository', 'owner/name', 'delego/account/a', 1)",
+            params![account, workspace],
+        )
+        .expect("account");
+    connection
+        .execute(
+            "INSERT INTO sync_sources (id, workspace_id, name, account_id, branch, folder, data_class, added_by, added_at)
+             VALUES (?1, ?2, 'Company', ?3, 'main', 'docs', 'INTERNAL', 'silviu', 1)",
+            params![source, workspace, account],
+        )
+        .expect("source");
+    let sync_version = |tools: Option<&str>, retries: i64| {
+        connection.execute(
+            "INSERT INTO routines (id, version, workspace_id, name, trigger_json, time_zone, overlap,
+             missed, retries, status, created_at, tools_json, sync_source_id)
+             VALUES (?1, 1, ?2, 'Sync', '{}', 'Europe/Brussels', 'SKIP', 'SKIP', ?3, 'DRAFT', 1, ?4, ?5)",
+            params![id(), workspace, retries, tools, source],
+        )
+    };
+    sync_version(Some("[]"), 0).expect("a version that syncs");
+    assert!(sync_version(None, 0).is_err(), "tools not recorded");
+    assert!(
+        sync_version(Some("[\"workspace.search\"]"), 0).is_err(),
+        "a tool"
+    );
+    assert!(sync_version(Some("[]"), 1).is_err(), "a retry");
+}
+
+/// The rows, indexes and foreign keys of `routines` and `routine_firings`, in a stable order.
+struct RoutinesAsBuilt {
+    rows: Vec<String>,
+    indexes: Vec<String>,
+    keys: Vec<String>,
+}
+
+fn as_built(connection: &Connection, routine: &str, firing: &str) -> RoutinesAsBuilt {
+    let rows_of = |sql: &str| -> Vec<String> {
+        let mut statement = connection.prepare(sql).expect(sql);
+        let columns = statement.column_count();
+        statement
+            .query_map([], |row| {
+                let values: Vec<String> = (0..columns)
+                    .map(|i| match row.get_ref(i).expect("value") {
+                        ValueRef::Text(text) => format!("{:?}", String::from_utf8_lossy(text)),
+                        other => format!("{other:?}"),
+                    })
+                    .collect();
+                Ok(values.join(" | "))
+            })
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    };
+    let mut rows = rows_of(&format!(
+        "SELECT {routine} FROM routines ORDER BY id, version"
+    ));
+    rows.extend(rows_of(&format!(
+        "SELECT {firing} FROM routine_firings ORDER BY scheduled_at"
+    )));
+    let indexes = rows_of(
+        "SELECT tbl_name, name, sql FROM sqlite_master
+         WHERE type = 'index' AND sql IS NOT NULL AND tbl_name IN ('routines', 'routine_firings')
+         ORDER BY name",
+    );
+    let mut keys = Vec::new();
+    for table in ["routines", "routine_firings"] {
+        let mut statement = connection
+            .prepare(&format!("PRAGMA foreign_key_list({table})"))
+            .expect("keys");
+        let found: Vec<(String, String, String)> = statement
+            .query_map([], |row| Ok((row.get(2)?, row.get(3)?, row.get(4)?)))
+            .expect("keys")
+            .collect::<Result<_, _>>()
+            .expect("keys");
+        for (to, from, column) in found {
+            keys.push(format!("{table}: {from} -> {to}({column})"));
+        }
+    }
+    keys.sort();
+    RoutinesAsBuilt {
+        rows,
+        indexes,
+        keys,
+    }
 }
 
 /// M7 T7.3: a backup's copy of the database is the database at one instant, made while the

@@ -23,7 +23,7 @@
 //! - A refusal names the schema's kinds whole, as many as the run keeps of a refusal, then how
 //!   many more there are (`delego_ledger::refusal_naming`).
 //! - Documents are named as Delego names them to models: by file name and version, never a local
-//!   path ([`origin_for_model`]).
+//!   path, and a synced one by its source's name and its path there ([`origin_for_model`]).
 //! - Every answer is bounded: by the ledger's limits, and by [`GRAPH_ANSWER_MAX_BYTES`], so the
 //!   whole answer is recorded with the run and the answer's check reads all of it.
 //! - A read changes nothing: a failure to read is never ambiguous.
@@ -259,7 +259,15 @@ fn documents_of<'a>(
         );
         ids.extend(relation.newer_versions.iter().cloned());
     }
-    knowledge_source_versions(reader, workspace, &ids, ceiling).map_err(read_failure)
+    // Each origin as a model is told it (M9 T9.7: a synced document's source by its name).
+    let found =
+        knowledge_source_versions(reader, workspace, &ids, ceiling).map_err(read_failure)?;
+    Ok(found
+        .into_iter()
+        .map(|(id, (origin, version))| {
+            (id, (origin_for_model(reader, workspace, &origin), version))
+        })
+        .collect())
 }
 
 /// A document version as a model is told it.
@@ -267,7 +275,7 @@ fn document_json(documents: &BTreeMap<String, (String, u32)>, source_id: &str) -
     match documents.get(source_id) {
         Some((origin, version)) => json!({
             "source_id": source_id,
-            "document": origin_for_model(origin),
+            "document": origin,
             "version": version,
         }),
         None => json!({"source_id": source_id}),

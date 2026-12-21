@@ -128,9 +128,9 @@ pub use providers::{
 pub use routines::{
     FIRINGS_LISTED_MAX, Firing, FiringOutcome, FiringRecord, ROUTINE_GOAL_MAX_CHARS,
     ROUTINE_NAME_MAX_CHARS, ROUTINE_RETRIES_MAX, RoutineFields, RoutineRecord, RoutineStatus,
-    add_routine, advance_routine, disable_routine, enable_routine, enabled_routines, firings,
-    give_up_retry, hold_routine, record_firing, retry_firing, routine_busy, routine_versions,
-    routines, schedule_retry, update_routine,
+    SyncFiring, add_routine, advance_routine, disable_routine, enable_routine, enabled_routines,
+    firings, give_up_retry, hold_routine, record_firing, record_sync_firing, retry_firing,
+    routine_busy, routine_versions, routines, schedule_retry, update_routine,
 };
 pub use runs::{
     ApprovalState, Closure, EventWithPayload, NewRun, RunRecord, RunSummaryRecord, activate,

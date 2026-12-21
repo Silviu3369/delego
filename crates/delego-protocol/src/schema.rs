@@ -41,8 +41,9 @@ use crate::message::{
     RetentionSet, RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled,
     RoutineEnable, RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown,
     RoutineUpdate, RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten,
-    ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet,
-    UpdateInstall, UpdateReady, UpdateState,
+    SourceAdd, SourceAdded, SourceGet, SourceList, SourceListing, SourceRemove, SourceRemoved,
+    SourceShown, SourceSync, SourceSyncStarted, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
+    UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall, UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -497,6 +498,26 @@ enum Kind {
     KnowledgeRelated,
     #[serde(rename = "knowledge.related_listing")]
     KnowledgeRelatedListing,
+    #[serde(rename = "source.add")]
+    SourceAdd,
+    #[serde(rename = "source.added")]
+    SourceAdded,
+    #[serde(rename = "source.list")]
+    SourceList,
+    #[serde(rename = "source.listing")]
+    SourceListing,
+    #[serde(rename = "source.get")]
+    SourceGet,
+    #[serde(rename = "source.shown")]
+    SourceShown,
+    #[serde(rename = "source.sync")]
+    SourceSync,
+    #[serde(rename = "source.sync_started")]
+    SourceSyncStarted,
+    #[serde(rename = "source.remove")]
+    SourceRemove,
+    #[serde(rename = "source.removed")]
+    SourceRemoved,
 }
 
 /// Every schema file as (file name, schema), in a fixed order.
@@ -846,5 +867,18 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             "knowledge.related_listing.json",
             value(schema_for!(KnowledgeRelatedListing)),
         ),
+        ("source.add.json", value(schema_for!(SourceAdd))),
+        ("source.added.json", value(schema_for!(SourceAdded))),
+        ("source.list.json", value(schema_for!(SourceList))),
+        ("source.listing.json", value(schema_for!(SourceListing))),
+        ("source.get.json", value(schema_for!(SourceGet))),
+        ("source.shown.json", value(schema_for!(SourceShown))),
+        ("source.sync.json", value(schema_for!(SourceSync))),
+        (
+            "source.sync_started.json",
+            value(schema_for!(SourceSyncStarted)),
+        ),
+        ("source.remove.json", value(schema_for!(SourceRemove))),
+        ("source.removed.json", value(schema_for!(SourceRemoved))),
     ]
 }

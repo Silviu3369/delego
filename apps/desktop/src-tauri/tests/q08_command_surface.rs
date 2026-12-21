@@ -180,6 +180,28 @@ fn account_record(id: &str, credential_ref: &str) -> AccountView {
     }
 }
 
+/// The source the fake Core adds (M9 T9.7): Company, the folder `docs` of the account `c-good`.
+fn listed_source() -> delego_protocol::SourceView {
+    delego_protocol::SourceView {
+        sync_source_id: "0194b2c0-5a5a-7b7b-8c8c-9d9d0e0e1f1f".to_string(),
+        name: "Company".to_string(),
+        account_id: "c-good".to_string(),
+        account_name: "w2-test".to_string(),
+        repository: "owner/repository".to_string(),
+        branch: "main".to_string(),
+        folder: "docs".to_string(),
+        data_class: "INTERNAL".to_string(),
+        added_by: "desktop (native confirmation)".to_string(),
+        added_at_ms: 1_794_086_826_616,
+        repository_id: None,
+        account_removed: false,
+        waits_for_account: false,
+        not_before_ms: None,
+        removed_at_ms: None,
+        last_sync: None,
+    }
+}
+
 /// The tool server the fake Core lists (M5 T5.12): `docs`, with one tool, `search`, listed with
 /// TOOL_DIGEST.
 const SERVER: &str = "0190a2b3-c4d5-7e6f-8a9b-0c1d2e3f40cc";
@@ -241,6 +263,7 @@ fn listed_routine() -> RoutineView {
         next_firing_ms: None,
         next_firing_local: None,
         created_at_ms: 1,
+        sync_source_id: None,
     }
 }
 
@@ -710,6 +733,22 @@ impl FakeCore {
                                         Message::AccountAdd(add) if add.confirmed.is_none() => {
                                             confirmation()
                                         }
+                                        // M9 T9.7: a source, confirmed with its account.
+                                        Message::SourceAdd(add) if add.confirmed.is_none() => {
+                                            confirmation()
+                                        }
+                                        Message::SourceAdd(_) => {
+                                            Message::SourceAdded(Box::new(
+                                                delego_protocol::SourceAdded {
+                                                    source: listed_source(),
+                                                    sync: None,
+                                                    not_started: None,
+                                                },
+                                            ))
+                                        }
+                                        Message::AccountGet(_) => Message::AccountState(
+                                            account_record("c-good", "delego/account/w2-test"),
+                                        ),
                                         Message::AccountAdd(_) => {
                                             Message::AccountAdded(AccountAdded {
                                                 account: account_record(
@@ -1303,6 +1342,10 @@ fn valid(command: &str) -> (Value, &'static str) {
             "account.add",
         ),
         "account_remove" => (json!({"account_id": run}), "account.remove"),
+        "source_add" => (
+            json!({"name": "Company", "account_id": run, "branch": "main", "folder": "docs", "data_class": "INTERNAL"}),
+            "source.add",
+        ),
         "agent_list" => (json!({}), "agent.list"),
         "agent_get" => (json!({"agent_id": "delego/investigator"}), "agent.get"),
         // The token is typed in the shell's prompt; Core is only asked for the account's record.
@@ -1886,6 +1929,13 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
             "Add w2-test",
         ),
         (
+            "source_add",
+            json!({"name": "Company", "account_id": "c-good", "branch": "main", "folder": "docs", "data_class": "INTERNAL"}),
+            "source.add",
+            "source.added",
+            "Add Company",
+        ),
+        (
             "tool_server_add",
             json!({"name": "docs", "url": "https://docs.example.test/mcp"}),
             "tool_server.add",
@@ -2018,6 +2068,30 @@ fn q08_a_change_that_widens_where_data_may_go_is_completed_only_by_the_native_co
     }
     // The data class's current localities, read from Core, are what the window showed.
     let shown = shown.lock().expect("log");
+    // M9 T9.7: a source's account and repository are Core's record, with its branch, folder and
+    // class.
+    let source = shown
+        .iter()
+        .find(|text| text.confirm_label == "Add Company")
+        .expect("the source's confirmation");
+    assert_eq!(
+        source.instruction,
+        "Add the source Company from owner/repository?"
+    );
+    for words in [
+        "Account: w2-test",
+        "Repository: owner/repository",
+        "Branch: main",
+        "Folder: docs",
+        "Data class: INTERNAL",
+        "It only reads",
+    ] {
+        assert!(
+            source.content.contains(words),
+            "{words}: {}",
+            source.content
+        );
+    }
     let policy = shown
         .iter()
         .find(|text| text.confirm_label == "Allow INTERNAL to REMOTE")

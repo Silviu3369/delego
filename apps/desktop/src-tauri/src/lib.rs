@@ -351,6 +351,17 @@ async fn account_remove(link: Link<'_>, args: Value) -> Answer {
     shell::call(link.inner(), "account_remove", args).await
 }
 
+/// M9 T9.7 (ADR-036, 1): a source is added only in the native confirmation.
+#[tauri::command]
+async fn source_add<R: Runtime>(
+    app: AppHandle<R>,
+    link: Link<'_>,
+    confirmations: State<'_, Confirmations>,
+    args: Value,
+) -> Answer {
+    confirmed_change(app, link, confirmations, "source_add", args).await
+}
+
 /// The file dialog in use, and whether one is open: one at a time.
 struct Choosers {
     choose: ChoosePath,
@@ -1198,6 +1209,7 @@ pub fn build<R: Runtime>(
             account_list,
             account_add,
             account_remove,
+            source_add,
             key_enter,
             token_enter,
             inbox_choose,

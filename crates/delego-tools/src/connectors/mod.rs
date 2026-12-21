@@ -35,6 +35,9 @@ pub struct ConnectorInfo {
     pub tool: &'static str,
     /// Checks a destination the person gives; the reason says what is accepted.
     pub check_destination: fn(&str) -> Result<(), String>,
+    /// Whether a source may sync a folder of an account's destination through
+    /// [`RepositoryReader`] (M9 T9.7, ADR-036): Core refuses a source of any other account.
+    pub syncs_folders: bool,
 }
 
 /// Every connector of this build, by id.

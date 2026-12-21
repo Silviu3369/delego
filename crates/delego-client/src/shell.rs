@@ -86,6 +86,9 @@ pub const COMMANDS: &[&str] = &[
     "account_list",
     "account_add",
     "account_remove",
+    // M9 T9.7 (ADR-036, 1): a source is added only in the native confirmation, which names its
+    // account and repository as Core records them.
+    "source_add",
     "key_enter",
     "token_enter",
     "inbox_choose",
@@ -474,6 +477,18 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             check_identifier("connector", &add.connector)?;
             check_identifier("destination", &add.destination)?;
             (Message::AccountAdd(add), "account.added")
+        }
+        "source_add" => {
+            let add: delego_protocol::SourceAdd = parse(args)?;
+            refuse_confirmed(add.confirmed.is_some())?;
+            check_free_text("name", &add.name, 80)?;
+            check_identifier("account_id", &add.account_id)?;
+            check_identifier("branch", &add.branch)?;
+            // Never empty from the window (Q8), though Core takes `""` as the repository's root
+            // (ADR-036, 1): T9.9's form chooses the root explicitly.
+            check_free_text("folder", &add.folder, 1024)?;
+            check_identifier("data_class", &add.data_class)?;
+            (Message::SourceAdd(add), "source.added")
         }
         "account_remove" => {
             let remove: AccountRemove = parse(args)?;
@@ -1217,6 +1232,7 @@ pub async fn change(
         "provider_add"
             | "data_policy_set"
             | "account_add"
+            | "source_add"
             | "tool_server_add"
             | "tool_review"
             | "memory_keep"
@@ -1263,6 +1279,9 @@ pub async fn change(
             now_ms: now_ms(),
         },
         Message::RoutineEnable(enable) => current_routine(link, enable).await?,
+        Message::SourceAdd(add) => {
+            Current::Account(Box::new(current_account(link, &add.account_id).await?))
+        }
         Message::PlanStart(start) => current_plan(link, start).await?,
         Message::KnowledgeImport(import) => {
             Current::Import(Box::new(current_import(link, import).await?))
@@ -1292,6 +1311,7 @@ pub async fn change(
         Message::ProviderAdd(add) => add.confirmed = subject,
         Message::DataPolicySet(set) => set.confirmed = subject,
         Message::AccountAdd(add) => add.confirmed = subject,
+        Message::SourceAdd(add) => add.confirmed = subject,
         Message::ToolServerAdd(add) => add.confirmed = subject,
         Message::ToolReview(review) => review.confirmed = subject,
         Message::MemoryKeep(keep) => keep.confirmed = subject,
@@ -1522,6 +1542,21 @@ async fn current_routine(
         .into_iter()
         .find(|version| version.version == enable.version)
         .ok_or_else(|| Rejection::new("not_found", "this routine version is no longer listed"))?;
+    // M9 T9.7 (ADR-036, 10): a version that syncs a source shows that source, as Core records it.
+    if let Some(source) = &routine.sync_source_id {
+        let get = delego_protocol::SourceGet {
+            sync_source_id: source.clone(),
+        };
+        let Message::SourceShown(shown) =
+            ask(link, Message::SourceGet(get), "source.shown").await?
+        else {
+            return Err(Rejection::new("unexpected_answer", "not a source"));
+        };
+        return Ok(Current::SyncRoutine {
+            routine: Box::new(routine),
+            source: Box::new(shown.source),
+        });
+    }
     let get = delego_protocol::AgentGet {
         agent_id: routine.agent_id.clone(),
     };
@@ -1550,6 +1585,23 @@ async fn current_routine(
         agent: Box::new(agent),
         model,
     })
+}
+
+/// The account a source is added with, as Core records it (M9 T9.7): the confirmation names its
+/// name and repository from Core's record, never from the WebView.
+async fn current_account(
+    link: &CoreLink,
+    account_id: &str,
+) -> Result<delego_protocol::AccountView, Rejection> {
+    let get = AccountGet {
+        account_id: account_id.to_string(),
+    };
+    let Message::AccountState(account) =
+        ask(link, Message::AccountGet(get), "account.state").await?
+    else {
+        return Err(Rejection::new("unexpected_answer", "not an account"));
+    };
+    Ok(account)
 }
 
 /// The model (provider, model) a task of `agent` uses with the person's `config`, as Core reads
@@ -1969,6 +2021,14 @@ pub enum Current {
         agent: Box<delego_protocol::AgentView>,
         model: Option<RoutineModel>,
     },
+    /// The routine version to enable that syncs a source, and that source, as Core records them
+    /// (M9 T9.7).
+    SyncRoutine {
+        routine: Box<delego_protocol::RoutineView>,
+        source: Box<delego_protocol::SourceView>,
+    },
+    /// The account a source is added with, as Core records it (M9 T9.7).
+    Account(Box<delego_protocol::AccountView>),
     /// The plan version to run and, for each of its steps in order, its agent and its model, as
     /// Core records them (M6 T6.5).
     Plan {
@@ -1979,6 +2039,62 @@ pub enum Current {
     Import(Box<delego_protocol::KnowledgeImportPlanView>),
     /// What a decision on the entity layer would do, as Core previews it (M8 T8.7).
     Decision(Box<delego_protocol::KnowledgeDecisionView>),
+}
+
+/// What enabling a routine that syncs a source shows (M9 T9.7; ADR-036, 10), from Core's record
+/// of that exact version and of its source: what it reads, with which account, into which class,
+/// and when. The instruction, the content, the approve button and the box to tick.
+fn sync_routine_words(
+    enable: &delego_protocol::RoutineEnable,
+    current: &Current,
+) -> Result<(String, String, String, String), Rejection> {
+    let Current::SyncRoutine { routine, source } = current else {
+        return Err(Rejection::new(
+            "internal",
+            "enabling a routine is confirmed with the routine as Core records it",
+        ));
+    };
+    let same_source = routine.sync_source_id.as_deref() == Some(source.sync_source_id.as_str());
+    if routine.version != enable.version || !same_source {
+        return Err(Rejection::new(
+            "internal",
+            "the routine shown is not the version to enable",
+        ));
+    }
+    let name = shown(&routine.name);
+    let class = shown(&source.data_class);
+    let missed = if routine.missed == "LATEST_ONCE" {
+        "the latest firing that could not run then syncs once, later (when Delego runs again, or \
+         the error passed)"
+    } else {
+        "nothing runs; it is shown as missed, with the error if there was one"
+    };
+    Ok((
+        format!("Let the routine {name} sync on its own?"),
+        format!(
+            "Routine: {name}, version {version}\n\
+             When: {when}\n\
+             Syncs: the source {source_name}, the folder {folder} of {repository}, branch \
+             {branch}\n\
+             Account: {account}\n\
+             Data class: {class}\n\
+             When it cannot run at its time (the PC off or asleep, or an error): {missed}\n\
+             While a sync of this source runs: that firing syncs nothing\n\
+             If a sync fails: it is not tried again; the next firing syncs again\n\
+             What it means: at each firing, with no one watching, Delego reads this folder with \
+             this account and keeps what changed as {class} documents, marked as untrusted. It \
+             only reads: nothing is written to the repository. Pause it at any time in Workflows.",
+            version = routine.version,
+            when = trigger_words(routine),
+            source_name = shown(&source.name),
+            folder = shown(&source.folder),
+            repository = shown(&source.repository),
+            branch = shown(&source.branch),
+            account = shown(&source.account_name),
+        ),
+        "Let it sync".to_string(),
+        "I have checked what it reads and when".to_string(),
+    ))
 }
 
 /// An import's maps in words, one line each: what each row makes from which columns.
@@ -2179,6 +2295,47 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 "I have checked this destination".to_string(),
             )
         }
+        // M9 T9.7 (ADR-036, 1): what is read, with which account, into which class; the account
+        // and its repository from Core's record.
+        Message::SourceAdd(add) => {
+            let Current::Account(account) = current else {
+                return Err(Rejection::new(
+                    "internal",
+                    "adding a source is confirmed with its account as Core records it",
+                ));
+            };
+            if account.account_id != add.account_id {
+                return Err(Rejection::new(
+                    "internal",
+                    "the account shown is not the source's",
+                ));
+            }
+            let name = shown(&add.name);
+            let repository = shown(&account.destination);
+            let class = shown(&add.data_class);
+            (
+                format!("Add the source {name} from {repository}?"),
+                format!(
+                    "Source: {name}\n\
+                     Account: {account_name}\n\
+                     Repository: {repository}\n\
+                     Branch: {branch}\n\
+                     Folder: {folder}\n\
+                     Data class: {class}\n\
+                     Now: Delego reads this folder of this branch with this account, and keeps \
+                     each text file in it as a {class} document, marked as untrusted. It syncs \
+                     again when you ask, or when a routine you enable says so. It only reads: \
+                     nothing is written to the repository.\n\
+                     What it means: tasks that may read {class} documents may read these files, \
+                     and send them to the models your data rules allow for {class}.",
+                    account_name = shown(&account.name),
+                    branch = shown(&add.branch),
+                    folder = shown(&add.folder),
+                ),
+                format!("Add {name}"),
+                "I have checked this folder and its class".to_string(),
+            )
+        }
         Message::ToolServerAdd(add) => {
             let name = shown(&add.name);
             let address = shown(&add.url);
@@ -2242,6 +2399,10 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 "Use it again".to_string(),
                 "I have checked this tool".to_string(),
             )
+        }
+        // M9 T9.7 (ADR-036, 10): a routine that syncs a source, with that source.
+        Message::RoutineEnable(enable) if matches!(current, Current::SyncRoutine { .. }) => {
+            sync_routine_words(enable, current)?
         }
         // M5 T5.10: what runs with no one watching, from Core's record.
         Message::RoutineEnable(enable) => {
@@ -4655,8 +4816,14 @@ fn check_tool_description(value: &str) -> Result<(), Rejection> {
 /// A routine's definition as the shell lets it through (M5 T5.10); Core checks the rest.
 fn check_routine(routine: &delego_protocol::RoutineDefinition) -> Result<(), Rejection> {
     check_free_text("name", &routine.name, 80)?;
-    check_free_text("goal", &routine.goal, 4000)?;
-    check_identifier("agent_id", &routine.agent_id)?;
+    match &routine.sync_source_id {
+        // M9 T9.7: a routine that syncs a source names no agent or goal; Core checks the rest.
+        Some(source) => check_identifier("sync_source_id", source)?,
+        None => {
+            check_free_text("goal", &routine.goal, 4000)?;
+            check_identifier("agent_id", &routine.agent_id)?;
+        }
+    }
     check_identifier("time_zone", &routine.time_zone)?;
     if !(routine.config.is_object() || routine.config.is_null()) {
         return Err(Rejection::invalid("config must be a JSON object"));
@@ -6414,6 +6581,7 @@ Returns  passages	with pages.
                     destination: None,
                 })
                 .collect(),
+            sync_source_id: None,
         }
     }
 
@@ -6823,6 +6991,156 @@ Returns  passages	with pages.
         );
         assert!(add.is_err(), "a trigger is an object");
     }
+    /// M9 T9.7: an account and the source Core records with it, with a name that would read as
+    /// another.
+    fn account_view() -> delego_protocol::AccountView {
+        delego_protocol::AccountView {
+            account_id: "a1".to_string(),
+            name: "w2\u{202E}tset".to_string(),
+            connector: "connector-a".to_string(),
+            connector_label: "A repository".to_string(),
+            destination: "owner/repository".to_string(),
+            credential_ref: "delego/account/w2-test".to_string(),
+            added_at_ms: 1,
+        }
+    }
+
+    fn source_view() -> delego_protocol::SourceView {
+        delego_protocol::SourceView {
+            sync_source_id: "s1".to_string(),
+            name: "Company\u{202E} documents".to_string(),
+            account_id: "a1".to_string(),
+            account_name: "w2-test".to_string(),
+            repository: "owner/repository".to_string(),
+            branch: "release".to_string(),
+            folder: "docs/policies".to_string(),
+            data_class: "INTERNAL".to_string(),
+            added_by: "desktop (native confirmation)".to_string(),
+            added_at_ms: 1,
+            repository_id: Some("4711".to_string()),
+            account_removed: false,
+            waits_for_account: false,
+            not_before_ms: None,
+            removed_at_ms: None,
+            last_sync: None,
+        }
+    }
+
+    #[test]
+    fn adding_a_source_shows_its_account_and_repository_from_core_and_what_it_reads() {
+        let args = json!({"name": "Company", "account_id": "a1", "branch": "release",
+                          "folder": "docs/policies", "data_class": "INTERNAL"});
+        let add = prepare("source_add", args.clone()).expect("valid");
+        assert_eq!(add.answer_kind, "source.added");
+        let current = Current::Account(Box::new(account_view()));
+        let text = render_change(&add.message, &current).expect("text");
+        assert_eq!(
+            text.instruction,
+            "Add the source Company from owner/repository?"
+        );
+        for words in [
+            "Source: Company",
+            "Repository: owner/repository",
+            "Branch: release",
+            "Folder: docs/policies",
+            "Data class: INTERNAL",
+            "marked as untrusted",
+            "It only reads: nothing is written to the repository",
+        ] {
+            assert!(text.content.contains(words), "{words}: {}", text.content);
+        }
+        assert!(
+            !text.content.contains('\u{202E}'),
+            "an account's name cannot be made to read as another"
+        );
+        assert_eq!(text.confirm_label, "Add Company");
+        // Only with the account Core records under that id; never confirmed by the WebView.
+        assert!(render_change(&add.message, &Current::Nothing).is_err());
+        let mut other = account_view();
+        other.account_id = "a2".to_string();
+        assert!(render_change(&add.message, &Current::Account(Box::new(other))).is_err());
+        let mut forged = args.clone();
+        forged["confirmed"] = json!({});
+        assert!(prepare("source_add", forged).is_err());
+        for (field, value) in [
+            ("name", json!(" ")),
+            ("account_id", json!("a 1")),
+            ("branch", json!("")),
+            ("folder", json!("docs\u{0007}")),
+            ("folder", json!(" ")),
+            ("data_class", json!("")),
+        ] {
+            let mut bad = args.clone();
+            bad[field] = value;
+            assert!(prepare("source_add", bad).is_err(), "{field}");
+        }
+        // The repository's root (`""`) is not sent from the window: Q8 refuses an empty field.
+        // T9.9's form chooses it explicitly (T9.7's independent review, finding 5).
+        let mut root = args.clone();
+        root["folder"] = json!("");
+        assert!(prepare("source_add", root).is_err(), "an empty folder");
+    }
+
+    #[test]
+    fn enabling_a_routine_that_syncs_shows_its_source_from_core_and_that_it_only_reads() {
+        let enable =
+            prepare("routine_enable", json!({"routine_id": "r1", "version": 2})).expect("valid");
+        let routine = delego_protocol::RoutineView {
+            agent_id: String::new(),
+            agent_version: 0,
+            goal: String::new(),
+            config: Value::Null,
+            acceptance: Value::Null,
+            retries: 0,
+            inbox: None,
+            tools: Vec::new(),
+            sync_source_id: Some("s1".to_string()),
+            ..routine_view()
+        };
+        let current = Current::SyncRoutine {
+            routine: Box::new(routine.clone()),
+            source: Box::new(source_view()),
+        };
+        let text = render_change(&enable.message, &current).expect("text");
+        assert_eq!(
+            text.instruction,
+            "Let the routine Monday inbox sync on its own?"
+        );
+        for words in [
+            "When: every Monday at 09:00, Europe/Brussels",
+            "Syncs: the source Company documents, the folder docs/policies of owner/repository, \
+             branch release",
+            "Account: w2-test",
+            "Data class: INTERNAL",
+            "While a sync of this source runs: that firing syncs nothing",
+            "If a sync fails: it is not tried again",
+            "It only reads: nothing is written to the repository",
+        ] {
+            assert!(text.content.contains(words), "{words}: {}", text.content);
+        }
+        assert!(!text.content.contains('\u{202E}'), "{}", text.content);
+        assert_eq!(text.confirm_label, "Let it sync");
+        // Only that version, with the source it names.
+        let other =
+            prepare("routine_enable", json!({"routine_id": "r1", "version": 3})).expect("valid");
+        assert!(render_change(&other.message, &current).is_err());
+        let mut elsewhere = source_view();
+        elsewhere.sync_source_id = "s2".to_string();
+        let wrong = Current::SyncRoutine {
+            routine: Box::new(routine),
+            source: Box::new(elsewhere),
+        };
+        assert!(render_change(&enable.message, &wrong).is_err());
+        // A routine that syncs is written with no agent or goal; one of an agent still needs both.
+        let sync = json!({"routine": {"name": "N", "trigger": {"every": "day", "at": "09:00"},
+                                      "time_zone": "Europe/Brussels", "sync_source_id": "s1"}});
+        assert!(prepare("routine_add", sync).is_ok());
+        let agentless = json!({"routine": {"name": "N", "goal": "G",
+                                           "trigger": {"every": "day", "at": "09:00"},
+                                           "time_zone": "Europe/Brussels"}});
+        assert!(prepare("routine_add", agentless).is_err());
+    }
+
     fn plan_view() -> delego_protocol::PlanView {
         let step =
             |key: &str, waits: &[&str], coordinates: &[&str]| delego_protocol::PlanStepView {

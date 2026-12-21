@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `source.get`: one source, also a removed one.",
+  "properties": {
+    "sync_source_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sync_source_id"
+  ],
+  "title": "SourceGet",
+  "type": "object"
+}

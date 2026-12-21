@@ -39,6 +39,7 @@ pub const COMMANDS: &[&str] = &[
     "account_list",
     "account_add",
     "account_remove",
+    "source_add",
     "key_enter",
     "token_enter",
     "inbox_choose",

@@ -10,18 +10,19 @@
 //! - A document's removal has an id of its own, and the document comes back as the same document.
 
 use delego_domain::{
-    Clock, ConnectionId, DataClass, DocumentRemovalId, EventId, SourceId, SyncId, SyncSourceId,
-    SystemIds, Timestamp, WorkspaceId,
+    Clock, ConnectionId, DataClass, DocumentRemovalId, EventId, RoutineId, RunId, SourceId, SyncId,
+    SyncSourceId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    FileChange, LedgerError, NewAccount, NewSyncSource, RemovalReason, SkippedFile, StreamId,
-    SyncEnd, SyncFound, SyncRecord, SyncStart, SyncStartedBy, SyncStatus, SyncStop, SyncedFile,
-    SyncedState, UnderSync, account_has_new_token, add_account, add_sync_source, begin_sync,
+    FileChange, Firing, FiringOutcome, LedgerError, NewAccount, NewRun, NewSyncSource,
+    RemovalReason, RoutineFields, SkippedFile, StepTool, StreamId, SyncEnd, SyncFiring, SyncFound,
+    SyncRecord, SyncStart, SyncStartedBy, SyncStatus, SyncStop, SyncedFile, SyncedState, UnderSync,
+    account_has_new_token, add_account, add_routine, add_sync_source, begin_sync,
     bring_back_synced_file, check_sync_branch, check_sync_folder, check_synced_path,
-    close_interrupted_syncs, create_workspace, end_sync, keep_synced_file, record_repository,
-    refuse_synced_text, remove_account, remove_sync_source, remove_synced_file,
-    same_content_in_sync, stream_events, sync_changes, sync_source, sync_sources, synced_files,
-    syncs, verify_chain,
+    close_interrupted_syncs, create_workspace, enable_routine, end_sync, keep_synced_file,
+    record_firing, record_repository, record_sync_firing, refuse_synced_text, remove_account,
+    remove_sync_source, remove_synced_file, routine_versions, same_content_in_sync, stream_events,
+    sync_changes, sync_source, sync_sources, synced_files, syncs, update_routine, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
@@ -452,7 +453,7 @@ fn q28_a_source_is_refused_whole_when_a_field_is_not_plain() {
     // The account is one the person added in this workspace and did not remove.
     let theirs = account(&f.database, f.other, "theirs", "theirs/documents");
     let gone = account(&f.database, f.workspace, "gone", "halvren/gone");
-    remove_account(&f.database, f.workspace, &gone, event(), NOW).expect("removed");
+    remove_account(&f.database, f.workspace, &gone, SystemIds, NOW).expect("removed");
     for unknown in ["", "no-such-account", &theirs, &gone] {
         let result = f.add(NewSyncSource {
             account_id: unknown.to_string(),
@@ -1739,7 +1740,7 @@ fn q28_an_account_that_fails_is_waited_for_until_the_person_enters_a_token() {
     let detail = f.last_sync(&company).detail.expect("detail");
     assert_eq!(detail.chars().count(), 301, "bounded");
     // The account removed: its sources no longer sync, and say why.
-    remove_account(&f.database, f.workspace, &f.account, event(), at(4)).expect("removed");
+    remove_account(&f.database, f.workspace, &f.account, SystemIds, at(4)).expect("removed");
     let source = sync_source(&f.reader(), f.workspace, &company)
         .expect("read")
         .expect("there");
@@ -1780,6 +1781,54 @@ fn q28_a_token_entered_while_a_sync_runs_is_not_the_one_refused() {
     f.incomplete(&next, SyncStop::Account, at(4));
     refused(f.try_begin(&company, at(5)), "new token");
     refused(f.try_begin(&other, at(5)), "new token");
+}
+
+/// T9.7's independent review, finding 2 (ADR-036, 12): removing an account ends its sources'
+/// running syncs in the same transaction, as removing a source does. Nothing a sync received
+/// afterwards is kept or removed, and none of them ends as complete. Another account's sync
+/// goes on.
+#[test]
+fn q28_removing_an_account_ends_its_sources_running_syncs() {
+    let f = fixture("account-ends");
+    let (company, other) = (f.company(), f.other_source());
+    let sync = f.begin(&company, NOW);
+    f.keep(&sync, "a.md", "Kept before the account was removed.", NOW);
+    let beside_it = f.begin(&other, NOW);
+    let second = account(&f.database, f.workspace, "second", "halvren/other");
+    let beside = f
+        .add(source_of(&second, "Beside", "beside", DataClass::Public))
+        .expect("another account's");
+    let besides = f.begin(&beside, NOW);
+
+    remove_account(&f.database, f.workspace, &f.account, SystemIds, at(1)).expect("removed");
+    for source in [&company, &other] {
+        let last = f.last_sync(source);
+        assert_eq!(last.status, SyncStatus::Incomplete, "{last:?}");
+        assert_eq!(last.because, Some(SyncStop::AccountRemoved), "{last:?}");
+    }
+    refused(
+        f.try_keep(&sync, Fixture::file("b.md", "Received after."), at(2)),
+        "not running",
+    );
+    refused(
+        f.try_remove(&sync, "a.md", RemovalReason::Gone, at(2)),
+        "not running",
+    );
+    assert!(f.end(&beside_it, SyncEnd::NotModified, at(2)).is_err());
+    let ended: Vec<Value> = f
+        .events("sync.incomplete")
+        .into_iter()
+        .map(|payload| json!([payload["sync_id"], payload["because"]]))
+        .collect();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    for running in [&sync, &beside_it] {
+        assert!(
+            ended.contains(&json!([running, "ACCOUNT_REMOVED"])),
+            "{ended:?}"
+        );
+    }
+    assert_eq!(f.last_sync(&beside).status, SyncStatus::Running);
+    f.keep(&besides, "c.md", "Another account's file.", at(2));
 }
 
 #[test]
@@ -1877,4 +1926,529 @@ fn q27_removing_a_source_keeps_its_documents_marked_removed() {
         f.try_remove(&sync, "a.md", RemovalReason::SourceRemoved, at(4)),
         "removing the source",
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A routine that syncs a source (M9 T9.7; ADR-036, 10)
+// ---------------------------------------------------------------------------------------------
+
+/// A scheduled instant: Monday 30 Nov 2026, 09:00 in Brussels.
+const MONDAY: i64 = 1_796_025_600_000;
+const DAY: i64 = 86_400_000;
+
+/// A daily routine whose firings sync `source` instead of creating a task.
+fn syncing(source: &str) -> RoutineFields {
+    RoutineFields {
+        name: "Company documents each morning".to_string(),
+        agent_id: String::new(),
+        agent_version: 0,
+        goal: String::new(),
+        task: Value::Null,
+        trigger: json!({"every": "day", "at": "09:00"}),
+        time_zone: "Europe/Brussels".to_string(),
+        missed: "SKIP".to_string(),
+        retries: 0,
+        inbox: None,
+        tools: Vec::new(),
+        sync_source_id: Some(source.to_string()),
+    }
+}
+
+/// A daily routine of an agent's task, as M5 wrote them.
+fn tasking() -> RoutineFields {
+    RoutineFields {
+        name: "Inbox each morning".to_string(),
+        agent_id: "delego/investigator".to_string(),
+        agent_version: 1,
+        goal: "What came into the inbox?".to_string(),
+        task: json!({"config": {"data_class": "INTERNAL"}, "acceptance": {}}),
+        sync_source_id: None,
+        ..syncing("unused")
+    }
+}
+
+fn firing(routine: &str, at: i64, outcome: FiringOutcome) -> Firing {
+    Firing {
+        routine_id: routine.to_string(),
+        version: 1,
+        scheduled_at: at,
+        local_time: "2026-11-30T09:00:00+01:00[Europe/Brussels]".to_string(),
+        outcome,
+        reason: None,
+        decided_at: at + 1_000,
+        inputs: json!([]),
+    }
+}
+
+/// A firing's row: outcome, reason, sync, task, attempts.
+type FiringRow = (String, Option<String>, Option<String>, Option<String>, i64);
+
+impl Fixture {
+    fn try_routine(&self, fields: RoutineFields) -> Result<String, LedgerError> {
+        add_routine(
+            &self.database,
+            self.workspace,
+            RoutineId::new(&mut SystemIds),
+            fields,
+            event(),
+            NOW,
+        )
+        .map(|routine| routine.id)
+    }
+
+    fn try_enable(&self, routine: &str) -> Result<(), LedgerError> {
+        enable_routine(
+            &self.database,
+            self.workspace,
+            routine,
+            1,
+            "desktop (native confirmation)",
+            MONDAY - DAY,
+            None,
+            event(),
+            NOW,
+        )
+        .map(|_| ())
+    }
+
+    /// A routine that syncs `source`, enabled.
+    fn routine(&self, source: &str) -> String {
+        let id = self.try_routine(syncing(source)).expect("routine");
+        self.try_enable(&id).expect("enabled");
+        id
+    }
+
+    fn fire(&self, routine: &str, at: i64, when: Timestamp) -> Result<SyncFiring, LedgerError> {
+        record_sync_firing(
+            &self.database,
+            self.workspace,
+            firing(routine, at, FiringOutcome::OnTime),
+            SyncId::new(&mut SystemIds),
+            [event(), event()],
+            when,
+        )
+    }
+
+    fn firing_rows(&self, routine: &str) -> Vec<FiringRow> {
+        let reader = self.reader();
+        let mut statement = reader
+            .prepare(
+                "SELECT outcome, reason, sync_id, task_id, attempts FROM routine_firings
+                 WHERE routine_id = ?1 ORDER BY scheduled_at",
+            )
+            .expect("prepare");
+        statement
+            .query_map(params![routine], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    }
+
+    /// Writes `sql` past the ledger, as a damaged or hostile database would hold it.
+    fn raw(&self, sql: &str) -> Result<usize, delego_storage::rusqlite::Error> {
+        let reader = self.reader();
+        let path = reader.path().expect("a file").to_string();
+        drop(reader);
+        Connection::open(path).expect("raw").execute(sql, [])
+    }
+
+    /// As `raw`, with foreign keys not enforced: only the tables' checks and unique keys refuse.
+    fn raw_checks(&self, sql: &str) -> Result<usize, delego_storage::rusqlite::Error> {
+        let reader = self.reader();
+        let path = reader.path().expect("a file").to_string();
+        drop(reader);
+        let connection = Connection::open(path).expect("raw");
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .expect("foreign keys off");
+        connection.execute(sql, [])
+    }
+}
+
+#[test]
+fn q27_a_routine_version_syncs_a_source_or_runs_an_agent_never_both() {
+    let f = fixture("routine-either");
+    let company = f.company();
+    let both = "names no agent, goal or task";
+    let cases = [
+        RoutineFields {
+            agent_id: "delego/investigator".to_string(),
+            ..syncing(&company)
+        },
+        RoutineFields {
+            agent_version: 1,
+            ..syncing(&company)
+        },
+        RoutineFields {
+            goal: "What changed?".to_string(),
+            ..syncing(&company)
+        },
+        RoutineFields {
+            task: json!({"config": {}, "acceptance": {}}),
+            ..syncing(&company)
+        },
+        // Delego tries no sync again by itself (ADR-036, 10).
+        RoutineFields {
+            retries: 1,
+            ..syncing(&company)
+        },
+        RoutineFields {
+            inbox: Some("NEW".to_string()),
+            ..syncing(&company)
+        },
+        // A sync calls no tool: the code reads the folder (ADR-036, 2).
+        RoutineFields {
+            tools: vec![StepTool {
+                tool_id: "workspace.search".to_string(),
+                version: "1".to_string(),
+                class: "R1".to_string(),
+                egress: false,
+                connection: None,
+                destination: None,
+            }],
+            ..syncing(&company)
+        },
+    ];
+    for fields in cases {
+        refused(f.try_routine(fields), both);
+    }
+    refused(
+        f.try_routine(RoutineFields {
+            sync_source_id: Some(" ".to_string()),
+            ..syncing(&company)
+        }),
+        "source",
+    );
+    // A source unknown, of another workspace, or removed: nothing to sync.
+    let unknown = |result: Result<String, LedgerError>| {
+        assert!(
+            matches!(result, Err(LedgerError::UnknownSyncSource)),
+            "{result:?}"
+        );
+    };
+    unknown(f.try_routine(syncing("no-such-source")));
+    let elsewhere = add_sync_source(
+        &f.database,
+        f.other,
+        source_of(
+            &account(&f.database, f.other, "other", "other/docs"),
+            "Theirs",
+            "docs",
+            DataClass::Internal,
+        ),
+        event(),
+        NOW,
+    )
+    .expect("another workspace's source")
+    .id;
+    unknown(f.try_routine(syncing(&elsewhere)));
+    let gone = f.other_source();
+    remove_sync_source(&f.database, f.workspace, &gone, "silviu", SystemIds, NOW).expect("removed");
+    unknown(f.try_routine(syncing(&gone)));
+    assert_eq!(f.count("routines"), 0, "nothing written");
+    // One that syncs is recorded as written, with no agent, goal or task.
+    let id = f.try_routine(syncing(&company)).expect("added");
+    let versions = routine_versions(&f.reader(), f.workspace, &id).expect("versions");
+    assert_eq!(versions[0].fields, syncing(&company));
+    type Row = (
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Row = f
+        .reader()
+        .query_row(
+            "SELECT agent_id, agent_version, goal, task_json, sync_source_id FROM routines
+             WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .expect("row");
+    assert_eq!(row, (None, None, None, None, Some(company.clone())));
+    assert_eq!(
+        f.events("routine.added")[0]["sync_source_id"],
+        json!(company)
+    );
+    // An agent's routine is as before; its next version may sync instead.
+    let task = f.try_routine(tasking()).expect("an agent's routine");
+    update_routine(
+        &f.database,
+        f.workspace,
+        &task,
+        syncing(&company),
+        event(),
+        NOW,
+    )
+    .expect("its next version syncs");
+    // The database itself refuses a version that names both, or neither.
+    let both = f.raw(&format!(
+        "UPDATE routines SET agent_id = 'delego/investigator', agent_version = 1, goal = 'g',
+                task_json = '{{}}' WHERE id = '{id}'"
+    ));
+    assert!(both.is_err(), "both: {both:?}");
+    let neither = f.raw(&format!(
+        "UPDATE routines SET sync_source_id = NULL WHERE id = '{id}'"
+    ));
+    assert!(neither.is_err(), "neither: {neither:?}");
+    let retries = f.raw(&format!(
+        "UPDATE routines SET retries = 1 WHERE id = '{id}'"
+    ));
+    assert!(retries.is_err(), "retries: {retries:?}");
+    // T9.7's independent review, finding 3: no tool, not even none recorded (a CHECK that
+    // reads NULL passes in SQLite).
+    let tools = f.raw(&format!(
+        "UPDATE routines SET tools_json = NULL WHERE id = '{id}'"
+    ));
+    assert!(tools.is_err(), "tools: {tools:?}");
+}
+
+#[test]
+fn q27_a_routine_that_syncs_is_enabled_only_while_its_source_syncs() {
+    let f = fixture("routine-enable");
+    let company = f.company();
+    let other = f.other_source();
+    let removed = f.try_routine(syncing(&other)).expect("routine");
+    remove_sync_source(&f.database, f.workspace, &other, "silviu", SystemIds, NOW).expect("gone");
+    assert!(matches!(
+        f.try_enable(&removed),
+        Err(LedgerError::UnknownSyncSource)
+    ));
+    let routine = f.try_routine(syncing(&company)).expect("routine");
+    remove_account(&f.database, f.workspace, &f.account, SystemIds, NOW).expect("account removed");
+    refused(f.try_enable(&routine), "account was removed");
+    assert_eq!(f.events("routine.enabled").len(), 0);
+}
+
+#[test]
+fn q27_a_sync_firing_begins_its_sync_with_the_firing_and_only_once() {
+    let f = fixture("routine-fires");
+    let company = f.company();
+    let routine = f.routine(&company);
+    let began = match f.fire(&routine, MONDAY, NOW).expect("fired") {
+        SyncFiring::Began(start) => *start,
+        other => panic!("expected a sync, got {other:?}"),
+    };
+    assert_eq!(began.sync.started_by, SyncStartedBy::Routine);
+    assert_eq!(began.sync.status, SyncStatus::Running);
+    assert_eq!(began.source.id, company);
+    assert_eq!(
+        f.firing_rows(&routine),
+        [(
+            "ON_TIME".to_string(),
+            None,
+            Some(began.sync.id.clone()),
+            None,
+            0
+        )]
+    );
+    let fired = f.events("routine.fired");
+    assert_eq!(fired[0]["sync_id"], json!(began.sync.id));
+    assert_eq!(fired[0]["task_id"], Value::Null);
+    assert_eq!(f.events("sync.started")[0]["started_by"], "ROUTINE");
+    // The same instant again is decided already: no second sync, even after the first ended.
+    f.incomplete(&began.sync.id, SyncStop::Interrupted, NOW);
+    assert!(matches!(
+        f.fire(&routine, MONDAY, NOW).expect("decided"),
+        SyncFiring::Decided
+    ));
+    assert_eq!(f.count("syncs"), 1);
+    assert_eq!(f.count("routine_firings"), 1);
+    // The next instant syncs again: the sync left incomplete is completed by the next one.
+    assert!(matches!(
+        f.fire(&routine, MONDAY + DAY, at(1)).expect("fired"),
+        SyncFiring::Began(_)
+    ));
+    assert_eq!(f.count("syncs"), 2);
+    verify_chain(&f.reader(), &StreamId::Workspace(f.workspace)).expect("chain");
+}
+
+#[test]
+fn q27_a_sync_firing_while_its_source_syncs_is_an_overlap() {
+    let f = fixture("routine-overlap");
+    let company = f.company();
+    let routine = f.routine(&company);
+    let running = f.try_begin(&company, NOW).expect("on demand").sync.id;
+    assert!(matches!(
+        f.fire(&routine, MONDAY, NOW).expect("decided"),
+        SyncFiring::Overlap
+    ));
+    let rows = f.firing_rows(&routine);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "OVERLAP");
+    assert!(
+        rows[0]
+            .1
+            .as_deref()
+            .is_some_and(|reason| reason.contains("already running"))
+    );
+    assert_eq!((rows[0].2.clone(), rows[0].3.clone()), (None, None));
+    assert_eq!(f.count("syncs"), 1, "the one running only");
+    assert_eq!(f.last_sync(&company).id, running);
+}
+
+#[test]
+fn q28_a_sync_firing_while_the_service_or_the_account_waits_sends_nothing() {
+    let f = fixture("routine-waits");
+    let company = f.company();
+    let routine = f.routine(&company);
+    // A rate limit: refused, and the routine goes on with its next firing.
+    let sync = f.begin(&company, NOW);
+    let limit = SyncEnd::RateLimited {
+        until: Some(at(90_000)),
+        detail: "the service's limit is used up".to_string(),
+    };
+    f.end(&sync, limit, NOW).expect("limited");
+    match f.fire(&routine, MONDAY, at(1)).expect("decided") {
+        SyncFiring::Refused { reason, for_good } => {
+            assert!(reason.contains("asked to wait"), "{reason}");
+            assert!(!for_good);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // The account refused: refused until the person enters a token.
+    let sync = f.begin(&company, at(90_000));
+    f.incomplete(&sync, SyncStop::Account, at(90_000));
+    match f.fire(&routine, MONDAY + DAY, at(90_001)).expect("decided") {
+        SyncFiring::Refused { reason, for_good } => {
+            assert!(reason.contains("new token"), "{reason}");
+            assert!(!for_good);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let rows = f.firing_rows(&routine);
+    assert_eq!(
+        rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["REFUSED", "REFUSED"]
+    );
+    assert!(rows.iter().all(|row| row.2.is_none() && row.3.is_none()));
+    assert_eq!(f.count("syncs"), 2, "none began for a firing");
+    account_has_new_token(&f.database, f.workspace, &f.account, event(), at(90_002))
+        .expect("token");
+    assert!(matches!(
+        f.fire(&routine, MONDAY + 2 * DAY, at(90_003))
+            .expect("fired"),
+        SyncFiring::Began(_)
+    ));
+}
+
+#[test]
+fn q27_a_sync_firing_of_a_source_or_account_removed_is_refused_for_good() {
+    let f = fixture("routine-gone");
+    let company = f.company();
+    let other = f.other_source();
+    let first = f.routine(&company);
+    let second = f.routine(&other);
+    remove_sync_source(&f.database, f.workspace, &company, "silviu", SystemIds, NOW)
+        .expect("removed");
+    match f.fire(&first, MONDAY, NOW).expect("decided") {
+        SyncFiring::Refused { reason, for_good } => {
+            assert!(reason.contains("source was removed"), "{reason}");
+            assert!(for_good);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    remove_account(&f.database, f.workspace, &f.account, SystemIds, NOW).expect("account removed");
+    match f.fire(&second, MONDAY, NOW).expect("decided") {
+        SyncFiring::Refused { reason, for_good } => {
+            assert!(reason.contains("account was removed"), "{reason}");
+            assert!(for_good);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(f.count("syncs"), 0);
+}
+
+#[test]
+fn q27_a_routine_that_syncs_creates_no_task_and_an_agents_routine_no_sync() {
+    let f = fixture("routine-kinds");
+    let company = f.company();
+    let routine = f.routine(&company);
+    let run = NewRun {
+        workspace: f.workspace,
+        task: TaskId::new(&mut SystemIds),
+        run: RunId::new(&mut SystemIds),
+        owner: "routine".to_string(),
+        goal: "What changed?".to_string(),
+        acceptance: json!({}),
+        pinned_config: json!({}),
+        deadline_at: None,
+        follows: None,
+    };
+    let tasked = record_firing(
+        &f.database,
+        f.workspace,
+        firing(&routine, MONDAY, FiringOutcome::OnTime),
+        Some(run),
+        [event(), event()],
+        NOW,
+    );
+    refused(tasked, "creates no task");
+    // Only a firing that runs begins a sync; a missed one is recorded as before.
+    let missed = record_sync_firing(
+        &f.database,
+        f.workspace,
+        firing(&routine, MONDAY, FiringOutcome::Missed),
+        SyncId::new(&mut SystemIds),
+        [event(), event()],
+        NOW,
+    );
+    refused(missed, "on time or late");
+    let recorded = record_firing(
+        &f.database,
+        f.workspace,
+        firing(&routine, MONDAY, FiringOutcome::Missed),
+        None,
+        [event(), event()],
+        NOW,
+    );
+    assert!(recorded.expect("missed"));
+    // An agent's routine never begins a sync.
+    let task = f.try_routine(tasking()).expect("an agent's routine");
+    f.try_enable(&task).expect("enabled");
+    refused(f.fire(&task, MONDAY, NOW), "creates tasks");
+    assert_eq!(f.count("syncs"), 0);
+    assert_eq!(f.count("tasks"), 0);
+    // The database refuses a sync with attempts (foreign keys off: only the checks refuse).
+    let rows = f.raw_checks(&format!(
+        "INSERT INTO routine_firings (routine_id, version, scheduled_at, local_time, outcome,
+                                      inputs_json, attempts, decided_at, sync_id)
+         VALUES ('{routine}', 1, {at}, 'x', 'ON_TIME', '[]', 1, 0, 'no-such-sync')",
+        at = MONDAY + DAY
+    ));
+    assert!(rows.is_err(), "attempts without a task: {rows:?}");
+    // Nor a firing that names both a task and a sync, one that runs and names neither, or one
+    // sync that two firings began (foreign keys off: only these checks refuse).
+    let insert = |day: i64, task: &str, sync: &str, attempts: u32| {
+        f.raw_checks(&format!(
+            "INSERT INTO routine_firings (routine_id, version, scheduled_at, local_time, outcome,
+                                          inputs_json, attempts, decided_at, task_id, sync_id)
+             VALUES ('{routine}', 1, {at}, 'x', 'ON_TIME', '[]', {attempts}, 0, {task}, {sync})",
+            at = MONDAY + day * DAY
+        ))
+    };
+    let both = insert(2, "'a-task'", "'a-sync'", 1);
+    assert!(both.is_err(), "a task and a sync: {both:?}");
+    let neither = insert(3, "NULL", "NULL", 0);
+    assert!(neither.is_err(), "on time with nothing made: {neither:?}");
+    insert(4, "NULL", "'one-sync'", 0).expect("a firing that began a sync");
+    let twice = insert(5, "NULL", "'one-sync'", 0);
+    assert!(twice.is_err(), "one sync, two firings: {twice:?}");
 }

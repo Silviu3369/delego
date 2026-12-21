@@ -40,6 +40,7 @@
     "allow-account-list",
     "allow-account-add",
     "allow-account-remove",
+    "allow-source-add",
     "allow-agent-list",
     "allow-agent-get",
     "allow-table-save-csv",

@@ -209,6 +209,8 @@ struct CoreState {
     content_store: delego_protocol::ContentStoreState,
     /// The last "Check the database" since this Core started.
     last_check: std::sync::Mutex<Option<delego_protocol::DatabaseChecked>>,
+    /// Sources that sync (M9 T9.7): what a sync needs, shared with its thread.
+    syncing: crate::sources::Syncing,
 }
 
 /// The worker connected to Core (M7 T7.11).
@@ -302,6 +304,9 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     for damaged in &found.damaged {
         tracing::error!(%damaged, "stored bytes missing or changed");
     }
+    // M9 T9.7 (ADR-036, 2): a sync this data folder's Core left running is closed as
+    // interrupted before any sync can begin; what it wrote is whole and stays.
+    crate::sources::close_interrupted(&database);
     let content_store = delego_protocol::ContentStoreState {
         checked_at_ms: clock.now().unix_millis(),
         damaged: crate::diagnostics::damaged_files(&found),
@@ -329,6 +334,13 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         database.clone(),
         paths.data.clone(),
     ));
+    let credentials: Arc<dyn CredentialStore> = Arc::new(WindowsCredentials);
+    let syncing = crate::sources::Syncing {
+        database: database.clone(),
+        workspace,
+        data: paths.data.clone(),
+        credentials: credentials.clone(),
+    };
     let state = Arc::new(CoreState {
         database,
         workspace,
@@ -337,7 +349,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         clock,
         own_sid,
         own_exe,
-        credentials: Arc::new(WindowsCredentials),
+        credentials,
         tools,
         builtin_tools,
         deferred: std::sync::Mutex::new(crate::routines::Deferred::default()),
@@ -354,6 +366,7 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         started_at_ms: clock.now().unix_millis(),
         content_store,
         last_check: std::sync::Mutex::new(None),
+        syncing,
     });
     let supervised = paths.clone();
     let control = state.worker.clone();
@@ -948,6 +961,7 @@ impl CoreState {
         crate::routines::tick(
             &self.database,
             self.workspace,
+            &self.syncing,
             tools.as_ref().map_err(|(_, reason)| reason.as_str()),
             &builtins,
             self,
@@ -1013,6 +1027,9 @@ impl CoreState {
                 | Message::KnowledgeMerge(_)
                 | Message::KnowledgeMergeUndo(_)
                 | Message::KnowledgeMergeReject(_)
+                | Message::SourceAdd(_)
+                | Message::SourceSync(_)
+                | Message::SourceRemove(_)
         );
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
@@ -1200,6 +1217,18 @@ impl CoreState {
             Message::KnowledgeRelated(asked) => {
                 crate::knowledge_decide::related(&self.database, self.workspace, asked)
             }
+            // M9 T9.7 (ADR-036): sources that sync. Adding one widens what Delego reads, so it
+            // is completed only in the native confirmation (or ctl in development builds);
+            // "Sync now" and removing one change nothing the person did not decide.
+            Message::SourceAdd(add) => self.widening(&request.message, client).and_then(|()| {
+                crate::sources::add(&self.syncing, add, crate::memory::keeper(client))
+            }),
+            Message::SourceList(_) => crate::sources::list(&self.syncing),
+            Message::SourceGet(get) => crate::sources::get(&self.syncing, get),
+            Message::SourceSync(sync) => crate::sources::sync(&self.syncing, sync),
+            Message::SourceRemove(remove) => {
+                crate::sources::remove(&self.syncing, remove, crate::memory::keeper(client))
+            }
             Message::KnowledgeDecisionPreview(preview) => {
                 crate::knowledge_decide::decision_preview(&self.database, self.workspace, preview)
                     .map(|decision| {
@@ -1366,6 +1395,15 @@ impl CoreState {
             Message::AccountResume(resume) => {
                 let answer =
                     crate::accounts::resume(&self.database, self.workspace, resume, self.now());
+                // M9 T9.7 (ADR-036, 11): the account's sources may sync again, also while one
+                // of them still runs; none starts by itself.
+                if answer.is_ok() {
+                    crate::sources::account_has_new_token(
+                        &self.database,
+                        self.workspace,
+                        &resume.account_id,
+                    );
+                }
                 self.wake.notify_one();
                 answer
             }
@@ -2184,32 +2222,20 @@ impl CoreState {
         let Some(subject) = delego_protocol::change_subject(message) else {
             return Ok(());
         };
-        let confirmed = match message {
-            Message::ProviderAdd(add) => add.confirmed.as_ref(),
-            Message::AccountAdd(add) => add.confirmed.as_ref(),
-            Message::ToolServerAdd(add) => add.confirmed.as_ref(),
-            Message::ToolReview(review) => review.confirmed.as_ref(),
-            Message::MemoryKeep(keep) => keep.confirmed.as_ref(),
-            Message::KnowledgeImport(import) => import.confirmed.as_ref(),
-            Message::MemoryCorrect(correct) => correct.confirmed.as_ref(),
-            Message::RoutineEnable(enable) => enable.confirmed.as_ref(),
-            Message::ToolEnable(enable) => enable.confirmed.as_ref(),
-            Message::PlanStart(start) => start.confirmed.as_ref(),
-            Message::DataPolicySet(set) => {
-                let reader = self.database.reader().map_err(internal)?;
-                let policy = ledger::data_policy(&reader, self.workspace)
-                    .map_err(internal)?
-                    .to_names();
-                let Some(current) = policy.get(&set.data_class) else {
-                    return Ok(());
-                };
-                if !delego_protocol::widens(current, &set.localities) {
-                    return Ok(());
-                }
-                set.confirmed.as_ref()
+        // A data class's rule needs a confirmation only when it widens where data may go.
+        if let Message::DataPolicySet(set) = message {
+            let reader = self.database.reader().map_err(internal)?;
+            let policy = ledger::data_policy(&reader, self.workspace)
+                .map_err(internal)?
+                .to_names();
+            let Some(current) = policy.get(&set.data_class) else {
+                return Ok(());
+            };
+            if !delego_protocol::widens(current, &set.localities) {
+                return Ok(());
             }
-            _ => None,
-        };
+        }
+        let confirmed = confirmation_of(message);
         // From the desktop without a confirmation, the shell is asked for one; anything else
         // refused stays refused.
         let code = if client == Client::Desktop && confirmed.is_none() {
@@ -3610,6 +3636,50 @@ impl CoreState {
     }
 }
 
+/// The confirmation a change carries (`confirmed`), as the shell sent it after the native
+/// confirmation; none for a message that is no change to confirm.
+fn confirmation_of(message: &Message) -> Option<&Value> {
+    match message {
+        Message::ProviderAdd(add) => add.confirmed.as_ref(),
+        Message::AccountAdd(add) => add.confirmed.as_ref(),
+        Message::SourceAdd(add) => add.confirmed.as_ref(),
+        Message::ToolServerAdd(add) => add.confirmed.as_ref(),
+        Message::ToolReview(review) => review.confirmed.as_ref(),
+        Message::MemoryKeep(keep) => keep.confirmed.as_ref(),
+        Message::KnowledgeImport(import) => import.confirmed.as_ref(),
+        Message::MemoryCorrect(correct) => correct.confirmed.as_ref(),
+        Message::RoutineEnable(enable) => enable.confirmed.as_ref(),
+        Message::ToolEnable(enable) => enable.confirmed.as_ref(),
+        Message::PlanStart(start) => start.confirmed.as_ref(),
+        Message::DataPolicySet(set) => set.confirmed.as_ref(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::confirmation_of;
+    use delego_protocol::{Message, SourceAdd, change_subject};
+
+    /// M9 T9.7: a source the person confirmed in the native window is read with its
+    /// confirmation, so a release build adds it (and only with it: `widening`).
+    #[test]
+    fn a_confirmed_source_is_read_with_its_confirmation() {
+        let mut add = SourceAdd {
+            name: "Company".to_string(),
+            account_id: "a".to_string(),
+            branch: "main".to_string(),
+            folder: "docs".to_string(),
+            data_class: "INTERNAL".to_string(),
+            confirmed: None,
+        };
+        assert_eq!(confirmation_of(&Message::SourceAdd(add.clone())), None);
+        let subject = change_subject(&Message::SourceAdd(add.clone())).expect("a change");
+        add.confirmed = Some(subject.clone());
+        assert_eq!(confirmation_of(&Message::SourceAdd(add)), Some(&subject));
+    }
+}
+
 #[cfg(test)]
 mod stream_tests {
     use super::stream_complete;
@@ -3709,7 +3779,7 @@ mod connection_name_tests {
 
         // Removed, and its name given to a new account: the approval asked with the first one
         // still names the first, said to be removed; the new one is another id.
-        ledger::remove_account(&database, workspace, &first.id, event(), NOW).expect("removed");
+        ledger::remove_account(&database, workspace, &first.id, SystemIds, NOW).expect("removed");
         let second = ledger::add_account(&database, workspace, account("acme"), event(), NOW)
             .expect("second");
         assert_ne!(first.id, second.id);

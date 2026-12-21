@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `source.add` (M9 T9.7; ADR-036, 1): one folder of one branch of an account's\nrepository, synced into the workspace. It widens what Delego reads, so it is completed only\nin the desktop's native confirmation (or `ctl` in development builds). Nothing is sent before\nit; its first sync follows.",
+  "properties": {
+    "account_id": {
+      "description": "An account the person added, of a connector that can read.",
+      "type": "string"
+    },
+    "branch": {
+      "description": "The branch it reads, by git's rules. `ctl` sends `main` when the person names none\n(Silviu, 21 Dec 2026); the confirmation always shows it.",
+      "type": "string"
+    },
+    "confirmed": {
+      "description": "What the desktop's native confirmation showed for this change: its\n[`crate::change_subject`]. Added only by the shell after the person confirmed; absent\nfrom `ctl` in development builds."
+    },
+    "data_class": {
+      "description": "`PUBLIC`, `INTERNAL` or `CONFIDENTIAL`: every file of the source has it.",
+      "type": "string"
+    },
+    "folder": {
+      "description": "The folder in the repository, written with `/`; empty for the repository's root.",
+      "type": "string"
+    },
+    "name": {
+      "description": "One line of 1 to 80 characters.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "account_id",
+    "branch",
+    "folder",
+    "data_class"
+  ],
+  "title": "SourceAdd",
+  "type": "object"
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `source.sync`: \"Sync now\". Answered without a request while the source's account\nwaits, and while a sync of the source runs.",
+  "properties": {
+    "sync_source_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sync_source_id"
+  ],
+  "title": "SourceSync",
+  "type": "object"
+}

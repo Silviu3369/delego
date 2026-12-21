@@ -79,7 +79,7 @@ impl Tool for WorkspaceSearch {
                     .map(|passage| {
                         json!({
                             "source_id": passage.source_id,
-                            "origin": origin_for_model(&passage.origin),
+                            "origin": origin_for_model(&reader, scope.workspace, &passage.origin),
                             "version": passage.version,
                             "passage": passage.ordinal,
                             "data_class": passage.data_class.as_str(),

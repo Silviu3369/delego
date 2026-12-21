@@ -8,7 +8,8 @@
           "default": null
         },
         "agent_id": {
-          "description": "The agent each firing's task follows, at its current version.",
+          "default": "",
+          "description": "The agent each firing's task follows, at its current version. Empty, with no goal, config\nor acceptance, for a routine that syncs a source.",
           "type": "string"
         },
         "config": {
@@ -16,6 +17,7 @@
           "description": "The person's choices for each firing's task, as `task.submit` takes them from the\ndesktop, without `agent` (the routine names it)."
         },
         "goal": {
+          "default": "",
           "type": "string"
         },
         "inbox": {
@@ -42,6 +44,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "sync_source_id": {
+          "description": "The source each firing syncs instead of creating a task (M9 T9.7; ADR-036, 10). Such a\nroutine names no agent, goal, config or acceptance, retries nothing and reads no inbox.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "time_zone": {
           "description": "An IANA time zone name, as `Europe/Brussels`.",
           "type": "string"
@@ -52,8 +61,6 @@
       },
       "required": [
         "name",
-        "agent_id",
-        "goal",
         "trigger",
         "time_zone"
       ],

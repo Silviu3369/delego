@@ -546,7 +546,7 @@ pub fn sync_sources(
 }
 
 /// The active source `id` of `workspace`.
-fn active_source(
+pub(crate) fn active_source(
     connection: &Connection,
     workspace: WorkspaceId,
     id: &str,
@@ -859,6 +859,40 @@ pub fn syncs(
         .collect()
 }
 
+/// Ends, as `ACCOUNT_REMOVED`, each running sync of the account's sources, inside the
+/// transaction that removes the account (ADR-036, 12). Invariant: once an account is removed,
+/// no sync of it is running, so nothing it received afterwards is kept or removed, and none of
+/// them ends as complete (`running` refuses every write under an ended sync).
+pub(crate) fn stop_the_syncs_of_account<I: IdSource>(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    account: &str,
+    ids: &mut I,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let running_now: Vec<String> = {
+        let mut statement = tx.prepare(
+            "SELECT y.id FROM syncs y JOIN sync_sources s ON s.id = y.sync_source_id
+             WHERE s.account_id = ?1 AND s.workspace_id = ?2 AND y.status = 'RUNNING'
+             ORDER BY y.id",
+        )?;
+        let rows =
+            statement.query_map(params![account, workspace.to_string()], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for sync in running_now {
+        let under = UnderSync {
+            workspace,
+            sync,
+            event: EventId::new(ids),
+            now,
+        };
+        let sync = running(tx, &under)?;
+        stop(tx, &under, &sync, SyncStop::AccountRemoved, "", None)?;
+    }
+    Ok(())
+}
+
 /// The running sync of source `source`, if any.
 fn running_of(tx: &Connection, source: &str) -> Result<Option<String>, LedgerError> {
     Ok(tx
@@ -899,6 +933,66 @@ fn last_state(tx: &Connection, sync: &SyncRecord) -> Result<Option<SyncedState>,
     Ok(found)
 }
 
+/// Why a sync of a source does not begin now (ADR-036, 10 and 11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NotBegun {
+    /// The source was removed, or never was one of this workspace.
+    Unknown,
+    /// Its account was removed: it never syncs again (12).
+    AccountRemoved,
+    /// It waits: for a new token, or for the time the service named.
+    Waits(&'static str),
+    /// A sync of it runs: at most one at a time.
+    Running,
+}
+
+const ACCOUNT_REMOVED: &str = "this source's account was removed, so it no longer syncs: remove \
+                               the source, and add it again with another account";
+const WAITS_FOR_TOKEN: &str =
+    "the service refused this source's account: enter a new token for it first";
+const WAITS_FOR_TIME: &str = "the service asked to wait: nothing is sent before the time it named";
+const RUNNING: &str = "a sync of this source is already running";
+
+impl NotBegun {
+    /// The refusal `begin_sync` answers with, unchanged since T9.5.
+    pub(crate) fn into_error(self) -> LedgerError {
+        match self {
+            NotBegun::Unknown => LedgerError::UnknownSyncSource,
+            NotBegun::AccountRemoved => invalid(ACCOUNT_REMOVED),
+            NotBegun::Waits(reason) => invalid(reason),
+            NotBegun::Running => invalid(RUNNING),
+        }
+    }
+}
+
+/// The active source `source_id` of `workspace` if a sync of it may begin at `now`, or why not.
+/// Reads only.
+pub(crate) fn may_begin(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    source_id: &str,
+    now: Timestamp,
+) -> Result<Result<SyncSourceRecord, NotBegun>, LedgerError> {
+    let source = match active_source(tx, workspace, source_id) {
+        Ok(source) => source,
+        Err(LedgerError::UnknownSyncSource) => return Ok(Err(NotBegun::Unknown)),
+        Err(error) => return Err(error),
+    };
+    if source.account_removed {
+        return Ok(Err(NotBegun::AccountRemoved));
+    }
+    if source.waits_for_account {
+        return Ok(Err(NotBegun::Waits(WAITS_FOR_TOKEN)));
+    }
+    if source.not_before.is_some_and(|until| now < until) {
+        return Ok(Err(NotBegun::Waits(WAITS_FOR_TIME)));
+    }
+    if running_of(tx, source_id)?.is_some() {
+        return Ok(Err(NotBegun::Running));
+    }
+    Ok(Ok(source))
+}
+
 /// Begins a sync of an active source: its row is committed, with `sync.started`, before anything
 /// is sent (ADR-036, 2). Refused, and nothing recorded, while one runs, while the source's account
 /// is removed or waits for a new token, and before the time a rate limit named (11).
@@ -913,57 +1007,52 @@ pub fn begin_sync(
 ) -> Result<SyncStart, LedgerError> {
     let source_id = source_id.to_string();
     database.writer().transact(move |tx| {
-        let source = active_source(tx, workspace, &source_id)?;
-        if source.account_removed {
-            return Err(invalid(
-                "this source's account was removed, so it no longer syncs: remove the source, and \
-                 add it again with another account",
-            ));
-        }
-        if source.waits_for_account {
-            return Err(invalid(
-                "the service refused this source's account: enter a new token for it first",
-            ));
-        }
-        if source.not_before.is_some_and(|until| now < until) {
-            return Err(invalid(
-                "the service asked to wait: nothing is sent before the time it named",
-            ));
-        }
-        if running_of(tx, &source_id)?.is_some() {
-            return Err(invalid("a sync of this source is already running"));
-        }
-        let number: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(number), 0) + 1 FROM syncs WHERE sync_source_id = ?1",
-            params![source_id],
-            |row| row.get(0),
-        )?;
-        let id = sync.to_string();
-        tx.execute(
-            "INSERT INTO syncs (id, sync_source_id, workspace_id, number, started_by, status,
-                                started_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'RUNNING', ?6)",
-            params![
-                id,
-                source_id,
-                workspace.to_string(),
-                number,
-                started_by.as_str(),
-                now.unix_millis()
-            ],
-        )?;
-        let payload = json!({
-            "sync_id": id,
-            "sync_source_id": source_id,
-            "number": number,
-            "started_by": started_by.as_str(),
-        });
-        let stream = StreamId::Workspace(workspace);
-        append_with_payload(tx, event_id, stream, "sync.started", &payload, now)?;
-        let sync = sync_of(tx, workspace, &id)?.ok_or_else(|| invalid("the sync is gone"))?;
-        let last = last_state(tx, &sync)?;
-        Ok(SyncStart { sync, source, last })
+        let source = may_begin(tx, workspace, &source_id, now)?.map_err(NotBegun::into_error)?;
+        begin_in(tx, workspace, source, sync, started_by, event_id, now)
     })
+}
+
+/// Records the sync of `source`, which [`may_begin`] returned in this same transaction, as
+/// running, with `sync.started`.
+pub(crate) fn begin_in(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    source: SyncSourceRecord,
+    sync: SyncId,
+    started_by: SyncStartedBy,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<SyncStart, LedgerError> {
+    let number: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM syncs WHERE sync_source_id = ?1",
+        params![source.id],
+        |row| row.get(0),
+    )?;
+    let id = sync.to_string();
+    tx.execute(
+        "INSERT INTO syncs (id, sync_source_id, workspace_id, number, started_by, status,
+                            started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'RUNNING', ?6)",
+        params![
+            id,
+            source.id,
+            workspace.to_string(),
+            number,
+            started_by.as_str(),
+            now.unix_millis()
+        ],
+    )?;
+    let payload = json!({
+        "sync_id": id,
+        "sync_source_id": source.id,
+        "number": number,
+        "started_by": started_by.as_str(),
+    });
+    let stream = StreamId::Workspace(workspace);
+    append_with_payload(tx, event_id, stream, "sync.started", &payload, now)?;
+    let sync = sync_of(tx, workspace, &id)?.ok_or_else(|| invalid("the sync is gone"))?;
+    let last = last_state(tx, &sync)?;
+    Ok(SyncStart { sync, source, last })
 }
 
 /// Records the service's own id of the repository this sync sees: the first one fixes it, with

@@ -147,7 +147,8 @@ fn q17_the_pipe_name_cannot_be_derived_from_the_user_sid_alone() {
 
 /// M5 T5.16 (ADR-012 amendment): outside development builds `ctl` adds no provider and no
 /// account and lets no data class go somewhere new; those changes are completed in the
-/// desktop's native confirmation. Narrowing needs none.
+/// desktop's native confirmation. Narrowing needs none. Since M9 T9.7 (ADR-036, 1) it adds no
+/// source either: refused before Core looks at the account it names.
 #[cfg(not(feature = "dev-approvals"))]
 #[test]
 fn q08_ctl_widens_nothing_where_data_may_go_outside_development_builds() {
@@ -159,7 +160,7 @@ fn q08_ctl_widens_nothing_where_data_may_go_outside_development_builds() {
         .as_str()
         .expect("this build has a connector")
         .to_string();
-    let widening: [&[&str]; 3] = [
+    let widening: [&[&str]; 4] = [
         &[
             "provider",
             "add",
@@ -181,6 +182,17 @@ fn q08_ctl_widens_nothing_where_data_may_go_outside_development_builds() {
             "owner/repository",
         ],
         &["data-policy", "set", "CONFIDENTIAL", "LOCAL", "REMOTE"],
+        &[
+            "source",
+            "add",
+            "Company",
+            "--account",
+            "0194b2c0-0000-7000-8000-000000000000",
+            "--folder",
+            "docs",
+            "--class",
+            "INTERNAL",
+        ],
     ];
     for args in widening {
         let (code, lines, stderr) = ctl(&dir, args);
@@ -212,4 +224,6 @@ fn q08_ctl_widens_nothing_where_data_may_go_outside_development_builds() {
     assert_eq!(providers[0]["body"]["providers"], serde_json::json!([]));
     let (_, accounts, _) = ctl(&dir, &["account", "list"]);
     assert_eq!(accounts[0]["body"]["accounts"], serde_json::json!([]));
+    let (_, sources, _) = ctl(&dir, &["source", "list"]);
+    assert_eq!(sources[0]["body"]["sources"], serde_json::json!([]));
 }

@@ -60,6 +60,7 @@ pub(super) const CONNECTOR: ConnectorInfo = ConnectorInfo {
     destination_label: "Repository (owner/name)",
     tool: TOOL_ID,
     check_destination: check_repository,
+    syncs_folders: true,
 };
 
 /// The tool's id: named by what it does (skills name it), not by its service.

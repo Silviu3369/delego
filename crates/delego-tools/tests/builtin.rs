@@ -745,6 +745,87 @@ async fn an_inbox_read_past_the_time_limit_is_reconciled_by_reading_again() {
     );
 }
 
+/// M9 T9.7 (ADR-036, 7): a synced document's origin is `sync:<source id>/<path>`; a model is
+/// told the source's name and the path in its folder instead, never the id or anything of this
+/// computer, by search and by reading alike. The local record keeps the id.
+#[tokio::test]
+async fn q27_a_model_is_told_a_synced_documents_source_name_and_path() {
+    let world = world("synced-names", Limits::default(), false);
+    let mine = world.run.workspace;
+    let account = delego_ledger::add_account(
+        &world.database,
+        mine,
+        delego_ledger::NewAccount {
+            id: delego_domain::ConnectionId::new(&mut SystemIds),
+            name: "company-docs".to_string(),
+            connector: "repository".to_string(),
+            destination: "owner/repository".to_string(),
+        },
+        EventId::new(&mut SystemIds),
+        NOW,
+    )
+    .expect("account");
+    let source = delego_ledger::sync_sources::add_sync_source(
+        &world.database,
+        mine,
+        delego_ledger::sync_sources::NewSyncSource {
+            id: delego_domain::SyncSourceId::new(&mut SystemIds),
+            name: "Company handbook".to_string(),
+            account_id: account.id,
+            branch: "main".to_string(),
+            folder: "docs".to_string(),
+            data_class: DataClass::Internal,
+            by: "the person".to_string(),
+        },
+        EventId::new(&mut SystemIds),
+        NOW,
+    )
+    .expect("source");
+    let origin = format!("sync:{}/notes/policy.md", source.id);
+    let synced = world.document(
+        mine,
+        &origin,
+        DataClass::Internal,
+        "Every invoice is approved by finance.",
+    );
+
+    let found = receipt(
+        world
+            .dispatch("s1", WorkspaceSearch::ID, &json!({"query": "invoice"}))
+            .await,
+    );
+    let told: Vec<&Value> = found["passages"]
+        .as_array()
+        .expect("passages")
+        .iter()
+        .filter(|p| p["source_id"] == synced.as_str())
+        .map(|p| &p["origin"])
+        .collect();
+    assert_eq!(
+        told,
+        [&json!("sync:Company handbook/notes/policy.md")],
+        "{found}"
+    );
+    let read = receipt(
+        world
+            .dispatch("s2", SourceRead::ID, &json!({"source_id": synced}))
+            .await,
+    );
+    assert_eq!(
+        read["origin"], "sync:Company handbook/notes/policy.md",
+        "{read}"
+    );
+    for told in [&found, &read] {
+        assert!(!told.to_string().contains(&source.id), "{told}");
+    }
+    assert_eq!(
+        world.count(&format!(
+            "SELECT COUNT(*) FROM sources WHERE id = '{synced}' AND origin = '{origin}'"
+        )),
+        1
+    );
+}
+
 /// No local path reaches a model (Silviu, 25 Nov 2026): a document's `file:` origin is given in
 /// a tool's answer by its file name only, as the WebView gets it, so neither the folders nor the
 /// Windows user name in them leave the computer with a model call. Other origins are unchanged.

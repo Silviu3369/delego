@@ -213,7 +213,17 @@
         "knowledge.merge_reject",
         "knowledge.merge_proposal_rejected",
         "knowledge.related",
-        "knowledge.related_listing"
+        "knowledge.related_listing",
+        "source.add",
+        "source.added",
+        "source.list",
+        "source.listing",
+        "source.get",
+        "source.shown",
+        "source.sync",
+        "source.sync_started",
+        "source.remove",
+        "source.removed"
       ],
       "type": "string"
     }

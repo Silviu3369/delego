@@ -128,7 +128,32 @@ fn built_from_files(dir: &Path, version: u32) -> Connection {
     connection
 }
 
-/// Makes the stopped Core's database the one M6's last build left: migration 38 added only the
+/// The SQL SQLite records for `names` in a database built from the migration files 1 to
+/// `version`: what a rebuilt table is made again from, word for word.
+fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
+    let connection = Connection::open_in_memory().expect("in memory");
+    for migration in MIGRATIONS.iter().filter(|m| m.version <= version) {
+        connection
+            .execute_batch(migration.sql)
+            .expect(migration.name);
+    }
+    names
+        .iter()
+        .map(|name| {
+            connection
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = ?1",
+                    params![name],
+                    |row| row.get(0),
+                )
+                .expect(name)
+        })
+        .collect()
+}
+
+/// Makes the stopped Core's database the one M6's last build left: migration 39 rebuilt the
+/// routines' two tables (M9 T9.7), made again here as migration 38 left them, from the same SQL
+/// (the test's Core wrote no routine), migration 38 added only the
 /// sources' six tables (M9 T9.5), empty until the person adds a source, migration 37 only the
 /// looks' table (M8 T8.7), empty until the person looks at a relation, migration 36 only the
 /// merge proposals' two tables (M8 T8.6), empty until a run proposes, migration 35 only the
@@ -140,14 +165,39 @@ fn built_from_files(dir: &Path, version: u32) -> Connection {
 fn as_m6_left_it(dir: &Path) {
     assert_eq!(
         known(),
-        38,
-        "this test undoes migrations 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        39,
+        "this test undoes migrations 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
     // holds the database, closing the connection below would leave the write-ahead log behind.
     released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
+        for table in ["routines", "routine_firings"] {
+            let rows: i64 = connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect(table);
+            assert_eq!(rows, 0, "{table}: nothing to carry back");
+        }
+        let mut undo = String::from("DROP TABLE routine_firings; DROP TABLE routines;");
+        for sql in sql_as_built(
+            38,
+            &[
+                "routines",
+                "routines_one_enabled",
+                "routines_by_workspace",
+                "routine_firings",
+            ],
+        ) {
+            undo.push_str(&sql);
+            undo.push(';');
+        }
+        undo.push_str("DELETE FROM schema_migrations WHERE version = 39;");
+        connection
+            .execute_batch(&undo)
+            .expect("migration 39 undone");
         connection
             .execute_batch(
                 "DROP TABLE removals_seen; DROP TABLE sync_changes; DROP TABLE document_removals;

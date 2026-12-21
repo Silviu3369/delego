@@ -6,8 +6,9 @@ use super::{
 use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
-use delego_domain::SideEffectClass;
+use delego_domain::{SideEffectClass, WorkspaceId};
 use delego_retrieval::{SourceText, read_source};
+use delego_storage::rusqlite::Connection;
 use serde_json::{Value, json};
 
 pub struct SourceRead {
@@ -24,10 +25,15 @@ impl SourceRead {
 
 /// A source's text as a receipt: passages from `start` up to, not including, `next` (to the
 /// end when `next` is null), so a report can be checked against what was read (T2.15).
-pub(super) fn source_receipt(text: SourceText, start: u32) -> Value {
+pub(super) fn source_receipt(
+    reader: &Connection,
+    workspace: WorkspaceId,
+    text: SourceText,
+    start: u32,
+) -> Value {
     json!({
         "source_id": text.source_id,
-        "origin": origin_for_model(&text.origin),
+        "origin": origin_for_model(reader, workspace, &text.origin),
         "version": text.version,
         "data_class": text.data_class.as_str(),
         "start": start,
@@ -81,7 +87,7 @@ impl Tool for SourceRead {
                 match read_source(&reader, &scope, &source_id, start, READ_MAX_BYTES)
                     .map_err(|error| ToolFailure::Transient(error.to_string()))?
                 {
-                    Some(text) => Ok(source_receipt(text, start)),
+                    Some(text) => Ok(source_receipt(&reader, scope.workspace, text, start)),
                     None => Err(ToolFailure::Definite(
                         "no such source in this run's scope".to_string(),
                     )),

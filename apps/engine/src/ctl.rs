@@ -12,8 +12,9 @@ use delego_protocol::{
     ArtifactList, DataPolicyGet, DataPolicySet, DocumentAdd, DocumentList, EventsVerify, HealthGet,
     InboxAdd, Message, ModelEnable, ModelQualify, PassageGet, ProviderAdd, ProviderGet,
     ProviderList, ProviderModels, ProviderRemove, ProviderSetEnabled, ProviderTest, RunAnswer,
-    RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, TaskBrief,
-    TaskSubmit, ToolList, WatchedItem, WatchlistGet, WatchlistSet,
+    RunCancel, RunCheck, RunGet, RunList, RunWatch, SkillEnable, SkillImport, SkillList, SourceAdd,
+    SourceGet, SourceList, SourceRemove, SourceSync, TaskBrief, TaskSubmit, ToolList, WatchedItem,
+    WatchlistGet, WatchlistSet,
 };
 use std::path::PathBuf;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -34,6 +35,9 @@ pub enum CtlCommand {
     Provider(ProviderCommand),
     #[command(subcommand)]
     Account(AccountCommand),
+    /// Sources that sync (M9 T9.7, ADR-036): a folder of an account's repository, kept fresh.
+    #[command(subcommand)]
+    Source(SourceCommand),
     #[command(subcommand)]
     Agent(AgentCommand),
     #[command(subcommand)]
@@ -448,6 +452,37 @@ pub enum AccountCommand {
     /// this itself): the runs waiting for the account go on, each asking again for its
     /// authority (ADR-033).
     Resume { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SourceCommand {
+    /// Adds a source: one folder of one branch of the account's repository, every file of it of
+    /// one data class (never SECRET). Development builds only; the desktop adds one in its native
+    /// confirmation. Its first sync follows at once.
+    Add {
+        name: String,
+        /// An account whose connector syncs folders (`account list`).
+        #[arg(long)]
+        account: String,
+        /// The folder in the repository, with `/`; empty for its root.
+        #[arg(long)]
+        folder: String,
+        /// PUBLIC, INTERNAL or CONFIDENTIAL.
+        #[arg(long)]
+        class: String,
+        /// The branch it reads (Silviu, 21 Dec 2026: `main` unless named).
+        #[arg(long, default_value = "main")]
+        branch: String,
+    },
+    /// The active sources, each with its latest sync.
+    List,
+    /// One source, also a removed one: its latest syncs and what the latest changed.
+    Show { id: String },
+    /// Syncs a source now ("Sync now"); `source show` follows it. Refused, with nothing sent,
+    /// while its account waits or a sync of it runs.
+    Sync { id: String },
+    /// Removes a source: its documents are marked removed; nothing is deleted.
+    Remove { id: String },
 }
 
 /// The limits of an agent, all five together.
@@ -1427,6 +1462,31 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             confirmed: None,
         }),
         CtlCommand::Account(AccountCommand::List) => Message::AccountList(AccountList {}),
+        CtlCommand::Source(SourceCommand::Add {
+            name,
+            account,
+            folder,
+            class,
+            branch,
+        }) => Message::SourceAdd(SourceAdd {
+            name: name.clone(),
+            account_id: account.clone(),
+            branch: branch.clone(),
+            folder: folder.clone(),
+            data_class: class.clone(),
+            // ctl has no native confirmation: Core takes this only in development builds.
+            confirmed: None,
+        }),
+        CtlCommand::Source(SourceCommand::List) => Message::SourceList(SourceList {}),
+        CtlCommand::Source(SourceCommand::Show { id }) => Message::SourceGet(SourceGet {
+            sync_source_id: id.clone(),
+        }),
+        CtlCommand::Source(SourceCommand::Sync { id }) => Message::SourceSync(SourceSync {
+            sync_source_id: id.clone(),
+        }),
+        CtlCommand::Source(SourceCommand::Remove { id }) => Message::SourceRemove(SourceRemove {
+            sync_source_id: id.clone(),
+        }),
         CtlCommand::Account(AccountCommand::Show { id }) => Message::AccountGet(AccountGet {
             account_id: id.clone(),
         }),

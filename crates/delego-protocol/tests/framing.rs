@@ -73,6 +73,48 @@ fn account_view() -> AccountView {
     }
 }
 
+fn sync_view() -> SyncView {
+    SyncView {
+        sync_id: "y".to_string(),
+        number: 2,
+        started_by: "ON_DEMAND".to_string(),
+        status: "COMPLETE".to_string(),
+        found: Some("CHANGED".to_string()),
+        because: None,
+        detail: None,
+        commit_id: Some("a".repeat(40)),
+        changes: [("NEW".to_string(), 1)].into_iter().collect(),
+        skipped: [("LINK".to_string(), 1)].into_iter().collect(),
+        skipped_files: vec![SkippedFileView {
+            path: "link.md".to_string(),
+            reason: "LINK".to_string(),
+        }],
+        started_at_ms: 1,
+        ended_at_ms: Some(2),
+    }
+}
+
+fn source_view() -> SourceView {
+    SourceView {
+        sync_source_id: "s".to_string(),
+        name: "Company".to_string(),
+        account_id: "a".to_string(),
+        account_name: "docs".to_string(),
+        repository: "owner/name".to_string(),
+        branch: "main".to_string(),
+        folder: "docs".to_string(),
+        data_class: "INTERNAL".to_string(),
+        added_by: "person".to_string(),
+        added_at_ms: 1,
+        repository_id: Some("7".to_string()),
+        account_removed: false,
+        waits_for_account: false,
+        not_before_ms: None,
+        removed_at_ms: None,
+        last_sync: Some(sync_view()),
+    }
+}
+
 #[test]
 fn round_trip_of_every_message_kind() {
     let messages = [
@@ -894,6 +936,7 @@ fn round_trip_of_every_message_kind() {
                 attempts: 1,
                 retry_at_ms: None,
                 decided_at_ms: 1_796_025_601_000,
+                sync_id: None,
             }],
         }),
         Message::ToolDisable(ToolDisable {
@@ -1409,6 +1452,55 @@ fn round_trip_of_every_message_kind() {
             entities: vec![entity_brief()],
             documents: vec![document_view()],
         }),
+        Message::SourceAdd(SourceAdd {
+            name: "Company".to_string(),
+            account_id: "a".to_string(),
+            branch: "main".to_string(),
+            folder: "docs".to_string(),
+            data_class: "INTERNAL".to_string(),
+            confirmed: None,
+        }),
+        Message::SourceAdded(Box::new(SourceAdded {
+            source: source_view(),
+            sync: Some(sync_view()),
+            not_started: None,
+        })),
+        Message::SourceList(SourceList {}),
+        Message::SourceListing(SourceListing {
+            sources: vec![source_view()],
+        }),
+        Message::SourceGet(SourceGet {
+            sync_source_id: "s".to_string(),
+        }),
+        Message::SourceShown(Box::new(SourceShown {
+            source: source_view(),
+            syncs: vec![sync_view()],
+            changes: vec![SyncChangeView {
+                path: "policy.md".to_string(),
+                change: "REMOVED".to_string(),
+                source_id: "v".to_string(),
+                version: 2,
+                removal_id: Some("r".to_string()),
+                reason: Some("GONE".to_string()),
+            }],
+            same_content: vec![SameContentView {
+                removed: "old.md".to_string(),
+                new: "new.md".to_string(),
+            }],
+            documents: 3,
+            removed_documents: 1,
+        })),
+        Message::SourceSync(SourceSync {
+            sync_source_id: "s".to_string(),
+        }),
+        Message::SourceSyncStarted(SourceSyncStarted { sync: sync_view() }),
+        Message::SourceRemove(SourceRemove {
+            sync_source_id: "s".to_string(),
+        }),
+        Message::SourceRemoved(SourceRemoved {
+            source: source_view(),
+            documents: 3,
+        }),
     ];
     let kinds: Vec<&str> = messages.iter().map(Message::kind).collect();
     assert_eq!(kinds, Message::KINDS);
@@ -1426,6 +1518,68 @@ fn round_trip_of_every_message_kind() {
             read_frame(&mut Cursor::new(&frame)).expect("reads"),
             envelope
         );
+    }
+}
+
+/// M9 T9.7: a routine that syncs a source, and a firing that began its sync, round-trip with
+/// the agent's fields empty.
+#[test]
+fn a_routine_that_syncs_a_source_round_trips() {
+    let messages = vec![
+        Message::RoutineAdd(RoutineAdd {
+            routine: RoutineDefinition {
+                name: "Company documents each morning".to_string(),
+                agent_id: String::new(),
+                goal: String::new(),
+                config: serde_json::Value::Null,
+                acceptance: serde_json::Value::Null,
+                trigger: serde_json::json!({"every": "day", "at": "07:00"}),
+                time_zone: "Europe/Brussels".to_string(),
+                missed: None,
+                retries: 0,
+                inbox: None,
+                sync_source_id: Some("01a3c0de-5a5a-7b7b-8c8c-9d9d0e0e1f1f".to_string()),
+            },
+        }),
+        Message::RoutineShown(RoutineShown {
+            versions: vec![RoutineView {
+                agent_id: String::new(),
+                agent_version: 0,
+                goal: String::new(),
+                config: serde_json::Value::Null,
+                acceptance: serde_json::Value::Null,
+                tools: Vec::new(),
+                sync_source_id: Some("01a3c0de-5a5a-7b7b-8c8c-9d9d0e0e1f1f".to_string()),
+                ..routine_view()
+            }],
+            firings: vec![FiringView {
+                routine_id: "r".to_string(),
+                version: 1,
+                scheduled_at_ms: 1_796_025_600_000,
+                local_time: "2026-11-30T09:00:00+01:00[Europe/Brussels]".to_string(),
+                outcome: "ON_TIME".to_string(),
+                reason: None,
+                inputs: Vec::new(),
+                task_id: None,
+                runs: Vec::new(),
+                latest_run_status: None,
+                attempts: 0,
+                retry_at_ms: None,
+                decided_at_ms: 1_796_025_601_000,
+                sync_id: Some("01a3c0de-6b6b-7c7c-8d8d-9e9e0f0f1a1a".to_string()),
+            }],
+        }),
+    ];
+    for message in messages {
+        let envelope = Envelope {
+            id: ID,
+            corr: CORR,
+            message,
+        };
+        let frame = encode_frame(&envelope).expect("encodes");
+        let (decoded, used) = decode_frame(&frame).expect("decodes");
+        assert_eq!(decoded, envelope);
+        assert_eq!(used, frame.len());
     }
 }
 
@@ -1921,6 +2075,7 @@ fn routine_definition() -> RoutineDefinition {
         missed: Some("LATEST_ONCE".to_string()),
         retries: 1,
         inbox: Some("NEW".to_string()),
+        sync_source_id: None,
     }
 }
 
@@ -1954,6 +2109,7 @@ fn routine_view() -> RoutineView {
         next_firing_ms: Some(1_796_025_600_000),
         next_firing_local: Some("2026-11-30T09:00:00+01:00[Europe/Brussels]".to_string()),
         created_at_ms: 1,
+        sync_source_id: None,
     }
 }
 

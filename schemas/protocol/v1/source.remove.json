@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `source.remove` (ADR-036, 13): its documents are marked removed, nothing is deleted.\nIt narrows, so any client may send it.",
+  "properties": {
+    "sync_source_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sync_source_id"
+  ],
+  "title": "SourceRemove",
+  "type": "object"
+}

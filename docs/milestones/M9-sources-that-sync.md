@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1, T9.3, T9.4, T9.5 and T9.6 done** (20 Dec 2026); next T9.2, after 22 Dec 2026, then T9.7. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1, T9.3, T9.4, T9.5, T9.6 and T9.7 done** (21 Dec 2026); next T9.2, after 22 Dec 2026, then T9.8. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -459,6 +459,95 @@ Done when: its contract passes on the fake server, with this task's independent 
 - **A routine.** A routine version may sync a source on a schedule instead of creating a task, with the routine clock, its overlap rule and Q14's guarantees.
 
 Done when: the sync's tests through `ctl`, with the recovery tests for a sync cut off, pass.
+
+**Status (21 Dec 2026).** Done, before T9.2: it adds no dependency. `architecture.md` §13.6 and §14 say what is built, `security.md` §5.3 and §14 the threats, ADR-036's history what was made precise.
+
+**Silviu decided**, as recommended (21 Dec 2026): `--branch` may be left out, and is then `main`; the native confirmation always shows the branch.
+
+**What was built.**
+- **The protocol:**
+  - ten `source.*` messages (`source.add`, `list`, `get`, `sync`, `remove` and their answers);
+  - a routine's definition and view name the source it syncs (`sync_source_id`), and a firing the sync it began (`sync_id`);
+  - `source.add`'s confirmation binds its five fields: name, account, branch, folder and class.
+- **Core's commands** (`apps/engine/src/sources.rs`):
+  - adding a source needs the native confirmation in a release build, and `ctl` only in a development build;
+  - Core first checks that the account is active, of the workspace, and of a connector that may sync a folder (`ConnectorInfo.syncs_folders`), then begins the first sync;
+  - `list`, `show` (its syncs, the last sync's changes, the same-content hints, the documents current and removed), `sync` and `remove` need no confirmation.
+- **The driver.** Each sync runs on its own thread, one request after another, with the account's token read once from Credential Manager.
+  - Before each request Core checks that the source and its account are still active, that the account waits for nothing, and that this sync is still the source's running one.
+  - A file's bytes go into the content store first (`ContentStore::store`: staging, hash, rename; no lock is needed, since no backup, sweep or cleanup can remove them while a sync runs). Only then are its version and passages recorded, in one transaction.
+  - A folder gone fails a sync only while no sync has seen it, by completing or by keeping a file of it.
+  - Removing an account ends its sources' running syncs in the same transaction (`remove_account`, which now takes an id source for those events).
+  - Core closes a sync left open when it starts.
+  - A new token (`account.resume`) ends the account's wait at once. No sync starts by itself.
+  - A model is told a synced document as `sync:<source name>/<path>` (`origin_for_model`), never with the source's id.
+- **Routines that sync:**
+  - **Migration 0039** rebuilds `routines` and `routine_firings`. A version names an agent's task or a source, never both. A sync version names nothing of a task, tries nothing again, reads no inbox and uses no tool. A firing names a task or a sync, never both, and one sync at most once.
+  - **The ledger** (`record_sync_firing`) begins the sync in the transaction that records the firing. `begin_sync` is split into `may_begin` and `begin_in` so that both use the same checks.
+  - **What a firing becomes:**
+    - an overlap while any sync of the source runs;
+    - refused while the account or the service asks to wait, and the routine goes on;
+    - refused once the source or its account was removed, and Core then holds the routine.
+- **The native confirmations** (`crates/delego-client/src/shell.rs`):
+  - adding a source names, from Core's record, the account and its repository, then the branch, the folder and the class, and that it only reads;
+  - enabling a routine that syncs names its source as Core records it;
+  - the desktop has the `source_add` command and its permission (Q8).
+- **`ctl source add|list|show|sync|remove`**, with `--branch` defaulting to `main`.
+
+**The tests,** written first and seen failing:
+- through `ctl` on the fake repository (`apps/engine/tests/sources.rs`, 21): added and synced, changed, a file there again with its bytes, again, a rule broken, a refused token, a rate limit, removed, an account removed, a folder gone, and gone after a first sync cut off, cut off, one at a time, removed while it syncs, nothing sent once a sync must stop, the token nowhere else; a routine that syncs at each firing, a missed firing, its overlap, and held once its source is removed;
+- the recovery suite (`tests/recovery`):
+  - Core killed as a file is stored, and after it is kept (Q27);
+  - Core killed before and after a sync firing is recorded (Q14);
+  - Q16 now undoes migration 39 too;
+- the ledger's `sync_sources` (7 of routines that sync, and an account removed ending its sources' running syncs);
+- migration 39 keeping every routine version and firing, its indexes and foreign keys (`delego-storage`);
+- the shell's two confirmations; Q8's command surface; the protocol's round trip and the bound fields; Core reading a confirmed source's confirmation (`core.rs`);
+- a model told a synced document's source name (`builtin`);
+- `ctl source add` refused in a release build (`security`).
+
+**Broken on purpose:** 58 rules, one at a time: 44 were caught at once and 14 were not. Ten of those were caught after a test was made stronger:
+- a sync version naming a tool, and the database's three checks of a firing (a task and a sync both; one that ran and made neither; one sync for two firings): the ledger's tests had no such case;
+- a missed firing that syncs;
+- Core's checks before a request for a refused token, a rate limit and a removed account: the test held a sync where its next step was a write, not a request. A sync is now also held after a file is kept, when its next step is a request;
+- a file there again with its bytes, left removed;
+- Core not reading a confirmed source's confirmation: it is now its own function, with a unit test.
+
+Five are not caught alone, by design:
+- Before a request, Core checks that the source and the account are still active, and that the sync is still the source's running one. These checks back each other: removing a source, and since the review's second finding removing an account, ends the sync in the same transaction. Each check alone survives. Broken in pairs (the source and the running sync; the account and the running sync), they are caught by `q28_a_sync_sends_nothing_more_once_its_source_or_account_is_removed`.
+- Core refuses to add a source with a removed account, and the ledger refuses it too (`repository_of`). The test now checks the refusal.
+- A connector that may not sync a folder: none exists, since the only connector syncs folders.
+
+After the review's fixes, each of its three fixes in the code, broken on purpose, is caught by its own test.
+
+**Independent review** (21 Dec 2026, by an agent that did not write the change and did not have my context, following `docs/review/security-review.md`). It read a copy of the change made while no rule was broken on purpose, compared file by file, ran its tests, and wrote temporary tests in the copy, deleted afterwards. Nothing critical. Seven findings, all real: five closed in T9.7, each code fix with a test that fails without it, and two left for T9.8 and T9.9:
+
+| # | Severity | Finding | What became of it |
+|---|---|---|---|
+| 1 | Important | A first sync cut off after it kept files, then the folder deleted: every later sync failed as `FOLDER_GONE`, and the documents it kept stayed current until the person removed the source. "The first sync" was decided by whether a sync had ever completed. | Fixed: the folder counts as seen once a sync completed or kept a file of it (`q27_a_folder_gone_after_a_first_sync_cut_off_removes_what_it_kept`). |
+| 2 | Minor | Removing an account did not end its sources' running syncs, as removing a source does. A file received before the removal, and in the final removals a complete end, could still be recorded after it. Nothing more was sent. | Fixed: `remove_account` ends them as `ACCOUNT_REMOVED` in its own transaction (`q28_removing_an_account_ends_its_sources_running_syncs`). |
+| 3 | Minor | Migration 39's check `tools_json = '[]'` let NULL through, since a check that reads NULL passes in SQLite. | Fixed: `IS '[]'` (`q27_a_routine_version_syncs_a_source_or_runs_an_agent_never_both`, `migration_39_keeps_every_routine_and_firing`). |
+| 4 | Minor | A synced document is tainted, so `knowledge import`'s native confirmation, Library and Related call it "added through the inbox". The warning that Delego cannot vouch for it is right; the origin is wrong. | Left for T9.8 (the confirmation) and T9.9 (Library, Related), below. |
+| 5 | Minor | The window refused a source at the repository's root, which ADR-036 (1) allows and `ctl` and Core accept. | Left for T9.9, below. A first fix let the window send an empty folder, but gate Q8 refuses an empty field from the window, so it was taken back: T9.9's form chooses the root explicitly. There is no form until then. |
+| 6 | Minor | The architecture said a file's bytes are stored under the lock a backup and a sweep respect, but `ContentStore::store` takes none. This was harmless, since nothing removes them while a sync runs. | The sentence now says why no lock is needed. |
+| 7 | Minor | No test showed that migration 39 carries over the routines and firings a person has, unchanged; the reviewer's temporary test showed it does. | Tested (`migration_39_keeps_every_routine_and_firing`, `delego-storage`). |
+
+**The same reviewer read the fixes** on a refreshed copy and ran their tests: they are closed and nothing else broke. It agreed with leaving the fourth to T9.8 and T9.9, and corrected the reason I gave: the release WebView can already call `source_add`, completed only in the native confirmation. It found two more points, both fixed:
+- `remove_account` found the account by its id alone, not by its workspace. This predates T9.7 and cannot happen with one workspace, but the new rule (no sync of a removed account runs) depends on it. Another workspace now removes none of this one's accounts (`a_removed_account_is_no_longer_listed_and_its_removal_is_recorded`);
+- a doc comment sat above the wrong function.
+
+It read these fixes too: both are closed, and nothing is new.
+
+**For the code that follows:**
+- **T9.8:**
+  - a confirmation still carries no removals (T9.5's limit, `security.md`), and newer versions are compared by time; syncs now run, so both are reachable until T9.8;
+  - `knowledge import`'s native confirmation says a synced table was "added through the inbox" (T9.7's review, finding 4): it names the source, as T9.8's saved maps require. Its warning that Delego cannot vouch for the content is right and stays. Until T9.9, no form in the window adds a source, though the release WebView may already call `source_add`, completed only in the native confirmation.
+- **T9.9:**
+  - the window's "Add a source…" form sends `source_add`, whose command and native confirmation already exist;
+  - the form lets the person choose the repository's root, which ADR-036 (1) allows and `ctl` and Core accept as `""` (T9.7's review, finding 5). Q8 refuses an empty field from the window, so the form chooses the root explicitly, and the native confirmation names it plainly;
+  - a synced document is tainted, so the views call it `from_inbox` and Library and Related say "added through the inbox" (T9.7's review, finding 4); they name the source instead;
+  - Library's lists name a document by its last path part (`library.rs`, `reports.rs`, `relations.rs`, `knowledge.rs`), with no source;
+  - the window test covers the confirmed path from the real desktop. Here the engine's tests cover `ctl` in development builds, and the security test its refusal in release builds.
 
 ## T9.8 — The knowledge layer after a sync
 

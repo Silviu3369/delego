@@ -189,6 +189,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "backup"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
+# M9 T9.7: sources that sync, through ctl, on the fake repository; `wait` holds a sync.
+[[test]]
+name = "sources"
+required-features = ["dev-approvals", "dev-fakes", "failpoints"]
+
 # M7 T7.11: diagnostics through ctl; none of a credential, a document, a model answer or a path.
 [[test]]
 name = "diagnostics"

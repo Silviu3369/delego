@@ -14,6 +14,13 @@
 //!   only after its last run FAILED, only once per attempt, and never once a later firing of
 //!   the routine created a task.
 //! - The scheduler's mark (`considered_until`) only moves forward.
+//! - A version either creates an agent's task or syncs a source instead (M9 T9.7; ADR-036,
+//!   10), never both and never neither: one that syncs names no agent, goal or task, tries
+//!   nothing again, reads no inbox and uses no tool, and its source is an active one of the
+//!   workspace when it is written and when it is enabled. A firing of it that runs begins the
+//!   sync, its row committed with the firing in the same transaction; it is an overlap while a
+//!   sync of the source runs, and refused while the source cannot sync, so it sends nothing.
+//!   Such a firing creates no task, and a firing of an agent's version begins no sync.
 //! - For a version that reads the inbox's new files (M5 T5.10), what is no longer new
 //!   (`inbox_seen`) is taken when it is enabled and extended, in the transaction that records a
 //!   firing, by the files that firing named: a file is named once per content.
@@ -27,7 +34,8 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::plans::StepTool;
 use crate::runs::{NewRun, insert_run};
-use delego_domain::{EventId, RoutineId, RunId, Timestamp, WorkspaceId};
+use crate::sync_sources::{NotBegun, SyncStart, SyncStartedBy, active_source, begin_in, may_begin};
+use delego_domain::{EventId, RoutineId, RunId, SyncId, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
@@ -87,13 +95,14 @@ impl RoutineStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoutineFields {
     pub name: String,
+    /// The agent whose task each firing creates; empty for a version that syncs a source.
     pub agent_id: String,
-    /// The agent's version the person saw when this version was written.
+    /// The agent's version the person saw when this version was written; 0 for one that syncs.
     pub agent_version: u32,
-    /// The goal of each firing's task.
+    /// The goal of each firing's task; empty for a version that syncs.
     pub goal: String,
     /// `{"config": {...}, "acceptance": ...}`: the person's choices for each firing's task, as
-    /// Core accepted them.
+    /// Core accepted them; `null` for a version that syncs.
     pub task: Value,
     /// `{"every": "day"|"week", "on"?, "at": "HH:MM"}`, parsed by Core.
     pub trigger: Value,
@@ -110,6 +119,9 @@ pub struct RoutineFields {
     /// independent review, 28 Nov 2026): what its native confirmation shows, and all a firing
     /// may use. Empty for a version written before Delego recorded them: Core then holds it.
     pub tools: Vec<StepTool>,
+    /// The source each firing syncs instead of creating a task (M9 T9.7; ADR-036, 10), a
+    /// `SyncSourceId`; `None` for a version that creates an agent's task.
+    pub sync_source_id: Option<String>,
 }
 
 /// One version of a routine, as stored.
@@ -208,6 +220,23 @@ pub struct FiringRecord {
     pub attempts: u32,
     /// When the next retry is due.
     pub retry_at: Option<i64>,
+    /// The sync it began, for a version that syncs a source (M9 T9.7).
+    pub sync_id: Option<String>,
+}
+
+/// What a firing that runs of a version that syncs a source became (M9 T9.7).
+#[derive(Debug)]
+pub enum SyncFiring {
+    /// This instant of this version was decided before: nothing was written.
+    Decided,
+    /// The sync began, recorded with the firing in one transaction: Core now reads. Boxed:
+    /// the source and its last state are much larger than the other outcomes.
+    Began(Box<SyncStart>),
+    /// A sync of the source was running: recorded as `OVERLAP`, and no sync began.
+    Overlap,
+    /// The sync could not begin: recorded as `REFUSED` with `reason`, and nothing is sent.
+    /// `for_good` when the source or its account was removed: the version never syncs again.
+    Refused { reason: String, for_good: bool },
 }
 
 fn invalid(reason: impl Into<String>) -> LedgerError {
@@ -231,11 +260,10 @@ fn text_field(what: &str, value: &str, max: usize, lines: bool) -> Result<(), Le
 
 fn check_fields(fields: &RoutineFields) -> Result<(), LedgerError> {
     text_field("name", &fields.name, ROUTINE_NAME_MAX_CHARS, false)?;
-    text_field("goal", &fields.goal, ROUTINE_GOAL_MAX_CHARS, true)?;
-    text_field("agent", &fields.agent_id, 128, false)?;
     text_field("time zone", &fields.time_zone, 64, false)?;
-    if fields.agent_version == 0 {
-        return Err(invalid("a routine names its agent's version, from 1"));
+    match &fields.sync_source_id {
+        Some(source) => check_sync(fields, source)?,
+        None => check_task(fields)?,
     }
     if !["SKIP", "LATEST_ONCE"].contains(&fields.missed.as_str()) {
         return Err(invalid(
@@ -247,9 +275,6 @@ fn check_fields(fields: &RoutineFields) -> Result<(), LedgerError> {
             "a routine tries a failed task again at most {ROUTINE_RETRIES_MAX} times"
         )));
     }
-    if !fields.task.get("config").is_some_and(Value::is_object) {
-        return Err(invalid("a routine's task has a `config` object"));
-    }
     if !fields.trigger.is_object() {
         return Err(invalid("a routine's trigger is an object"));
     }
@@ -259,10 +284,43 @@ fn check_fields(fields: &RoutineFields) -> Result<(), LedgerError> {
     Ok(())
 }
 
+/// A version that creates an agent's task names the agent, its version, the goal and the task.
+fn check_task(fields: &RoutineFields) -> Result<(), LedgerError> {
+    text_field("goal", &fields.goal, ROUTINE_GOAL_MAX_CHARS, true)?;
+    text_field("agent", &fields.agent_id, 128, false)?;
+    if fields.agent_version == 0 {
+        return Err(invalid("a routine names its agent's version, from 1"));
+    }
+    if !fields.task.get("config").is_some_and(Value::is_object) {
+        return Err(invalid("a routine's task has a `config` object"));
+    }
+    Ok(())
+}
+
+/// A version that syncs a source names nothing of a task (ADR-036, 10): no agent, goal or task,
+/// no retry (Delego tries no sync again by itself), no inbox and no tool.
+fn check_sync(fields: &RoutineFields, source: &str) -> Result<(), LedgerError> {
+    text_field("source", source, 128, false)?;
+    let nothing_of_a_task = fields.agent_id.is_empty()
+        && fields.agent_version == 0
+        && fields.goal.is_empty()
+        && fields.task.is_null()
+        && fields.retries == 0
+        && fields.inbox.is_none()
+        && fields.tools.is_empty();
+    if !nothing_of_a_task {
+        return Err(invalid(
+            "a routine that syncs a source names no agent, goal or task, tries nothing again, \
+             reads no inbox and uses no tool",
+        ));
+    }
+    Ok(())
+}
+
 const COLUMNS: &str = "id, version, workspace_id, name, agent_id, agent_version, goal, task_json, \
                        trigger_json, time_zone, missed, retries, status, status_reason, \
                        enabled_by, enabled_at, considered_until, created_at, inbox, \
-                       inbox_seen_json, tools_json";
+                       inbox_seen_json, tools_json, sync_source_id";
 
 fn bad(what: &str) -> delego_storage::rusqlite::Error {
     delego_storage::rusqlite::Error::InvalidColumnType(
@@ -273,9 +331,13 @@ fn bad(what: &str) -> delego_storage::rusqlite::Error {
 }
 
 fn read_routine(row: &Row<'_>) -> Result<RoutineRecord, delego_storage::rusqlite::Error> {
+    // A version that syncs a source holds no agent, goal or task (migration 0039): read as
+    // empty, which `check_sync` requires of it.
     let json = |index: usize, what: &str| -> Result<Value, delego_storage::rusqlite::Error> {
-        let text: String = row.get(index)?;
-        serde_json::from_str(&text).map_err(|_| bad(what))
+        match row.get::<_, Option<String>>(index)? {
+            Some(text) => serde_json::from_str(&text).map_err(|_| bad(what)),
+            None => Ok(Value::Null),
+        }
     };
     let status: String = row.get(12)?;
     Ok(RoutineRecord {
@@ -284,9 +346,9 @@ fn read_routine(row: &Row<'_>) -> Result<RoutineRecord, delego_storage::rusqlite
         workspace_id: row.get(2)?,
         fields: RoutineFields {
             name: row.get(3)?,
-            agent_id: row.get(4)?,
-            agent_version: row.get(5)?,
-            goal: row.get(6)?,
+            agent_id: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            agent_version: row.get::<_, Option<u32>>(5)?.unwrap_or_default(),
+            goal: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
             task: json(7, "task_json")?,
             trigger: json(8, "trigger_json")?,
             time_zone: row.get(9)?,
@@ -297,6 +359,7 @@ fn read_routine(row: &Row<'_>) -> Result<RoutineRecord, delego_storage::rusqlite
                 Some(text) => serde_json::from_str(&text).map_err(|_| bad("tools_json"))?,
                 None => Vec::new(),
             },
+            sync_source_id: row.get(21)?,
         },
         status: RoutineStatus::parse(&status).ok_or_else(|| bad("status"))?,
         status_reason: row.get(13)?,
@@ -368,6 +431,7 @@ fn payload(record: &RoutineRecord) -> Value {
         "retries": record.fields.retries,
         "inbox": record.fields.inbox,
         "tools": record.fields.tools,
+        "sync_source_id": record.fields.sync_source_id,
     })
 }
 
@@ -379,28 +443,35 @@ fn insert(
     fields: &RoutineFields,
     now: Timestamp,
 ) -> Result<(), LedgerError> {
+    // A version that syncs names an active source of this workspace, and stores none of a task.
+    let syncs = match &fields.sync_source_id {
+        Some(source) => Some(active_source(tx, workspace, source)?.id),
+        None => None,
+    };
+    let task = |value: String| syncs.is_none().then_some(value);
     tx.execute(
         "INSERT INTO routines (id, version, workspace_id, name, agent_id, agent_version, goal,
                                task_json, trigger_json, time_zone, overlap, missed, retries,
-                               inbox, status, created_at, tools_json)
+                               inbox, status, created_at, tools_json, sync_source_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'SKIP', ?11, ?12, ?13, 'DRAFT', ?14,
-                 ?15)",
+                 ?15, ?16)",
         params![
             id,
             version,
             workspace.to_string(),
             fields.name,
-            fields.agent_id,
-            fields.agent_version,
-            fields.goal,
-            fields.task.to_string(),
+            task(fields.agent_id.clone()),
+            syncs.is_none().then_some(fields.agent_version),
+            task(fields.goal.clone()),
+            task(fields.task.to_string()),
             fields.trigger.to_string(),
             fields.time_zone,
             fields.missed,
             fields.retries,
             fields.inbox,
             now.unix_millis(),
-            serde_json::to_string(&fields.tools).map_err(|_| invalid("a routine's tools"))?
+            serde_json::to_string(&fields.tools).map_err(|_| invalid("a routine's tools"))?,
+            syncs
         ],
     )?;
     Ok(())
@@ -504,6 +575,14 @@ pub fn enable_routine(
         if latest.fields.inbox.is_some() != inbox_seen.is_some() {
             return Err(invalid(
                 "a version that reads the inbox's new files is enabled with what the inbox holds",
+            ));
+        }
+        // A version that syncs is enabled only while its source may sync (ADR-036, 10 and 12).
+        if let Some(source) = &latest.fields.sync_source_id
+            && active_source(tx, workspace, source)?.account_removed
+        {
+            return Err(invalid(
+                "this routine's source no longer syncs: its account was removed",
             ));
         }
         tx.execute(
@@ -678,25 +757,13 @@ pub fn record_firing(
     }
     let [run_event, fired_event] = events;
     database.writer().transact(move |tx| {
-        let enabled: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM routines WHERE id = ?1 AND version = ?2
-                            AND workspace_id = ?3 AND status = 'ENABLED')",
-            params![firing.routine_id, firing.version, workspace.to_string()],
-            |row| row.get(0),
-        )?;
-        if !enabled {
-            return Err(invalid(format!(
-                "routine `{}` version {} is not enabled",
-                firing.routine_id, firing.version
-            )));
+        let syncs = enabled_version(tx, workspace, &firing)?;
+        if syncs.is_some() && run.is_some() {
+            return Err(invalid(
+                "a firing of a routine that syncs a source creates no task",
+            ));
         }
-        let decided: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM routine_firings
-                            WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3)",
-            params![firing.routine_id, firing.version, firing.scheduled_at],
-            |row| row.get(0),
-        )?;
-        if decided {
+        if decided(tx, &firing)? {
             return Ok(false);
         }
         let (task, attempts) = match &run {
@@ -743,6 +810,133 @@ pub fn record_firing(
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, fired_event, stream, "routine.fired", &body, now)?;
         Ok(true)
+    })
+}
+
+/// The source the firing's version syncs, `None` for an agent's version. Only an ENABLED version
+/// of the workspace fires, checked in the transaction that records the firing.
+fn enabled_version(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    firing: &Firing,
+) -> Result<Option<String>, LedgerError> {
+    let found: Option<Option<String>> = tx
+        .query_row(
+            "SELECT sync_source_id FROM routines WHERE id = ?1 AND version = ?2
+             AND workspace_id = ?3 AND status = 'ENABLED'",
+            params![firing.routine_id, firing.version, workspace.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    found.ok_or_else(|| {
+        invalid(format!(
+            "routine `{}` version {} is not enabled",
+            firing.routine_id, firing.version
+        ))
+    })
+}
+
+/// Whether this instant of this version was decided already.
+fn decided(tx: &Transaction<'_>, firing: &Firing) -> Result<bool, LedgerError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM routine_firings
+                        WHERE routine_id = ?1 AND version = ?2 AND scheduled_at = ?3)",
+        params![firing.routine_id, firing.version, firing.scheduled_at],
+        |row| row.get(0),
+    )?)
+}
+
+/// Records a firing that runs (ON_TIME or LATE) of a version that syncs a source, with the event
+/// `routine.fired` (M9 T9.7; ADR-036, 10): its sync begins in the same transaction, as
+/// `begin_sync` would begin it, with `sync`. While a sync of the source runs the firing is an
+/// `OVERLAP`; while the source cannot sync (its account waits or the service asked to wait, or
+/// it or its account was removed) it is `REFUSED` with the reason. Neither sends anything, and
+/// neither is tried again. A firing that does not run (MISSED) is recorded with
+/// [`record_firing`], as for any version.
+pub fn record_sync_firing(
+    database: &Database,
+    workspace: WorkspaceId,
+    firing: Firing,
+    sync: SyncId,
+    events: [EventId; 2],
+    now: Timestamp,
+) -> Result<SyncFiring, LedgerError> {
+    if !firing.outcome.creates_task() {
+        return Err(invalid(
+            "only a firing on time or late begins a sync; record the others as any firing",
+        ));
+    }
+    let [sync_event, fired_event] = events;
+    database.writer().transact(move |tx| {
+        let source = enabled_version(tx, workspace, &firing)?
+            .ok_or_else(|| invalid("this routine creates tasks: its firing begins no sync"))?;
+        if decided(tx, &firing)? {
+            return Ok(SyncFiring::Decided);
+        }
+        let (outcome, reason, began) = match may_begin(tx, workspace, &source, now)? {
+            Ok(record) => {
+                let start = begin_in(
+                    tx,
+                    workspace,
+                    record,
+                    sync,
+                    SyncStartedBy::Routine,
+                    sync_event,
+                    now,
+                )?;
+                (firing.outcome, None, SyncFiring::Began(Box::new(start)))
+            }
+            Err(NotBegun::Running) => {
+                let reason = "a sync of this source was already running".to_string();
+                (FiringOutcome::Overlap, Some(reason), SyncFiring::Overlap)
+            }
+            Err(not_begun) => {
+                let for_good = matches!(not_begun, NotBegun::Unknown | NotBegun::AccountRemoved);
+                let reason = match not_begun {
+                    NotBegun::Unknown => "its source was removed: it no longer syncs".to_string(),
+                    other => other.into_error().to_string(),
+                };
+                let refused = SyncFiring::Refused {
+                    reason: reason.clone(),
+                    for_good,
+                };
+                (FiringOutcome::Refused, Some(reason), refused)
+            }
+        };
+        let sync_id = match &began {
+            SyncFiring::Began(start) => Some(start.sync.id.clone()),
+            _ => None,
+        };
+        tx.execute(
+            "INSERT INTO routine_firings (routine_id, version, scheduled_at, local_time, outcome,
+                                          reason, inputs_json, attempts, decided_at, sync_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', 0, ?7, ?8)",
+            params![
+                firing.routine_id,
+                firing.version,
+                firing.scheduled_at,
+                firing.local_time,
+                outcome.as_str(),
+                reason,
+                firing.decided_at,
+                sync_id
+            ],
+        )?;
+        let body = json!({
+            "routine_id": firing.routine_id,
+            "version": firing.version,
+            "scheduled_at": firing.scheduled_at,
+            "local_time": firing.local_time,
+            "outcome": outcome.as_str(),
+            "reason": reason,
+            "inputs": [],
+            "task_id": null,
+            "run_id": null,
+            "sync_id": sync_id,
+        });
+        let stream = StreamId::Workspace(workspace);
+        append_with_payload(tx, fired_event, stream, "routine.fired", &body, now)?;
+        Ok(began)
     })
 }
 
@@ -799,7 +993,7 @@ pub fn firings(
 ) -> Result<Vec<FiringRecord>, LedgerError> {
     let mut statement = connection.prepare(
         "SELECT f.routine_id, f.version, f.scheduled_at, f.local_time, f.outcome, f.reason,
-                f.decided_at, f.task_id, f.attempts, f.retry_at, f.inputs_json
+                f.decided_at, f.task_id, f.attempts, f.retry_at, f.inputs_json, f.sync_id
          FROM routine_firings f JOIN routines r ON r.id = f.routine_id AND r.version = f.version
          WHERE f.routine_id = ?1 AND r.workspace_id = ?2
          ORDER BY f.scheduled_at DESC, f.version DESC LIMIT ?3",
@@ -823,12 +1017,13 @@ pub fn firings(
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, u32>(8)?,
                 row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<String>>(11)?,
             ))
         },
     )?;
     let mut found = Vec::new();
     for row in rows {
-        let (firing, task_id, attempts, retry_at) = row?;
+        let (firing, task_id, attempts, retry_at, sync_id) = row?;
         let runs = match &task_id {
             Some(task) => runs_of(connection, task)?,
             None => Vec::new(),
@@ -840,6 +1035,7 @@ pub fn firings(
             task_id,
             attempts,
             retry_at,
+            sync_id,
         });
     }
     Ok(found)

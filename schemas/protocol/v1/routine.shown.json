@@ -61,6 +61,13 @@
           "format": "int64",
           "type": "integer"
         },
+        "sync_id": {
+          "description": "The sync it began, for a routine that syncs a source (M9 T9.7).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "task_id": {
           "type": [
             "string",
@@ -197,6 +204,13 @@
           "type": "string"
         },
         "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sync_source_id": {
+          "description": "The source each firing syncs instead of creating a task (M9 T9.7): its agent is then\nempty, at version 0, and its goal empty.",
           "type": [
             "string",
             "null"

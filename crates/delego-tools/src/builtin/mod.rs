@@ -53,9 +53,10 @@ pub use source::SourceRead;
 
 use crate::tool::{BoxFuture, Tool, ToolDescriptor, ToolFailure, ToolOutcome, ToolRun};
 use delego_artifacts::store::ContentStore;
-use delego_domain::{Clock, DataClass, SideEffectClass};
+use delego_domain::{Clock, DataClass, SideEffectClass, WorkspaceId};
 use delego_retrieval::Scope;
 use delego_storage::Database;
+use delego_storage::rusqlite::Connection;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -150,15 +151,23 @@ fn scope_of(run: ToolRun) -> Scope {
 /// local path reaches a model. A document's `file:<path>` becomes `file:<its file name>`, as the
 /// WebView gets it (`shell::for_webview`), so neither the folders nor the Windows user name in
 /// them leave the computer with a model call; the full path stays in the local record of the
-/// source (Silviu, 25 Nov 2026). Any other origin (`web:…`) is given as it is.
-fn origin_for_model(origin: &str) -> String {
-    match origin.strip_prefix("file:") {
-        Some(path) => {
-            let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-            format!("file:{name}")
-        }
-        None => origin.to_string(),
+/// source (Silviu, 25 Nov 2026). A synced document's `sync:<source id>/<path>` becomes
+/// `sync:<the source's name>/<path>`, the path in the source's folder (ADR-036, 7, M9 T9.7): the
+/// name the person gave, never the id; `sync:<path>` if the source cannot be read. Any other
+/// origin (`web:…`) is given as it is.
+fn origin_for_model(reader: &Connection, workspace: WorkspaceId, origin: &str) -> String {
+    if let Some(path) = origin.strip_prefix("file:") {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        return format!("file:{name}");
     }
+    if let Some(synced) = origin.strip_prefix("sync:") {
+        let (source, path) = synced.split_once('/').unwrap_or(("", synced));
+        return match delego_ledger::sync_sources::sync_source(reader, workspace, source) {
+            Ok(Some(record)) => format!("sync:{}/{path}", record.name),
+            _ => format!("sync:{path}"),
+        };
+    }
+    origin.to_string()
 }
 
 /// Runs `work` on a blocking thread. If the thread dies, the call ends with `crashed`: a read

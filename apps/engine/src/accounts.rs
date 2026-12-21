@@ -139,14 +139,8 @@ pub fn remove(
     remove: &AccountRemove,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
-    let account = ledger::remove_account(
-        database,
-        workspace,
-        &remove.account_id,
-        EventId::new(&mut SystemIds),
-        now,
-    )
-    .map_err(refusal)?;
+    let account = ledger::remove_account(database, workspace, &remove.account_id, SystemIds, now)
+        .map_err(refusal)?;
     let (token_deleted, token_problem) =
         match credentials.delete(&CredentialRef::new(account.credential_ref.clone())) {
             Ok(deleted) => (deleted, None),
