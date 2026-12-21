@@ -688,6 +688,10 @@ pub struct PersonDecision<'a> {
     pub by: &'a str,
     /// The ids of the removals shown ([`DocumentRemoved::removal_id`]).
     pub removals: &'a [String],
+    /// The newer versions of documents shown, each a document's newest version (a source id),
+    /// as the item's `newer_versions` named them (M9 T9.8): the decision covers those and no
+    /// other, compared by version, never by time.
+    pub newer_versions: &'a [String],
 }
 
 /// What the person decides on, as `removals_seen` names it: by its id across its versions, which

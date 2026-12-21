@@ -841,6 +841,79 @@ fn sync_of(
         .transpose()
 }
 
+/// A document a sync added, changed or found again (M9 T9.8): the version it kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncedDocument {
+    pub source_id: String,
+    /// Its path in the source's folder.
+    pub path: String,
+    pub version: u32,
+}
+
+/// What an ended sync added, changed or found again (M9 T9.8), as a plan's fan-out takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncDocuments {
+    pub sync: SyncRecord,
+    pub source: SyncSourceRecord,
+    /// By path, one each.
+    pub documents: Vec<SyncedDocument>,
+}
+
+/// The documents sync `id` of `workspace` added, changed or found again (M9 T9.8; Silviu, 21 Dec
+/// 2026), by path, each the version it kept, and not one it removed. Refused: another
+/// workspace's sync, as one that does not exist, and a running one. Invariant: an ended sync's
+/// changes never change, and nothing else is read, so a plan's start reads exactly the list its
+/// confirmation showed. A document removed since stays listed: a run that reads it finds it
+/// removed (ADR-036, 7).
+pub fn sync_documents(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: &str,
+) -> Result<SyncDocuments, LedgerError> {
+    let Some(sync) = sync_of(connection, workspace, id)? else {
+        return Err(invalid("no such sync in this workspace"));
+    };
+    if sync.status == SyncStatus::Running {
+        return Err(invalid(format!(
+            "sync {} of its source is still running: name it once it has ended",
+            sync.number
+        )));
+    }
+    let Some(source) = sync_source(connection, workspace, &sync.sync_source_id)? else {
+        return Err(invalid("no such sync in this workspace"));
+    };
+    // A file back with other content has two changes: one document, its version then.
+    let mut statement = connection.prepare(
+        "SELECT c.path, c.source_id, MAX(s.version) FROM sync_changes c
+         JOIN sources s ON s.id = c.source_id AND s.workspace_id = ?2
+         WHERE c.sync_id = ?1 AND c.change IN ('NEW', 'VERSION', 'BACK')
+         GROUP BY c.path ORDER BY c.path",
+    )?;
+    let documents = statement
+        .query_map(params![id, workspace.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?
+        .map(|row| {
+            let (path, source_id, version) = row?;
+            Ok(SyncedDocument {
+                path,
+                source_id,
+                version: u32::try_from(version)
+                    .map_err(|_| invalid("stored sync record: a version"))?,
+            })
+        })
+        .collect::<Result<Vec<_>, LedgerError>>()?;
+    Ok(SyncDocuments {
+        sync,
+        source,
+        documents,
+    })
+}
+
 /// The syncs of source `source` of `workspace`, the latest first, at most `limit`.
 pub fn syncs(
     connection: &Connection,

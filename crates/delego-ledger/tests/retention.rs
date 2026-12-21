@@ -992,6 +992,7 @@ fn a_plan_runs_notes_and_its_steps_content_go_only_once_it_ended() {
     let user = PersonDecision {
         by: "user",
         removals: &[],
+        newer_versions: &[],
     };
     keep_memory(&database, workspace, &kept.id, user, None, event(), NOW).expect("keep");
     let reader = || database.reader().expect("reader");

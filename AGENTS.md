@@ -88,7 +88,7 @@ cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <b
 #   (release builds add one in the desktop's native confirmation); source list | show <id> | sync <id> | remove <id>
 #   (a development Core reads the repository's address from DELEGO_DEV_REPOSITORY_API; a routine file with "sync_source_id" and no agent syncs that source at each firing)
 # routines (M5 T5.9): routine add <file> | update <id> <file> | list | show <id> | disable <id>; routine enable <id> <version> needs --features dev-approvals
-# plans (M6 T6.1): plan add <file> | update <id> <file> | list | show <id> | detail <run> (M6 T6.5: its notes, issues, moves) | stop <run> | retry <run> <step>; plan run <id> <version> needs --features dev-approvals
+# plans (M6 T6.1): plan add <file> | update <id> <file> | list | show <id> | detail <run> (M6 T6.5: its notes, issues, moves) | stop <run> | retry <run> <step> | items <id> <version> --sync <sync> (M9 T9.8: what a fan-out from that sync is given); plan run <id> <version> [--sync <sync>] needs --features dev-approvals
 #   plan propose <run> [--provider <p> --model <m>] (M6 T6.7: saves a planning agent's run's proposal as a draft; --model-script <file> with dev-fakes)
 #   (release builds start a plan in the desktop's native confirmation, M6 T6.5; events verify <plan-run> checks a plan run's own chain)
 #   (release builds enable in the desktop's native confirmation; a development Core reads a test clock from <data-dir>\dev-clock;
@@ -106,11 +106,11 @@ cargo run -p delego-engine -- --role restore --data-dir <empty folder> --from <b
 #   (M8 T8.5) knowledge schema add <file> | schema enable <digest>; knowledge preview <document> [<map file>] (what an import makes and refuses);
 #   knowledge import <document> <map file> needs --features dev-approvals (release builds import in the desktop's native confirmation); a map file is {"maps":[{"from":{"column","kind"},"to":{...},"relation"}]}
 #   (M8 T8.7) knowledge entities [--kind <k>] [--offset N] (500 a page) | review (what waits: proposals, looks, merge proposals) | related --document <source> | --run <run>
-#   | decision confirm <ids...> | decision look <ids...> --newer <version>... | decision correct <id> --kind <k> --from <e> --to <e> | decision merge --kept <e> --merged <e> [--proposal <id>] (Core's preview and digest; writes nothing)
-#   | reject <id> | merge-undo <merged> | merge-reject <proposal>; confirm <ids...> | look <ids...> --newer <version>... (the newer versions review shows) | correct <id> <kind> <from> <to> | merge <kept> <merged> [--proposal <id>] need --features dev-approvals
+#   | decision confirm <ids...> | decision look <ids...> --newer <version>... | decision correct <id> --kind <k> --from <e> --to <e> (M9 T9.8: confirm, look and correct also [--newer <version>...] [--removed <removal>...], as review shows them) | decision merge --kept <e> --merged <e> [--proposal <id>] (Core's preview and digest; writes nothing)
+#   | reject <id> | merge-undo <merged> | merge-reject <proposal>; confirm <ids...> | look <ids...> --newer <version>... (the newer versions review shows; M9 T9.8: --removed <removal>... too, also for confirm and correct) | correct <id> <kind> <from> <to> | merge <kept> <merged> [--proposal <id>] need --features dev-approvals
 #   (release builds complete them in the desktop's native confirmation, Library -> Knowledge)
 #   (M8 T8.8) runs read the entity layer through graph.neighbours and graph.impact (R1); the first-party skill impact-analysis answers from Core's chain; run check refuses any difference
-# memory (M5 T5.7): memory list | reject <id> | from-note <plan-run> <n> (M6 T6.8: a step's observation, proposed); memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] need --features dev-approvals
+# memory (M5 T5.7): memory list | reject <id> | from-note <plan-run> <n> (M6 T6.8: a step's observation, proposed); memory keep <id> [--expires-days N] | correct <id> <statement> [--expires-days N] (M9 T9.8: each [--newer <version>...] [--removed <removal>...], as list shows them) need --features dev-approvals
 #   (release builds keep and correct in the desktop's native confirmation, M5 T5.8)
 # agents (M5 T5.3): agent list | show <id> | add <name> --skill <id> [--role <r>] [--purpose <p>] [--tools a,b] [--provider <p> --model <m>]
 #   [--model-calls N --tool-calls N --total-tokens N --max-output-tokens N --model-attempts N] | update <id> [same, --all-tools, --clear-model] | retire <id>

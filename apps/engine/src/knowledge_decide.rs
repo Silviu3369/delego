@@ -34,7 +34,8 @@ use delego_protocol::{
     KnowledgeDecisionView, KnowledgeDocumentView, KnowledgeEntityBriefView,
     KnowledgeImportLineView, KnowledgeLook, KnowledgeMerge, KnowledgeMergeProposalRejected,
     KnowledgeMergeProposalView, KnowledgeMergeReject, KnowledgeMergeUndo, KnowledgeMerged,
-    KnowledgeReject, KnowledgeRelated, KnowledgeRelatedListing, KnowledgeReviewListing, Message,
+    KnowledgeReject, KnowledgeRelated, KnowledgeRelatedListing, KnowledgeRemovedView,
+    KnowledgeReviewListing, Message,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
@@ -225,6 +226,8 @@ pub fn review(database: &Database, workspace: WorkspaceId) -> Result<Message, Re
         .map_err(refusal)?;
     let merges = ledger::knowledge_merge_proposals(&reader, workspace, CLIENT_CEILING, LISTING_MAX)
         .map_err(refusal)?;
+    let (imports, imports_more) =
+        crate::knowledge::imports_waiting(&reader, workspace, CLIENT_CEILING, LISTING_MAX)?;
     let mut named = Named::default();
     named.relations(&reader, workspace, &proposals.items)?;
     named.relations(&reader, workspace, &looks.items)?;
@@ -244,6 +247,8 @@ pub fn review(database: &Database, workspace: WorkspaceId) -> Result<Message, Re
         merges_more: merges.more,
         entities: named.entities,
         documents: named.documents,
+        imports,
+        imports_more,
     }))
 }
 
@@ -291,20 +296,23 @@ fn change_of(preview: &KnowledgeDecisionPreview) -> Result<Message, Refusal> {
             .clone()
             .ok_or_else(|| invalid(format!("a {} names its {what}", preview.action)))
     };
-    if preview.action != "LOOK" && !preview.newer_versions.is_empty() {
-        return Err(invalid(format!(
-            "a {} names no newer versions: only a look does",
-            preview.action
-        )));
+    let marked = !preview.newer_versions.is_empty() || !preview.removals.is_empty();
+    if preview.action == "MERGE" && marked {
+        return Err(invalid(
+            "a MERGE names no newer versions or removals: only a decision on relations does",
+        ));
     }
     match preview.action.as_str() {
         "CONFIRM" => Ok(Message::KnowledgeConfirm(KnowledgeConfirm {
             relation_version_ids: preview.relation_version_ids.clone(),
+            newer_versions: preview.newer_versions.clone(),
+            removals: preview.removals.clone(),
             confirmed: None,
         })),
         "LOOK" => Ok(Message::KnowledgeLook(KnowledgeLook {
             relation_version_ids: preview.relation_version_ids.clone(),
             newer_versions: preview.newer_versions.clone(),
+            removals: preview.removals.clone(),
             confirmed: None,
         })),
         "CORRECT" => {
@@ -316,6 +324,8 @@ fn change_of(preview: &KnowledgeDecisionPreview) -> Result<Message, Refusal> {
                 kind: one(&preview.kind, "kind")?,
                 from: one(&preview.from, "first entity")?,
                 to: one(&preview.to, "second entity")?,
+                newer_versions: preview.newer_versions.clone(),
+                removals: preview.removals.clone(),
                 confirmed: None,
             }))
         }
@@ -343,6 +353,7 @@ fn preview_of(message: &Message) -> KnowledgeDecisionPreview {
         action: String::new(),
         relation_version_ids: Vec::new(),
         newer_versions: Vec::new(),
+        removals: Vec::new(),
         kind: None,
         from: None,
         to: None,
@@ -354,11 +365,14 @@ fn preview_of(message: &Message) -> KnowledgeDecisionPreview {
         Message::KnowledgeConfirm(confirm) => {
             preview.action = "CONFIRM".to_string();
             preview.relation_version_ids = confirm.relation_version_ids.clone();
+            preview.newer_versions = confirm.newer_versions.clone();
+            preview.removals = confirm.removals.clone();
         }
         Message::KnowledgeLook(look) => {
             preview.action = "LOOK".to_string();
             preview.relation_version_ids = look.relation_version_ids.clone();
             preview.newer_versions = look.newer_versions.clone();
+            preview.removals = look.removals.clone();
         }
         Message::KnowledgeCorrect(correct) => {
             preview.action = "CORRECT".to_string();
@@ -366,6 +380,8 @@ fn preview_of(message: &Message) -> KnowledgeDecisionPreview {
             preview.kind = Some(correct.kind.clone());
             preview.from = Some(correct.from.clone());
             preview.to = Some(correct.to.clone());
+            preview.newer_versions = correct.newer_versions.clone();
+            preview.removals = correct.removals.clone();
         }
         Message::KnowledgeMerge(merge) => {
             preview.action = "MERGE".to_string();
@@ -408,23 +424,117 @@ fn check_batch(ids: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The newer versions a look names: at least one, at most a batch, none twice.
-fn check_shown(ids: &[String]) -> Result<(), Refusal> {
-    if ids.is_empty() {
-        return Err(invalid("a look names the newer versions it was shown"));
+/// What decided relations need a look for now (M9 T9.8): the newer versions of their
+/// documents and the removals, each once, sorted. A decision on them shows exactly these.
+struct Marks {
+    newer: Vec<String>,
+    removals: Vec<String>,
+}
+
+impl Marks {
+    fn of(relations: &[EntityRelationRecord]) -> Marks {
+        let mut marks = Marks {
+            newer: Vec::new(),
+            removals: Vec::new(),
+        };
+        for record in relations {
+            for newer in &record.newer_versions {
+                if !marks.newer.contains(newer) {
+                    marks.newer.push(newer.clone());
+                }
+            }
+            for removal in &record.removals {
+                if !marks.removals.contains(&removal.removal_id) {
+                    marks.removals.push(removal.removal_id.clone());
+                }
+            }
+        }
+        marks.newer.sort();
+        marks.removals.sort();
+        marks
     }
+}
+
+/// The newer versions or removals a decision names: at most a batch of each, none twice.
+fn check_shown(ids: &[String], what: &str) -> Result<(), Refusal> {
     if ids.len() > ledger::CONFIRM_BATCH_MAX {
         return Err(invalid(format!(
-            "a look names at most {} newer versions",
+            "a decision names at most {} {what}",
             ledger::CONFIRM_BATCH_MAX
         )));
     }
     for (index, id) in ids.iter().enumerate() {
         if ids[..index].contains(id) {
-            return Err(invalid("a look names the same newer version twice"));
+            return Err(invalid(format!(
+                "a decision names the same one of {what} twice"
+            )));
         }
     }
     Ok(())
+}
+
+/// That a decision on `relations` names exactly the newer versions and removals they need a
+/// look for now (M9 T9.8).
+///
+/// Invariant (independent review of T8.7, finding 1; T9.5's independent review, finding 2):
+/// the confirmation shows what the decision will cover, and the decision covers only what it
+/// names, so a document changed or removed since the window read the relations refuses it.
+fn check_marks(
+    relations: &[EntityRelationRecord],
+    newer_versions: &[String],
+    removals: &[String],
+) -> Result<Marks, Refusal> {
+    check_shown(newer_versions, "newer versions")?;
+    check_shown(removals, "removals")?;
+    let needed = Marks::of(relations);
+    let (mut newer, mut gone) = (newer_versions.to_vec(), removals.to_vec());
+    newer.sort();
+    gone.sort();
+    if newer != needed.newer || gone != needed.removals {
+        return Err(invalid(
+            "the documents these relations rest on changed since the window read them: look again",
+        ));
+    }
+    Ok(needed)
+}
+
+/// The newer versions and the removed documents `marks` names, as the confirmation shows them:
+/// each by the document version `named` knows, the removed ones with their reasons.
+fn show_marks(
+    view: &mut KnowledgeDecisionView,
+    named: &Named,
+    relations: &[EntityRelationRecord],
+    marks: &Marks,
+) {
+    for source_id in &marks.newer {
+        if let Some(document) = named
+            .documents
+            .iter()
+            .find(|known| &known.source_id == source_id)
+        {
+            view.newer.push(document.clone());
+        }
+    }
+    for removal_id in &marks.removals {
+        let removal = relations
+            .iter()
+            .flat_map(|record| record.removals.iter())
+            .find(|removal| &removal.removal_id == removal_id);
+        let Some(removal) = removal else {
+            continue;
+        };
+        if let Some(document) = named
+            .documents
+            .iter()
+            .find(|known| known.source_id == removal.source_id)
+        {
+            view.removed.push(KnowledgeRemovedView {
+                removal_id: removal.removal_id.clone(),
+                reason: removal.reason.as_str().to_string(),
+                document: document.clone(),
+            });
+        }
+    }
 }
 
 /// Relation version `id` of `workspace`, as a client may see it.
@@ -502,6 +612,8 @@ pub fn decision_preview(
         merged: None,
         tainted: 0,
         data_class: DataClass::Public.as_str().to_string(),
+        newer: Vec::new(),
+        removed: Vec::new(),
         digest: digest_of(&change),
     };
     match &change {
@@ -600,8 +712,10 @@ fn confirm_preview(
         check_kind(reader, workspace, &record.kind, &from, &to)?;
         relations.push(record);
     }
+    let marks = check_marks(&relations, &confirm.newer_versions, &confirm.removals)?;
     let mut named = Named::default();
     named.relations(reader, workspace, &relations)?;
+    show_marks(view, &named, &relations, &marks);
     let confirmed_with =
         ledger::knowledge_entities_confirmed_with(reader, workspace, &confirm.relation_version_ids)
             .map_err(refusal)?;
@@ -617,12 +731,13 @@ fn confirm_preview(
     Ok(())
 }
 
-/// LOOK: decided relations whose documents have newer versions, said to still hold against
-/// them.
+/// LOOK: decided relations whose documents have newer versions, or are removed, said to still
+/// hold against them.
 ///
-/// Invariant (independent review of T8.7, finding 1): the newer versions the look names are
-/// exactly those its relations need a look for now, so its confirmation shows what the look
-/// will clear; a version added since the window read them refuses it.
+/// Invariant (independent review of T8.7, finding 1): the newer versions and removals the look
+/// names are exactly those its relations need a look for now (M9 T9.8: removals too), so its
+/// confirmation shows what the look will clear; one added since the window read them refuses
+/// it.
 fn look_preview(
     reader: &Connection,
     workspace: WorkspaceId,
@@ -630,9 +745,12 @@ fn look_preview(
     view: &mut KnowledgeDecisionView,
 ) -> Result<(), Refusal> {
     check_batch(&look.relation_version_ids)?;
-    check_shown(&look.newer_versions)?;
+    if look.newer_versions.is_empty() && look.removals.is_empty() {
+        return Err(invalid(
+            "a look names the newer versions, or the removals, it was shown",
+        ));
+    }
     let mut relations = Vec::new();
-    let mut needed: Vec<String> = Vec::new();
     for id in &look.relation_version_ids {
         let record = version(reader, workspace, id)?;
         if record.status != RelationStatus::Current {
@@ -645,27 +763,16 @@ fn look_preview(
                 "`{id}` is a proposal: confirm, correct or reject it"
             )));
         }
-        if record.newer_versions.is_empty() {
+        if !record.needs_look {
             return Err(invalid(format!("`{id}` needs no look")));
-        }
-        for newer in &record.newer_versions {
-            if !needed.contains(newer) {
-                needed.push(newer.clone());
-            }
         }
         relations.push(record);
     }
-    let mut shown = look.newer_versions.clone();
-    shown.sort();
-    needed.sort();
-    if shown != needed {
-        return Err(invalid(
-            "the documents these relations rest on changed since the window read them: look again",
-        ));
-    }
+    let marks = check_marks(&relations, &look.newer_versions, &look.removals)?;
     let mut named = Named::default();
     named.relations(reader, workspace, &relations)?;
-    describe(view, &named, relations, &needed);
+    show_marks(view, &named, &relations, &marks);
+    describe(view, &named, relations, &marks.newer);
     Ok(())
 }
 
@@ -703,11 +810,13 @@ fn correct_preview(
     if correct.kind == record.kind && from.entity_id == record.from && to.entity_id == record.to {
         return Err(invalid("a correction changes the kind or an end"));
     }
+    let relations = vec![record];
+    let marks = check_marks(&relations, &correct.newer_versions, &correct.removals)?;
     let mut named = Named::default();
     named.entities.push(from.clone());
     named.entities.push(to.clone());
-    let relations = vec![record];
     named.relations(reader, workspace, &relations)?;
+    show_marks(view, &named, &relations, &marks);
     view.corrected = Some(line(&named, &correct.kind, &from.entity_id, &to.entity_id));
     let documents = sources_of(&relations);
     describe(view, &named, relations, &documents);
@@ -871,8 +980,12 @@ pub fn confirm(
         workspace,
         &confirm.relation_version_ids,
         SystemIds,
-        // A confirmation shows no removal yet (M9 T9.8), so it covers none.
-        ledger::PersonDecision { by, removals: &[] },
+        // It covers the newer versions and removals its confirmation showed (M9 T9.8).
+        ledger::PersonDecision {
+            by,
+            removals: &confirm.removals,
+            newer_versions: &confirm.newer_versions,
+        },
         event(),
         now,
     )
@@ -895,9 +1008,7 @@ pub fn look(
             workspace,
             versions: look.relation_version_ids.clone(),
             newer_versions: look.newer_versions.clone(),
-            // Until a look carries the removals it shows (M9 T9.8), one that needs any is
-            // refused by the ledger, never cleared unseen.
-            removals: Vec::new(),
+            removals: look.removals.clone(),
             by: by.to_string(),
         },
         event(),
@@ -925,7 +1036,8 @@ pub fn correct(
             from: correct.from.clone(),
             to: correct.to.clone(),
             by: by.to_string(),
-            removals: Vec::new(),
+            removals: correct.removals.clone(),
+            newer_versions: correct.newer_versions.clone(),
         },
         event(),
         now,
@@ -1340,6 +1452,8 @@ mod tests {
     fn confirm(ids: &[String], confirmed: Option<Value>) -> Message {
         Message::KnowledgeConfirm(KnowledgeConfirm {
             relation_version_ids: ids.to_vec(),
+            newer_versions: Vec::new(),
+            removals: Vec::new(),
             confirmed,
         })
     }
@@ -1348,6 +1462,19 @@ mod tests {
         Message::KnowledgeLook(KnowledgeLook {
             relation_version_ids: vec![version.to_string()],
             newer_versions: vec![shown.to_string()],
+            removals: Vec::new(),
+            confirmed: None,
+        })
+    }
+
+    fn correct(f: &Fixture, newer: &[&str]) -> Message {
+        Message::KnowledgeCorrect(KnowledgeCorrect {
+            relation_version_id: f.proposals[0].clone(),
+            kind: "RUNS_ON".to_string(),
+            from: f.application.clone(),
+            to: f.servers.0.clone(),
+            newer_versions: newer.iter().map(|id| id.to_string()).collect(),
+            removals: Vec::new(),
             confirmed: None,
         })
     }
@@ -1395,6 +1522,8 @@ mod tests {
                 kind: "RUNS_ON".to_string(),
                 from: f.application.clone(),
                 to: f.servers.0.clone(),
+                newer_versions: Vec::new(),
+                removals: Vec::new(),
                 confirmed: None,
             }),
             Message::KnowledgeMerge(KnowledgeMerge {
@@ -1505,6 +1634,8 @@ mod tests {
                 kind: "RUNS_ON".to_string(),
                 from: f.servers.0.clone(),
                 to: f.servers.1.clone(),
+                newer_versions: Vec::new(),
+                removals: Vec::new(),
                 confirmed: None,
             }),
             // Two entities of two kinds.
@@ -1574,6 +1705,68 @@ mod tests {
         assert!(f.may(&now, Client::Engine, true).is_ok());
     }
 
+    /// M9 T9.8 (T9.5's independent review, finding 2): a confirmation or a correction of
+    /// proposals whose document has a newer version names exactly the newer versions they need a
+    /// look for, as a look does; its preview shows them, and its digest covers them. One that
+    /// names none, or another, is refused before the person is asked.
+    #[test]
+    fn q27_a_decision_names_exactly_the_newer_versions_its_relations_need_a_look_for() {
+        let f = fixture("decision-newer");
+        add_version(&f.database, f.workspace, "notes-v2", "file:it-notes.md", 2);
+        let unshown = confirm(&f.proposals, None);
+        assert_eq!(
+            f.may(&unshown, Client::Engine, true),
+            Err(ErrorCode::InvalidBody)
+        );
+        let shown = Message::KnowledgeConfirm(KnowledgeConfirm {
+            relation_version_ids: f.proposals.clone(),
+            newer_versions: vec!["notes-v2".to_string()],
+            removals: Vec::new(),
+            confirmed: None,
+        });
+        assert!(f.may(&shown, Client::Engine, true).is_ok());
+        assert_ne!(subject(&shown), subject(&unshown));
+        assert_eq!(
+            subject(&shown).expect("a change")["newer_versions"],
+            json!(["notes-v2"])
+        );
+        let preview =
+            decision_preview(&f.database, f.workspace, &preview_of(&shown)).expect("previewed");
+        let newer: Vec<(&str, u32)> = preview
+            .newer
+            .iter()
+            .map(|document| (document.name.as_str(), document.version))
+            .collect();
+        assert_eq!(newer, [("it-notes.md", 2)]);
+        assert!(preview.removed.is_empty());
+        // A version it does not need, or one it needs left out: refused.
+        for wrong in [&["table-v2"][..], &["notes-v2", "table-v2"][..], &[][..]] {
+            assert_eq!(
+                f.may(&correct(&f, wrong), Client::Engine, true),
+                Err(ErrorCode::InvalidBody),
+                "{wrong:?}"
+            );
+        }
+        assert!(
+            f.may(&correct(&f, &["notes-v2"]), Client::Engine, true)
+                .is_ok()
+        );
+        // A merge names none.
+        let merge = KnowledgeDecisionPreview {
+            action: "MERGE".to_string(),
+            relation_version_ids: Vec::new(),
+            newer_versions: vec!["notes-v2".to_string()],
+            removals: Vec::new(),
+            kind: None,
+            from: None,
+            to: None,
+            kept: Some(f.servers.0.clone()),
+            merged: Some(f.servers.1.clone()),
+            merge_proposal_id: None,
+        };
+        assert!(decision_preview(&f.database, f.workspace, &merge).is_err());
+    }
+
     /// A correction names entities as they are read (independent review of T8.7, finding 3):
     /// one merged into another is refused before the person is asked.
     #[test]
@@ -1598,6 +1791,8 @@ mod tests {
             kind: "RUNS_ON".to_string(),
             from: f.application.clone(),
             to: f.servers.1.clone(),
+            newer_versions: Vec::new(),
+            removals: Vec::new(),
             confirmed: None,
         });
         assert_eq!(

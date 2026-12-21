@@ -66,7 +66,8 @@ pub use knowledge_graph::{
 };
 pub use knowledge_import::{
     ChangedLine, IMPORT_FIRST_ROWS, IMPORT_MAPS_MAX, IMPORT_ROWS_MAX, IMPORT_SHOWN_MAX, ImportEnd,
-    ImportLine, ImportMap, ImportPlan, ImportRequest, RefusedRow, import_rows, preview_import,
+    ImportLine, ImportMap, ImportPlan, ImportRequest, ImportWaiting, RefusedRow, import_rows,
+    imports_waiting, preview_import,
 };
 pub use knowledge_propose::{
     KnowledgeProposal, NamedEntity, PROPOSALS_MAX, ProposalOutcome, ProposedEntity, ProposedMerge,
@@ -99,21 +100,21 @@ pub use operations::{
     propose, transition,
 };
 pub use plans::{
-    FAN_OUT_ITEM_MAX_CHARS, FanOut, ISSUE_MAX_CHARS, ITEM_MARK, ITEMS_OF_THE_PLAN, IssueRecord,
-    ItemAgain, ItemRecord, Move, MoveRecord, NOTE_MAX_CHARS, NOTES_PER_STEP_MAX, NewMove, NewNote,
-    NoteKind, NoteRecord, PERSON_OWNER, PLAN_DEADLINE_MAX_MS, PLAN_FAN_OUT_ITEMS_MAX,
-    PLAN_FAN_OUT_OUTPUTS_MAX, PLAN_ISSUES_MAX, PLAN_MODEL_CALLS_MAX, PLAN_MOVES_MAX,
-    PLAN_NAME_MAX_CHARS, PLAN_PARALLEL_MAX, PLAN_PROPOSALS_MAX, PLAN_REWORK_ROUNDS_MAX,
-    PLAN_STEPS_MAX, PLAN_TOKENS_MAX, PLAN_VERSION_MAX_BYTES, PROPOSAL_TOOL, PlanFields, PlanLimits,
-    PlanOrigin, PlanRecord, PlanRunRecord, PlanRunStatus, PlanStep, ProposalRecord,
-    REWORK_ISSUES_MAX, STEP_GOAL_MAX_CHARS, STEP_INPUTS_MAX, STEP_OUTPUTS_MAX, StepClose,
-    StepInput, StepOutput, StepRecord, StepStatus, StepTool, add_plan, add_proposed_plan,
-    ancestors_of, check_classes_at_least, check_plan, close_item, close_step, coordinator_in,
-    delay_plan_run, hidden_from_run, hold_plan_run, item_outputs, pending_proposals, plan_issues,
-    plan_moves, plan_notes, plan_proposals, plan_run, plan_runs, plan_versions, plans, post_note,
-    record_move, refuse_proposal, retry_items, retry_step, rework_item, rework_step,
-    run_coordinator_again, runnable_version, save_proposal, start_item, start_plan_run, start_step,
-    stop_plan_run, unchecked_for, update_plan,
+    FAN_OUT_ITEM_MAX_CHARS, FanOut, ISSUE_MAX_CHARS, ITEM_MARK, ITEMS_OF_A_SYNC, ITEMS_OF_THE_PLAN,
+    IssueRecord, ItemAgain, ItemRecord, Move, MoveRecord, NOTE_MAX_CHARS, NOTES_PER_STEP_MAX,
+    NewMove, NewNote, NoteKind, NoteRecord, PERSON_OWNER, PLAN_DEADLINE_MAX_MS,
+    PLAN_FAN_OUT_ITEMS_MAX, PLAN_FAN_OUT_OUTPUTS_MAX, PLAN_ISSUES_MAX, PLAN_MODEL_CALLS_MAX,
+    PLAN_MOVES_MAX, PLAN_NAME_MAX_CHARS, PLAN_PARALLEL_MAX, PLAN_PROPOSALS_MAX,
+    PLAN_REWORK_ROUNDS_MAX, PLAN_STEPS_MAX, PLAN_TOKENS_MAX, PLAN_VERSION_MAX_BYTES, PROPOSAL_TOOL,
+    PlanFields, PlanLimits, PlanOrigin, PlanRecord, PlanRunRecord, PlanRunStart, PlanRunStatus,
+    PlanStep, ProposalRecord, REWORK_ISSUES_MAX, STEP_GOAL_MAX_CHARS, STEP_INPUTS_MAX,
+    STEP_OUTPUTS_MAX, StepClose, StepInput, StepOutput, StepRecord, StepStatus, StepTool, add_plan,
+    add_proposed_plan, ancestors_of, check_classes_at_least, check_plan, close_item, close_step,
+    coordinator_in, delay_plan_run, hidden_from_run, hold_plan_run, item_outputs, items_from_sync,
+    pending_proposals, plan_issues, plan_moves, plan_notes, plan_proposals, plan_run, plan_runs,
+    plan_versions, plans, post_note, record_move, refuse_proposal, retry_items, retry_step,
+    rework_item, rework_step, run_coordinator_again, runnable_version, save_proposal, start_item,
+    start_plan_run, start_plan_run_with, start_step, stop_plan_run, unchecked_for, update_plan,
 };
 pub use preferences::{
     WATCH_KINDS, WATCHLIST_MAX, WatchItem, check_watchlist, set_watchlist, watchlist,
@@ -141,10 +142,11 @@ pub use runs::{
 };
 pub use sync_sources::{
     LeftOut, NewSyncSource, RemovedSource, SYNC_SKIPPED_LISTED, SYNC_SOURCE_NAME_MAX_CHARS,
-    SkippedFile, SyncEnd, SyncFound, SyncRecord, SyncSourceRecord, SyncStart, SyncStartedBy,
-    SyncStatus, SyncStop, SyncedState, UnderSync, account_has_new_token, add_sync_source,
-    begin_sync, check_sync_branch, check_sync_folder, close_interrupted_syncs, end_sync,
-    record_repository, remove_sync_source, sync_source, sync_sources, syncs,
+    SkippedFile, SyncDocuments, SyncEnd, SyncFound, SyncRecord, SyncSourceRecord, SyncStart,
+    SyncStartedBy, SyncStatus, SyncStop, SyncedDocument, SyncedState, UnderSync,
+    account_has_new_token, add_sync_source, begin_sync, check_sync_branch, check_sync_folder,
+    close_interrupted_syncs, end_sync, record_repository, remove_sync_source, sync_documents,
+    sync_source, sync_sources, syncs,
 };
 pub use synced_files::{
     DocumentRemoved, FileChange, KeptFile, PersonDecision, RemovalReason, SyncChangeRecord,

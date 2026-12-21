@@ -40,13 +40,19 @@
       ]
     },
     "newer_versions": {
-      "description": "`LOOK`: the newer document versions the person is shown them against.",
+      "description": "`CONFIRM`, `LOOK`, `CORRECT`: the newer document versions, and the removals, the person\nis shown the relations against (M9 T9.8): exactly those they need a look for now.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "relation_version_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "removals": {
       "items": {
         "type": "string"
       },

@@ -241,8 +241,8 @@ fn entity_json(entity: &EntityRecord) -> Value {
     })
 }
 
-/// The documents `relations` rest on and need a look for, by id: their origin and version, of
-/// the run's workspace and at most its class only.
+/// The documents `relations` rest on and need a look for (a newer version, or a removed one: M9
+/// T9.8), by id: their origin and version, of the run's workspace and at most its class only.
 fn documents_of<'a>(
     reader: &Connection,
     workspace: WorkspaceId,
@@ -258,6 +258,12 @@ fn documents_of<'a>(
                 .map(|source| source.source_id.clone()),
         );
         ids.extend(relation.newer_versions.iter().cloned());
+        ids.extend(
+            relation
+                .removals
+                .iter()
+                .map(|removal| removal.source_id.clone()),
+        );
     }
     // Each origin as a model is told it (M9 T9.7: a synced document's source by its name).
     let found =
@@ -283,8 +289,9 @@ fn document_json(documents: &BTreeMap<String, (String, u32)>, source_id: &str) -
 }
 
 /// A relation as a model is told it: its version's id (`id`), the relation across its versions,
-/// its kind and ends, its tier and status, whether it needs a look and for which newer versions,
-/// whether a task that had read untrusted content proposed it, and what it rests on.
+/// its kind and ends, its tier and status, whether it needs a look and for which newer versions
+/// or documents `removed` from their source (with why: M9 T9.8), whether a task that had read
+/// untrusted content proposed it, and what it rests on.
 fn relation_json(
     relation: &EntityRelationRecord,
     documents: &BTreeMap<String, (String, u32)>,
@@ -324,6 +331,21 @@ fn relation_json(
                 .map(|id| document_json(documents, id))
                 .collect(),
         );
+        // M9 T9.8 (ADR-036, 8): a document it rests on removed from its source, and why; only
+        // one the ledger read for the run's class, as a newer version.
+        let removed: Vec<Value> = relation
+            .removals
+            .iter()
+            .filter(|removal| documents.contains_key(&removal.source_id))
+            .map(|removal| {
+                let mut named = document_json(documents, &removal.source_id);
+                named["reason"] = json!(removal.reason.as_str());
+                named
+            })
+            .collect();
+        if !removed.is_empty() {
+            value["removed"] = Value::Array(removed);
+        }
     }
     value
 }
@@ -539,8 +561,9 @@ fn impact_json(chain: &ImpactChain, documents: &BTreeMap<String, (String, u32)>)
         "note": "Delego computed this chain from the SOURCE and CONFIRMED relations this task \
                  may read, in the directions the knowledge schema declares. Answer with exactly \
                  these affected and listed entities, relations and gaps; a relation whose \
-                 `needs_look` is true stays in the chain, marked: its source changed since. The \
-                 INFERRED relations apart are proposals the person has not confirmed.",
+                 `needs_look` is true stays in the chain, marked: its source changed since, to a \
+                 newer version or `removed` from its source. The INFERRED relations apart are \
+                 proposals the person has not confirmed.",
     })
 }
 
@@ -644,5 +667,84 @@ impl EntityLayer for RecordedGraph {
                 name: read.name,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use delego_domain::Timestamp;
+    use delego_ledger::{DocumentRemoved, KnowledgeSource, RelationStatus, RemovalReason};
+
+    fn relation(removals: Vec<DocumentRemoved>, newer: Vec<String>) -> EntityRelationRecord {
+        EntityRelationRecord {
+            id: "v1".to_string(),
+            relation_id: "r1".to_string(),
+            version: 1,
+            kind: "RUNS_ON".to_string(),
+            from: "a".to_string(),
+            to: "s".to_string(),
+            tier: Tier::Source,
+            status: RelationStatus::Current,
+            data_class: DataClass::Internal,
+            sources: vec![KnowledgeSource {
+                source_id: "d1".to_string(),
+                at: At::Row(2),
+            }],
+            proposed_by_run: None,
+            tainted: true,
+            by_person: false,
+            decided_by: None,
+            decided_at: None,
+            supersedes: None,
+            schema_digest: "ab".repeat(32),
+            created_at: Timestamp::from_unix_millis(1),
+            needs_look: !removals.is_empty() || !newer.is_empty(),
+            newer_versions: newer,
+            removals,
+        }
+    }
+
+    fn removal(source_id: &str, reason: RemovalReason) -> DocumentRemoved {
+        DocumentRemoved {
+            removal_id: format!("removal-{source_id}"),
+            source_id: source_id.to_string(),
+            reason,
+            removed_at: Timestamp::from_unix_millis(5),
+        }
+    }
+
+    /// M9 T9.8 (ADR-036, 8): a relation resting on a document removed from its source tells the
+    /// model so, with why, by the document's name and version; never a document the run may not
+    /// read, as for a newer version (independent review of T8.8, finding 2).
+    #[test]
+    fn q27_a_relation_on_a_removed_document_says_source_removed() {
+        let mut documents = BTreeMap::new();
+        documents.insert(
+            "d1".to_string(),
+            ("sync:halvren/servers.csv".to_string(), 1),
+        );
+        documents.insert("d3".to_string(), ("sync:halvren/hosts.csv".to_string(), 2));
+        let told = relation_json(
+            &relation(
+                vec![
+                    removal("d3", RemovalReason::Gone),
+                    removal("d9", RemovalReason::SourceRemoved),
+                ],
+                Vec::new(),
+            ),
+            &documents,
+        );
+        assert_eq!(told["needs_look"], json!(true));
+        assert_eq!(
+            told["removed"],
+            json!([{"source_id": "d3", "document": "sync:halvren/hosts.csv", "version": 2,
+                    "reason": "GONE"}])
+        );
+        assert!(!told.to_string().contains("d9"), "{told}");
+        // Nothing removed: nothing said.
+        let told = relation_json(&relation(Vec::new(), vec!["d3".to_string()]), &documents);
+        assert!(told.get("removed").is_none(), "{told}");
+        assert_eq!(told["newer_versions"][0]["source_id"], json!("d3"));
     }
 }

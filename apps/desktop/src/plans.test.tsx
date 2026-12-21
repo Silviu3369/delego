@@ -241,6 +241,15 @@ describe("a fan-out", () => {
     expect(text).toContain("reports/read-{n}.json of read, each item's exact version, in item order");
   });
 
+  // M9 T9.8 (independent review, finding 1): a sync's item names a repository's document, never
+  // the person's words.
+  it("shows an item a sync gave in the untrusted voice", () => {
+    const synced = card(fannedRun("RUNNING", [item(1, "PENDING", { text: "Document `a.md`, version 2", added_by: "sync:y1" })]));
+    const fromSync = within(synced).getByRole("region", { name: "Step read, item 1 on the board" });
+    expect(fromSync.querySelector("blockquote.untrusted")?.textContent).toContain("Document `a.md`, version 2");
+    expect(within(fromSync).getByText("a document a sync added or changed · not verified")).toBeTruthy();
+  });
+
   it("shows each item on the board, an added item's text only in the untrusted voice", () => {
     const added = item(3, "PENDING", { text: HOSTILE, added_by: "check" });
     const shown = card(fannedRun("RUNNING", [item(1, "SUCCEEDED"), item(2, "RUNNING", { runs: ["run-item-2a", "run-item-2b"] }), added]));

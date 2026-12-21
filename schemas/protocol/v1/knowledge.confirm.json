@@ -6,7 +6,20 @@
     "confirmed": {
       "description": "What the desktop's native confirmation showed (its [`crate::change_subject`])."
     },
+    "newer_versions": {
+      "description": "The newer document versions and the removals the confirmation showed them against (M9\nT9.8): exactly those they need a look for. The decision covers these and no other.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "relation_version_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "removals": {
       "items": {
         "type": "string"
       },

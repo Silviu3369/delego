@@ -5,19 +5,24 @@
 //! only once every item succeeded, and takes their outputs as exact versions.
 
 use delego_domain::{
-    Clock, EventId, PlanId, PlanRunId, RunId, SystemIds, TaskId, Timestamp, WorkspaceId,
+    Clock, ConnectionId, DataClass, DocumentRemovalId, EventId, PlanId, PlanRunId, RunId, SourceId,
+    SyncId, SyncSourceId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    FanOut, ITEMS_OF_THE_PLAN, ItemAgain, LedgerError, Move, NewMove, NewRun,
-    PLAN_FAN_OUT_ITEMS_MAX, PLAN_FAN_OUT_OUTPUTS_MAX, PLAN_ISSUES_MAX, PlanFields, PlanLimits,
-    PlanRunRecord, PlanRunStatus, PlanStep, StepClose, StepInput, StepOutput, StepStatus, StepTool,
-    add_plan, check_plan, close_item, close_step, item_outputs, plan_issues, plan_run, record_move,
-    retry_items, retry_step, rework_item, run_coordinator_again, start_item, start_plan_run,
-    start_step, stop_plan_run,
+    FanOut, ITEMS_OF_THE_PLAN, ItemAgain, LedgerError, Move, NewAccount, NewMove, NewRun,
+    NewSyncSource, PLAN_FAN_OUT_ITEMS_MAX, PLAN_FAN_OUT_OUTPUTS_MAX, PLAN_ISSUES_MAX, PlanFields,
+    PlanLimits, PlanRunRecord, PlanRunStart, PlanRunStatus, PlanStep, RemovalReason, StepClose,
+    StepInput, StepOutput, StepStatus, StepTool, StreamId, SyncEnd, SyncStartedBy, SyncStop,
+    SyncedFile, UnderSync, add_account, add_plan, add_sync_source, begin_sync, check_plan,
+    close_item, close_step, end_sync, item_outputs, keep_synced_file, plan_issues, plan_run,
+    record_move, record_repository, remove_synced_file, retry_items, retry_step, rework_item,
+    run_coordinator_again, start_item, start_plan_run, start_plan_run_with, start_step,
+    stop_plan_run, stream_events,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -90,6 +95,7 @@ fn fanned(items: &[&str], max: u32) -> PlanFields {
     read.fan_out = Some(FanOut {
         items: items.iter().map(|item| item.to_string()).collect(),
         max_items: max,
+        from_sync: false,
     });
     let mut merge = step("merge", &["read"], &["notes/merged.md"]);
     merge.inputs = vec![StepInput {
@@ -253,6 +259,7 @@ fn a_fan_out_step_is_checked_when_written() {
             again.fan_out = Some(FanOut {
                 items: vec!["x".into()],
                 max_items: 1,
+                from_sync: false,
             });
             again.inputs = vec![StepInput {
                 step: "read".to_string(),
@@ -1105,6 +1112,7 @@ fn q24_no_two_items_of_a_fan_out_own_one_output() {
     other.fan_out = Some(FanOut {
         items: vec!["b.md".to_string()],
         max_items: 4,
+        from_sync: false,
     });
     two.steps[1].inputs = Vec::new();
     two.steps.push(other);
@@ -1112,6 +1120,7 @@ fn q24_no_two_items_of_a_fan_out_own_one_output() {
     two.steps[2].fan_out = Some(FanOut {
         items: vec!["b.md".to_string()],
         max_items: 5,
+        from_sync: false,
     });
     refused(check_plan(&two), &bound);
 }
@@ -1140,18 +1149,21 @@ fn a_fan_out_whose_runs_write_nothing_owns_no_output_and_each_item_counts_in_the
     other.fan_out = Some(FanOut {
         items: vec!["d.md".to_string()],
         max_items: 4,
+        from_sync: false,
     });
     fields.steps.push(other);
     check_plan(&fields).expect("16 items, none owning an output");
     fields.steps[1].fan_out = Some(FanOut {
         items: vec!["d.md".to_string()],
         max_items: 5,
+        from_sync: false,
     });
     refused(check_plan(&fields), &bound);
     // And with one fan-out owning outputs, the other's items still count.
     fields.steps[1].fan_out = Some(FanOut {
         items: vec!["d.md".to_string()],
         max_items: 4,
+        from_sync: false,
     });
     fields.steps[0].outputs = vec!["notes/read-{n}.md".to_string()];
     check_plan(&fields).expect("12 outputs and 4 items");
@@ -1464,4 +1476,367 @@ fn a_plan_run_records_at_most_its_bound_of_issues() {
         count(&path, "SELECT COUNT(*) FROM plan_issues"),
         PLAN_ISSUES_MAX as i64
     );
+}
+
+/// A source of `workspace` that syncs, of `class`: its id.
+fn source_that_syncs(
+    database: &Database,
+    workspace: WorkspaceId,
+    name: &str,
+    class: DataClass,
+) -> SyncSourceId {
+    let account = add_account(
+        database,
+        workspace,
+        NewAccount {
+            id: ConnectionId::new(&mut SystemIds),
+            name: name.to_string(),
+            connector: "example".to_string(),
+            destination: format!("company/{name}"),
+        },
+        event(),
+        NOW,
+    )
+    .expect("account");
+    add_sync_source(
+        database,
+        workspace,
+        NewSyncSource {
+            id: SyncSourceId::new(&mut SystemIds),
+            name: name.to_string(),
+            account_id: account.id,
+            branch: "main".to_string(),
+            folder: String::new(),
+            data_class: class,
+            by: "silviu".to_string(),
+        },
+        event(),
+        NOW,
+    )
+    .expect("source")
+    .id
+    .parse()
+    .expect("source id")
+}
+
+/// One sync of `source`: each file with its text, or `None` for a file gone. Ended unless
+/// `running`. Its id.
+fn sync(
+    database: &Database,
+    workspace: WorkspaceId,
+    source: &SyncSourceId,
+    files: &[(&str, Option<&str>)],
+    running: bool,
+) -> String {
+    let source = source.to_string();
+    let sync = begin_sync(
+        database,
+        workspace,
+        &source,
+        SyncId::new(&mut SystemIds),
+        SyncStartedBy::OnDemand,
+        event(),
+        NOW,
+    )
+    .expect("sync")
+    .sync
+    .id;
+    let under = || UnderSync {
+        workspace,
+        sync: sync.clone(),
+        event: event(),
+        now: NOW,
+    };
+    let blob = |text: &str| {
+        Sha256::digest(text.as_bytes())[..20]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    record_repository(database, under(), &source).expect("repository");
+    for (path, text) in files {
+        match text {
+            Some(text) => {
+                let file = SyncedFile {
+                    path: (*path).to_string(),
+                    blob_id: blob(text),
+                    version_id: SourceId::new(&mut SystemIds),
+                    sha256: Sha256::digest(text.as_bytes()).into(),
+                    size: text.len() as u64,
+                    media_type: "text/markdown".to_string(),
+                    passages: vec![(*text).to_string()],
+                };
+                keep_synced_file(database, under(), file).expect("kept");
+            }
+            None => {
+                remove_synced_file(
+                    database,
+                    under(),
+                    path,
+                    RemovalReason::Gone,
+                    DocumentRemovalId::new(&mut SystemIds),
+                )
+                .expect("removed");
+            }
+        }
+    }
+    if !running {
+        let end = SyncEnd::Incomplete {
+            because: SyncStop::Failed,
+            detail: String::new(),
+        };
+        end_sync(database, under(), end).expect("ended");
+    }
+    sync.to_string()
+}
+
+/// `read` takes its items from a sync, at most `max`; `merge` waits for it.
+fn fanned_from_sync(max: u32) -> PlanFields {
+    let mut fields = fanned(&[], max);
+    let fan_out = fields.steps[0].fan_out.as_mut().expect("fan-out");
+    fan_out.from_sync = true;
+    fields
+}
+
+/// Starts version 1 of `plan` with `sync` named.
+fn start_with_sync(
+    database: &Database,
+    workspace: WorkspaceId,
+    plan: &PlanId,
+    sync: Option<&str>,
+) -> Result<PlanRunRecord, LedgerError> {
+    start_plan_run_with(
+        database,
+        PlanRunStart {
+            workspace,
+            plan_id: plan.to_string(),
+            version: 1,
+            sync: sync.map(str::to_string),
+            by: "desktop".to_string(),
+            run: PlanRunId::new(&mut SystemIds),
+        },
+        event(),
+        NOW,
+    )
+}
+
+fn added(database: &Database, workspace: WorkspaceId, fields: PlanFields) -> PlanId {
+    let id = PlanId::new(&mut SystemIds);
+    add_plan(database, workspace, id, fields, event(), NOW).expect("add");
+    id
+}
+
+/// M9 T9.8 (Silviu, 21 Dec 2026): a fan-out takes its items from a sync named when the plan
+/// starts, and its version lists none; its limit is checked as any fan-out's.
+#[test]
+fn q27_a_fan_out_from_a_sync_is_checked_when_written() {
+    check_plan(&fanned_from_sync(3)).expect("items from a sync");
+    let mut listed = fanned_from_sync(3);
+    listed.steps[0].fan_out.as_mut().expect("fan-out").items = vec!["a.md".to_string()];
+    refused(check_plan(&listed), "takes its items from a sync");
+    refused(check_plan(&fanned_from_sync(0)), "at most");
+    refused(
+        check_plan(&fanned_from_sync(PLAN_FAN_OUT_ITEMS_MAX as u32 + 1)),
+        "at most",
+    );
+    // A version that never says so reads as before: its items are its own.
+    let written = serde_json::to_value(&fanned(&["a.md"], 2).steps[0]).expect("json");
+    assert!(written["fan_out"].get("from_sync").is_none(), "{written}");
+}
+
+/// M9 T9.8: the items are the documents the named sync added, changed or found again, by path,
+/// each its version then; not one it removed, nor one removed since. The run's start names the
+/// sync.
+#[test]
+fn q27_a_plan_fans_out_over_the_documents_a_sync_added_or_changed() {
+    let (database, path, workspace) = workspace("from-sync");
+    let source = source_that_syncs(&database, workspace, "company", DataClass::Internal);
+    sync(
+        &database,
+        workspace,
+        &source,
+        &[
+            ("a.md", Some("a")),
+            ("b.md", Some("b")),
+            ("c.md", Some("c")),
+            ("e.md", Some("e")),
+        ],
+        false,
+    );
+    let second = sync(
+        &database,
+        workspace,
+        &source,
+        &[
+            ("a.md", Some("a, changed")),
+            ("b.md", None),
+            ("d.md", Some("d")),
+            ("e.md", Some("e, changed")),
+        ],
+        false,
+    );
+    // A later sync removes e.md: it stays an item of the second, whose list never changes, so
+    // a plan's start fans out over exactly what its confirmation showed. Its step finds it
+    // removed when it reads it. The same sync finds b.md again, with its bytes.
+    let third = sync(
+        &database,
+        workspace,
+        &source,
+        &[("e.md", None), ("b.md", Some("b"))],
+        false,
+    );
+    let plan = added(&database, workspace, fanned_from_sync(3));
+    let run = start_with_sync(&database, workspace, &plan, Some(&second)).expect("started");
+    let items: Vec<&str> = run.steps[0]
+        .items
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect();
+    assert_eq!(items.len(), 3, "{items:?}");
+    let version_of = |origin_path: &str| -> (String, i64) {
+        Connection::open(&path)
+            .expect("raw")
+            .query_row(
+                "SELECT id, version FROM sources WHERE origin LIKE '%/' || ?1
+                 ORDER BY version DESC LIMIT 1",
+                [origin_path],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("version")
+    };
+    let (a, a_version) = version_of("a.md");
+    let (d, d_version) = version_of("d.md");
+    let (e, e_version) = version_of("e.md");
+    assert_eq!((a_version, d_version, e_version), (2, 1, 2));
+    assert_eq!(
+        items,
+        [
+            format!("Document `a.md`, version 2, source_id `{a}`, from the source company."),
+            format!("Document `d.md`, version 1, source_id `{d}`, from the source company."),
+            format!("Document `e.md`, version 2, source_id `{e}`, from the source company."),
+        ]
+    );
+    // Independent review of T9.8, finding 1: a sync's item is the repository's text, recorded
+    // as the sync's (a name no step's key can take), never as the plan's own list.
+    assert!(
+        run.steps[0]
+            .items
+            .iter()
+            .all(|item| item.added_by == format!("sync:{second}")),
+        "{:?}",
+        run.steps[0].items
+    );
+    let reader = database.reader().expect("reader");
+    let id: PlanRunId = run.id.parse().expect("plan run id");
+    let events = stream_events(&reader, &StreamId::Plan(id), 0).expect("events");
+    let started = events
+        .iter()
+        .find(|event| event.kind == "plan.run_started")
+        .and_then(|event| event.payload.clone())
+        .expect("started");
+    assert_eq!(started["sync_id"], second.as_str());
+
+    // A document found again is an item of the sync that found it, at the version it kept; one
+    // that sync removed is not.
+    let again = added(&database, workspace, fanned_from_sync(3));
+    let run = start_with_sync(&database, workspace, &again, Some(&third)).expect("started");
+    let (b, b_version) = version_of("b.md");
+    assert_eq!(b_version, 1);
+    let items: Vec<&str> = run.steps[0]
+        .items
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect();
+    assert_eq!(
+        items,
+        [format!(
+            "Document `b.md`, version 1, source_id `{b}`, from the source company."
+        )]
+    );
+}
+
+/// M9 T9.8: a plan's start that names no sync for a step that takes one, a sync for a plan that
+/// takes none, a sync it may not use, more documents than the step's limit, a source above the
+/// step's class or a sync that added or changed nothing is refused with its reason, and starts
+/// nothing.
+#[test]
+fn q27_a_plan_from_a_sync_is_refused_with_its_reason() {
+    let (database, path, workspace) = workspace("from-sync-refused");
+    let internal = source_that_syncs(&database, workspace, "company", DataClass::Internal);
+    let first = sync(
+        &database,
+        workspace,
+        &internal,
+        &[
+            ("a.md", Some("a")),
+            ("b.md", Some("b")),
+            ("c.md", Some("c")),
+        ],
+        false,
+    );
+    let nothing = sync(&database, workspace, &internal, &[], false);
+    let confidential =
+        source_that_syncs(&database, workspace, "contracts", DataClass::Confidential);
+    let above = sync(
+        &database,
+        workspace,
+        &confidential,
+        &[("x.md", Some("x"))],
+        false,
+    );
+    let (other_database, _, other) = self::workspace("from-sync-other");
+    let elsewhere = source_that_syncs(&other_database, other, "company", DataClass::Internal);
+    let foreign = sync(
+        &other_database,
+        other,
+        &elsewhere,
+        &[("a.md", Some("a"))],
+        false,
+    );
+    let from_sync = added(&database, workspace, fanned_from_sync(3));
+    let too_few = added(&database, workspace, fanned_from_sync(2));
+    let listed = added(&database, workspace, fanned(&["a.md"], 2));
+
+    refused(
+        start_with_sync(&database, workspace, &from_sync, None),
+        "name the sync",
+    );
+    refused(
+        start_with_sync(&database, workspace, &listed, Some(&first)),
+        "takes nothing from a sync",
+    );
+    refused(
+        start_with_sync(&database, workspace, &from_sync, Some(&foreign)),
+        "no such sync",
+    );
+    refused(
+        start_with_sync(&database, workspace, &from_sync, Some("not-a-sync")),
+        "no such sync",
+    );
+    refused(
+        start_with_sync(&database, workspace, &too_few, Some(&first)),
+        "more than its limit of 2",
+    );
+    refused(
+        start_with_sync(&database, workspace, &from_sync, Some(&above)),
+        "CONFIDENTIAL, above",
+    );
+    refused(
+        start_with_sync(&database, workspace, &from_sync, Some(&nothing)),
+        "added or changed no document",
+    );
+    let running = sync(
+        &database,
+        workspace,
+        &internal,
+        &[("d.md", Some("d"))],
+        true,
+    );
+    refused(
+        start_with_sync(&database, workspace, &from_sync, Some(&running)),
+        "still running",
+    );
+    assert_eq!(count(&path, "SELECT count(*) FROM plan_runs"), 0);
+    start_with_sync(&database, workspace, &from_sync, Some(&first)).expect("the right one");
+    assert_eq!(count(&path, "SELECT count(*) FROM plan_runs"), 1);
 }

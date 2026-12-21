@@ -28,6 +28,10 @@
       "additionalProperties": false,
       "description": "A step's fan-out (M6 T6.6): the same brief over each item, each item its own task and runs,\nat most three at once. An item reaches its run only as data, never inside the brief. Each\nitem owns the step's outputs with `{n}` as its number; a step that waits for the fan-out\ntakes an output with `{n}` from every item, in item order.",
       "properties": {
+        "from_sync": {
+          "description": "Its items are the documents a sync added or changed, the sync named when the plan starts\n(M9 T9.8); the version lists none.",
+          "type": "boolean"
+        },
         "items": {
           "description": "The items, in order: item n is the n-th.",
           "items": {

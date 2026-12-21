@@ -15,6 +15,11 @@
 //!   too keeps that version's rows, the newest 10 in all.
 //! - The person's decisions stand: a relation the person rejected or corrected is not made again
 //!   by its rows. The same import again makes nothing new, not even an event.
+//! - An import keeps the maps the person confirmed, for its document, in the same transaction
+//!   (M9 T9.8; Silviu, 21 Dec 2026: the last confirmed import's): a newer version of that
+//!   document, synced or added by hand, then waits for the person with them
+//!   ([`imports_waiting`]). Waiting imports nothing: the person previews it, made by this same
+//!   code, and confirms it natively. A document removed from its source waits for nothing.
 
 use crate::csv::{CsvLimits, CsvRow, csv_rows};
 use crate::dispatch::append_with_payload;
@@ -875,6 +880,10 @@ where
     database.writer().transact(move |tx| {
         let planned = plan_of(tx, &request, true)?;
         let made = apply(tx, &request, &planned.stated, &by, &mut ids, now)?;
+        // Invariant (independent review of T9.8, finding 2): the saved maps change only with an
+        // event in this transaction: `knowledge.imported`, which names them, or, when the import
+        // made nothing new, `knowledge.import_maps_saved`. The same import again writes nothing.
+        let maps_saved = save_maps(tx, &request, &planned.shown.origin, &by, now)?;
         if made {
             let shown = &planned.shown;
             let payload = json!({
@@ -902,9 +911,148 @@ where
                 &payload,
                 now,
             )?;
+        } else if maps_saved {
+            let shown = &planned.shown;
+            append_with_payload(
+                tx,
+                EventId::new(&mut ids),
+                StreamId::Workspace(request.workspace),
+                "knowledge.import_maps_saved",
+                &json!({
+                    "source_id": shown.source_id,
+                    "origin": shown.origin,
+                    "version": shown.version,
+                    "maps": request.maps,
+                    "by": by,
+                }),
+                now,
+            )?;
         }
         Ok(planned.shown)
     })
+}
+
+/// Keeps `request`'s maps as the last the person confirmed for document `origin` (M9 T9.8),
+/// in the import's transaction: one row per document, replaced by an import of other maps or
+/// another version. Answers whether it wrote: the same maps of the same version write nothing,
+/// not even who saved them or when.
+fn save_maps(
+    tx: &Transaction<'_>,
+    request: &ImportRequest,
+    origin: &str,
+    by: &str,
+    now: Timestamp,
+) -> Result<bool, LedgerError> {
+    let maps = serde_json::to_string(&request.maps)
+        .map_err(|error| invalid(format!("an import's maps: {error}")))?;
+    let saved: Option<(String, String)> = tx
+        .query_row(
+            "SELECT maps_json, source_id FROM import_maps WHERE workspace_id = ?1 AND origin = ?2",
+            params![request.workspace.to_string(), origin],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if saved.is_some_and(|(json, source)| json == maps && source == request.source_id) {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO import_maps (workspace_id, origin, maps_json, source_id, saved_by, saved_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (workspace_id, origin) DO UPDATE SET
+             maps_json = excluded.maps_json, source_id = excluded.source_id,
+             saved_by = excluded.saved_by, saved_at = excluded.saved_at",
+        params![
+            request.workspace.to_string(),
+            origin,
+            maps,
+            request.source_id,
+            by,
+            now.unix_millis()
+        ],
+    )?;
+    Ok(true)
+}
+
+/// A document with a newer version than the one the person last imported (M9 T9.8): the newest
+/// version, which waits to be previewed with the maps of that import, and confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportWaiting {
+    /// As recorded: `file:<path>` or `sync:<source>/<path>`.
+    pub origin: String,
+    /// The newest version.
+    pub source_id: String,
+    pub version: u32,
+    pub data_class: DataClass,
+    /// Content Delego cannot vouch for: added through the inbox, or synced.
+    pub tainted: bool,
+    /// The version last imported, and the maps it was imported with.
+    pub imported_source_id: String,
+    pub imported_version: u32,
+    pub maps: Vec<ImportMap>,
+}
+
+/// The documents of `workspace` whose newest version is newer than the one the person last
+/// imported, oldest change first, at most `limit` (and whether there are more): those a reader
+/// of `ceiling` may see, never SECRET, and none removed from its source now.
+pub fn imports_waiting(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    ceiling: DataClass,
+    limit: usize,
+) -> Result<(Vec<ImportWaiting>, bool), LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT m.origin, m.maps_json, m.source_id, imported.version,
+                newest.id, newest.version, newest.data_class, newest.taint
+         FROM import_maps m
+         JOIN sources imported ON imported.id = m.source_id
+         JOIN sources newest ON newest.workspace_id = m.workspace_id AND newest.origin = m.origin
+         WHERE m.workspace_id = ?1
+           AND newest.version = (SELECT MAX(t.version) FROM sources t
+                                 WHERE t.workspace_id = m.workspace_id AND t.origin = m.origin)
+           AND newest.version > imported.version
+           AND NOT EXISTS (SELECT 1 FROM document_removals r
+                           WHERE r.workspace_id = m.workspace_id AND r.origin = m.origin
+                             AND r.returned_at IS NULL)
+         ORDER BY newest.fetched_at, newest.id",
+    )?;
+    let rows = statement.query_map(params![workspace.to_string()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, String>(6)?,
+            row.get::<_, i64>(7)?,
+        ))
+    })?;
+    let mut waiting = Vec::new();
+    let mut more = false;
+    for row in rows {
+        let (origin, maps, imported, imported_version, newest, version, class, taint) = row?;
+        let corrupt = |what: &str| invalid(format!("stored import maps: {what}"));
+        let data_class = DataClass::parse(&class).ok_or_else(|| corrupt("data class"))?;
+        // Invariant: a reader sees only what its class allows, and SECRET never.
+        if data_class == DataClass::Secret || data_class > ceiling {
+            continue;
+        }
+        if waiting.len() == limit {
+            more = true;
+            break;
+        }
+        waiting.push(ImportWaiting {
+            origin,
+            source_id: newest,
+            version: u32::try_from(version).map_err(|_| corrupt("version"))?,
+            data_class,
+            tainted: taint == 1,
+            imported_source_id: imported,
+            imported_version: u32::try_from(imported_version).map_err(|_| corrupt("version"))?,
+            maps: serde_json::from_str(&maps).map_err(|_| corrupt("maps"))?,
+        });
+    }
+    Ok((waiting, more))
 }
 
 /// States each relation's names, row by row, then the relation on all its rows. Answers whether

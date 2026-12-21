@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1, T9.3, T9.4, T9.5, T9.6 and T9.7 done** (21 Dec 2026); next T9.2, after 22 Dec 2026, then T9.8. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1, T9.3, T9.4, T9.5, T9.6, T9.7 and T9.8 done** (21 Dec 2026); next T9.2, after 22 Dec 2026, then T9.9. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -564,6 +564,57 @@ It read these fixes too: both are closed, and nothing is new.
 
 Done when: its tests (`q27_*`, `q25_*` where provenance is concerned) pass, with this task's independent review recorded.
 
+### T9.8 record
+
+Built on 21 Dec 2026.
+
+**Silviu's decisions** (21 Dec 2026), each as recommended:
+- **Saved maps:** a document keeps the maps of its last confirmed import; an import with other maps replaces them.
+- **For any document:** the saved maps' preview is made for any newer version of a CSV that has them, synced or added by hand.
+- **Proposing again:** a plan's fan-out step says it takes its items from a sync, and the person names the sync when the plan starts. Core lists the documents that sync added or changed, not those it removed, and the native confirmation shows them. More documents than `max_items`, or a source above the step's class, is refused with the reason.
+- **The window's part of proposing again** (a fan-out step's "from a sync" in Workflows, and choosing the sync when the plan starts) is T9.9's, with the other forms of sources; T9.8 builds it in Core, the protocol, the shell's native confirmation and `ctl`.
+
+**What was built:**
+- **A decision covers what it showed** (T9.5's review, findings 2 and 11; T9.7's "for the code that follows"). A relation's and a memory item's view name the newer versions and removals they need a look for. Confirming, correcting and looking at relations, and keeping or correcting a memory item, send back those the window showed (`newer_versions`, `removals`). Core's preview, the shell's native confirmation ("New version: …", "Removed from their source: … (why)", "I have looked at what changed") and the digest cover them, and Core refuses the decision unless they are exactly those needed now. The ledger records them (`PersonDecision`; `entity_relation_looks`, `removals_seen`, and migration 0040's `memory_versions_seen`). Nothing compares times for a proposal or a decided relation; a SOURCE relation still counts by imports (ADR-035, 10). Migration 0040 records the decisions made before it as having seen the versions there were then.
+- **Saved maps** (migration 0040's `import_maps`): a confirmed import saves its maps for its document's origin. `knowledge.review` lists, under `imports`, each CSV whose newest version is newer than the one imported, with those maps; Library → Knowledge previews and imports it with them. The import's view says where a synced table comes from (`synced_from`), and the native confirmation names the source and the path: "synced from the source … (path): content Delego cannot vouch for" (T9.7's review, finding 4). Imports made before migration 0040 have no saved maps.
+- **Tainted proposals:** a proposal resting on a passage of a synced document is tainted, whatever run makes it (`check_passages`). A run that reads one was already tainted by its tool output.
+- **The graph tools and the answer's check** say "source removed": `graph.neighbours` and `graph.impact` name a relation's removed documents, and an impact answer that does not say so is refused (`source_removal_unsaid`). The `impact-analysis` skill is 1.3.0.
+- **Proposing again:** `PlanFanOut.from_sync` (left out when false, so earlier plans keep their digest), `PlanStart.sync_id`, `items_from_sync` in the ledger, inside the plan's start transaction, and `plan.items_preview` for the shell's confirmation, which names the sync and lists each document. `plan.run_started` records the sync. `ctl plan run --sync` and `ctl plan items`.
+- **The window:** Library → Knowledge's "Needs a look" groups relations by removal too and says why; proposals, relations and memory facts show their newer versions and removals and send them with each decision; "Tables changed since you imported them" lists the waiting imports.
+
+**A gate test changed:** `q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one` (Q25) confirmed a proposal with no newer version named. Since T9.8 a confirmation names the newer versions it showed, so the test now confirms with them (`newer_versions: &shown`). What it checks is unchanged: a look is only for a decided relation of the workspace that needs one.
+
+**The tests,** written first and seen failing, except where said:
+- the ledger: a decision covers only the newer versions it showed, and a memory item too; a newer version a removal hid needs a look once the file is back; an import keeps its maps and a newer version waits with them; a proposal resting on a synced document is tainted; a fan-out from a sync checked when written, its items, and its refusals (`knowledge_review`, `memory`, `knowledge_import`, `fan_out`);
+- Core: a decision names exactly the newer versions its relations need a look for (`knowledge_decide.rs`); a memory item's marks (`memory.rs`);
+- through `ctl` on the fake repository (`sources.rs`): a synced table waits with its saved maps and its removal needs a look; a plan fans out over what a sync changed, and is refused past its limit. These two were written after their code and are checked by breaking it below;
+- the shell: each confirmation's newer versions and removals, a synced table's import, a fan-out over a sync;
+- the graph tools: a relation on a removed document says "source removed"; the answer's check: `source_removal_unsaid`;
+- the window: `knowledgeReview.test.tsx` (a removal's group, the marks sent), `memory.test.tsx` (new), `knowledge.test.tsx` (the synced wording, a waiting import);
+- the protocol's round trip of every new field and message, and migration 0040.
+
+**Found before the review:** a fan-out's items first left out a document removed after the sync, so the list could change between the native confirmation and the start: a document removed when the confirmation was drawn and back before the start would be fanned out over unseen. An ended sync's list is now only its own changes, which never change, so the start fans out over exactly what the confirmation showed; a document removed since stays listed, and its step finds it removed when it reads it (`q27_a_plan_fans_out_over_the_documents_a_sync_added_or_changed`, which failed first).
+
+**Broken on purpose:** 43 rules, one at a time: 37 were caught at once and 6 were not. All six are caught after a test was added or made stronger:
+- the waiting imports' SECRET guard alone, since every caller's ceiling is CONFIDENTIAL: a SECRET version now waits for no reader, also one of SECRET;
+- a document a sync found again (`BACK`) left out of the sync's list: the fan-out test now has one;
+- Core's check of the removals a memory decision names: a unit test of `check_marks` (`q27_a_memory_decision_names_exactly_its_newer_versions_and_removals`);
+- the digest of a confirmation without its newer versions, and of a look without its removals: a protocol test binds both on confirm, look and correct;
+- the shell's confirmation of a plan whose preview leaves out a step that fans out over the sync.
+
+The two end-to-end tests written after their code (`q27_a_synced_table_waits_with_its_saved_maps_and_its_removal_needs_a_look`, `q27_a_plan_fans_out_over_what_a_sync_changed_through_ctl`) caught the breaks they cover: the first, Core's check of the removals a decision names and the synced table's origin; the second, a sync's documents past the step's limit and a start that fans out over the version's items instead of the sync's.
+
+**Independent review** (21 Dec 2026, by an agent that did not write the change and did not have my context, following `docs/review/security-review.md`). It read a copy of the change made while no rule was broken on purpose, compared file by file, ran its tests, and wrote one temporary test in the copy, deleted afterwards. Nothing critical, and nothing widened authority. Four findings, all real and fixed, each with a test that fails without the fix:
+
+| # | Severity | Finding | What became of it |
+|---|---|---|---|
+| 1 | Important | A sync's items were recorded as the plan's own list (`added_by` `plan`), though their text holds a repository's path. The work board showed it in the person's voice, a run was told it came "from the plan's list", and an impact answer's check took it as the question, so a hostile path could name a start or an entity the summary may name. | Fixed: recorded as the sync's (`sync:<id>`, a name no step's key can take), shown in the untrusted voice, told as "naming a document a sync added or changed, content Delego cannot vouch for", and never the question (`q27_a_plan_fans_out_over_the_documents_a_sync_added_or_changed`, `a_run_is_told_whether_its_item_is_the_plans_a_steps_or_a_syncs`, `an_impact_question_is_the_goal_and_an_item_of_the_plans_own_list`, `plans.test.tsx`). The check already left out any item not the plan's; its test now has a sync's. |
+| 2 | Important | An import that made nothing new still replaced the saved maps, with no event: the chain said one set of maps, the table another, and the same import again rewrote who saved them and when. | Fixed: the maps change only with an event in the import's transaction, `knowledge.imported` or, when nothing else changed, `knowledge.import_maps_saved`; the same import again writes nothing (`q27_saved_maps_change_only_with_an_event`). |
+| 3 | Important | Keeping or correcting a memory item, the native confirmation drew the item's marks as Core listed them when the dialog opened, while the digest bound the marks the window sent. A sync that removed a document, or brought it back, in between let the person confirm a newer version not shown. A removed version older than the one Core's document list holds was named "a document no longer listed". | Fixed: the confirmation is refused, as Core refuses it, unless the two are the same (`a_memory_confirmation_is_refused_when_its_marks_are_not_the_items`); a removed version is named from a passage the item cites of it (`a_removed_version_core_does_not_list_is_named_from_a_passage_the_item_cites`). Relations had no such gap: their confirmation is Core's preview of the message itself. |
+| 4 | Minor | A memory proposal took only its run's taint, while ADR-036 (8) says a proposal resting on a passage of a synced document is tainted whatever run makes it. | Fixed: a memory proposal, or a note proposed as one, resting on a passage of a tainted document is tainted (`q27_a_proposal_resting_on_a_tainted_document_is_tainted`). That a memory proposal's passage was returned to its run is not required, as since M5 T5.7: its rule is a passage the run could read. |
+
+**The same reviewer read the fixes** on a refreshed copy, ran their tests, and broke each fix on purpose once (five changes, each caught by its test, each restored): all four are closed and nothing is new of weight. It checked every reader of an item's `added_by` (none but the four above treats `plan` as the person's), that a workspace event kind needs no registry, and that the shell's refusal matches Core's own check of the same record, so it refuses only an item that changed. It agreed that a memory proposal's passage need not have been returned to its run for T9.8. One minor point, fixed: the protocol's and the window's comments on `added_by` still named two values; they name `sync:<id>` too, and the schemas were blessed again.
+
 ## T9.9 — Sources in the window
 
 - **Connections → Sources:**
@@ -572,6 +623,7 @@ Done when: its tests (`q27_*`, `q25_*` where provenance is concerned) pass, with
   - "Sync now" and "Remove…".
 - **Library → Documents** shows a synced document's source and path, and a removed one as removed.
 - **Library → Knowledge** shows what a sync left waiting.
+- **Workflows** (Silviu, 21 Dec 2026, at T9.8): a fan-out step can take its items from a sync, and starting such a plan chooses the sync among the source's ended ones; T9.8 built it in Core, the protocol, `ctl` and the native confirmation.
 - **The UI suite.** A window test adds a source on the fake server, syncs, sees a change marked and the preview waiting, and removes the source.
 
 Done when: the window's test passes in the UI suite.

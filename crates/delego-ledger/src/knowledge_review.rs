@@ -409,6 +409,42 @@ fn origin_of(tx: &Connection, source_id: &str) -> Result<String, LedgerError> {
     origin.ok_or_else(|| invalid("the document is gone"))
 }
 
+/// Records that the person's decision on relation `relation_id` covers those of `newest` (each
+/// a document's newest version it needs a look for, `EntityRelationRecord::newer_versions`) that
+/// its confirmation showed (`decision.newer_versions`). Answers them. Invariant (M9 T9.8): a
+/// version is seen because a decision or a look recorded it, never because of its time, so one a
+/// sync added while the confirmation was open, or that a removal hid, still counts.
+pub(crate) fn see_newer_versions(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    relation_id: &str,
+    newest: &[String],
+    decision: PersonDecision<'_>,
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    let mut covered = Vec::new();
+    for source_id in newest {
+        if !decision.newer_versions.contains(source_id) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO entity_relation_looks
+               (relation_id, workspace_id, origin, source_id, looked_by, looked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                relation_id,
+                workspace.to_string(),
+                origin_of(tx, source_id)?,
+                source_id,
+                decision.by,
+                now.unix_millis()
+            ],
+        )?;
+        covered.push(source_id.clone());
+    }
+    Ok(covered)
+}
+
 /// The person's look at relations whose document has a newer version (ADR-035, 10; M8 T8.7) or
 /// is removed (ADR-036, 8; M9 T9.5): named fields, so the relations, the document versions and
 /// the removals shown can never be swapped.
@@ -540,29 +576,19 @@ pub fn look_at_relations(
                      again"
                 )));
             }
-            for source_id in newest {
-                tx.execute(
-                    "INSERT INTO entity_relation_looks
-                       (relation_id, workspace_id, origin, source_id, looked_by, looked_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        record.relation_id,
-                        workspace.to_string(),
-                        origin_of(tx, source_id)?,
-                        source_id,
-                        by,
-                        now.unix_millis()
-                    ],
-                )?;
-                if !needed.contains(source_id) {
-                    needed.push(source_id.clone());
-                }
-            }
             let relation = RestingOn::Relation(&record.relation_id);
             let decision = PersonDecision {
                 by: &by,
                 removals: &shown_removals,
+                newer_versions: &shown,
             };
+            let relation_id = &record.relation_id;
+            see_newer_versions(tx, workspace, relation_id, newest, decision, now)?;
+            for source_id in newest {
+                if !needed.contains(source_id) {
+                    needed.push(source_id.clone());
+                }
+            }
             see_removals(tx, workspace, relation, &record.removals, decision, now)?;
             looked.push(json!({
                 "relation_id": record.relation_id,

@@ -5,7 +5,9 @@ import {
   type DocumentView,
   type KnowledgeImportMap,
   type KnowledgeImportPlanView,
+  type KnowledgeImportWaitingView,
   type KnowledgeSchemaView,
+  type KnowledgeSyncedFromView,
 } from "./core";
 import { EntitiesCard, EntityPage, ReviewCard } from "./KnowledgeReview";
 import { usePolled } from "./poll";
@@ -39,14 +41,25 @@ export function mapsOf(rows: MapRow[], schema: KnowledgeSchemaView): KnowledgeIm
   });
 }
 
+/** Where a table comes from when Delego cannot vouch for it (M8 T8.5; M9 T9.8: synced from a
+ * source, named with its path), in the native confirmation's words; nothing for one added by hand. */
+export function originWords(document: { from_inbox: boolean; synced_from?: KnowledgeSyncedFromView }): string {
+  if (document.synced_from) {
+    return `synced from the source ${document.synced_from.source} (${document.synced_from.path}): content Delego cannot vouch for`;
+  }
+  return document.from_inbox ? "added through the inbox: content Delego cannot vouch for" : "";
+}
+
+/** A map in words: "SERVER in column server SUPPLIED_BY SUPPLIER in column supplier". */
+export function mapWords(map: KnowledgeImportMap): string {
+  return `${map.from.kind} in column ${map.from.column} ${map.relation} ${map.to.kind} in column ${map.to.column}`;
+}
+
 /** What an import makes, in the words the native confirmation uses too. */
 export function planFacts(plan: KnowledgeImportPlanView): [string, string][] {
+  const origin = originWords(plan);
   return [
-    [
-      "Document",
-      `${plan.name}, version ${plan.version}, ${dataClassText(plan.data_class).split(":")[0]}` +
-        (plan.from_inbox ? ", added through the inbox: content Delego cannot vouch for" : ""),
-    ],
+    ["Document", `${plan.name}, version ${plan.version}, ${dataClassText(plan.data_class).split(":")[0]}` + (origin ? `, ${origin}` : "")],
     ["Rows read", plan.rows.toLocaleString()],
     ["New entities", plan.entities_new.toLocaleString()],
     ["New relations", plan.relations_new.toLocaleString()],
@@ -401,6 +414,86 @@ function ImportCard({ schema }: { schema: KnowledgeSchemaView }) {
   );
 }
 
+/** One table changed since its last import (M9 T9.8): previewed and imported with the maps that
+ * import was confirmed with; the import is completed only in the native confirmation. */
+function WaitingImport({ waiting, onDone }: { waiting: KnowledgeImportWaitingView; onDone: () => void }) {
+  const [preview, setPreview] = useState<KnowledgeImportPlanView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const name = `${waiting.name}, version ${waiting.version}`;
+  const origin = originWords(waiting);
+  const args = { source_id: waiting.source_id, maps: waiting.maps };
+  const look = () => {
+    setBusy(true);
+    setOutcome(null);
+    call<{ plan: KnowledgeImportPlanView }>("knowledge_import_preview", args)
+      .then((answer) => setPreview(answer.body.plan))
+      .catch((error: unknown) => setOutcome(`No preview: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  const importRows = () => {
+    setBusy(true);
+    setOutcome(null);
+    call<{ plan: KnowledgeImportPlanView }>("knowledge_import", args)
+      .then((answer) => {
+        const plan = answer.body.plan;
+        setPreview(plan);
+        setOutcome(
+          `Imported from ${plan.name}, version ${plan.version}: ${plural(plan.relations_new, "new relation", "new relations")} and ${plural(plan.entities_new, "new entity", "new entities")}.`,
+        );
+        onDone();
+      })
+      .catch((error: unknown) => setOutcome(`Not imported: ${describe(error)}`))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <li className="row-item stack" aria-label={name}>
+      <span>
+        {`${name} (${waiting.data_class})`}
+        {origin && <span className="small muted block">{origin.charAt(0).toUpperCase() + origin.slice(1)}</span>}
+      </span>
+      <span className="small">{`Imported last as version ${waiting.imported_version}, with: ${waiting.maps.map(mapWords).join("; ")}`}</span>
+      <div className="row">
+        <button type="button" className="btn" onClick={look} disabled={busy} aria-label={`Preview ${name}`}>
+          Preview
+        </button>
+        <button type="button" className="btn btn-primary" onClick={importRows} disabled={busy || !preview} aria-label={`Import ${name}…`}>
+          <Glyph icon={Network} />
+          Import…
+        </button>
+      </div>
+      {preview && <PlanView plan={preview} />}
+      {outcome && (
+        <p className="small" role="status">
+          {outcome}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** "Tables changed since you imported them" (M9 T9.8): each newer version waits with its maps. */
+export function WaitingImports({ imports, more, onDone }: { imports: KnowledgeImportWaitingView[]; more: boolean; onDone: () => void }) {
+  if (imports.length === 0) {
+    return null;
+  }
+  return (
+    <section className="card stack" aria-label="Tables changed since you imported them">
+      <h3 className="block-title">Tables changed since you imported them</h3>
+      <p className="small muted">
+        A newer version of each waits with the relations you last imported it with. Preview what it makes, then import it; a separate Windows window confirms it. To map it
+        differently, import it below.
+      </p>
+      <ul className="rows">
+        {imports.map((waiting) => (
+          <WaitingImport key={waiting.source_id} waiting={waiting} onDone={onDone} />
+        ))}
+      </ul>
+      {more && <p className="small">More wait than the 500 shown.</p>}
+    </section>
+  );
+}
+
 export function KnowledgePlace({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const schemas = usePolled<{ schemas: KnowledgeSchemaView[] }>("knowledge_schema_list");
   const enabled = (schemas.value?.schemas ?? []).find((schema) => schema.enabled);
@@ -409,7 +502,11 @@ export function KnowledgePlace({ onOpenRun }: { onOpenRun: (runId: string) => vo
   return (
     <div className="stack">
       {schemas.problem && <p role="alert">{`The knowledge schemas could not be read: ${schemas.problem}`}</p>}
-      <ReviewCard schema={enabled} onOpenRun={onOpenRun} />
+      <ReviewCard
+        schema={enabled}
+        onOpenRun={onOpenRun}
+        imports={(listing, reload) => <WaitingImports imports={listing.imports ?? []} more={listing.imports_more ?? false} onDone={reload} />}
+      />
       {entity ? (
         <EntityPage key={entity} id={entity} schema={enabled} onOpenRun={onOpenRun} onOpenEntity={setEntity} onClose={() => setEntity(null)} />
       ) : (

@@ -334,7 +334,8 @@ const BETWEEN_GOAL_AND_ITEM: &str = "\n.\n";
 /// whoever first wrote them: a version a model proposed shows its goals and items as that
 /// model's words (`goal_by`, `items_by`; independent review of T8.9, finding 2), as the goal
 /// already could before T8.9. An item a coordinator added while the plan ran was never
-/// approved, and is left out. Either way the answer must equal the chain Core computed.
+/// approved, and is left out; so is an item of a sync, which names a repository's document
+/// (M9 T9.8). Either way the answer must equal the chain Core computed.
 pub fn question_of(goal: &str, pinned: &Value) -> String {
     let item = &pinned["plan"]["item"];
     match (item["added_by"].as_str(), item["text"].as_str()) {
@@ -702,6 +703,8 @@ mod tests {
         assert!(asked.starts_with(goal) && asked.ends_with("what is affected?"));
         assert!(crate::evals::names_the_start(&asked, &json!(["HFX-APP01"])));
         assert_eq!(question_of(goal, &item("check")), goal);
+        // Independent review of T9.8, finding 1: a sync's item is a repository's path.
+        assert_eq!(question_of(goal, &item("sync:y1")), goal);
         // Independent review of T8.9, note 3: a name never runs from the goal into the item.
         let joint = json!({"plan": {"item": {"n": 1, "text": "Corp fails: what is affected?",
                                              "added_by": "plan"}}});

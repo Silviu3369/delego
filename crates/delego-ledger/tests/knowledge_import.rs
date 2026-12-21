@@ -9,10 +9,10 @@
 
 use delego_domain::{Clock, DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::{
-    At, ImportEnd, ImportMap, ImportPlan, ImportRequest, KnowledgeSource, StreamId, Tier,
-    add_knowledge_schema, check_entity_name, create_workspace, enable_knowledge_schema,
-    import_rows, knowledge_entities, knowledge_relations, normalize_entity_name, preview_import,
-    reject_relation, stream_events, verify_chain,
+    At, ImportEnd, ImportMap, ImportPlan, ImportRequest, ImportWaiting, KnowledgeSource, StreamId,
+    Tier, add_knowledge_schema, check_entity_name, create_workspace, enable_knowledge_schema,
+    import_rows, imports_waiting, knowledge_entities, knowledge_relations, normalize_entity_name,
+    preview_import, reject_relation, stream_events, verify_chain,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, params};
@@ -600,6 +600,145 @@ fn q26_the_same_import_twice_makes_nothing_new() {
         records,
         "nothing new: no entity, name, relation version or event"
     );
+}
+
+/// The imports waiting for the person, as (newest version, imported version, maps).
+fn waiting(
+    f: &Fixture,
+    workspace: WorkspaceId,
+    ceiling: DataClass,
+) -> Vec<(String, String, Vec<ImportMap>)> {
+    let (items, more) = imports_waiting(&f.reader(), workspace, ceiling, 50).expect("waiting");
+    assert!(!more);
+    items
+        .into_iter()
+        .map(|item: ImportWaiting| (item.source_id, item.imported_source_id, item.maps))
+        .collect()
+}
+
+/// M9 T9.8 (independent review, finding 2): the maps saved for a document change only with an
+/// event. The same import again writes nothing, not even who saved them or when; an import that
+/// makes nothing new but has other maps saves them with `knowledge.import_maps_saved`.
+#[test]
+fn q27_saved_maps_change_only_with_an_event() {
+    let f = fixture("maps-event");
+    f.csv("servers-v1", "file:servers.csv", 1, "INTERNAL", SERVERS);
+    import(&f, "servers-v1", SERVERS, server_maps());
+    let saved = |f: &Fixture| -> (String, i64) {
+        f.reader()
+            .query_row(
+                "SELECT maps_json, saved_at FROM import_maps WHERE origin = 'file:servers.csv'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("saved maps")
+    };
+    let first = saved(&f);
+    let records = f.records();
+
+    // The same maps again, later: nothing new, the saved row untouched.
+    import_at(
+        &f,
+        "servers-v1",
+        SERVERS,
+        server_maps(),
+        Timestamp::from_unix_millis(NOW.unix_millis() + 60_000),
+    );
+    assert_eq!(f.records(), records);
+    assert_eq!(saved(&f), first);
+
+    // Other maps that make nothing new: saved, with an event that says so.
+    let one = vec![server_maps()[0].clone()];
+    let plan = import(&f, "servers-v1", SERVERS, one.clone());
+    assert_eq!((plan.entities_new, plan.relations_new), (0, 0));
+    assert_ne!(saved(&f).0, first.0);
+    let events = stream_events(&f.reader(), &StreamId::Workspace(f.workspace), 0).expect("events");
+    let last = events.last().expect("an event");
+    assert_eq!(last.kind, "knowledge.import_maps_saved");
+    let payload = last.payload.clone().expect("payload");
+    assert_eq!(payload["origin"], "file:servers.csv");
+    assert_eq!(payload["source_id"], "servers-v1");
+    assert_eq!(payload["maps"], serde_json::to_value(&one).expect("maps"));
+    assert_eq!(f.count("events"), records[4] + 1);
+}
+
+/// M9 T9.8 (Silviu, 21 Dec 2026: the last confirmed import's maps, for any document): an
+/// import keeps its maps; a newer version of the document waits for the person with them, to
+/// preview by code and confirm. A later import with other maps replaces them; a document
+/// removed from its source waits for nothing until it is back; another workspace and a class
+/// above the reader's see none, and a SECRET version waits for no reader.
+#[test]
+fn q27_an_import_keeps_its_maps_and_a_newer_version_waits_with_them() {
+    let f = fixture("saved-maps");
+    f.csv("servers-v1", "file:servers.csv", 1, "INTERNAL", SERVERS);
+    import(&f, "servers-v1", SERVERS, server_maps());
+    assert!(waiting(&f, f.workspace, DataClass::Confidential).is_empty());
+
+    let changed = SERVERS.replace("Lena Okafor", "Ines Varga");
+    f.csv("servers-v2", "file:servers.csv", 2, "INTERNAL", &changed);
+    assert_eq!(
+        waiting(&f, f.workspace, DataClass::Confidential),
+        [(
+            "servers-v2".to_string(),
+            "servers-v1".to_string(),
+            server_maps()
+        )]
+    );
+    assert!(waiting(&f, f.other, DataClass::Confidential).is_empty());
+    assert!(waiting(&f, f.workspace, DataClass::Public).is_empty());
+    // Waiting imports nothing: the preview with the saved maps is the person's to confirm.
+    let plan = preview(&f, "servers-v2", &changed, server_maps());
+    assert_eq!(plan.changed_count, 1);
+    assert!(
+        knowledge_relations(&f.reader(), f.workspace, DataClass::Confidential, None)
+            .expect("relations")
+            .iter()
+            .all(|relation| relation.sources.iter().all(|s| s.source_id == "servers-v1"))
+    );
+
+    // The person imports it with one map only: that is what the next version waits with.
+    let one = vec![server_maps()[0].clone()];
+    import(&f, "servers-v2", &changed, one.clone());
+    assert!(waiting(&f, f.workspace, DataClass::Confidential).is_empty());
+    let again = changed.replace("Nordvik Hosting", "Fjordline Data");
+    f.csv("servers-v3", "file:servers.csv", 3, "INTERNAL", &again);
+    assert_eq!(
+        waiting(&f, f.workspace, DataClass::Confidential),
+        [(
+            "servers-v3".to_string(),
+            "servers-v2".to_string(),
+            one.clone()
+        )]
+    );
+
+    // Removed from its source: nothing waits until it is back.
+    mark_removed(
+        &f.database,
+        f.workspace,
+        "removal-1",
+        "file:servers.csv",
+        false,
+    );
+    assert!(waiting(&f, f.workspace, DataClass::Confidential).is_empty());
+    mark_removed(
+        &f.database,
+        f.workspace,
+        "removal-1",
+        "file:servers.csv",
+        true,
+    );
+    assert_eq!(waiting(&f, f.workspace, DataClass::Confidential).len(), 1);
+
+    // An import of the same version twice keeps it imported: nothing waits.
+    import(&f, "servers-v3", &again, one.clone());
+    import(&f, "servers-v3", &again, one);
+    assert!(waiting(&f, f.workspace, DataClass::Confidential).is_empty());
+
+    // A newer version that is SECRET never waits, whatever the reader's class: nothing of the
+    // entity layer is SECRET (ADR-035, 5).
+    let secret = again.replace("Fjordline Data", "Nordvik Hosting");
+    f.csv("servers-v4", "file:servers.csv", 4, "SECRET", &secret);
+    assert!(waiting(&f, f.workspace, DataClass::Secret).is_empty());
 }
 
 #[test]

@@ -7,13 +7,16 @@
 //! - A correction supersedes, never overwrites: it is a new version of the same item, and the
 //!   old version keeps its text with the status SUPERSEDED. Only the latest version is kept,
 //!   corrected or rejected.
-//! - A candidate from a tainted run is marked tainted, read from the run's own record.
+//! - A candidate from a tainted run is marked tainted, read from the run's own record; so is one
+//!   resting on a passage of a document Delego cannot vouch for, synced or added through the
+//!   inbox, whatever run makes it (ADR-036, 8; independent review of T9.8, finding 4).
 //! - Every passage an item rests on is one the proposing run could read: a passage of its workspace, of a
 //!   data class at most the run's. Secret data is never kept.
 //! - EXPIRED and REVIEW are derived when an item is read, never stored: a kept item past its
-//!   expiry, and a kept item citing a document that has a newer version, added after the item
-//!   was last decided, or that is removed, with a removal the person's decision on the item does
-//!   not cover (ADR-036, 8). Keeping it again after a look clears the review.
+//!   expiry, and a kept item citing a document that has a newer version, or that is removed,
+//!   which no decision of the person on the item covers (ADR-036, 8). A decision covers the
+//!   newer versions and removals its confirmation showed, compared by version, never by time
+//!   (M9 T9.8). Keeping it again after a look clears the review.
 //! - Every change is an event on the workspace stream, in the same transaction.
 //! - A step's note becomes a candidate only by the person's act ([`propose_note_as_memory`], M6
 //!   T6.8): only an observation, with exactly its text, its class, the run that wrote it and that
@@ -28,6 +31,7 @@ use delego_domain::{DataClass, EventId, MemoryItemId, PlanRunId, RunId, Timestam
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// The longest statement a memory item may hold, in characters.
 pub const MEMORY_STATEMENT_MAX_CHARS: usize = 1000;
@@ -127,6 +131,10 @@ pub struct MemoryRecord {
     /// Each document it rests on that is removed now and the person has not seen removed, by the
     /// document's origin (M9 T9.5).
     pub removals: Vec<DocumentRemoved>,
+    /// For each document it rests on, not removed now, that has a version newer than the one it
+    /// cites and than any the person was shown on deciding it: that newest version (a source
+    /// id), by the document's origin (M9 T9.8). Only for a proposed or kept item.
+    pub newer_versions: Vec<String>,
 }
 
 fn invalid(reason: impl Into<String>) -> LedgerError {
@@ -161,26 +169,29 @@ fn sources_json(sources: &[MemorySource]) -> Value {
 
 /// Checks that the run could read every passage an item rests on: of its workspace, of a data class at
 /// most `class`, and existing.
+/// Answers whether any of the passages is of a tainted document (`sources.taint`).
 fn check_sources(
     tx: &Connection,
     workspace: WorkspaceId,
     class: DataClass,
     sources: &[MemorySource],
-) -> Result<(), LedgerError> {
+) -> Result<bool, LedgerError> {
     if sources.len() > MEMORY_SOURCES_MAX {
         return Err(invalid(format!(
             "a memory item rests on at most {MEMORY_SOURCES_MAX} passages"
         )));
     }
+    let mut tainted = false;
     for source in sources {
-        let found: Option<(String, String)> = tx
+        let found: Option<(String, String, i64)> = tx
             .query_row(
-                "SELECT workspace_id, data_class FROM sources WHERE id = ?1",
+                "SELECT workspace_id, data_class, taint FROM sources WHERE id = ?1",
                 params![source.source_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let readable = found.is_some_and(|(owner, source_class)| {
+        tainted |= found.as_ref().is_some_and(|(_, _, taint)| *taint == 1);
+        let readable = found.is_some_and(|(owner, source_class, _)| {
             owner == workspace.to_string()
                 && DataClass::parse(&source_class).is_some_and(|source_class| source_class <= class)
         });
@@ -197,7 +208,7 @@ fn check_sources(
         }
         check_not_removed(tx, &source.source_id)?;
     }
-    Ok(())
+    Ok(tainted)
 }
 
 /// Records a model's proposal as PROPOSED, with `memory.proposed`. The same operation's
@@ -231,18 +242,19 @@ pub fn propose_memory(
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((run_workspace, taint)) = run else {
+        let Some((run_workspace, run_taint)) = run else {
             return Err(invalid("no such run"));
         };
         if run_workspace != proposal.workspace.to_string() {
             return Err(invalid("the run belongs to another workspace"));
         }
-        check_sources(
+        let passages_tainted = check_sources(
             tx,
             proposal.workspace,
             proposal.data_class,
             &proposal.sources,
         )?;
+        let taint = i64::from(run_taint == 1 || passages_tainted);
         let id = proposal.id.to_string();
         let sources = sources_json(&proposal.sources);
         tx.execute(
@@ -404,12 +416,13 @@ pub fn propose_note_as_memory(
             return Err(invalid("secret data is never kept as memory"));
         }
         let sources = note_sources(note.passage_json.as_deref())?;
-        check_sources(tx, proposal.workspace, class, &sources)?;
-        let taint: i64 = tx.query_row(
+        let passages_tainted = check_sources(tx, proposal.workspace, class, &sources)?;
+        let run_taint: i64 = tx.query_row(
             "SELECT taint FROM runs WHERE id = ?1",
             params![note.run],
             |row| row.get(0),
         )?;
+        let taint = i64::from(run_taint == 1 || passages_tainted);
         let origin = MemoryNote {
             plan_run_id: plan_run.clone(),
             seq,
@@ -497,15 +510,20 @@ pub fn keep_memory(
     check_expiry(expires_at, now)?;
     let (id, decided_by) = (id.to_string(), decision.by.to_string());
     let removals = decision.removals.to_vec();
+    let newer_versions = decision.newer_versions.to_vec();
     database.writer().transact(move |tx| {
         decidable(tx, workspace, &id)?;
         let item = read(tx, &id, now)?.ok_or_else(|| invalid("the item is gone"))?;
         let decision = PersonDecision {
             by: &decided_by,
             removals: &removals,
+            newer_versions: &newer_versions,
         };
         let seen = RestingOn::Memory(&item.memory_id);
         let seen = see_removals(tx, workspace, seen, &item.removals, decision, now)?;
+        let memory_id = &item.memory_id;
+        let newest = &item.newer_versions;
+        let shown = see_newer_versions(tx, workspace, memory_id, newest, decision, now)?;
         tx.execute(
             "UPDATE memory_items SET status = 'KEPT', decided_by = ?2, decided_at = ?3,
                     expires_at = ?4
@@ -524,6 +542,7 @@ pub fn keep_memory(
             "by": decided_by,
             "expires_at_ms": expires_at.map(Timestamp::unix_millis),
             "removals": seen,
+            "newer_versions": shown,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "memory.kept", &payload, now)?;
@@ -584,6 +603,7 @@ pub fn correct_memory(
         decision.by.to_string(),
     );
     let removals = decision.removals.to_vec();
+    let newer_versions = decision.newer_versions.to_vec();
     database.writer().transact(move |tx| {
         decidable(tx, workspace, &id)?;
         let old = read(tx, &id, now)?.ok_or_else(|| invalid("the item is gone"))?;
@@ -624,9 +644,13 @@ pub fn correct_memory(
         let decision = PersonDecision {
             by: &decided_by,
             removals: &removals,
+            newer_versions: &newer_versions,
         };
         let seen = RestingOn::Memory(&old.memory_id);
         let seen = see_removals(tx, workspace, seen, &old.removals, decision, now)?;
+        let memory_id = &old.memory_id;
+        let newest = &old.newer_versions;
+        let shown = see_newer_versions(tx, workspace, memory_id, newest, decision, now)?;
         let payload = json!({
             "memory_item_id": new,
             "memory_id": old.memory_id,
@@ -636,6 +660,7 @@ pub fn correct_memory(
             "statement": statement,
             "expires_at_ms": expires_at.map(Timestamp::unix_millis),
             "removals": seen,
+            "newer_versions": shown,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(tx, event_id, stream, "memory.corrected", &payload, now)?;
@@ -779,23 +804,22 @@ fn read(
             })
         }
     };
-    let removals = match stored {
+    let (removals, newer_versions) = match stored {
         MemoryStatus::Proposed | MemoryStatus::Kept => {
             let item = RestingOn::Memory(&row.memory_id);
-            removals_to_see(connection, item, versions_of(&sources))?
+            (
+                removals_to_see(connection, item, versions_of(&sources))?,
+                newer_documents(connection, &workspace, &row.memory_id, &sources)?,
+            )
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     };
     let decided_at = row.decided_at.map(Timestamp::from_unix_millis);
     let expires_at = row.expires_at.map(Timestamp::from_unix_millis);
     let status = match stored {
         MemoryStatus::Kept if expires_at.is_some_and(|at| at <= now) => MemoryStatus::Expired,
         MemoryStatus::Kept if !removals.is_empty() => MemoryStatus::Review,
-        MemoryStatus::Kept
-            if rests_on_a_newer_document(connection, &workspace, &sources, decided_at)? =>
-        {
-            MemoryStatus::Review
-        }
+        MemoryStatus::Kept if !newer_versions.is_empty() => MemoryStatus::Review,
         other => other,
     };
     Ok(Some(MemoryRecord {
@@ -815,6 +839,7 @@ fn read(
         created_at: Timestamp::from_unix_millis(row.created_at),
         note,
         removals,
+        newer_versions,
     }))
 }
 
@@ -823,29 +848,91 @@ fn versions_of(sources: &[MemorySource]) -> impl Iterator<Item = &str> {
     sources.iter().map(|source| source.source_id.as_str())
 }
 
-/// Whether a document a kept item rests on has a newer version, added after the item was last
-/// decided: the item then needs the person's look again (architecture.md §13.2: a source's
-/// deletion, and here its replacement, sends the items derived from it back for review).
-fn rests_on_a_newer_document(
+/// For each document the item `memory_id` cites (`sources`), not removed now: its newest version,
+/// when newer than the newest version of it the item cites and than the newest one the person was
+/// shown on deciding the item (`memory_versions_seen`). By the documents' origins. Invariant (M9
+/// T9.8): compared by version, never by time, so a version a sync added while the confirmation
+/// was open, or that a removal hid, still counts, and a clock that went back hides none.
+fn newer_documents(
     connection: &Connection,
     workspace: &str,
+    memory_id: &str,
     sources: &[MemorySource],
-    decided_at: Option<Timestamp>,
-) -> Result<bool, LedgerError> {
-    let since = decided_at.map_or(i64::MIN, Timestamp::unix_millis);
+) -> Result<Vec<String>, LedgerError> {
+    // Prepared once per connection: Memory lists every item.
+    let mut statement = connection.prepare_cached(
+        "SELECT used.origin, used.version, (
+           SELECT newest.id FROM sources newest
+           WHERE newest.workspace_id = used.workspace_id AND newest.origin = used.origin
+             AND newest.version > used.version
+             AND newest.version > COALESCE((
+               SELECT MAX(seen_version.version) FROM memory_versions_seen seen
+               JOIN sources seen_version ON seen_version.id = seen.source_id
+               WHERE seen.memory_id = ?2 AND seen.origin = used.origin), 0)
+           ORDER BY newest.version DESC LIMIT 1)
+         FROM sources used
+         WHERE used.id = ?1 AND used.workspace_id = ?3 AND NOT EXISTS (
+           SELECT 1 FROM document_removals gone
+           WHERE gone.workspace_id = used.workspace_id AND gone.origin = used.origin
+             AND gone.returned_at IS NULL)",
+    )?;
+    // Each document once, by the newest version of it the item cites.
+    let mut found: BTreeMap<String, (i64, Option<String>)> = BTreeMap::new();
     for source in sources {
-        let newer: bool = connection.query_row(
-            "SELECT count(*) > 0 FROM sources used
-             JOIN sources later ON later.workspace_id = used.workspace_id
-                               AND later.origin = used.origin
-                               AND later.version > used.version
-             WHERE used.id = ?1 AND used.workspace_id = ?2 AND later.fetched_at > ?3",
-            params![source.source_id, workspace, since],
-            |row| row.get(0),
-        )?;
-        if newer {
-            return Ok(true);
+        let row = statement
+            .query_row(params![source.source_id, memory_id, workspace], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .optional()?;
+        let Some((origin, version, newest)) = row else {
+            continue;
+        };
+        if found
+            .get(&origin)
+            .is_some_and(|(known, _)| *known >= version)
+        {
+            continue;
         }
+        found.insert(origin, (version, newest));
     }
-    Ok(false)
+    Ok(found
+        .into_values()
+        .filter_map(|(_, newest)| newest)
+        .collect())
+}
+
+/// Records that the person's decision on memory item `memory_id` covers those of `newest` (its
+/// `newer_versions`) that its confirmation showed (`decision.newer_versions`). Answers them.
+fn see_newer_versions(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    memory_id: &str,
+    newest: &[String],
+    decision: PersonDecision<'_>,
+    now: Timestamp,
+) -> Result<Vec<String>, LedgerError> {
+    let mut covered = Vec::new();
+    for source_id in newest {
+        if !decision.newer_versions.contains(source_id) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO memory_versions_seen
+               (memory_id, workspace_id, origin, source_id, seen_by, seen_at)
+             SELECT ?1, ?2, origin, id, ?4, ?5 FROM sources WHERE id = ?3",
+            params![
+                memory_id,
+                workspace.to_string(),
+                source_id,
+                decision.by,
+                now.unix_millis()
+            ],
+        )?;
+        covered.push(source_id.clone());
+    }
+    Ok(covered)
 }

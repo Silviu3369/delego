@@ -485,6 +485,11 @@ export type ArtifactSummary = {
 
 export type ArtifactContent = ArtifactSummary & { sha256: string; bytes: number; text: string | null };
 
+/** A document a record rests on that a sync removed from its source (M9 T9.8; ADR-036, 8):
+ * `GONE`, `SOURCE_REMOVED`, `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`, `REFUSED_NAME` or
+ * `SAME_BUT_CASE`. `source_id` is the version it rests on. */
+export type DocumentRemovalView = { removal_id: string; source_id: string; reason: string; removed_at_ms: number };
+
 /** One version of a memory item (M5 T5.7, T5.8), as Core lists it. */
 export type MemoryItemView = {
   memory_item_id: string;
@@ -505,6 +510,10 @@ export type MemoryItemView = {
   /** M6 T6.8: the plan step's note it comes from, when you proposed one; its words are that
    * step's model's, and `proposed_by_run` is the run that wrote it. */
   note?: { plan_run_id: string; seq: number; step: string; source_deleted?: boolean } | null;
+  /** M9 T9.8: the newer versions of the documents it rests on, and their removals, that no
+   * decision on it was shown; a kept one is then in REVIEW. Keeping or correcting it names them. */
+  newer_versions?: string[];
+  removals?: DocumentRemovalView[];
 };
 
 /** One version of a routine (M5 T5.9, T5.10), as Core lists it. */
@@ -703,6 +712,9 @@ export type KnowledgeRelationView = {
   /** The newer versions of the documents it rests on, since the person last looked; Core leaves
    * it out when there are none. */
   newer_versions?: string[];
+  /** M9 T9.8: the documents it rests on removed from their source since, unseen by the person
+   * for it. A confirmation, a correction or a look names them, as it names `newer_versions`. */
+  removals?: DocumentRemovalView[];
 };
 
 /** An entity as a list names it (M8 T8.7): the first of its names a window may see. */
@@ -736,6 +748,26 @@ export type KnowledgeReviewListing = {
   merges_more: boolean;
   entities: KnowledgeEntityBriefView[];
   documents: KnowledgeDocumentView[];
+  /** M9 T9.8: CSV documents with a version newer than the one last imported, waiting with the
+   * maps of that import. */
+  imports?: KnowledgeImportWaitingView[];
+  imports_more?: boolean;
+};
+
+/** Where a synced document comes from (M9 T9.8): its source's name and its path there. */
+export type KnowledgeSyncedFromView = { source: string; path: string };
+
+/** A CSV document waiting to be imported again with the maps it was last imported with (M9 T9.8). */
+export type KnowledgeImportWaitingView = {
+  source_id: string;
+  name: string;
+  version: number;
+  data_class: string;
+  from_inbox: boolean;
+  synced_from?: KnowledgeSyncedFromView;
+  imported_source_id: string;
+  imported_version: number;
+  maps: KnowledgeImportMap[];
 };
 
 export type KnowledgeEntityListing = { entities: KnowledgeEntityView[]; more: boolean };
@@ -764,6 +796,8 @@ export type KnowledgeImportPlanView = {
   data_class: string;
   /** Added through the inbox: what the import makes is marked as content Delego cannot vouch for. */
   from_inbox: boolean;
+  /** M9 T9.8: synced from a source, as untrusted as the inbox. */
+  synced_from?: KnowledgeSyncedFromView;
   header: string[];
   rows: number;
   first_rows: { row: number; cells: string[] }[];
@@ -903,7 +937,8 @@ export type PlanStepView = {
   tools?: { tool_id: string; version: string; class: string; egress: boolean; destination?: string | null }[];
   /** Its task runs once for each item, each item its own task, at most three at once; each item
    * owns the outputs with `{n}` as its number (M6 T6.6). The items are the person's text. */
-  fan_out?: { items: string[]; max_items: number };
+  /** M9 T9.8: `from_sync`: its items are the documents a sync added or changed, named when it starts. */
+  fan_out?: { items: string[]; max_items: number; from_sync?: boolean };
   /** Who wrote its task, when an agent did (T7.2's independent review, finding 2): the
    * version's proposer, or, in the person's own version, the agent whose proposal had it word for
    * word. Absent: the person's words. */
@@ -959,8 +994,9 @@ export type PlanRunStepView = {
 };
 
 /** An item of a fan-out step of a plan run (M6 T6.6): PENDING, RUNNING, SUCCEEDED, FAILED,
- * STOPPED or REWORK. Its text is the plan's (`added_by` "plan"), or a coordinator's model wrote it
- * (`added_by` is that step's key). */
+ * STOPPED or REWORK. Its text is the plan's (`added_by` "plan"), names a document a sync gave
+ * (`added_by` "sync:<sync id>", M9 T9.8: a repository's path), or a coordinator's model wrote it
+ * (`added_by` is that step's key). Only the plan's is the person's text. */
 export type PlanItemView = {
   item: number;
   text: string;

@@ -1,8 +1,9 @@
 import { Check, GitMerge, ListChecks } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import {
   call,
   type Command,
+  type DocumentRemovalView,
   type KnowledgeDocumentView,
   type KnowledgeEntityBriefView,
   type KnowledgeEntityListing,
@@ -17,7 +18,7 @@ import {
 } from "./core";
 import { usePolled } from "./poll";
 import { Glyph, Pill } from "./ui";
-import { describe, plural } from "./words";
+import { describe, plural, removalWords } from "./words";
 
 // M8 T8.7 (ux.md §4.7; ADR-035, 2, 9, 10 and 12): Library → Knowledge's review. What runs
 // proposed waits for the person's yes, grouped by the document it rests on; the person ticks
@@ -79,7 +80,39 @@ export function sourceText(source: KnowledgeSourceView, documents: KnowledgeDocu
 
 /** Relations grouped by a document version, in Core's order: `key` says which version each
  * one's group is. */
-export type DocumentGroup = { key: string; document: KnowledgeDocumentView | undefined; relations: KnowledgeRelationView[] };
+export type DocumentGroup = {
+  key: string;
+  document: KnowledgeDocumentView | undefined;
+  relations: KnowledgeRelationView[];
+  /** M9 T9.8: the removal the group's relations need a look for, when it is one. */
+  removal?: DocumentRemovalView;
+};
+
+/** The newer versions and removals a decision on `relations` names (M9 T9.8): those the window
+ * showed, once each. Core refuses the decision if they changed since. Empty ones are left out. */
+export function marksOf(relations: KnowledgeRelationView[]): { newer_versions?: string[]; removals?: string[] } {
+  const newer = [...new Set(relations.flatMap((relation) => relation.newer_versions ?? []))];
+  const removals = [...new Set(relations.flatMap((relation) => (relation.removals ?? []).map((removal) => removal.removal_id)))];
+  return { ...(newer.length > 0 ? { newer_versions: newer } : {}), ...(removals.length > 0 ? { removals } : {}) };
+}
+
+/** "Needs a look" (M8 T8.7; M9 T9.8): grouped by the newer version, else by the removal. */
+export function lookGroups(relations: KnowledgeRelationView[], documents: KnowledgeDocumentView[]): DocumentGroup[] {
+  const groups: DocumentGroup[] = [];
+  for (const relation of relations) {
+    const newer = relation.newer_versions?.[0];
+    const removal = newer === undefined ? relation.removals?.[0] : undefined;
+    const key = newer !== undefined ? `newer:${newer}` : removal ? `removed:${removal.removal_id}` : "";
+    let group = groups.find((each) => each.key === key);
+    if (!group) {
+      const source = newer ?? removal?.source_id;
+      group = { key, document: documents.find((each) => each.source_id === source), relations: [], removal };
+      groups.push(group);
+    }
+    group.relations.push(relation);
+  }
+  return groups;
+}
 
 export function groupsByDocument(
   relations: KnowledgeRelationView[],
@@ -376,6 +409,11 @@ function RelationItem({
       {(relation.newer_versions ?? []).length > 0 && (
         <p className="small">{`Newer since: ${(relation.newer_versions ?? []).map((id) => documentText(documents.find((each) => each.source_id === id))).join("; ")}`}</p>
       )}
+      {(relation.removals ?? []).length > 0 && (
+        <p className="small">{`Removed from its source: ${(relation.removals ?? [])
+          .map((removal) => `${documentText(documents.find((each) => each.source_id === removal.source_id))} (${removalWords(removal.reason)})`)
+          .join("; ")}`}</p>
+      )}
       {(onReject || onCorrect) && (
         <div className="row">
           {onReject && (
@@ -421,12 +459,10 @@ function BatchGroup({
   const all = group.relations.length > 0 && chosen.length === group.relations.length;
   const tick = (id: string, on: boolean) => setTicked(on ? [...chosen, id] : chosen.filter((each) => each !== id));
   const n = chosen.length;
-  // A look names the newer versions the window showed for the relations ticked: Core refuses it
-  // if a document changed since, so the person never says a relation holds against a version
-  // they were not shown.
-  const shownVersions = [
-    ...new Set(group.relations.filter((relation) => chosen.includes(relation.relation_version_id)).flatMap((relation) => relation.newer_versions ?? [])),
-  ];
+  // A decision names the newer versions and removals the window showed for the relations ticked
+  // (M9 T9.8): Core refuses it if a document changed since, so the person never decides against
+  // a version or a removal they were not shown.
+  const shownMarks = marksOf(group.relations.filter((relation) => chosen.includes(relation.relation_version_id)));
   return (
     <section className="card stack" aria-label={title}>
       <div className="row">
@@ -452,7 +488,7 @@ function BatchGroup({
                 ? () => decide("knowledge_reject", { relation_version_id: relation.relation_version_id }, () => `Rejected: ${relationText(relation, listing.entities)}.`)
                 : undefined
             }
-            onCorrect={action === "CONFIRM" ? (args) => decide("knowledge_correct", args, () => "Corrected: your statement is confirmed.") : undefined}
+            onCorrect={action === "CONFIRM" ? (args) => decide("knowledge_correct", { ...args, ...marksOf([relation]) }, () => "Corrected: your statement is confirmed.") : undefined}
             onOpenRun={onOpenRun}
           />
         ))}
@@ -464,7 +500,7 @@ function BatchGroup({
             className="btn btn-primary"
             disabled={busy || n === 0}
             onClick={() =>
-              decide<{ relations: KnowledgeRelationView[] }>("knowledge_confirm", { relation_version_ids: chosen }, (body) => decidedWords(body.relations.length, "confirmed", "confirmed"), () => setTicked([]))
+              decide<{ relations: KnowledgeRelationView[] }>("knowledge_confirm", { relation_version_ids: chosen, ...shownMarks }, (body) => decidedWords(body.relations.length, "confirmed", "confirmed"), () => setTicked([]))
             }
           >
             <Glyph icon={Check} />
@@ -476,7 +512,7 @@ function BatchGroup({
             className="btn btn-primary"
             disabled={busy || n === 0}
             onClick={() =>
-              decide<{ relations: KnowledgeRelationView[] }>("knowledge_look", { relation_version_ids: chosen, newer_versions: shownVersions }, (body) => decidedWords(body.relations.length, "still holds", "still hold"), () => setTicked([]))
+              decide<{ relations: KnowledgeRelationView[] }>("knowledge_look", { relation_version_ids: chosen, ...shownMarks }, (body) => decidedWords(body.relations.length, "still holds", "still hold"), () => setTicked([]))
             }
           >
             <Glyph icon={ListChecks} />
@@ -559,12 +595,21 @@ function MergeProposal({
 }
 
 /** "Proposed, waiting for your yes" and "Needs a look". */
-export function ReviewCard({ schema, onOpenRun }: { schema: KnowledgeSchemaView | undefined; onOpenRun: (runId: string) => void }) {
+export function ReviewCard({
+  schema,
+  onOpenRun,
+  imports,
+}: {
+  schema: KnowledgeSchemaView | undefined;
+  onOpenRun: (runId: string) => void;
+  /** M9 T9.8: the tables waiting to be imported again, drawn by Library → Knowledge. */
+  imports?: (listing: KnowledgeReviewListing, reload: () => void) => ReactNode;
+}) {
   const review = usePolled<KnowledgeReviewListing>("knowledge_review");
   const { busy, outcome, decide } = useDecide(review.reload);
   const listing = review.value;
   const proposals = listing ? groupsByDocument(listing.proposals, listing.documents, (relation) => relation.sources[0]?.source_id) : [];
-  const looks = listing ? groupsByDocument(listing.to_look_at, listing.documents, (relation) => relation.newer_versions?.[0]) : [];
+  const looks = listing ? lookGroups(listing.to_look_at, listing.documents) : [];
   return (
     <div className="stack">
       {review.problem && <p role="alert">{`What waits could not be read: ${review.problem}`}</p>}
@@ -605,15 +650,15 @@ export function ReviewCard({ schema, onOpenRun }: { schema: KnowledgeSchemaView 
       <section className="stack" aria-label="Needs a look">
         <h3 className="block-title">Needs a look</h3>
         <p className="small muted">
-          Relations whose document has a newer version. If they still hold against it, say so; a separate Windows window confirms it. If one no longer holds, import the
-          new version of a table, or correct or reject it on its entity's page.
+          Relations whose document has a newer version, or was removed from its source. If they still hold, say so; a separate Windows window confirms it. If one no longer
+          holds, import the new version of a table, or correct or reject it on its entity's page.
         </p>
         {listing && listing.to_look_at.length === 0 && <p className="muted">Nothing needs a look.</p>}
         {listing &&
           looks.map((group) => (
             <BatchGroup
               key={group.key}
-              title={`${documentText(group.document)} is newer`}
+              title={group.removal ? `${documentText(group.document)} was removed: ${removalWords(group.removal.reason)}` : `${documentText(group.document)} is newer`}
               group={group}
               listing={listing}
               schema={schema}
@@ -625,6 +670,7 @@ export function ReviewCard({ schema, onOpenRun }: { schema: KnowledgeSchemaView 
           ))}
         {listing?.to_look_at_more && <p className="small">More need a look than the 500 shown.</p>}
       </section>
+      {listing && imports?.(listing, review.reload)}
       {outcome && (
         <p className="small" role="status">
           {outcome}
@@ -759,7 +805,7 @@ export function EntityPage({
                     schema={schema}
                     busy={busy}
                     onReject={() => decide("knowledge_reject", { relation_version_id: relation.relation_version_id }, () => `Rejected: ${relationText(relation, entities)}.`)}
-                    onCorrect={(args) => decide("knowledge_correct", args, () => "Corrected: your statement is confirmed.")}
+                    onCorrect={(args) => decide("knowledge_correct", { ...args, ...marksOf([relation]) }, () => "Corrected: your statement is confirmed.")}
                     onOpenRun={onOpenRun}
                     onOpenEntity={(other) => other !== entity.entity_id && onOpenEntity(other)}
                   />

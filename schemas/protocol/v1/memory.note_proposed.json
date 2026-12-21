@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "DocumentRemovalView": {
+      "additionalProperties": false,
+      "description": "A document a relation or a memory item rests on that is removed now, and that the person has\nnot seen removed for it (M9 T9.8; ADR-036, 8). A decision on the item shows it and covers it\nonly when its confirmation showed it.",
+      "properties": {
+        "reason": {
+          "description": "Why: `GONE` (no longer in its source), `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`,\n`REFUSED_NAME`, `SAME_BUT_CASE`, or `SOURCE_REMOVED` (the person removed the source from\nDelego).",
+          "type": "string"
+        },
+        "removal_id": {
+          "type": "string"
+        },
+        "removed_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "source_id": {
+          "description": "The newest version of the document the item rests on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "removal_id",
+        "source_id",
+        "reason",
+        "removed_at_ms"
+      ],
+      "type": "object"
+    },
     "MemoryItemView": {
       "additionalProperties": false,
       "description": "One version of a curated memory item (M5 T5.7, ADR-017; architecture.md §13.2).",
@@ -39,6 +67,13 @@
           "description": "This version's id.",
           "type": "string"
         },
+        "newer_versions": {
+          "description": "A proposed or kept item (M9 T9.8): for each document it rests on that has a newer version\nno decision on it was shown, that newest version. A kept one is then in `REVIEW`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "note": {
           "anyOf": [
             {
@@ -57,6 +92,13 @@
             "null"
           ]
         },
+        "removals": {
+          "description": "A proposed or kept item (M9 T9.8): each document it rests on removed now, unseen by the\nperson for it. A kept one is then in `REVIEW`.",
+          "items": {
+            "$ref": "#/$defs/DocumentRemovalView"
+          },
+          "type": "array"
+        },
         "sources": {
           "description": "The passages it rests on: `{\"source_id\", \"passage\"}`."
         },
@@ -65,7 +107,7 @@
           "type": "string"
         },
         "status": {
-          "description": "`PROPOSED`, `KEPT`, `REJECTED`, `SUPERSEDED`, `EXPIRED` (a kept item past its expiry) or\n`REVIEW` (a kept item resting on a document that has a newer version).",
+          "description": "`PROPOSED`, `KEPT`, `REJECTED`, `SUPERSEDED`, `EXPIRED` (a kept item past its expiry) or\n`REVIEW` (a kept item resting on a document that has a newer version, or is removed,\nwhich no decision on it was shown).",
           "type": "string"
         },
         "supersedes": {

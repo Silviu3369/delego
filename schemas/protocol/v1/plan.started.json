@@ -67,10 +67,10 @@
     },
     "PlanItemView": {
       "additionalProperties": false,
-      "description": "An item of a plan run's fan-out step (M6 T6.6). Its text is the plan's, or, when a coordinator\nadded it (`added_by` is that step's key), text the coordinator's model wrote: the window shows\nthat one in the untrusted voice.",
+      "description": "An item of a plan run's fan-out step (M6 T6.6). Its text is the plan's; or, given by a sync\n(M9 T9.8), it names a document of a repository, path included; or, when a coordinator added it\n(`added_by` is that step's key), text the coordinator's model wrote. Only the plan's is the\nperson's text: the window shows the others in the untrusted voice.",
       "properties": {
         "added_by": {
-          "description": "`plan`, or the key of the coordinator step that added it.",
+          "description": "`plan`; `sync:<sync id>` for a document a sync gave (M9 T9.8); or the key of the\ncoordinator step that added it.",
           "type": "string"
         },
         "item": {

@@ -259,6 +259,8 @@ pub enum Message {
     PlanShown(PlanShown),
     PlanStart(PlanStart),
     PlanStarted(PlanStarted),
+    PlanItemsPreview(PlanItemsPreview),
+    PlanItemsPreviewed(PlanItemsPreviewed),
     PlanStop(PlanStop),
     PlanStopped(PlanStopped),
     PlanRetry(PlanRetry),
@@ -348,7 +350,7 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 221] = [
+    pub const KINDS: [&'static str; 223] = [
         "error",
         "health.get",
         "health.status",
@@ -493,6 +495,8 @@ impl Message {
         "plan.shown",
         "plan.start",
         "plan.started",
+        "plan.items_preview",
+        "plan.items_previewed",
         "plan.stop",
         "plan.stopped",
         "plan.retry",
@@ -719,6 +723,8 @@ impl Message {
             Message::PlanShown(_) => "plan.shown",
             Message::PlanStart(_) => "plan.start",
             Message::PlanStarted(_) => "plan.started",
+            Message::PlanItemsPreview(_) => "plan.items_preview",
+            Message::PlanItemsPreviewed(_) => "plan.items_previewed",
             Message::PlanStop(_) => "plan.stop",
             Message::PlanStopped(_) => "plan.stopped",
             Message::PlanRetry(_) => "plan.retry",
@@ -946,6 +952,8 @@ impl Message {
             Message::PlanShown(body) => serde_json::to_value(body),
             Message::PlanStart(body) => serde_json::to_value(body),
             Message::PlanStarted(body) => serde_json::to_value(body),
+            Message::PlanItemsPreview(body) => serde_json::to_value(body),
+            Message::PlanItemsPreviewed(body) => serde_json::to_value(body),
             Message::PlanStop(body) => serde_json::to_value(body),
             Message::PlanStopped(body) => serde_json::to_value(body),
             Message::PlanRetry(body) => serde_json::to_value(body),
@@ -1205,6 +1213,12 @@ impl Message {
             "plan.shown" => parse("plan.shown", body).map(Message::PlanShown),
             "plan.start" => parse("plan.start", body).map(Message::PlanStart),
             "plan.started" => parse("plan.started", body).map(Message::PlanStarted),
+            "plan.items_preview" => {
+                parse("plan.items_preview", body).map(Message::PlanItemsPreview)
+            }
+            "plan.items_previewed" => {
+                parse("plan.items_previewed", body).map(Message::PlanItemsPreviewed)
+            }
             "plan.stop" => parse("plan.stop", body).map(Message::PlanStop),
             "plan.stopped" => parse("plan.stopped", body).map(Message::PlanStopped),
             "plan.retry" => parse("plan.retry", body).map(Message::PlanRetry),
@@ -1910,7 +1924,8 @@ pub struct MemoryItemView {
     /// Whether that run was tainted when it proposed it.
     pub tainted: bool,
     /// `PROPOSED`, `KEPT`, `REJECTED`, `SUPERSEDED`, `EXPIRED` (a kept item past its expiry) or
-    /// `REVIEW` (a kept item resting on a document that has a newer version).
+    /// `REVIEW` (a kept item resting on a document that has a newer version, or is removed,
+    /// which no decision on it was shown).
     pub status: String,
     pub decided_by: Option<String>,
     pub decided_at_ms: Option<i64>,
@@ -1922,6 +1937,14 @@ pub struct MemoryItemView {
     /// are that step's model's, and `proposed_by_run` is the run that wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<MemoryNoteView>,
+    /// A proposed or kept item (M9 T9.8): for each document it rests on that has a newer version
+    /// no decision on it was shown, that newest version. A kept one is then in `REVIEW`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer_versions: Vec<String>,
+    /// A proposed or kept item (M9 T9.8): each document it rests on removed now, unseen by the
+    /// person for it. A kept one is then in `REVIEW`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<DocumentRemovalView>,
 }
 
 /// The note a memory item comes from (M6 T6.8): its plan run, its number there and its step.
@@ -1958,6 +1981,12 @@ pub struct MemoryKeep {
     pub memory_item_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,
+    /// The newer document versions and the removals the confirmation showed (the item's
+    /// `newer_versions` and `removals`): the decision covers these and no other (M9 T9.8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<String>,
     /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Value>,
@@ -1993,6 +2022,12 @@ pub struct MemoryCorrect {
     pub statement: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,
+    /// The newer document versions and the removals the confirmation showed (the item's
+    /// `newer_versions` and `removals`): the decision covers these and no other (M9 T9.8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<String>,
     /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Value>,
@@ -2267,6 +2302,10 @@ pub struct PlanFanOut {
     pub items: Vec<String>,
     /// The most items it may have, those its coordinator adds included.
     pub max_items: u32,
+    /// Its items are the documents a sync added or changed, the sync named when the plan starts
+    /// (M9 T9.8); the version lists none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_sync: bool,
 }
 
 /// An output a step takes from an earlier step.
@@ -2425,15 +2464,17 @@ pub struct PlanRunStepView {
     pub items: Vec<PlanItemView>,
 }
 
-/// An item of a plan run's fan-out step (M6 T6.6). Its text is the plan's, or, when a coordinator
-/// added it (`added_by` is that step's key), text the coordinator's model wrote: the window shows
-/// that one in the untrusted voice.
+/// An item of a plan run's fan-out step (M6 T6.6). Its text is the plan's; or, given by a sync
+/// (M9 T9.8), it names a document of a repository, path included; or, when a coordinator added it
+/// (`added_by` is that step's key), text the coordinator's model wrote. Only the plan's is the
+/// person's text: the window shows the others in the untrusted voice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanItemView {
     pub item: u32,
     pub text: String,
-    /// `plan`, or the key of the coordinator step that added it.
+    /// `plan`; `sync:<sync id>` for a document a sync gave (M9 T9.8); or the key of the
+    /// coordinator step that added it.
     pub added_by: String,
     /// `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `STOPPED` or `REWORK`.
     pub status: String,
@@ -2627,6 +2668,10 @@ pub struct PlanShown {
 pub struct PlanStart {
     pub plan_id: String,
     pub version: u32,
+    /// The sync whose added and changed documents its fan-outs over a sync take as items (M9
+    /// T9.8); none for a plan without such a fan-out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_id: Option<String>,
     /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Value>,
@@ -2637,6 +2682,45 @@ pub struct PlanStart {
 #[serde(deny_unknown_fields)]
 pub struct PlanStarted {
     pub run: PlanRunView,
+}
+
+/// Body of `plan.items_preview` (M9 T9.8): the items a start of this version with this sync would
+/// give its fan-outs over a sync, as the native confirmation shows them. Starts nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanItemsPreview {
+    pub plan_id: String,
+    pub version: u32,
+    pub sync_id: String,
+}
+
+/// Body of `plan.items_previewed`: the sync, and each step's items from it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanItemsPreviewed {
+    pub sync: PlanSyncView,
+    pub steps: Vec<PlanStepItemsView>,
+}
+
+/// A sync a plan's fan-out takes its items from (M9 T9.8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSyncView {
+    pub sync_id: String,
+    /// Of its source, from 1.
+    pub number: u32,
+    /// Its source's name, the person's words.
+    pub source: String,
+    pub data_class: String,
+    pub ended_at_ms: i64,
+}
+
+/// A step's items from a sync, in order: one per document it added or changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStepItemsView {
+    pub step: String,
+    pub items: Vec<String>,
 }
 
 /// Body of `plan.stop`: stops a plan run and cancels its steps' runs. Stopping is always
@@ -3361,6 +3445,26 @@ pub struct KnowledgeRelationView {
     /// The newest version of each such document (M8 T8.7): what a look is against.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub newer_versions: Vec<String>,
+    /// Each document it rests on that is removed now, unseen by the person for it (M9 T9.8;
+    /// ADR-036, 8): what a look, a confirmation or a correction is against too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<DocumentRemovalView>,
+}
+
+/// A document a relation or a memory item rests on that is removed now, and that the person has
+/// not seen removed for it (M9 T9.8; ADR-036, 8). A decision on the item shows it and covers it
+/// only when its confirmation showed it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentRemovalView {
+    pub removal_id: String,
+    /// The newest version of the document the item rests on.
+    pub source_id: String,
+    /// Why: `GONE` (no longer in its source), `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`,
+    /// `REFUSED_NAME`, `SAME_BUT_CASE`, or `SOURCE_REMOVED` (the person removed the source from
+    /// Delego).
+    pub reason: String,
+    pub removed_at_ms: i64,
 }
 
 /// Body of `knowledge.entity_shown` (M8 T8.4).
@@ -3578,6 +3682,10 @@ pub struct KnowledgeImportPlanView {
     /// Added through the inbox: content Delego cannot vouch for. What the import makes from it
     /// is marked tainted (M8 T8.5).
     pub from_inbox: bool,
+    /// Synced from a source (M9 T9.8; T9.7's independent review, finding 4): content Delego
+    /// cannot vouch for, as from the inbox; what the import makes from it is marked tainted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_from: Option<KnowledgeSyncedFromView>,
     pub header: Vec<String>,
     /// Rows of data read.
     pub rows: u32,
@@ -3680,6 +3788,42 @@ pub struct KnowledgeReviewListing {
     pub entities: Vec<KnowledgeEntityBriefView>,
     /// The document versions they rest on, and the newer ones, once each.
     pub documents: Vec<KnowledgeDocumentView>,
+    /// Imports waiting with their saved maps (M9 T9.8), oldest change first.
+    #[serde(default)]
+    pub imports: Vec<KnowledgeImportWaitingView>,
+    #[serde(default)]
+    pub imports_more: bool,
+}
+
+/// Where a synced document comes from (M9 T9.8): its source's name and its path there, words
+/// of the person and of the repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSyncedFromView {
+    pub source: String,
+    pub path: String,
+}
+
+/// A CSV document whose newest version is newer than the one the person last imported (M9
+/// T9.8; Silviu, 21 Dec 2026): it waits with the maps of that import, to preview (by code, as
+/// any import) and confirm natively. Waiting imports nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeImportWaitingView {
+    /// The newest version, to import.
+    pub source_id: String,
+    /// Its file name, without its folder.
+    pub name: String,
+    pub version: u32,
+    pub data_class: String,
+    /// Added through the inbox: content Delego cannot vouch for.
+    pub from_inbox: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_from: Option<KnowledgeSyncedFromView>,
+    /// The version last imported, and the maps the person confirmed it with.
+    pub imported_source_id: String,
+    pub imported_version: u32,
+    pub maps: Vec<KnowledgeImportMap>,
 }
 
 /// Body of `knowledge.decision_preview` (M8 T8.7): what a decision completed in the native
@@ -3693,9 +3837,12 @@ pub struct KnowledgeDecisionPreview {
     pub action: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relation_version_ids: Vec<String>,
-    /// `LOOK`: the newer document versions the person is shown them against.
+    /// `CONFIRM`, `LOOK`, `CORRECT`: the newer document versions, and the removals, the person
+    /// is shown the relations against (M9 T9.8): exactly those they need a look for now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub newer_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<String>,
     /// `CORRECT`: the person's statement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -3740,9 +3887,25 @@ pub struct KnowledgeDecisionView {
     pub tainted: u32,
     /// The highest class among them (`MERGE`: and its run's proposal).
     pub data_class: String,
+    /// `CONFIRM`, `LOOK`, `CORRECT` (M9 T9.8): the newer versions of their documents the
+    /// decision covers, and the documents removed it covers, each with its reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer: Vec<KnowledgeDocumentView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<KnowledgeRemovedView>,
     /// SHA-256 of the decision's [`crate::change_subject`] as JSON, lower-case hex: the exact
     /// set the confirmation binds.
     pub digest: String,
+}
+
+/// A document removed that a decision covers (M9 T9.8): the version the relations rest on, and
+/// why it is removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRemovedView {
+    pub removal_id: String,
+    pub reason: String,
+    pub document: KnowledgeDocumentView,
 }
 
 /// Body of `knowledge.decision_previewed` (M8 T8.7).
@@ -3759,6 +3922,12 @@ pub struct KnowledgeDecisionPreviewed {
 #[serde(deny_unknown_fields)]
 pub struct KnowledgeConfirm {
     pub relation_version_ids: Vec<String>,
+    /// The newer document versions and the removals the confirmation showed them against (M9
+    /// T9.8): exactly those they need a look for. The decision covers these and no other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<String>,
     /// What the desktop's native confirmation showed (its [`crate::change_subject`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Value>,
@@ -3774,7 +3943,12 @@ pub struct KnowledgeLook {
     /// The newer document versions the person was shown them against: for each document they
     /// need a look for, its newest version. The look holds for these only (independent review
     /// of T8.7, finding 1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub newer_versions: Vec<String>,
+    /// The removals it was shown them against (M9 T9.8): each document they rest on removed
+    /// now. A look names at least one newer version or removal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Value>,
 }
@@ -3789,6 +3963,11 @@ pub struct KnowledgeCorrect {
     pub kind: String,
     pub from: String,
     pub to: String,
+    /// As [`KnowledgeConfirm`]'s (M9 T9.8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Value>,
 }
@@ -5251,14 +5430,19 @@ pub fn change_subject(message: &Message) -> Option<Value> {
         })),
         // M8 T8.7 (ADR-035, 2, 9, 10 and 12): the person's decisions on the entity layer. The
         // ids are sorted, so the subject names the set, not the order it was ticked in.
+        // M9 T9.8: a decision covers the newer versions and removals its confirmation showed,
+        // so the subject names them.
         Message::KnowledgeConfirm(confirm) => Some(serde_json::json!({
             "change": "knowledge.confirm",
             "relation_version_ids": sorted(&confirm.relation_version_ids),
+            "newer_versions": sorted(&confirm.newer_versions),
+            "removals": sorted(&confirm.removals),
         })),
         Message::KnowledgeLook(look) => Some(serde_json::json!({
             "change": "knowledge.look",
             "relation_version_ids": sorted(&look.relation_version_ids),
             "newer_versions": sorted(&look.newer_versions),
+            "removals": sorted(&look.removals),
         })),
         Message::KnowledgeCorrect(correct) => Some(serde_json::json!({
             "change": "knowledge.correct",
@@ -5266,6 +5450,8 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "kind": correct.kind,
             "from": correct.from,
             "to": correct.to,
+            "newer_versions": sorted(&correct.newer_versions),
+            "removals": sorted(&correct.removals),
         })),
         Message::KnowledgeMerge(merge) => Some(serde_json::json!({
             "change": "knowledge.merge",
@@ -5277,12 +5463,16 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "change": "memory.keep",
             "memory_item_id": keep.memory_item_id,
             "expires_at_ms": keep.expires_at_ms,
+            "newer_versions": sorted(&keep.newer_versions),
+            "removals": sorted(&keep.removals),
         })),
         Message::MemoryCorrect(correct) => Some(serde_json::json!({
             "change": "memory.correct",
             "memory_item_id": correct.memory_item_id,
             "statement": correct.statement,
             "expires_at_ms": correct.expires_at_ms,
+            "newer_versions": sorted(&correct.newer_versions),
+            "removals": sorted(&correct.removals),
         })),
         // M5 T5.9: a routine version runs unattended once enabled. A version never changes, so
         // its id and version name exactly the definition shown.
@@ -5301,12 +5491,19 @@ pub fn change_subject(message: &Message) -> Option<Value> {
             "installer_sha256": install.installer_sha256,
         })),
         // M6 T6.1 (ADR-034): a plan's steps run once the person approves a run of it. A version
-        // never changes, so its id and version name exactly the definition shown.
-        Message::PlanStart(start) => Some(serde_json::json!({
-            "change": "plan.start",
-            "plan_id": start.plan_id,
-            "version": start.version,
-        })),
+        // never changes, so its id and version name exactly the definition shown. M9 T9.8: nor
+        // does an ended sync's list of documents, so the sync names the items shown.
+        Message::PlanStart(start) => {
+            let mut subject = serde_json::json!({
+                "change": "plan.start",
+                "plan_id": start.plan_id,
+                "version": start.version,
+            });
+            if let Some(sync) = &start.sync_id {
+                subject["sync_id"] = serde_json::json!(sync);
+            }
+            Some(subject)
+        }
         // M5 T5.13: a disabled tool callable again.
         Message::ToolEnable(enable) => Some(serde_json::json!({
             "change": "tool.enable",
@@ -5447,11 +5644,21 @@ mod change_tests {
         let start = PlanStart {
             plan_id: "p".to_string(),
             version: 2,
+            sync_id: None,
             confirmed: None,
         };
-        let subject = change_subject(&Message::PlanStart(start)).expect("a change");
+        let subject = change_subject(&Message::PlanStart(start.clone())).expect("a change");
         assert_eq!(subject["change"], "plan.start");
         assert_eq!(subject["version"], 2);
+        assert!(subject.get("sync_id").is_none(), "{subject}");
+        // M9 T9.8: the sync a fan-out takes its items from is part of what was confirmed.
+        let synced = PlanStart {
+            sync_id: Some("sync-2".to_string()),
+            ..start
+        };
+        let with_sync = change_subject(&Message::PlanStart(synced)).expect("a change");
+        assert_eq!(with_sync["sync_id"], "sync-2");
+        assert_ne!(with_sync, subject);
         let stop = PlanStop {
             plan_run_id: "r".to_string(),
         };
@@ -5463,25 +5670,113 @@ mod change_tests {
         assert_eq!(change_subject(&Message::PlanRetry(retry)), None);
     }
 
+    /// M9 T9.8: a decision on relations covers the newer versions and removals its confirmation
+    /// showed, so its subject names them, as sets; another set is another subject.
+    #[test]
+    fn a_decision_on_relations_binds_the_newer_versions_and_removals_it_showed() {
+        let newer = vec!["s3".to_string(), "s2".to_string()];
+        let removals = vec!["r2".to_string(), "r1".to_string()];
+        let confirm = KnowledgeConfirm {
+            relation_version_ids: vec!["v2".to_string(), "v1".to_string()],
+            newer_versions: newer.clone(),
+            removals: removals.clone(),
+            confirmed: None,
+        };
+        let look = KnowledgeLook {
+            relation_version_ids: vec!["v1".to_string()],
+            newer_versions: newer.clone(),
+            removals: removals.clone(),
+            confirmed: None,
+        };
+        let correct = KnowledgeCorrect {
+            relation_version_id: "v1".to_string(),
+            kind: "RUNS_ON".to_string(),
+            from: "e1".to_string(),
+            to: "e2".to_string(),
+            newer_versions: newer,
+            removals,
+            confirmed: None,
+        };
+        let messages = [
+            Message::KnowledgeConfirm(confirm.clone()),
+            Message::KnowledgeLook(look.clone()),
+            Message::KnowledgeCorrect(correct.clone()),
+        ];
+        for message in &messages {
+            let subject = change_subject(message).expect("a change");
+            assert_eq!(
+                subject["newer_versions"],
+                serde_json::json!(["s2", "s3"]),
+                "{subject}"
+            );
+            assert_eq!(
+                subject["removals"],
+                serde_json::json!(["r1", "r2"]),
+                "{subject}"
+            );
+        }
+        let fewer = [
+            Message::KnowledgeConfirm(KnowledgeConfirm {
+                newer_versions: vec!["s2".to_string()],
+                ..confirm.clone()
+            }),
+            Message::KnowledgeConfirm(KnowledgeConfirm {
+                removals: Vec::new(),
+                ..confirm
+            }),
+            Message::KnowledgeLook(KnowledgeLook {
+                newer_versions: vec!["s3".to_string()],
+                ..look.clone()
+            }),
+            Message::KnowledgeLook(KnowledgeLook {
+                removals: vec!["r2".to_string()],
+                ..look
+            }),
+            Message::KnowledgeCorrect(KnowledgeCorrect {
+                newer_versions: Vec::new(),
+                ..correct.clone()
+            }),
+            Message::KnowledgeCorrect(KnowledgeCorrect {
+                removals: vec!["r1".to_string()],
+                ..correct
+            }),
+        ];
+        for (index, other) in fewer.iter().enumerate() {
+            assert_ne!(
+                change_subject(other),
+                change_subject(&messages[index / 2]),
+                "{other:?}"
+            );
+        }
+    }
+
     #[test]
     fn keeping_or_correcting_memory_is_a_change_and_rejecting_is_not() {
         let keep = MemoryKeep {
             memory_item_id: "m1".to_string(),
             expires_at_ms: Some(9),
+            newer_versions: vec!["s3".to_string(), "s2".to_string()],
+            removals: vec!["r1".to_string()],
             confirmed: None,
         };
         let subject = change_subject(&Message::MemoryKeep(keep)).expect("a change");
         assert_eq!(subject["change"], "memory.keep");
         assert_eq!(subject["memory_item_id"], "m1");
         assert_eq!(subject["expires_at_ms"], 9);
+        // M9 T9.8: the subject names what the confirmation showed, as a set.
+        assert_eq!(subject["newer_versions"], serde_json::json!(["s2", "s3"]));
+        assert_eq!(subject["removals"], serde_json::json!(["r1"]));
         let correct = MemoryCorrect {
             memory_item_id: "m1".to_string(),
             statement: "Revenue grew 12% in Q3 2026.".to_string(),
             expires_at_ms: None,
+            newer_versions: Vec::new(),
+            removals: vec!["r1".to_string()],
             confirmed: None,
         };
         let subject = change_subject(&Message::MemoryCorrect(correct)).expect("a change");
         assert_eq!(subject["statement"], "Revenue grew 12% in Q3 2026.");
+        assert_eq!(subject["removals"], serde_json::json!(["r1"]));
         let reject = MemoryReject {
             memory_item_id: "m1".to_string(),
         };

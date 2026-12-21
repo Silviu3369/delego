@@ -395,9 +395,12 @@ function BoardItem({ step, item }: { step: string; item: PlanItemView }) {
     <section className="row" aria-label={`Step ${step}, item ${item.item} on the board`}>
       <span className="grow">{`${step}, item ${item.item}`}</span>
       <Pill tone={words.tone}>{words.words}</Pill>
-      {/* "plan": the ledger's ITEMS_OF_THE_PLAN, a key no step may take; any other is a coordinator's. */}
+      {/* "plan": the ledger's ITEMS_OF_THE_PLAN, a key no step may take; "sync:<id>" (M9 T9.8):
+          a sync's, a repository's text; any other is a coordinator's. */}
       {item.added_by === "plan" ? (
         <span className="small">{item.text}</span>
+      ) : item.added_by.startsWith("sync:") ? (
+        <Untrusted source="a document a sync added or changed">{item.text}</Untrusted>
       ) : (
         <Untrusted source={`added by ${item.added_by}'s model`}>{item.text}</Untrusted>
       )}

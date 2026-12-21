@@ -156,6 +156,17 @@
         "source_id": {
           "type": "string"
         },
+        "synced_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSyncedFromView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Synced from a source (M9 T9.8; T9.7's independent review, finding 4): content Delego\ncannot vouch for, as from the inbox; what the import makes from it is marked tainted."
+        },
         "version": {
           "format": "uint32",
           "minimum": 0,
@@ -225,6 +236,23 @@
       "required": [
         "row",
         "reason"
+      ],
+      "type": "object"
+    },
+    "KnowledgeSyncedFromView": {
+      "additionalProperties": false,
+      "description": "Where a synced document comes from (M9 T9.8): its source's name and its path there, words\nof the person and of the repository.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "path"
       ],
       "type": "object"
     }

@@ -16,11 +16,17 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "removals": {
+      "description": "The removals it was shown them against (M9 T9.8): each document they rest on removed\nnow. A look names at least one newer version or removal.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
-    "relation_version_ids",
-    "newer_versions"
+    "relation_version_ids"
   ],
   "title": "KnowledgeLook",
   "type": "object"

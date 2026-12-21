@@ -72,6 +72,7 @@ fn by(name: &str) -> PersonDecision<'_> {
     PersonDecision {
         by: name,
         removals: &[],
+        newer_versions: &[],
     }
 }
 

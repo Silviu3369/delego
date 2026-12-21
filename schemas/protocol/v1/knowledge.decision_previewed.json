@@ -74,6 +74,19 @@
           },
           "type": "array"
         },
+        "newer": {
+          "description": "`CONFIRM`, `LOOK`, `CORRECT` (M9 T9.8): the newer versions of their documents the\ndecision covers, and the documents removed it covers, each with its reason.",
+          "items": {
+            "$ref": "#/$defs/KnowledgeDocumentView"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeRemovedView"
+          },
+          "type": "array"
+        },
         "tainted": {
           "description": "How many of them a run that had read untrusted content proposed; for `MERGE`, 1 when\nits run's proposal is such a run's.",
           "format": "uint32",
@@ -165,6 +178,27 @@
         "kind",
         "from",
         "to"
+      ],
+      "type": "object"
+    },
+    "KnowledgeRemovedView": {
+      "additionalProperties": false,
+      "description": "A document removed that a decision covers (M9 T9.8): the version the relations rest on, and\nwhy it is removed.",
+      "properties": {
+        "document": {
+          "$ref": "#/$defs/KnowledgeDocumentView"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "removal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "removal_id",
+        "reason",
+        "document"
       ],
       "type": "object"
     }

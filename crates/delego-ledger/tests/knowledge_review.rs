@@ -66,6 +66,7 @@ fn by(name: &str) -> PersonDecision<'_> {
     PersonDecision {
         by: name,
         removals: &[],
+        newer_versions: &[],
     }
 }
 
@@ -930,17 +931,23 @@ fn q25_a_look_is_only_for_a_decided_relation_of_the_workspace_that_needs_one() {
         ),
         "is a proposal",
     );
+    // Confirmed with the new version shown (M9 T9.8: a decision covers the newer versions its
+    // confirmation showed, never those added before it by time): it needs no look.
+    let shown = ["notes-v2".to_string()];
     let confirmed = confirm_relations(
         &f.database,
         f.workspace,
         &made[..1],
         SystemIds,
-        by("silviu"),
+        PersonDecision {
+            by: "silviu",
+            removals: &[],
+            newer_versions: &shown,
+        },
         event(),
         at(2_000),
     )
     .expect("confirmed");
-    // Confirmed after the new version: it needs no look.
     refused(
         look_at_relations(
             &f.database,
@@ -1494,6 +1501,7 @@ impl Fixture {
         let decision = PersonDecision {
             by: "silviu",
             removals,
+            newer_versions: &[],
         };
         confirm_relations(
             &self.database,
@@ -1719,6 +1727,7 @@ fn q27_a_relation_on_a_removed_document_needs_a_look_with_the_reason() {
             to: server.clone(),
             by: "silviu".to_string(),
             removals: removal_ids(&f.current(&confirmed.relation_id)),
+            newer_versions: Vec::new(),
         },
         event(),
         at(2_000),
@@ -1897,6 +1906,7 @@ fn q27_a_decision_covers_only_the_removals_it_showed() {
                 to: to.to_string(),
                 by: "silviu".to_string(),
                 removals,
+                newer_versions: Vec::new(),
             },
             event(),
             at(3_000),
@@ -2012,4 +2022,247 @@ fn q27_no_proposal_rests_on_a_removed_document() {
     );
     docs.sync(&[("notes.md", Some("what the notes say"))], 20);
     try_propose("op-1").expect("there again");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The newer versions a decision covers (M9 T9.8; T9.5's independent review, findings 2 and 11)
+// ---------------------------------------------------------------------------------------------
+
+impl Fixture {
+    /// The person confirms `versions`, with the confirmation showing `newer` and `removals`.
+    fn confirm_shown(
+        &self,
+        versions: &[String],
+        newer: &[String],
+        removals: &[String],
+        when: i64,
+    ) -> Vec<EntityRelationRecord> {
+        let decision = PersonDecision {
+            by: "silviu",
+            removals,
+            newer_versions: newer,
+        };
+        confirm_relations(
+            &self.database,
+            self.workspace,
+            versions,
+            SystemIds,
+            decision,
+            event(),
+            at(when),
+        )
+        .expect("confirmed")
+    }
+
+    /// The person corrects `version` to run on `to`, with the confirmation showing `newer`.
+    fn correct_shown(
+        &self,
+        version: &EntityRelationRecord,
+        to: &str,
+        newer: &[String],
+        when: i64,
+    ) -> EntityRelationRecord {
+        correct_relation(
+            &self.database,
+            RelationCorrection {
+                workspace: self.workspace,
+                version: version.id.clone(),
+                id: EntityRelationId::new(&mut SystemIds),
+                kind: version.kind.clone(),
+                from: version.from.clone(),
+                to: to.to_string(),
+                by: "silviu".to_string(),
+                removals: Vec::new(),
+                newer_versions: newer.to_vec(),
+            },
+            event(),
+            at(when),
+        )
+        .expect("corrected")
+    }
+
+    /// The proposal `version` as "Waiting for you" shows it.
+    fn waiting(&self, version: &str) -> EntityRelationRecord {
+        knowledge_waiting(&self.reader(), self.workspace, DataClass::Confidential, 10)
+            .expect("waiting")
+            .items
+            .into_iter()
+            .find(|relation| relation.id == version)
+            .expect("it waits")
+    }
+}
+
+/// A confirmation and a correction cover the newer versions their confirmation showed and no
+/// other, compared by version, never by time (T9.5's independent review, finding 2): a version a
+/// sync added while the confirmation was open still needs a look.
+#[test]
+fn q27_a_decision_covers_only_the_newer_versions_it_showed() {
+    let f = fixture("newer-unseen");
+    let docs = f.source_that_syncs("company");
+    docs.sync(
+        &[
+            ("notes.md", Some("what the notes say")),
+            ("servers.csv", Some("a table")),
+        ],
+        0,
+    );
+    let (notes, servers) = (docs.latest("notes.md"), docs.latest("servers.csv"));
+    let other = f.imported_entity("SERVER", "HFX-APP01", &servers, 2);
+    let made = f.propose(
+        f.internal_run,
+        "op-1",
+        vec![
+            entity("APPLICATION", "FreightDesk", passage(&notes, 1)),
+            entity("SERVER", "HFX-APP02", passage(&notes, 1)),
+            entity("SERVER", "HFX-APP03", passage(&notes, 1)),
+        ],
+        vec![
+            relation(
+                "RUNS_ON",
+                ("APPLICATION", "FreightDesk"),
+                ("SERVER", "HFX-APP02"),
+                vec![passage(&notes, 1)],
+            ),
+            relation(
+                "RUNS_ON",
+                ("APPLICATION", "FreightDesk"),
+                ("SERVER", "HFX-APP03"),
+                vec![passage(&notes, 1)],
+            ),
+        ],
+        Vec::new(),
+    );
+    assert!(!f.waiting(&made[0]).needs_look, "what the person was shown");
+    // A sync adds a newer version while the confirmation is open: it was never shown.
+    docs.sync(&[("notes.md", Some("what the notes say now"))], 1_000);
+    let changed = docs.latest("notes.md");
+    let unseen = f.confirm_shown(&made[..1], &[], &[], 2_000).remove(0);
+    assert_eq!(unseen.tier, Tier::Confirmed);
+    assert!(unseen.needs_look);
+    assert_eq!(unseen.newer_versions, std::slice::from_ref(&changed));
+    // Shown to the person, it is covered; the event names it.
+    assert_eq!(
+        f.waiting(&made[1]).newer_versions,
+        std::slice::from_ref(&changed)
+    );
+    let seen = f
+        .confirm_shown(&made[1..], std::slice::from_ref(&changed), &[], 2_000)
+        .remove(0);
+    assert!(!seen.needs_look && seen.newer_versions.is_empty());
+    let (kind, payload) = f.workspace_events().pop().expect("an event");
+    assert_eq!(kind, "knowledge.relations_confirmed");
+    assert_eq!(payload["confirmed"][0]["newer_versions"], json!([changed]));
+    // A version shown that this relation does not need a look for covers nothing of it.
+    assert_eq!(
+        f.to_look_at(),
+        std::slice::from_ref(&unseen.relation_id),
+        "only the one confirmed unseen"
+    );
+
+    // A correction that was not shown the newer version leaves it marked; one that was, not.
+    let corrected = f.correct_shown(&unseen, &other, &[], 3_000);
+    assert!(corrected.needs_look);
+    assert_eq!(corrected.newer_versions, std::slice::from_ref(&changed));
+    let corrected = f.correct_shown(&corrected, &seen.to, std::slice::from_ref(&changed), 3_100);
+    assert!(!corrected.needs_look);
+    let (kind, payload) = f.workspace_events().pop().expect("an event");
+    assert_eq!(kind, "knowledge.relation_corrected");
+    assert_eq!(payload["newer_versions"], json!([changed]));
+
+    // A later version, with the clock gone back to before every decision: still a look.
+    docs.sync(&[("notes.md", Some("what the notes say at last"))], -5_000);
+    let last = docs.latest("notes.md");
+    for relation in [&corrected, &seen] {
+        let now = f.current(&relation.relation_id);
+        assert!(now.needs_look);
+        assert_eq!(now.newer_versions, std::slice::from_ref(&last));
+    }
+}
+
+/// M9 T9.8 (ADR-036): what a proposal rests on taints it as much as its run does. One resting on
+/// a synced document's passage is tainted even from a run not marked so; one on a document the
+/// person added, from the same run, is not.
+#[test]
+fn q27_a_proposal_resting_on_a_synced_document_is_tainted() {
+    let f = fixture("synced-taint");
+    let docs = f.source_that_syncs("company");
+    docs.sync(&[("notes.md", Some("what the notes say"))], 0);
+    let synced = docs.latest("notes.md");
+    let added = f.propose(
+        f.internal_run,
+        "op-added",
+        vec![
+            entity("APPLICATION", "FreightDesk", passage("notes-v1", 1)),
+            entity("SERVER", "HFX-APP02", passage("notes-v1", 1)),
+        ],
+        vec![relation(
+            "RUNS_ON",
+            ("APPLICATION", "FreightDesk"),
+            ("SERVER", "HFX-APP02"),
+            vec![passage("notes-v1", 1)],
+        )],
+        Vec::new(),
+    );
+    assert!(!f.waiting(&added[0]).tainted, "the person's own document");
+    let from_sync = f.propose(
+        f.internal_run,
+        "op-synced",
+        vec![
+            entity("APPLICATION", "PayrollHub", passage(&synced, 1)),
+            entity("SERVER", "HFX-APP03", passage(&synced, 1)),
+        ],
+        vec![relation(
+            "RUNS_ON",
+            ("APPLICATION", "PayrollHub"),
+            ("SERVER", "HFX-APP03"),
+            vec![passage(&synced, 1)],
+        )],
+        Vec::new(),
+    );
+    assert!(f.waiting(&from_sync[0]).tainted, "a synced document");
+}
+
+/// T9.5's independent review, finding 11: a newer version that a removal hid was never shown.
+/// A decision that showed only the removal leaves it, and it needs a look when the file is
+/// there again with that version's bytes.
+#[test]
+fn q27_a_newer_version_a_removal_hid_needs_a_look_once_the_file_is_back() {
+    let f = fixture("newer-hidden");
+    let docs = f.source_that_syncs("company");
+    docs.sync(&[("notes.md", Some("what the notes say"))], 0);
+    let notes = docs.latest("notes.md");
+    let made = f.propose(
+        f.internal_run,
+        "op-1",
+        vec![
+            entity("APPLICATION", "FreightDesk", passage(&notes, 1)),
+            entity("SERVER", "HFX-APP02", passage(&notes, 1)),
+        ],
+        vec![relation(
+            "RUNS_ON",
+            ("APPLICATION", "FreightDesk"),
+            ("SERVER", "HFX-APP02"),
+            vec![passage(&notes, 1)],
+        )],
+        Vec::new(),
+    );
+    docs.sync(&[("notes.md", Some("what the notes say now"))], 1_000);
+    let changed = docs.latest("notes.md");
+    docs.sync(&[("notes.md", None)], 1_100);
+    // Removed now: the removal is the reason, and the newer version is not shown.
+    let waiting = f.waiting(&made[0]);
+    assert!(waiting.newer_versions.is_empty());
+    let shown = removal_ids(&waiting);
+    assert_eq!(shown.len(), 1);
+    let confirmed = f.confirm_shown(&made, &[], &shown, 2_000).remove(0);
+    assert!(!confirmed.needs_look);
+    // The file is there again with the newer version's bytes: no new version, and a look.
+    docs.sync(&[("notes.md", Some("what the notes say now"))], 3_000);
+    assert_eq!(docs.latest("notes.md"), changed);
+    let now = f.current(&confirmed.relation_id);
+    assert!(now.needs_look && now.removals.is_empty());
+    assert_eq!(now.newer_versions, std::slice::from_ref(&changed));
+    f.looked_at(&now.id, std::slice::from_ref(&changed), &[], 4_000)
+        .expect("looked");
+    assert!(!f.current(&confirmed.relation_id).needs_look);
 }

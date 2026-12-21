@@ -121,9 +121,13 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "entity_relations",
             "events",
             "grants",
+            // The column maps a table keeps (M9 T9.8).
+            "import_maps",
             "knowledge_schemas",
             // Curated memory (M5 T5.7).
             "memory_items",
+            // The newer versions a decision on a memory item was shown (M9 T9.8).
+            "memory_versions_seen",
             // A run's proposals that two entities are one, and their passages (M8 T8.6).
             "merge_proposal_sources",
             "merge_proposals",
@@ -1113,4 +1117,167 @@ fn a_snapshot_of_a_database_file_copies_it_as_it_is_without_migrating_it() {
         snapshot(&path, &copy).is_err(),
         "a copy never replaces a file"
     );
+}
+
+/// M9 T9.8: migration 40 records, for each decision made under the time rule, the newest version
+/// of each of its documents added by then as seen by that decision, so nothing a person already
+/// decided starts to need a look. A version added after the decision is not recorded, and a
+/// SOURCE relation (still read by time) and an item still proposed record nothing.
+#[test]
+fn migration_40_keeps_what_each_earlier_decision_saw() {
+    let path = fresh_path("migration-40");
+    database_at(&path, 39);
+    let workspace = id();
+    let (relation_seen, relation_later, source_relation) = (id(), id(), id());
+    let (memory_seen, memory_later, memory_proposed) = (id(), id(), id());
+    {
+        let connection = Connection::open(&path).expect("raw");
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .expect("foreign keys");
+        connection
+            .execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES (?1, 'w', 1)",
+                params![workspace],
+            )
+            .expect("workspace");
+        let digest = "d".repeat(64);
+        connection
+            .execute(
+                "INSERT INTO knowledge_schemas (workspace_id, digest, name, version, content,
+                                                added_at)
+                 VALUES (?1, ?2, 's', 1, '{}', 1)",
+                params![workspace, digest],
+            )
+            .expect("schema");
+        for (entity, name) in [("a", "freightdesk"), ("b", "hfx-app01")] {
+            connection
+                .execute(
+                    "INSERT INTO entities (id, workspace_id, kind, normalized_name, schema_digest,
+                                           created_at)
+                     VALUES (?1, ?2, 'K', ?3, ?4, 1)",
+                    params![entity, workspace, name, digest],
+                )
+                .expect(entity);
+        }
+        // notes.md, versions 1 to 3, added at 10, 100 and 300; table.csv, version 1 and 2.
+        for (source, origin, version, at) in [
+            ("n1", "file:notes.md", 1, 10),
+            ("n2", "file:notes.md", 2, 100),
+            ("n3", "file:notes.md", 3, 300),
+            ("t1", "file:table.csv", 1, 10),
+            ("t2", "file:table.csv", 2, 100),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO sources (id, workspace_id, origin, version, sha256, media_type,
+                                          size, taint, fetched_at, data_class)
+                     VALUES (?1, ?2, ?3, ?4, zeroblob(32), 'text/plain', 1, 0, ?5, 'INTERNAL')",
+                    params![source, workspace, origin, version, at],
+                )
+                .expect(source);
+        }
+        let relation = |id: &str, tier: &str, decided_at: i64, source: &str| {
+            connection
+                .execute(
+                    "INSERT INTO entity_relations (id, relation_id, version, workspace_id, kind,
+                       from_entity, to_entity, tier, status, data_class, schema_digest,
+                       tainted, by_person, decided_by, decided_at, created_at)
+                     VALUES (?1, ?1, 1, ?2, 'RUNS_ON', 'a', 'b', ?3, 'CURRENT', 'INTERNAL', ?4,
+                             0, 0, 'silviu', ?5, 5)",
+                    params![id, workspace, tier, digest, decided_at],
+                )
+                .expect(id);
+            connection
+                .execute(
+                    "INSERT INTO entity_relation_sources (relation_version, source_id, passage)
+                     VALUES (?1, ?2, 1)",
+                    params![id, source],
+                )
+                .expect("its source");
+        };
+        relation(&relation_seen, "CONFIRMED", 200, "n1");
+        relation(&relation_later, "CONFIRMED", 50, "n1");
+        relation(&source_relation, "SOURCE", 200, "t1");
+        let item = |id: &str, status: &str, decided_at: Option<i64>| {
+            connection
+                .execute(
+                    "INSERT INTO memory_items (id, memory_id, version, workspace_id, statement,
+                       sources_json, data_class, tainted, status, decided_by, decided_at,
+                       created_at)
+                     VALUES (?1, ?1, 1, ?2, 's',
+                             '[{\"source_id\":\"n1\",\"passage\":1},{\"source_id\":\"t1\",\"passage\":0}]',
+                             'INTERNAL', 0, ?3, ?4, ?5, 5)",
+                    params![id, workspace, status, decided_at.map(|_| "silviu"), decided_at],
+                )
+                .expect(id);
+        };
+        item(&memory_seen, "KEPT", Some(200));
+        item(&memory_later, "KEPT", Some(50));
+        item(&memory_proposed, "PROPOSED", None);
+    }
+
+    drop(Database::open(&path, &NOW).expect("upgrade"));
+
+    let connection = Connection::open(&path).expect("raw");
+    assert_eq!(schema_version(&connection).expect("version"), known());
+    let rows = |sql: &str| -> Vec<(String, String, String, String, i64)> {
+        let mut statement = connection.prepare(sql).expect(sql);
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .expect(sql)
+            .collect::<Result<_, _>>()
+            .expect(sql)
+    };
+    let looks = rows(
+        "SELECT relation_id, origin, source_id, looked_by, looked_at FROM entity_relation_looks
+         ORDER BY relation_id, origin",
+    );
+    assert_eq!(
+        looks,
+        [(
+            relation_seen.clone(),
+            "file:notes.md".to_string(),
+            "n2".to_string(),
+            "silviu".to_string(),
+            200
+        )],
+        "only the decision that was made after version 2 saw it, and never version 3"
+    );
+    let mut seen = rows(
+        "SELECT memory_id, origin, source_id, seen_by, seen_at FROM memory_versions_seen
+         ORDER BY memory_id, origin",
+    );
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            (
+                memory_seen.clone(),
+                "file:notes.md".to_string(),
+                "n2".to_string(),
+                "silviu".to_string(),
+                200
+            ),
+            (
+                memory_seen.clone(),
+                "file:table.csv".to_string(),
+                "t2".to_string(),
+                "silviu".to_string(),
+                200
+            ),
+        ]
+    );
+    let maps: i64 = connection
+        .query_row("SELECT count(*) FROM import_maps", [], |row| row.get(0))
+        .expect("maps");
+    assert_eq!(maps, 0, "no map is kept for an import made before");
 }

@@ -151,7 +151,9 @@ fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Makes the stopped Core's database the one M6's last build left: migration 39 rebuilt the
+/// Makes the stopped Core's database the one M6's last build left: migration 40 added two
+/// tables, empty until a person's decision or an import, and recorded the newer versions earlier
+/// decisions saw, none in the test's Core (M9 T9.8), migration 39 rebuilt the
 /// routines' two tables (M9 T9.7), made again here as migration 38 left them, from the same SQL
 /// (the test's Core wrote no routine), migration 38 added only the
 /// sources' six tables (M9 T9.5), empty until the person adds a source, migration 37 only the
@@ -165,14 +167,34 @@ fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
 fn as_m6_left_it(dir: &Path) {
     assert_eq!(
         known(),
-        39,
-        "this test undoes migrations 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        40,
+        "this test undoes migrations 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
     // holds the database, closing the connection below would leave the write-ahead log behind.
     released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
+        // Migration 40 (M9 T9.8) added two tables and recorded what earlier decisions saw: the
+        // test's Core decided nothing, so they and the looks are empty.
+        for table in [
+            "import_maps",
+            "memory_versions_seen",
+            "entity_relation_looks",
+        ] {
+            let rows: i64 = connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect(table);
+            assert_eq!(rows, 0, "{table}: nothing to carry back");
+        }
+        connection
+            .execute_batch(
+                "DROP TABLE import_maps; DROP TABLE memory_versions_seen;
+                 DELETE FROM schema_migrations WHERE version = 40;",
+            )
+            .expect("migration 40 undone");
         for table in ["routines", "routine_firings"] {
             let rows: i64 = connection
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {

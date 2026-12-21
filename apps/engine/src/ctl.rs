@@ -214,14 +214,17 @@ pub enum KnowledgeCommand {
         run: Option<String>,
     },
     /// What a decision would do, as its native confirmation shows it: CONFIRM the relation
-    /// versions given, LOOK at them (`--newer <document version>`, each newer version shown),
-    /// CORRECT one (`--kind --from --to`), MERGE two entities (`--kept --merged [--proposal]`).
-    /// Writes nothing (M8 T8.7).
+    /// versions given, LOOK at them, CORRECT one (`--kind --from --to`), MERGE two entities
+    /// (`--kept --merged [--proposal]`). A decision on relations names each newer document
+    /// version (`--newer`) and each removal (`--removed`) the review shows them needing a look
+    /// for (M9 T9.8). Writes nothing (M8 T8.7).
     Decision {
         action: String,
         ids: Vec<String>,
         #[arg(long)]
         newer: Vec<String>,
+        #[arg(long)]
+        removed: Vec<String>,
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]
@@ -235,26 +238,42 @@ pub enum KnowledgeCommand {
         #[arg(long)]
         proposal: Option<String>,
     },
-    /// Confirms proposals, and the names their runs stated from the same documents (M8 T8.7).
-    /// Development builds only: release builds confirm in the desktop's native confirmation.
+    /// Confirms proposals, and the names their runs stated from the same documents (M8 T8.7),
+    /// with the newer versions (`--newer`) and removals (`--removed`) the review shows them
+    /// needing a look for (M9 T9.8). Development builds only: release builds confirm in the
+    /// desktop's native confirmation.
     #[cfg(feature = "dev-approvals")]
-    Confirm { ids: Vec<String> },
-    /// Says decided relations still hold against their documents' newer versions, each named
-    /// with `--newer` as the review shows them (M8 T8.7). Development builds only.
+    Confirm {
+        ids: Vec<String>,
+        #[arg(long)]
+        newer: Vec<String>,
+        #[arg(long)]
+        removed: Vec<String>,
+    },
+    /// Says decided relations still hold against their documents' newer versions (`--newer`)
+    /// and removals (`--removed`), each named as the review shows them (M8 T8.7; M9 T9.8).
+    /// Development builds only.
     #[cfg(feature = "dev-approvals")]
     Look {
         ids: Vec<String>,
-        #[arg(long, required = true)]
+        #[arg(long, required_unless_present = "removed")]
         newer: Vec<String>,
+        #[arg(long)]
+        removed: Vec<String>,
     },
     /// The person's statement in place of a relation version: a kind between two existing
-    /// entities (M8 T8.7). Development builds only.
+    /// entities (M8 T8.7), with what the review shows it needing a look for, as `confirm`.
+    /// Development builds only.
     #[cfg(feature = "dev-approvals")]
     Correct {
         id: String,
         kind: String,
         from: String,
         to: String,
+        #[arg(long)]
+        newer: Vec<String>,
+        #[arg(long)]
+        removed: Vec<String>,
     },
     /// Rejects a relation's current version; it needs no confirmation (M8 T8.7).
     Reject { id: String },
@@ -759,10 +778,24 @@ pub enum PlanCommand {
     Show { id: String },
     /// One plan run with its notes, the issues its coordinators found and their moves.
     Detail { run: String },
-    /// Starts a run of the latest version. Development builds only: release builds start one
-    /// in the desktop's native confirmation.
+    /// Starts a run of the latest version, its fan-outs over a sync given the documents sync
+    /// `--sync` added or changed (M9 T9.8). Development builds only: release builds start one in
+    /// the desktop's native confirmation.
     #[cfg(feature = "dev-approvals")]
-    Run { id: String, version: u32 },
+    Run {
+        id: String,
+        version: u32,
+        #[arg(long)]
+        sync: Option<String>,
+    },
+    /// The items a run of this version would give its fan-outs over sync `--sync`: one per
+    /// document it added or changed (M9 T9.8). Starts nothing.
+    Items {
+        id: String,
+        version: u32,
+        #[arg(long)]
+        sync: String,
+    },
     /// Stops a plan run and cancels its steps' runs.
     Stop { run: String },
     /// Tries a failed step of a plan run that waits again: a new run of the step's task.
@@ -787,13 +820,18 @@ pub enum PlanCommand {
 pub enum MemoryCommand {
     /// Every version of every memory item, with its status.
     List,
-    /// Keeps an item, optionally for N days. Development builds only: release builds keep one
-    /// in the desktop's native confirmation (M5 T5.8).
+    /// Keeps an item, optionally for N days, with the newer document versions (`--newer`) and
+    /// removals (`--removed`) the list shows it needing a look for (M9 T9.8). Development
+    /// builds only: release builds keep one in the desktop's native confirmation (M5 T5.8).
     #[cfg(feature = "dev-approvals")]
     Keep {
         id: String,
         #[arg(long)]
         expires_days: Option<u32>,
+        #[arg(long)]
+        newer: Vec<String>,
+        #[arg(long)]
+        removed: Vec<String>,
     },
     /// Rejects an item: later runs are not told it.
     Reject { id: String },
@@ -808,6 +846,10 @@ pub enum MemoryCommand {
         statement: String,
         #[arg(long)]
         expires_days: Option<u32>,
+        #[arg(long)]
+        newer: Vec<String>,
+        #[arg(long)]
+        removed: Vec<String>,
     },
 }
 
@@ -1310,11 +1352,19 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             })
         }
         #[cfg(feature = "dev-approvals")]
-        CtlCommand::Plan(PlanCommand::Run { id, version }) => {
+        CtlCommand::Plan(PlanCommand::Run { id, version, sync }) => {
             Message::PlanStart(delego_protocol::PlanStart {
                 plan_id: id.clone(),
                 version: *version,
+                sync_id: sync.clone(),
                 confirmed: None,
+            })
+        }
+        CtlCommand::Plan(PlanCommand::Items { id, version, sync }) => {
+            Message::PlanItemsPreview(delego_protocol::PlanItemsPreview {
+                plan_id: id.clone(),
+                version: *version,
+                sync_id: sync.clone(),
             })
         }
         CtlCommand::Plan(PlanCommand::Stop { run }) => {
@@ -1351,13 +1401,18 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::MemoryList(delego_protocol::MemoryList {})
         }
         #[cfg(feature = "dev-approvals")]
-        CtlCommand::Memory(MemoryCommand::Keep { id, expires_days }) => {
-            Message::MemoryKeep(delego_protocol::MemoryKeep {
-                memory_item_id: id.clone(),
-                expires_at_ms: days_from_now(*expires_days),
-                confirmed: None,
-            })
-        }
+        CtlCommand::Memory(MemoryCommand::Keep {
+            id,
+            expires_days,
+            newer,
+            removed,
+        }) => Message::MemoryKeep(delego_protocol::MemoryKeep {
+            memory_item_id: id.clone(),
+            expires_at_ms: days_from_now(*expires_days),
+            newer_versions: newer.clone(),
+            removals: removed.clone(),
+            confirmed: None,
+        }),
         CtlCommand::Memory(MemoryCommand::Reject { id }) => {
             Message::MemoryReject(delego_protocol::MemoryReject {
                 memory_item_id: id.clone(),
@@ -1374,10 +1429,14 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             id,
             statement,
             expires_days,
+            newer,
+            removed,
         }) => Message::MemoryCorrect(delego_protocol::MemoryCorrect {
             memory_item_id: id.clone(),
             statement: statement.clone(),
             expires_at_ms: days_from_now(*expires_days),
+            newer_versions: newer.clone(),
+            removals: removed.clone(),
             confirmed: None,
         }),
         CtlCommand::Grant(GrantCommand::Revoke { id }) => {
@@ -1675,6 +1734,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             action,
             ids,
             newer,
+            removed,
             kind,
             from,
             to,
@@ -1685,6 +1745,7 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             action: action.to_uppercase(),
             relation_version_ids: ids.clone(),
             newer_versions: newer.clone(),
+            removals: removed.clone(),
             kind: kind.clone(),
             from: from.clone(),
             to: to.clone(),
@@ -1693,30 +1754,44 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             merge_proposal_id: proposal.clone(),
         }),
         #[cfg(feature = "dev-approvals")]
-        CtlCommand::Knowledge(KnowledgeCommand::Confirm { ids }) => {
-            Message::KnowledgeConfirm(delego_protocol::KnowledgeConfirm {
-                relation_version_ids: ids.clone(),
-                confirmed: None,
-            })
-        }
+        CtlCommand::Knowledge(KnowledgeCommand::Confirm {
+            ids,
+            newer,
+            removed,
+        }) => Message::KnowledgeConfirm(delego_protocol::KnowledgeConfirm {
+            relation_version_ids: ids.clone(),
+            newer_versions: newer.clone(),
+            removals: removed.clone(),
+            confirmed: None,
+        }),
         #[cfg(feature = "dev-approvals")]
-        CtlCommand::Knowledge(KnowledgeCommand::Look { ids, newer }) => {
-            Message::KnowledgeLook(delego_protocol::KnowledgeLook {
-                relation_version_ids: ids.clone(),
-                newer_versions: newer.clone(),
-                confirmed: None,
-            })
-        }
+        CtlCommand::Knowledge(KnowledgeCommand::Look {
+            ids,
+            newer,
+            removed,
+        }) => Message::KnowledgeLook(delego_protocol::KnowledgeLook {
+            relation_version_ids: ids.clone(),
+            newer_versions: newer.clone(),
+            removals: removed.clone(),
+            confirmed: None,
+        }),
         #[cfg(feature = "dev-approvals")]
-        CtlCommand::Knowledge(KnowledgeCommand::Correct { id, kind, from, to }) => {
-            Message::KnowledgeCorrect(delego_protocol::KnowledgeCorrect {
-                relation_version_id: id.clone(),
-                kind: kind.clone(),
-                from: from.clone(),
-                to: to.clone(),
-                confirmed: None,
-            })
-        }
+        CtlCommand::Knowledge(KnowledgeCommand::Correct {
+            id,
+            kind,
+            from,
+            to,
+            newer,
+            removed,
+        }) => Message::KnowledgeCorrect(delego_protocol::KnowledgeCorrect {
+            relation_version_id: id.clone(),
+            kind: kind.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            newer_versions: newer.clone(),
+            removals: removed.clone(),
+            confirmed: None,
+        }),
         CtlCommand::Knowledge(KnowledgeCommand::Reject { id }) => {
             Message::KnowledgeReject(delego_protocol::KnowledgeReject {
                 relation_version_id: id.clone(),

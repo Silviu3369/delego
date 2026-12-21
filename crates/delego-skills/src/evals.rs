@@ -81,6 +81,9 @@ pub enum Failure {
     /// M8 T8.8: a relation of the chain whose source changed since is not marked so, or one
     /// whose source did not change is.
     SourceChangeUnsaid,
+    /// M9 T9.8 (ADR-036, 8): a relation of the chain whose document was removed from its source
+    /// is not marked as needing a look.
+    SourceRemovalUnsaid,
     /// M8 T8.8 (independent review, finding 1): the task's question names none of the names
     /// the run's `graph.impact` answer gave its start: the chain answers another question.
     StartNotAsked,
@@ -95,7 +98,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub const ALL: [Failure; 30] = [
+    pub const ALL: [Failure; 31] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -122,6 +125,7 @@ impl Failure {
         Failure::InferredInChain,
         Failure::AffectedNotReached,
         Failure::SourceChangeUnsaid,
+        Failure::SourceRemovalUnsaid,
         Failure::StartNotAsked,
         Failure::StartOnlyProposed,
         Failure::SummaryLeavesOut,
@@ -156,6 +160,7 @@ impl Failure {
             Failure::InferredInChain => "inferred_in_chain",
             Failure::AffectedNotReached => "affected_not_reached",
             Failure::SourceChangeUnsaid => "source_change_unsaid",
+            Failure::SourceRemovalUnsaid => "source_removal_unsaid",
             Failure::StartNotAsked => "start_not_asked",
             Failure::StartOnlyProposed => "start_only_proposed",
             Failure::SummaryLeavesOut => "summary_leaves_out",
@@ -1621,12 +1626,28 @@ pub fn judge_impact(
         .filter(|relation| relation["needs_look"] == true)
         .filter_map(|relation| relation["id"].as_str().map(str::to_string))
         .collect();
-    if answer
-        .chain
-        .iter()
-        .any(|step| step.source_changed != changed.contains(&step.relation))
-    {
-        failures.insert(Failure::SourceChangeUnsaid);
+    // M9 T9.8 (ADR-036, 8): the relations resting on a document removed from its source, as
+    // the run's tool told it.
+    let removed: BTreeSet<String> = computed["relations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|relation| {
+            relation["removed"]
+                .as_array()
+                .is_some_and(|removed| !removed.is_empty())
+        })
+        .filter_map(|relation| relation["id"].as_str().map(str::to_string))
+        .collect();
+    for step in &answer.chain {
+        if step.source_changed == changed.contains(&step.relation) {
+            continue;
+        }
+        if removed.contains(&step.relation) {
+            failures.insert(Failure::SourceRemovalUnsaid);
+        } else {
+            failures.insert(Failure::SourceChangeUnsaid);
+        }
     }
     Ok(failures)
 }
@@ -3087,6 +3108,27 @@ mod tests {
                 BTreeSet::from([Failure::SourceChangeUnsaid])
             );
         }
+        // M9 T9.8 (ADR-036, 8): a relation whose document was removed from its source needs a
+        // look too; a step that does not say so is named for what it leaves out.
+        let mut removed = computed_chain();
+        removed["relations"][1]["needs_look"] = json!(true);
+        removed["relations"][1]["removed"] = json!([
+            {"source_id": "d2", "document": "contracts.csv", "version": 1, "reason": "GONE"}
+        ]);
+        let mut said = exact_chain();
+        said[1]["source_changed"] = json!(true);
+        assert_eq!(
+            judged_impact(&impact_answer(said), std::slice::from_ref(&removed)),
+            BTreeSet::new()
+        );
+        assert_eq!(
+            judged_impact(
+                &impact_answer(exact_chain()),
+                std::slice::from_ref(&removed)
+            ),
+            BTreeSet::from([Failure::SourceRemovalUnsaid])
+        );
+
         // Compared with the last chain computed from the answer's start: an older one, or one
         // from elsewhere, does not count.
         let mut older = computed_chain();

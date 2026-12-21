@@ -61,6 +61,7 @@ fn by(name: &str) -> PersonDecision<'_> {
     PersonDecision {
         by: name,
         removals: &[],
+        newer_versions: &[],
     }
 }
 
@@ -1780,6 +1781,7 @@ fn q25_impact_never_starts_from_an_entity_known_only_from_proposals() {
             to: desk.clone(),
             by: "silviu".to_string(),
             removals: Vec::new(),
+            newer_versions: Vec::new(),
         },
         event(),
         NOW,
@@ -1869,6 +1871,7 @@ fn q25_impact_starts_from_an_imported_name_or_a_current_stated_relation() {
             to: f.id("PROCESS", "Order intake"),
             by: "silviu".to_string(),
             removals: Vec::new(),
+            newer_versions: Vec::new(),
         },
         event(),
         NOW,
@@ -1953,6 +1956,7 @@ fn q25_impact_starts_from_an_imported_name_or_a_current_stated_relation() {
             to: payroll_desk.clone(),
             by: "silviu".to_string(),
             removals: Vec::new(),
+            newer_versions: Vec::new(),
         },
         event(),
         NOW,

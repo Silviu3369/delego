@@ -25,18 +25,19 @@ use delego_ledger::{
     ImportRequest, KnowledgeSource, LedgerError, SchemaRecord,
 };
 use delego_protocol::{
-    ErrorCode, KnowledgeChangedLineView, KnowledgeEntityList, KnowledgeEntityListing,
-    KnowledgeEntityShow, KnowledgeEntityShown, KnowledgeEntityView, KnowledgeImport,
-    KnowledgeImportLineView, KnowledgeImportMap, KnowledgeImportPlanView, KnowledgeImportPreview,
-    KnowledgeImportPreviewed, KnowledgeImportRowView, KnowledgeImported, KnowledgeKindPairView,
+    DocumentRemovalView, ErrorCode, KnowledgeChangedLineView, KnowledgeEntityList,
+    KnowledgeEntityListing, KnowledgeEntityShow, KnowledgeEntityShown, KnowledgeEntityView,
+    KnowledgeImport, KnowledgeImportLineView, KnowledgeImportMap, KnowledgeImportPlanView,
+    KnowledgeImportPreview, KnowledgeImportPreviewed, KnowledgeImportRowView,
+    KnowledgeImportWaitingView, KnowledgeImported, KnowledgeKindPairView,
     KnowledgeNameStatementView, KnowledgeNameView, KnowledgeRefusedRowView,
     KnowledgeRelationKindView, KnowledgeRelationList, KnowledgeRelationListing,
     KnowledgeRelationShow, KnowledgeRelationShown, KnowledgeRelationView, KnowledgeSchemaAdd,
     KnowledgeSchemaAdded, KnowledgeSchemaEnable, KnowledgeSchemaListing, KnowledgeSchemaView,
-    KnowledgeSourceView, Message,
+    KnowledgeSourceView, KnowledgeSyncedFromView, Message,
 };
 use delego_storage::Database;
-use delego_storage::rusqlite::{OptionalExtension, params};
+use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 pub type Refusal = (ErrorCode, String);
@@ -148,6 +149,17 @@ pub fn relation_view(record: &EntityRelationRecord) -> KnowledgeRelationView {
         created_at_ms: record.created_at.unix_millis(),
         needs_look: record.needs_look,
         newer_versions: record.newer_versions.clone(),
+        removals: record.removals.iter().map(removal_view).collect(),
+    }
+}
+
+/// A removed document an item rests on, as a window and a decision name it (M9 T9.8).
+pub fn removal_view(removal: &ledger::DocumentRemoved) -> DocumentRemovalView {
+    DocumentRemovalView {
+        removal_id: removal.removal_id.clone(),
+        source_id: removal.source_id.clone(),
+        reason: removal.reason.as_str().to_string(),
+        removed_at_ms: removal.removed_at.unix_millis(),
     }
 }
 
@@ -389,13 +401,55 @@ fn map_of(map: &KnowledgeImportMap) -> ImportMap {
     }
 }
 
+/// A map as a window sees it (M9 T9.8: the maps an import waits with).
+fn map_view(map: &ImportMap) -> KnowledgeImportMap {
+    KnowledgeImportMap {
+        from: delego_protocol::KnowledgeImportEnd {
+            column: map.from.column.clone(),
+            kind: map.from.kind.clone(),
+        },
+        to: delego_protocol::KnowledgeImportEnd {
+            column: map.to.column.clone(),
+            kind: map.to.kind.clone(),
+        },
+        relation: map.relation.clone(),
+    }
+}
+
+/// Where a synced document comes from (M9 T9.8): its source's name and its path there; `None`
+/// for a document added by hand or through the inbox. A source removed from Delego is still
+/// named, as its record is kept.
+pub(crate) fn synced_from(
+    reader: &Connection,
+    workspace: WorkspaceId,
+    origin: &str,
+) -> Result<Option<KnowledgeSyncedFromView>, Refusal> {
+    let Some(synced) = origin.strip_prefix("sync:") else {
+        return Ok(None);
+    };
+    let (source, path) = synced.split_once('/').unwrap_or(("", synced));
+    let name = ledger::sync_sources::sync_source(reader, workspace, source)
+        .map_err(internal)?
+        .map_or_else(
+            || "a source no longer known".to_string(),
+            |record| record.name,
+        );
+    Ok(Some(KnowledgeSyncedFromView {
+        source: name,
+        path: path.to_string(),
+    }))
+}
+
 /// A document's file name, from its recorded origin (`file:<path>`): a window is shown no path.
 pub(crate) fn file_name(origin: &str) -> String {
     let path = origin.strip_prefix("file:").unwrap_or(origin);
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }
 
-fn plan_view(plan: &ImportPlan) -> KnowledgeImportPlanView {
+fn plan_view(
+    plan: &ImportPlan,
+    synced: Option<KnowledgeSyncedFromView>,
+) -> KnowledgeImportPlanView {
     let line = |line: &ledger::ImportLine| KnowledgeImportLineView {
         kind: line.kind.clone(),
         from: line.from.clone(),
@@ -406,7 +460,10 @@ fn plan_view(plan: &ImportPlan) -> KnowledgeImportPlanView {
         name: file_name(&plan.origin),
         version: plan.version,
         data_class: plan.data_class.as_str().to_string(),
-        from_inbox: plan.tainted,
+        // M9 T9.8 (T9.7's independent review, finding 4): a synced table names its source, never
+        // the inbox; both are content Delego cannot vouch for.
+        from_inbox: plan.tainted && synced.is_none(),
+        synced_from: synced,
         header: plan.header.clone(),
         rows: plan.rows,
         first_rows: plan
@@ -466,9 +523,10 @@ pub fn import_preview(
     )?;
     let reader = database.reader().map_err(internal)?;
     let plan = ledger::preview_import(&reader, &request).map_err(refusal)?;
+    let synced = synced_from(&reader, workspace, &plan.origin)?;
     Ok(Message::KnowledgeImportPreviewed(
         KnowledgeImportPreviewed {
-            plan: plan_view(&plan),
+            plan: plan_view(&plan, synced),
         },
     ))
 }
@@ -515,9 +573,39 @@ pub fn import(
     )?;
     let plan =
         ledger::import_rows(database, request, by.to_string(), SystemIds, now).map_err(refusal)?;
+    let reader = database.reader().map_err(internal)?;
+    let synced = synced_from(&reader, workspace, &plan.origin)?;
     Ok(Message::KnowledgeImported(KnowledgeImported {
-        plan: plan_view(&plan),
+        plan: plan_view(&plan, synced),
     }))
+}
+
+/// The imports waiting with their saved maps (M9 T9.8), as `knowledge.review` lists them: at
+/// most `limit`, and whether there are more.
+pub(crate) fn imports_waiting(
+    reader: &Connection,
+    workspace: WorkspaceId,
+    ceiling: DataClass,
+    limit: usize,
+) -> Result<(Vec<KnowledgeImportWaitingView>, bool), Refusal> {
+    let (items, more) =
+        ledger::imports_waiting(reader, workspace, ceiling, limit).map_err(internal)?;
+    let mut views = Vec::new();
+    for item in items {
+        let synced = synced_from(reader, workspace, &item.origin)?;
+        views.push(KnowledgeImportWaitingView {
+            source_id: item.source_id,
+            name: file_name(&item.origin),
+            version: item.version,
+            data_class: item.data_class.as_str().to_string(),
+            from_inbox: item.tainted && synced.is_none(),
+            synced_from: synced,
+            imported_source_id: item.imported_source_id,
+            imported_version: item.imported_version,
+            maps: item.maps.iter().map(map_view).collect(),
+        });
+    }
+    Ok((views, more))
 }
 
 #[cfg(test)]

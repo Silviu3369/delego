@@ -9,6 +9,13 @@
     "plan_id": {
       "type": "string"
     },
+    "sync_id": {
+      "description": "The sync whose added and changed documents its fan-outs over a sync take as items (M9\nT9.8); none for a plan without such a fan-out.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "version": {
       "format": "uint32",
       "minimum": 0,

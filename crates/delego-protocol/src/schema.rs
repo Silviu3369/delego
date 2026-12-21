@@ -35,15 +35,16 @@ use crate::message::{
     KnowledgeRelationList, KnowledgeRelationListing, KnowledgeRelationShow, KnowledgeRelationShown,
     KnowledgeReview, KnowledgeReviewListing, KnowledgeSchemaAdd, KnowledgeSchemaAdded,
     KnowledgeSchemaEnable, KnowledgeSchemaList, KnowledgeSchemaListing, PlanAdd, PlanAdded,
-    PlanGet, PlanList, PlanListing, PlanPropose, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown,
-    PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped, PlanUpdate, PlanUpdated,
-    ProviderResume, ProviderResumed, RelationsListing, RelationsNeighbourhood, RetentionGet,
-    RetentionSet, RetentionState, RoutineAdd, RoutineAdded, RoutineDisable, RoutineDisabled,
-    RoutineEnable, RoutineEnabled, RoutineGet, RoutineList, RoutineListing, RoutineShown,
-    RoutineUpdate, RoutineUpdated, RunExport, RunExported, SkillTrial, SkillWrite, SkillWritten,
-    SourceAdd, SourceAdded, SourceGet, SourceList, SourceListing, SourceRemove, SourceRemoved,
-    SourceShown, SourceSync, SourceSyncStarted, ToolDisable, ToolDisabled, ToolEnable, ToolEnabled,
-    UpdateCheck, UpdateChecked, UpdateGet, UpdateInstall, UpdateReady, UpdateState,
+    PlanGet, PlanItemsPreview, PlanItemsPreviewed, PlanList, PlanListing, PlanPropose, PlanRetried,
+    PlanRetry, PlanRunGet, PlanRunShown, PlanShown, PlanStart, PlanStarted, PlanStop, PlanStopped,
+    PlanUpdate, PlanUpdated, ProviderResume, ProviderResumed, RelationsListing,
+    RelationsNeighbourhood, RetentionGet, RetentionSet, RetentionState, RoutineAdd, RoutineAdded,
+    RoutineDisable, RoutineDisabled, RoutineEnable, RoutineEnabled, RoutineGet, RoutineList,
+    RoutineListing, RoutineShown, RoutineUpdate, RoutineUpdated, RunExport, RunExported,
+    SkillTrial, SkillWrite, SkillWritten, SourceAdd, SourceAdded, SourceGet, SourceList,
+    SourceListing, SourceRemove, SourceRemoved, SourceShown, SourceSync, SourceSyncStarted,
+    ToolDisable, ToolDisabled, ToolEnable, ToolEnabled, UpdateCheck, UpdateChecked, UpdateGet,
+    UpdateInstall, UpdateReady, UpdateState,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -364,6 +365,10 @@ enum Kind {
     PlanStart,
     #[serde(rename = "plan.started")]
     PlanStarted,
+    #[serde(rename = "plan.items_preview")]
+    PlanItemsPreview,
+    #[serde(rename = "plan.items_previewed")]
+    PlanItemsPreviewed,
     #[serde(rename = "plan.stop")]
     PlanStop,
     #[serde(rename = "plan.stopped")]
@@ -707,6 +712,14 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("plan.shown.json", value(schema_for!(PlanShown))),
         ("plan.start.json", value(schema_for!(PlanStart))),
         ("plan.started.json", value(schema_for!(PlanStarted))),
+        (
+            "plan.items_preview.json",
+            value(schema_for!(PlanItemsPreview)),
+        ),
+        (
+            "plan.items_previewed.json",
+            value(schema_for!(PlanItemsPreviewed)),
+        ),
         ("plan.stop.json", value(schema_for!(PlanStop))),
         ("plan.stopped.json", value(schema_for!(PlanStopped))),
         ("plan.retry.json", value(schema_for!(PlanRetry))),

@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "DocumentRemovalView": {
+      "additionalProperties": false,
+      "description": "A document a relation or a memory item rests on that is removed now, and that the person has\nnot seen removed for it (M9 T9.8; ADR-036, 8). A decision on the item shows it and covers it\nonly when its confirmation showed it.",
+      "properties": {
+        "reason": {
+          "description": "Why: `GONE` (no longer in its source), `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`,\n`REFUSED_NAME`, `SAME_BUT_CASE`, or `SOURCE_REMOVED` (the person removed the source from\nDelego).",
+          "type": "string"
+        },
+        "removal_id": {
+          "type": "string"
+        },
+        "removed_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "source_id": {
+          "description": "The newest version of the document the item rests on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "removal_id",
+        "source_id",
+        "reason",
+        "removed_at_ms"
+      ],
+      "type": "object"
+    },
     "KnowledgeDocumentView": {
       "additionalProperties": false,
       "description": "A document version a knowledge record rests on, as a window names it (M8 T8.7).",
@@ -51,6 +79,106 @@
         "kind",
         "name",
         "proposed_only"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportEnd": {
+      "additionalProperties": false,
+      "description": "One end of an import's map (M8 T8.5): the column whose cells name an entity, and its kind.",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportMap": {
+      "additionalProperties": false,
+      "description": "What each row of an import makes (M8 T8.5): a relation of kind `relation` from the entity\n`from` names to the one `to` names.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/KnowledgeImportEnd"
+        },
+        "relation": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/KnowledgeImportEnd"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "relation"
+      ],
+      "type": "object"
+    },
+    "KnowledgeImportWaitingView": {
+      "additionalProperties": false,
+      "description": "A CSV document whose newest version is newer than the one the person last imported (M9\nT9.8; Silviu, 21 Dec 2026): it waits with the maps of that import, to preview (by code, as\nany import) and confirm natively. Waiting imports nothing.",
+      "properties": {
+        "data_class": {
+          "type": "string"
+        },
+        "from_inbox": {
+          "description": "Added through the inbox: content Delego cannot vouch for.",
+          "type": "boolean"
+        },
+        "imported_source_id": {
+          "description": "The version last imported, and the maps the person confirmed it with.",
+          "type": "string"
+        },
+        "imported_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maps": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeImportMap"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Its file name, without its folder.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "The newest version, to import.",
+          "type": "string"
+        },
+        "synced_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSyncedFromView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_id",
+        "name",
+        "version",
+        "data_class",
+        "from_inbox",
+        "imported_source_id",
+        "imported_version",
+        "maps"
       ],
       "type": "object"
     },
@@ -170,6 +298,13 @@
           "description": "This version's id.",
           "type": "string"
         },
+        "removals": {
+          "description": "Each document it rests on that is removed now, unseen by the person for it (M9 T9.8;\nADR-036, 8): what a look, a confirmation or a correction is against too.",
+          "items": {
+            "$ref": "#/$defs/DocumentRemovalView"
+          },
+          "type": "array"
+        },
         "schema_digest": {
           "type": "string"
         },
@@ -252,6 +387,23 @@
         "source_id"
       ],
       "type": "object"
+    },
+    "KnowledgeSyncedFromView": {
+      "additionalProperties": false,
+      "description": "Where a synced document comes from (M9 T9.8): its source's name and its path there, words\nof the person and of the repository.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "path"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -271,6 +423,18 @@
         "$ref": "#/$defs/KnowledgeEntityBriefView"
       },
       "type": "array"
+    },
+    "imports": {
+      "default": [],
+      "description": "Imports waiting with their saved maps (M9 T9.8), oldest change first.",
+      "items": {
+        "$ref": "#/$defs/KnowledgeImportWaitingView"
+      },
+      "type": "array"
+    },
+    "imports_more": {
+      "default": false,
+      "type": "boolean"
     },
     "merges": {
       "description": "Merges runs proposed that the person has not decided.",

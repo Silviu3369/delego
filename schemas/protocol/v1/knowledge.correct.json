@@ -10,8 +10,21 @@
     "kind": {
       "type": "string"
     },
+    "newer_versions": {
+      "description": "As [`KnowledgeConfirm`]'s (M9 T9.8).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "relation_version_id": {
       "type": "string"
+    },
+    "removals": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "to": {
       "type": "string"

@@ -115,9 +115,69 @@ describe("an import's words", () => {
     expect(inbox["Document"]).toBe(
       "inventory-servers.csv, version 1, Internal (INTERNAL), added through the inbox: content Delego cannot vouch for",
     );
+    // M9 T9.8 (T9.7's independent review, finding 4): a synced table names its source, never the inbox.
+    const synced = Object.fromEntries(planFacts({ ...PREVIEWED, synced_from: { source: "halvren-docs", path: "inventories/servers.csv" } }));
+    expect(synced["Document"]).toBe(
+      "inventory-servers.csv, version 1, Internal (INTERNAL), synced from the source halvren-docs (inventories/servers.csv): content Delego cannot vouch for",
+    );
     expect(facts["New relations"]).toBe("25");
     expect(facts["Cells or rows refused"]).toBe("102");
     expect(facts["Stated by an earlier version, not by this one (each needs a look)"]).toBe("1");
+  });
+});
+
+describe("Tables changed since you imported them", () => {
+  // M9 T9.8 (Silviu, 21 Dec 2026: the maps of the last confirmed import, for any document): a
+  // newer version of an imported table waits with those maps; it is previewed and imported with
+  // them, the import completed only in the native confirmation.
+  it("lists a newer version with the maps it was imported with, previews and imports it with them", async () => {
+    const maps = [{ from: { column: "server", kind: "SERVER" }, to: { column: "supplier", kind: "SUPPLIER" }, relation: "SUPPLIED_BY" }];
+    calls.answers.set("knowledge_schema_list", { schemas: [schema(true)] });
+    calls.answers.set("document_list", { documents: [] });
+    calls.answers.set("knowledge_entity_list", { entities: [], more: false });
+    calls.answers.set("knowledge_review", {
+      proposals: [],
+      proposals_more: false,
+      to_look_at: [],
+      to_look_at_more: false,
+      merges: [],
+      merges_more: false,
+      entities: [],
+      documents: [],
+      imports: [
+        {
+          source_id: "s3",
+          name: "inventory-servers.csv",
+          version: 3,
+          data_class: "INTERNAL",
+          from_inbox: false,
+          synced_from: { source: "halvren-docs", path: "inventories/servers.csv" },
+          imported_source_id: "s2",
+          imported_version: 2,
+          maps,
+        },
+      ],
+      imports_more: false,
+    });
+    render(<KnowledgePlace onOpenRun={() => {}} />);
+    const card = await screen.findByRole("region", { name: "Tables changed since you imported them" });
+    const item = within(card).getByRole("listitem", { name: "inventory-servers.csv, version 3" });
+    expect(within(item).getByText("Synced from the source halvren-docs (inventories/servers.csv): content Delego cannot vouch for")).toBeTruthy();
+    expect(within(item).getByText("Imported last as version 2, with: SERVER in column server SUPPLIED_BY SUPPLIER in column supplier")).toBeTruthy();
+    const importButton = within(item).getByRole("button", { name: "Import inventory-servers.csv, version 3…" }) as HTMLButtonElement;
+    expect(importButton.disabled).toBe(true);
+
+    calls.answers.set("knowledge_import_preview", { plan: plan({ source_id: "s3", version: 3, relations_new: 1 }) });
+    fireEvent.click(within(item).getByRole("button", { name: "Preview inventory-servers.csv, version 3" }));
+    await waitFor(() => expect(importButton.disabled).toBe(false));
+    expect(calls.sent.filter(([command]) => command === "knowledge_import_preview").map(([, args]) => args)).toEqual([{ source_id: "s3", maps }]);
+
+    calls.answers.set("knowledge_import", { plan: plan({ source_id: "s3", version: 3, relations_new: 1 }) });
+    fireEvent.click(importButton);
+    await within(item).findByText("Imported from inventory-servers.csv, version 3: 1 new relation and 0 new entities.");
+    const args = calls.sent.filter(([command]) => command === "knowledge_import").map(([, args]) => args);
+    expect(args).toEqual([{ source_id: "s3", maps }]);
+    expect(args[0]).not.toHaveProperty("confirmed");
   });
 });
 

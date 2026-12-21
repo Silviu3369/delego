@@ -288,6 +288,64 @@ describe("Proposed, waiting for your yes", () => {
 });
 
 describe("Needs a look", () => {
+  // M9 T9.8: a decision covers only the newer versions and removals the window showed, so each
+  // one sends them; Core refuses it if they changed since.
+  it("groups relations whose document was removed from its source, says why, and looks with the removal shown", async () => {
+    const removed = relation("v5", "e-fd", "e-app01", {
+      tier: "CONFIRMED",
+      sources: [{ source_id: "notes-v3", passage: 2 }],
+      needs_look: true,
+      removals: [{ removal_id: "r1", source_id: "notes-v3", reason: "GONE", removed_at_ms: 1 }],
+    });
+    calls.answers.set("knowledge_schema_list", { schemas: [SCHEMA] });
+    calls.answers.set("document_list", { documents: [] });
+    calls.answers.set("knowledge_review", review({ to_look_at: [removed] }));
+    calls.answers.set("knowledge_entity_list", { entities: [], more: false });
+    render(<KnowledgePlace onOpenRun={() => {}} />);
+    const group = await screen.findByRole("region", { name: "it-notes.md, version 3 was removed: no longer in its source" });
+    expect(within(group).getByText("Removed from its source: it-notes.md, version 3 (no longer in its source)")).toBeTruthy();
+    fireEvent.click(within(group).getByRole("checkbox", { name: "Choose FreightDesk RUNS_ON HFX-APP01" }));
+    calls.answers.set("knowledge_look", { relations: [] });
+    fireEvent.click(within(group).getByRole("button", { name: "Still holds 1…" }));
+    await screen.findByText("0 relations still hold.");
+    expect(sent("knowledge_look")).toEqual([{ relation_version_ids: ["v5"], removals: ["r1"] }]);
+  });
+
+  it("confirms and corrects proposals with the newer versions and removals they show", async () => {
+    const changed = relation("v6", "e-fd", "e-app01", {
+      newer_versions: ["notes-v4"],
+      removals: [{ removal_id: "r2", source_id: "notes-v3", reason: "SOURCE_REMOVED", removed_at_ms: 1 }],
+    });
+    calls.answers.set("knowledge_schema_list", { schemas: [SCHEMA] });
+    calls.answers.set("document_list", { documents: [] });
+    calls.answers.set("knowledge_review", review({ proposals: [changed], to_look_at: [] }));
+    calls.answers.set("knowledge_entity_list", { entities: [], more: false });
+    render(<KnowledgePlace onOpenRun={() => {}} />);
+    const group = await screen.findByRole("region", { name: "From it-notes.md, version 3" });
+    expect(within(group).getByText("Removed from its source: it-notes.md, version 3 (its source was removed from Delego)")).toBeTruthy();
+    fireEvent.click(within(group).getByRole("checkbox", { name: "Choose FreightDesk RUNS_ON HFX-APP01" }));
+    calls.answers.set("knowledge_confirm", { relations: [] });
+    fireEvent.click(within(group).getByRole("button", { name: "Confirm 1…" }));
+    await screen.findByText("0 relations confirmed.");
+    expect(sent("knowledge_confirm")).toEqual([{ relation_version_ids: ["v6"], newer_versions: ["notes-v4"], removals: ["r2"] }]);
+
+    calls.answers.set("knowledge_entity_list", (args: { kind?: string }) => ({
+      entities: args.kind === "SERVER" ? [entity("e-app02", "SERVER", ["HFX-APP02"])] : [entity("e-fd", "APPLICATION", ["FreightDesk"])],
+      more: false,
+    }));
+    fireEvent.click(within(group).getByRole("button", { name: "Correct FreightDesk RUNS_ON HFX-APP01…" }));
+    const form = within(group).getByRole("group", { name: "Correct FreightDesk RUNS_ON HFX-APP01" });
+    const to = within(form).getByRole("combobox", { name: "Your statement: SERVER" });
+    await waitFor(() => expect(within(to).getAllByRole("option").length).toBe(2));
+    fireEvent.change(to, { target: { value: "e-app02" } });
+    calls.answers.set("knowledge_correct", { relations: [] });
+    fireEvent.click(within(form).getByRole("button", { name: "Confirm my statement…" }));
+    await screen.findByText("Corrected: your statement is confirmed.");
+    expect(sent("knowledge_correct")).toEqual([
+      { relation_version_id: "v6", kind: "RUNS_ON", from: "e-fd", to: "e-app02", newer_versions: ["notes-v4"], removals: ["r2"] },
+    ]);
+  });
+
   it("groups decided relations by the newer document and says they still hold in a batch", async () => {
     place();
     const group = await screen.findByRole("region", { name: "inventory-servers.csv, version 2 is newer" });

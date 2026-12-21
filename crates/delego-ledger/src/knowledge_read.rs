@@ -244,36 +244,36 @@ impl VersionsShown {
     }
 }
 
-/// Who decided a relation version, and so since when a newer version of its documents counts.
+/// Who decided a relation version, and so which newer versions of its documents count.
 #[derive(Clone, Copy, Debug)]
 enum Decided {
-    /// Nobody yet: an INFERRED version.
-    Proposal,
+    /// Nobody yet (an INFERRED version), or the person (a CONFIRMED one): every newer version
+    /// counts, whenever it was added, until a look or the person's decision recorded it as shown
+    /// (M9 T9.8; T9.5's independent review, findings 2 and 11). Never compared by time.
+    ByVersion,
     /// A SOURCE version, by imports alone, each of a document's latest version: each document's
     /// own time counts.
     ByImports,
-    /// The person, then, on every document it rests on.
-    ByThePerson(i64),
 }
 
 /// The documents relation version `version` (of relation `relation_id`) needs a look for
 /// (ADR-035, 10), each as its newest version's source id, in the order of their origins: a
-/// document it rests on got a newer version, added after the relation was last decided for that
-/// document, than the newest version of it the relation rests on. Each document counts on its
-/// own (independent review of T8.4, finding 5), and so does its time (independent review of
-/// T8.5, finding 1): the time a document's rows were decided is when the relation first rested
-/// on that version of it or `person_since` (the person's own decision on the relation),
-/// whichever is later. The person's look at the relation for that document (M8 T8.7) clears
-/// the versions up to the newest one it was shown, compared by version, not by time, so a clock
-/// that went back hides no later version (independent review of T8.7, finding 1). An import of
-/// another document states the relation again but decides nothing about this one, so it clears
-/// no look this one owes. Only versions `shown` names count, so a run is never told of a version
-/// above its class (independent review of T8.8, finding 2).
+/// document it rests on got a newer version than the newest version of it the relation rests
+/// on, and than the newest one the person was shown when they last looked at the relation or
+/// decided on it (`entity_relation_looks`). Each document counts on its own (independent review
+/// of T8.4, finding 5). Versions are compared by version, not by time, so a clock that went back
+/// hides no later version (independent review of T8.7, finding 1). An import of another
+/// document states the relation again but decides nothing about this one, so it clears no look
+/// this one owes. Only versions `shown` names count, so a run is never told of a version above
+/// its class (independent review of T8.8, finding 2).
 ///
-/// For a proposal (`decided` is [`Decided::Proposal`]) any newer version counts, whenever it was
-/// added (Silviu, 20 Dec 2026): a run may propose on a version replaced while it worked, and
-/// nobody has decided anything yet. A document removed now counts by its removal alone
-/// (ADR-036, 8); a newer version nobody saw counts again when the file is there again.
+/// For a proposal, and for a version the person decided ([`Decided::ByVersion`]), any newer
+/// version counts, whenever it was added: a run may propose on a version replaced while it
+/// worked (Silviu, 20 Dec 2026), and a sync may add one while the person's confirmation is open
+/// (M9 T9.8). Only a SOURCE version counts by time (independent review of T8.5, finding 1): a
+/// document's versions added after the relation first rested on that version of it, since an
+/// import reads only a document's latest version. A document removed now counts by its removal
+/// alone (ADR-036, 8); a newer version nobody saw counts again when the file is there again.
 fn stale_documents(
     connection: &Connection,
     version: &str,
@@ -305,10 +305,10 @@ fn stale_documents(
                AND later.version > used.version
                AND (CASE later.data_class WHEN 'PUBLIC' THEN 0 WHEN 'INTERNAL' THEN 1
                       WHEN 'CONFIDENTIAL' THEN 2 ELSE 3 END) <= ?4
-               AND (?5 OR later.fetched_at > MAX(?3, (
+               AND (?3 OR later.fetched_at > (
                  SELECT MIN(first.created_at) FROM entity_relations first
                  JOIN entity_relation_sources rs3 ON rs3.relation_version = first.id
-                 WHERE first.relation_id = ?2 AND rs3.source_id = used.id)))
+                 WHERE first.relation_id = ?2 AND rs3.source_id = used.id))
                AND later.version > COALESCE((
                  SELECT MAX(seen.version) FROM entity_relation_looks look
                  JOIN sources seen ON seen.id = look.source_id
@@ -322,14 +322,10 @@ fn stale_documents(
          GROUP BY used.origin
          ORDER BY used.origin",
     )?;
-    let (person_since, any_time) = match decided {
-        Decided::Proposal => (i64::MIN, true),
-        Decided::ByImports => (i64::MIN, false),
-        Decided::ByThePerson(when) => (when, false),
-    };
+    let by_version = matches!(decided, Decided::ByVersion);
     let newest = statement
         .query_map(
-            params![version, relation_id, person_since, shown.rank(), any_time],
+            params![version, relation_id, by_version, shown.rank()],
             |row| row.get::<_, String>(1),
         )?
         .collect::<Result<Vec<String>, _>>()?;
@@ -412,8 +408,7 @@ pub(crate) fn read_relation_shown(
     let tier = Tier::parse(&stored.tier).ok_or_else(|| corrupt("tier"))?;
     let decided = match tier {
         Tier::Source => Decided::ByImports,
-        Tier::Inferred => Decided::Proposal,
-        Tier::Confirmed => Decided::ByThePerson(stored.decided_at.unwrap_or(stored.created_at)),
+        Tier::Inferred | Tier::Confirmed => Decided::ByVersion,
     };
     let sources = relation_sources(connection, &stored.id)?;
     let (newer_versions, removals) = if status == RelationStatus::Current {

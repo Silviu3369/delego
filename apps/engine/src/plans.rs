@@ -34,11 +34,11 @@ use delego_ledger::{
 use delego_observability::failpoint;
 use delego_protocol::{
     ContentDeletedView, ErrorCode, Message, PlanAdd, PlanAdded, PlanDefinition, PlanFanOut,
-    PlanGet, PlanInput, PlanIssueView, PlanItemView, PlanLimitsView, PlanListing, PlanMoveView,
-    PlanNoteView, PlanOriginView, PlanOutputView, PlanProposalView, PlanRetried, PlanRetry,
-    PlanRunGet, PlanRunShown, PlanRunStepView, PlanRunView, PlanShown, PlanStart, PlanStarted,
-    PlanStepView, PlanStop, PlanStopped, PlanSummaryView, PlanToolView, PlanUpdate, PlanUpdated,
-    PlanView,
+    PlanGet, PlanInput, PlanIssueView, PlanItemView, PlanItemsPreview, PlanItemsPreviewed,
+    PlanLimitsView, PlanListing, PlanMoveView, PlanNoteView, PlanOriginView, PlanOutputView,
+    PlanProposalView, PlanRetried, PlanRetry, PlanRunGet, PlanRunShown, PlanRunStepView,
+    PlanRunView, PlanShown, PlanStart, PlanStarted, PlanStepItemsView, PlanStepView, PlanStop,
+    PlanStopped, PlanSummaryView, PlanSyncView, PlanToolView, PlanUpdate, PlanUpdated, PlanView,
 };
 use delego_runtime::{Handover, IssuePin, ItemPin, NotePin, PlanPin};
 use delego_storage::Database;
@@ -291,6 +291,7 @@ pub fn view(record: &PlanRecord, writers: &Writers) -> PlanView {
                 fan_out: step.fan_out.as_ref().map(|fan_out| PlanFanOut {
                     items: fan_out.items.clone(),
                     max_items: fan_out.max_items,
+                    from_sync: fan_out.from_sync,
                 }),
                 goal_by: words.goal_by.get(&step.key).and_then(origin_view),
                 items_by: words.items_by.get(&step.key).and_then(origin_view),
@@ -644,6 +645,7 @@ fn step_of(definition: &delego_protocol::PlanStepDefinition, agent: (String, u32
         fan_out: definition.fan_out.as_ref().map(|fan_out| FanOut {
             items: fan_out.items.clone(),
             max_items: fan_out.max_items,
+            from_sync: fan_out.from_sync,
         }),
     }
 }
@@ -943,6 +945,10 @@ pub fn check_start(
             LedgerError::InvalidOperation(reason) => (ErrorCode::Conflict, reason),
             other => internal(other),
         })?;
+    // M9 T9.8: the sync its fan-outs take their items from, refused with its reason before the
+    // person is asked; the ledger checks it again in the transaction that starts the run.
+    ledger::items_from_sync(&reader, workspace, &latest.fields, start.sync_id.as_deref())
+        .map_err(refusal)?;
     drop(reader);
     for step in &latest.fields.steps {
         let agent = crate::agents::current(database, workspace, tools, &step.agent_id)?;
@@ -968,19 +974,59 @@ pub fn start(
     now: Timestamp,
 ) -> Result<Message, Refusal> {
     let run = PlanRunId::new(&mut SystemIds);
-    let record = ledger::start_plan_run(
-        database,
+    let begin = ledger::PlanRunStart {
         workspace,
-        &start.plan_id,
-        start.version,
-        decider(client),
+        plan_id: start.plan_id.clone(),
+        version: start.version,
+        sync: start.sync_id.clone(),
+        by: decider(client).to_string(),
         run,
-        event(),
-        now,
-    )
-    .map_err(refusal)?;
+    };
+    let record = ledger::start_plan_run_with(database, begin, event(), now).map_err(refusal)?;
     Ok(Message::PlanStarted(PlanStarted {
         run: run_view(&record),
+    }))
+}
+
+/// `plan.items_preview` (M9 T9.8): the items a start of this version with this sync would give
+/// each fan-out over a sync, as the ledger lists them, and the sync. Starts nothing; refused
+/// with the reason a start would be.
+pub fn items_preview(
+    database: &Database,
+    workspace: WorkspaceId,
+    preview: &PlanItemsPreview,
+) -> Result<Message, Refusal> {
+    versions(database, workspace, &preview.plan_id)?;
+    let reader = database.reader().map_err(internal)?;
+    let latest = ledger::runnable_version(&reader, workspace, &preview.plan_id, preview.version)
+        .map_err(|error| match error {
+            LedgerError::InvalidOperation(reason) => (ErrorCode::Conflict, reason),
+            other => internal(other),
+        })?;
+    let by_step =
+        ledger::items_from_sync(&reader, workspace, &latest.fields, Some(&preview.sync_id))
+            .map_err(refusal)?;
+    let synced = ledger::sync_documents(&reader, workspace, &preview.sync_id).map_err(refusal)?;
+    let steps = latest
+        .fields
+        .steps
+        .iter()
+        .filter_map(|step| {
+            by_step.get(&step.key).map(|items| PlanStepItemsView {
+                step: step.key.clone(),
+                items: items.clone(),
+            })
+        })
+        .collect();
+    Ok(Message::PlanItemsPreviewed(PlanItemsPreviewed {
+        sync: PlanSyncView {
+            sync_id: synced.sync.id.clone(),
+            number: synced.sync.number,
+            source: synced.source.name.clone(),
+            data_class: synced.source.data_class.as_str().to_string(),
+            ended_at_ms: synced.sync.ended_at.map_or(0, |ended| ended.unix_millis()),
+        },
+        steps,
     }))
 }
 
@@ -2823,6 +2869,7 @@ mod tests {
         f1.fields.steps[0].fan_out = Some(FanOut {
             items: vec!["March".to_string(), "April".to_string()],
             max_items: 4,
+            from_sync: false,
         });
         let mut f2 = f1.clone();
         f2.version = 2;
@@ -2836,6 +2883,7 @@ mod tests {
         f3.fields.steps[0].fan_out = Some(FanOut {
             items: vec!["May".to_string()],
             max_items: 4,
+            from_sync: false,
         });
         assert_eq!(
             words_of(&f3, &Writers::of(&[f1, f2, f3.clone()]))
@@ -2855,6 +2903,7 @@ mod tests {
         t1.fields.steps[0].fan_out = Some(FanOut {
             items: vec![" March ".to_string()],
             max_items: 4,
+            from_sync: false,
         });
         let mut t2 = version(
             2,
@@ -2865,6 +2914,7 @@ mod tests {
         t2.fields.steps[0].fan_out = Some(FanOut {
             items: vec!["March".to_string()],
             max_items: 4,
+            from_sync: false,
         });
         let words = words_of(&t2, &Writers::of(&[t1.clone(), t2.clone()]));
         assert_eq!(words.name_by, Some(planner.clone()));
@@ -4442,6 +4492,7 @@ mod tests {
                 "The May notes".to_string(),
             ],
             max_items: 4,
+            from_sync: false,
         });
         plan.fields.steps[0] = read;
         let stored = &mut record.steps[0];

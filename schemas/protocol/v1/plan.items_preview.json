@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.items_preview` (M9 T9.8): the items a start of this version with this sync would\ngive its fan-outs over a sync, as the native confirmation shows them. Starts nothing.",
+  "properties": {
+    "plan_id": {
+      "type": "string"
+    },
+    "sync_id": {
+      "type": "string"
+    },
+    "version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "plan_id",
+    "version",
+    "sync_id"
+  ],
+  "title": "PlanItemsPreview",
+  "type": "object"
+}

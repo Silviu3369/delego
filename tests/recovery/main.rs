@@ -1815,7 +1815,9 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     let before = pending_approvals(&dir);
     assert_eq!(before.len(), 1);
     drop(core);
-    // The database as M6's last build left it: migration 39 rebuilt the routines' two tables
+    // The database as M6's last build left it: migration 40 added two tables, empty here, and
+    // recorded the newer versions earlier decisions saw, none here (M9 T9.8), migration 39
+    // rebuilt the routines' two tables
     // (M9 T9.7), made again as migration 38 left them (empty here), migration 38 only added the
     // sources' six tables (M9 T9.5), empty here, migration 37 only the looks' table (M8
     // T8.7), empty here, migration 36 only the merge proposals' two
@@ -1826,10 +1828,30 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     // files).
     let known = delego_storage::MIGRATIONS.last().expect("one").version;
     assert_eq!(
-        known, 39,
-        "this test undoes migrations 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        known, 40,
+        "this test undoes migrations 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     let connection = Connection::open(dir.join("delego.db")).expect("database");
+    // Migration 40 (M9 T9.8) added two tables and recorded what earlier decisions saw: the
+    // test's Core decided nothing, so they and the looks are empty.
+    for table in [
+        "import_maps",
+        "memory_versions_seen",
+        "entity_relation_looks",
+    ] {
+        let rows: i64 = connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect(table);
+        assert_eq!(rows, 0, "{table}: nothing to carry back");
+    }
+    connection
+        .execute_batch(
+            "DROP TABLE import_maps; DROP TABLE memory_versions_seen;
+             DELETE FROM schema_migrations WHERE version = 40;",
+        )
+        .expect("migration 40 undone");
     for table in ["routines", "routine_firings"] {
         let rows: i64 = connection
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {

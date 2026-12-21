@@ -636,6 +636,8 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let keep: delego_protocol::MemoryKeep = parse(args)?;
             refuse_confirmed(keep.confirmed.is_some())?;
             check_identifier("memory_item_id", &keep.memory_item_id)?;
+            check_shown_ids("newer_versions", &keep.newer_versions, true)?;
+            check_shown_ids("removals", &keep.removals, true)?;
             if keep.expires_at_ms.is_some_and(|at| at < 0) {
                 return Err(Rejection::invalid("expires_at_ms must not be negative"));
             }
@@ -658,6 +660,8 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let correct: delego_protocol::MemoryCorrect = parse(args)?;
             refuse_confirmed(correct.confirmed.is_some())?;
             check_identifier("memory_item_id", &correct.memory_item_id)?;
+            check_shown_ids("newer_versions", &correct.newer_versions, true)?;
+            check_shown_ids("removals", &correct.removals, true)?;
             check_memory_statement(&correct.statement)?;
             if correct.expires_at_ms.is_some_and(|at| at < 0) {
                 return Err(Rejection::invalid("expires_at_ms must not be negative"));
@@ -729,6 +733,9 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let start: delego_protocol::PlanStart = parse(args)?;
             refuse_confirmed(start.confirmed.is_some())?;
             check_identifier("plan_id", &start.plan_id)?;
+            if let Some(sync) = &start.sync_id {
+                check_identifier("sync_id", sync)?;
+            }
             (Message::PlanStart(start), "plan.started")
         }
         "plan_stop" => {
@@ -934,7 +941,12 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
                 ));
             }
             check_decision_ids(&preview.relation_version_ids, preview.action == "MERGE")?;
-            check_newer_versions(&preview.newer_versions, preview.action == "LOOK")?;
+            let on_relations = preview.action != "MERGE";
+            check_shown_ids("newer_versions", &preview.newer_versions, on_relations)?;
+            check_shown_ids("removals", &preview.removals, on_relations)?;
+            if preview.action == "LOOK" {
+                check_look_shown(&preview.newer_versions, &preview.removals)?;
+            }
             for (field, value) in [
                 ("kind", &preview.kind),
                 ("from", &preview.from),
@@ -956,13 +968,17 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             let confirm: delego_protocol::KnowledgeConfirm = parse(args)?;
             refuse_confirmed(confirm.confirmed.is_some())?;
             check_decision_ids(&confirm.relation_version_ids, false)?;
+            check_shown_ids("newer_versions", &confirm.newer_versions, true)?;
+            check_shown_ids("removals", &confirm.removals, true)?;
             (Message::KnowledgeConfirm(confirm), "knowledge.decided")
         }
         "knowledge_look" => {
             let look: delego_protocol::KnowledgeLook = parse(args)?;
             refuse_confirmed(look.confirmed.is_some())?;
             check_decision_ids(&look.relation_version_ids, false)?;
-            check_newer_versions(&look.newer_versions, true)?;
+            check_shown_ids("newer_versions", &look.newer_versions, true)?;
+            check_shown_ids("removals", &look.removals, true)?;
+            check_look_shown(&look.newer_versions, &look.removals)?;
             (Message::KnowledgeLook(look), "knowledge.decided")
         }
         "knowledge_correct" => {
@@ -972,6 +988,8 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             check_identifier("kind", &correct.kind)?;
             check_identifier("from", &correct.from)?;
             check_identifier("to", &correct.to)?;
+            check_shown_ids("newer_versions", &correct.newer_versions, true)?;
+            check_shown_ids("removals", &correct.removals, true)?;
             (Message::KnowledgeCorrect(correct), "knowledge.decided")
         }
         "knowledge_reject" => {
@@ -1175,28 +1193,39 @@ fn check_decision_ids(ids: &[String], none: bool) -> Result<(), Rejection> {
     Ok(())
 }
 
-/// The newer document versions a look names (M8 T8.7; independent review, finding 1): for a
-/// look, at least one and at most a batch, each an identifier, none twice; for any other
-/// decision, none.
-fn check_newer_versions(ids: &[String], look: bool) -> Result<(), Rejection> {
-    if !look {
+/// The newer document versions, or the removals, a decision names as shown (M8 T8.7; M9 T9.8):
+/// for a decision on relations or on a memory item, at most a batch, each an identifier, none
+/// twice; for a merge, none. Core checks they are exactly what it needs a look for.
+fn check_shown_ids(field: &str, ids: &[String], allowed: bool) -> Result<(), Rejection> {
+    if !allowed {
         if !ids.is_empty() {
-            return Err(Rejection::invalid(
-                "newer_versions: only a look names the newer versions it was shown",
-            ));
+            return Err(Rejection::invalid(format!(
+                "{field}: a merge names no newer version or removal"
+            )));
         }
         return Ok(());
     }
-    if ids.is_empty() || ids.len() > DECISION_IDS_MAX {
+    if ids.len() > DECISION_IDS_MAX {
         return Err(Rejection::invalid(format!(
-            "newer_versions: at least one and at most {DECISION_IDS_MAX}"
+            "{field}: at most {DECISION_IDS_MAX}"
         )));
     }
     for (index, id) in ids.iter().enumerate() {
-        check_identifier("newer_versions", id)?;
+        check_identifier(field, id)?;
         if ids[..index].contains(id) {
-            return Err(Rejection::invalid("newer_versions: the same version twice"));
+            return Err(Rejection::invalid(format!("{field}: the same one twice")));
         }
+    }
+    Ok(())
+}
+
+/// A look names at least one newer version or removal it was shown (independent review of
+/// T8.7, finding 1; M9 T9.8).
+fn check_look_shown(newer_versions: &[String], removals: &[String]) -> Result<(), Rejection> {
+    if newer_versions.is_empty() && removals.is_empty() {
+        return Err(Rejection::invalid(
+            "a look names the newer versions, or the removals, it was shown",
+        ));
     }
     Ok(())
 }
@@ -1270,14 +1299,24 @@ pub async fn change(
         Message::ToolReview(review) => {
             Current::Server(current_server(link, &review.server_id).await?)
         }
-        Message::MemoryKeep(keep) => Current::Memory {
-            item: current_memory(link, &keep.memory_item_id).await?,
-            now_ms: now_ms(),
-        },
-        Message::MemoryCorrect(correct) => Current::Memory {
-            item: current_memory(link, &correct.memory_item_id).await?,
-            now_ms: now_ms(),
-        },
+        Message::MemoryKeep(keep) => {
+            let item = current_memory(link, &keep.memory_item_id).await?;
+            let documents = documents_to_name(link, &item).await?;
+            Current::Memory {
+                item: Box::new(item),
+                now_ms: now_ms(),
+                documents,
+            }
+        }
+        Message::MemoryCorrect(correct) => {
+            let item = current_memory(link, &correct.memory_item_id).await?;
+            let documents = documents_to_name(link, &item).await?;
+            Current::Memory {
+                item: Box::new(item),
+                now_ms: now_ms(),
+                documents,
+            }
+        }
         Message::RoutineEnable(enable) => current_routine(link, enable).await?,
         Message::SourceAdd(add) => {
             Current::Account(Box::new(current_account(link, &add.account_id).await?))
@@ -1426,6 +1465,7 @@ async fn current_decision(
         action: String::new(),
         relation_version_ids: Vec::new(),
         newer_versions: Vec::new(),
+        removals: Vec::new(),
         kind: None,
         from: None,
         to: None,
@@ -1437,11 +1477,14 @@ async fn current_decision(
         Message::KnowledgeConfirm(confirm) => {
             preview.action = "CONFIRM".to_string();
             preview.relation_version_ids = confirm.relation_version_ids.clone();
+            preview.newer_versions = confirm.newer_versions.clone();
+            preview.removals = confirm.removals.clone();
         }
         Message::KnowledgeLook(look) => {
             preview.action = "LOOK".to_string();
             preview.relation_version_ids = look.relation_version_ids.clone();
             preview.newer_versions = look.newer_versions.clone();
+            preview.removals = look.removals.clone();
         }
         Message::KnowledgeCorrect(correct) => {
             preview.action = "CORRECT".to_string();
@@ -1449,6 +1492,8 @@ async fn current_decision(
             preview.kind = Some(correct.kind.clone());
             preview.from = Some(correct.from.clone());
             preview.to = Some(correct.to.clone());
+            preview.newer_versions = correct.newer_versions.clone();
+            preview.removals = correct.removals.clone();
         }
         Message::KnowledgeMerge(merge) => {
             preview.action = "MERGE".to_string();
@@ -1501,6 +1546,59 @@ async fn current_memory(
             "unexpected_answer",
             format!(
                 "Core answered `{}` where `memory.listing` was expected",
+                other.kind()
+            ),
+        )),
+    }
+}
+
+/// The documents Core lists, when `item` needs a look for a newer version or a removal (M9 T9.8):
+/// what its confirmation names them by.
+async fn documents_to_name(
+    link: &CoreLink,
+    item: &delego_protocol::MemoryItemView,
+) -> Result<Vec<NamedVersion>, Rejection> {
+    if item.newer_versions.is_empty() && item.removals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let envelope = link
+        .request(Message::DocumentList(delego_protocol::DocumentList {}))
+        .await
+        .map_err(link_rejection)?;
+    match envelope.message {
+        Message::DocumentListing(listing) => {
+            let mut named: Vec<NamedVersion> = listing
+                .documents
+                .into_iter()
+                .map(|document| NamedVersion {
+                    source_id: document.source_id,
+                    name: document.name,
+                    version: document.version,
+                })
+                .collect();
+            for (source_id, passage) in passages_to_name(item, &named) {
+                let asked = ask(
+                    link,
+                    Message::PassageGet(delego_protocol::PassageGet { source_id, passage }),
+                    "passage.text",
+                )
+                .await;
+                // One Core cannot name stays "a document no longer listed", never left out.
+                if let Ok(Message::PassageText(text)) = asked {
+                    named.push(NamedVersion {
+                        source_id: text.source_id,
+                        name: text.name,
+                        version: text.version,
+                    });
+                }
+            }
+            Ok(named)
+        }
+        Message::Error(error) => Err(core_rejection(&error)),
+        other => Err(Rejection::new(
+            "unexpected_answer",
+            format!(
+                "Core answered `{}` where `document.listing` was expected",
                 other.kind()
             ),
         )),
@@ -1680,9 +1778,32 @@ async fn current_plan(
             handover,
         });
     }
+    // M9 T9.8: the documents the sync gives its fan-outs, as Core lists them; Core refuses a
+    // sync the plan cannot take, with its reason.
+    let synced = match &start.sync_id {
+        Some(sync) => {
+            let preview = delego_protocol::PlanItemsPreview {
+                plan_id: start.plan_id.clone(),
+                version: start.version,
+                sync_id: sync.clone(),
+            };
+            let Message::PlanItemsPreviewed(previewed) = ask(
+                link,
+                Message::PlanItemsPreview(preview),
+                "plan.items_previewed",
+            )
+            .await?
+            else {
+                return Err(Rejection::new("unexpected_answer", "not a plan's items"));
+            };
+            Some(Box::new(previewed))
+        }
+        None => None,
+    };
     Ok(Current::Plan {
         plan: Box::new(plan),
         steps,
+        synced,
     })
 }
 
@@ -1799,7 +1920,11 @@ fn tools_words(tools: &[delego_protocol::PlanToolView]) -> String {
 
 /// One step of a plan, in words, from Core's record: its agent, what it may do, its model and
 /// where its data goes, its data class, and whether it may act outside Delego (M6 T6.5).
-fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
+fn plan_step_words(
+    number: usize,
+    step: &PlanStepShown,
+    synced: Option<&delego_protocol::PlanItemsPreviewed>,
+) -> String {
     // The tools the version recorded (third independent review, 28 Nov 2026): all a run of it
     // lets the step use; Core holds a step whose task would resolve to others.
     let tools = tools_words(&step.step.tools);
@@ -1849,18 +1974,33 @@ fn plan_step_words(number: usize, step: &PlanStepShown) -> String {
         ),
         None => String::new(),
     };
-    // M6 T6.6: a fan-out step runs once for each item, each item its own task.
-    let fan_out = match &step.step.fan_out {
-        Some(fan_out) if fan_out.items.len() == 1 => format!(
+    // M6 T6.6: a fan-out step runs once for each item, each item its own task. M9 T9.8: one over
+    // a sync, once for each document the sync gives it, listed below the steps.
+    let from_sync = synced.and_then(|synced| {
+        synced
+            .steps
+            .iter()
+            .find(|listed| listed.step == step.step.key)
+            .map(|listed| (synced, listed.items.len()))
+    });
+    let fan_out = match (&step.step.fan_out, from_sync) {
+        (Some(fan_out), Some((synced, count))) if fan_out.from_sync => format!(
+            "; runs once for each of the {count} documents sync {} of the source {} added or \
+             changed (at most {}), at most 3 at once",
+            synced.sync.number,
+            shown(&synced.sync.source),
+            fan_out.max_items
+        ),
+        (Some(fan_out), _) if fan_out.items.len() == 1 => format!(
             "; runs once for its 1 item (at most {}), at most 3 at once",
             fan_out.max_items
         ),
-        Some(fan_out) => format!(
+        (Some(fan_out), _) => format!(
             "; runs once for each of its {} items (at most {}), at most 3 at once",
             fan_out.items.len(),
             fan_out.max_items
         ),
-        None => String::new(),
+        (None, _) => String::new(),
     };
     format!(
         "{number}. {key}: {agent}, version {version}, may use: {tools}; model: {model}; data \
@@ -2010,8 +2150,11 @@ pub enum Current {
     Server(ToolServerView),
     /// The memory item to keep or correct, as Core lists it now, and the time (M5 T5.8).
     Memory {
-        item: delego_protocol::MemoryItemView,
+        item: Box<delego_protocol::MemoryItemView>,
         now_ms: i64,
+        /// The document versions that name the newer versions and removals the item needs a
+        /// look for (M9 T9.8); none are fetched when it needs none.
+        documents: Vec<NamedVersion>,
     },
     /// The tool to enable again, as Core's catalogue lists it (M5 T5.13).
     Tool(Box<delego_protocol::ToolView>),
@@ -2034,6 +2177,8 @@ pub enum Current {
     Plan {
         plan: Box<delego_protocol::PlanView>,
         steps: Vec<PlanStepShown>,
+        /// The items its fan-outs over a sync take, as Core lists them (M9 T9.8).
+        synced: Option<Box<delego_protocol::PlanItemsPreviewed>>,
     },
     /// What an import would make, as Core previews it (M8 T8.5).
     Import(Box<delego_protocol::KnowledgeImportPlanView>),
@@ -2490,7 +2635,12 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
         }
         // M6 T6.5 (ADR-034 §3): what runs as a plan, from Core's record. It approves no action.
         Message::PlanStart(start) => {
-            let Current::Plan { plan, steps } = current else {
+            let Current::Plan {
+                plan,
+                steps,
+                synced,
+            } = current
+            else {
                 return Err(Rejection::new(
                     "internal",
                     "running a plan is confirmed with the plan as Core records it",
@@ -2501,6 +2651,48 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                     "internal",
                     "the plan shown is not the version to run",
                 ));
+            }
+            // M9 T9.8: a start that names a sync is confirmed with Core's list of that sync's
+            // documents for each fan-out over a sync, and only then.
+            let synced = synced.as_deref();
+            let takes = |key: &str| {
+                synced.is_some_and(|synced| synced.steps.iter().any(|listed| listed.step == key))
+            };
+            let over_sync: Vec<&str> = plan
+                .steps
+                .iter()
+                .filter(|step| {
+                    step.fan_out
+                        .as_ref()
+                        .is_some_and(|fan_out| fan_out.from_sync)
+                })
+                .map(|step| step.key.as_str())
+                .collect();
+            let listed_sync = synced.map(|synced| synced.sync.sync_id.as_str());
+            if listed_sync != start.sync_id.as_deref() || over_sync.iter().any(|key| !takes(key)) {
+                return Err(Rejection::new(
+                    "internal",
+                    "a plan over a sync is confirmed with Core's list of the sync's documents",
+                ));
+            }
+            let mut documents = String::new();
+            if let Some(synced) = synced {
+                documents.push_str(&format!(
+                    "Documents from sync {} of the source {} ({}), content Delego cannot vouch \
+                     for:\n",
+                    synced.sync.number,
+                    shown(&synced.sync.source),
+                    shown(&synced.sync.data_class)
+                ));
+                for listed in &synced.steps {
+                    for item in &listed.items {
+                        documents.push_str(&format!(
+                            "- {}: {}\n",
+                            shown(&listed.step),
+                            shown(item)
+                        ));
+                    }
+                }
             }
             // M6 T6.7 (independent review, finding 2): a proposed version's name is a model's
             // words, so the title is Delego's and the name is labelled as the model's. T7.2's
@@ -2514,7 +2706,7 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
             };
             let mut lines = Vec::new();
             for (index, shown_step) in steps.iter().enumerate() {
-                lines.push(plan_step_words(index + 1, shown_step));
+                lines.push(plan_step_words(index + 1, shown_step, synced));
             }
             let limits = &plan.limits;
             (
@@ -2530,7 +2722,7 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                 },
                 format!(
                     "Plan: {name}, version {version}\n{origin}{kept}\
-                     Steps, each a task of its agent:\n{steps}\n\
+                     Steps, each a task of its agent:\n{steps}\n{documents}\
                      Limits across its steps: {calls}, {tokens}, {rounds}, {minutes}\n\
                      What it means: Delego runs these steps as tasks, each when the steps it \
                      waits for have succeeded, with no one watching in between. Each step may \
@@ -2572,15 +2764,26 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
             let name = shown(&plan.name);
             let relations = plan.relations_new + plan.relations_restated;
             // Silviu, 12 Dec 2026 (independent review of T8.5, finding 2): a document added
-            // through the inbox is said so, and what it makes is marked.
-            let (inbox, marked) = if plan.from_inbox {
+            // through the inbox is said so, and what it makes is marked. M9 T9.8 (T9.7's
+            // independent review, finding 4): a synced one names its source and path instead.
+            let marked = " Everything it makes is marked as content Delego cannot vouch for: a \
+                          run that reads it is treated as having read such content.";
+            let (inbox, marked) = if let Some(synced) = &plan.synced_from {
                 (
-                    ", added through the inbox: content Delego cannot vouch for",
-                    " Everything it makes is marked as content Delego cannot vouch for: a run \
-                     that reads it is treated as having read such content.",
+                    format!(
+                        ", synced from the source {} ({}): content Delego cannot vouch for",
+                        shown(&synced.source),
+                        shown(&synced.path)
+                    ),
+                    marked,
+                )
+            } else if plan.from_inbox {
+                (
+                    ", added through the inbox: content Delego cannot vouch for".to_string(),
+                    marked,
                 )
             } else {
-                ("", "")
+                (String::new(), "")
             };
             // ADR-035 (3): the rows it refuses, with their reasons (independent review of T8.5,
             // finding 5); the rest are counted, and listed in the window.
@@ -2655,23 +2858,31 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
         }
         // M5 T5.8: what later runs are told as the person's statement, from Core's record.
         Message::MemoryKeep(keep) => {
-            let Current::Memory { item, now_ms } = current else {
+            let Current::Memory {
+                item,
+                now_ms,
+                documents,
+            } = current
+            else {
                 return Err(Rejection::new(
                     "internal",
                     "keeping memory is confirmed with the item as Core lists it",
                 ));
             };
+            memory_marks_sent(item, &keep.newer_versions, &keep.removals)?;
             let class = shown(&item.data_class);
+            let (marks, cleared) = memory_marks_said(item, documents);
             (
                 "Keep this in Delego's memory?".to_string(),
                 format!(
                     "Statement: {statement}\n\
                      Where it comes from: {origin}\n\
                      Rests on: {passages}\n\
+                     {marks}\
                      Data class: {class}\n\
                      Kept: {until}\n\
                      What it means: every later task allowed to read {class} data is told this \
-                     as your statement, until you reject or correct it.",
+                     as your statement, until you reject or correct it.{cleared}",
                     statement = shown_up_to(&item.statement, MAX_MEMORY_STATEMENT_CHARS),
                     origin = origin_words(item),
                     passages = passages_words(item),
@@ -2682,23 +2893,31 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
             )
         }
         Message::MemoryCorrect(correct) => {
-            let Current::Memory { item, now_ms } = current else {
+            let Current::Memory {
+                item,
+                now_ms,
+                documents,
+            } = current
+            else {
                 return Err(Rejection::new(
                     "internal",
                     "correcting memory is confirmed with the item as Core lists it",
                 ));
             };
+            memory_marks_sent(item, &correct.newer_versions, &correct.removals)?;
             let class = shown(&item.data_class);
+            let (marks, cleared) = memory_marks_said(item, documents);
             (
                 "Keep your corrected statement in Delego's memory?".to_string(),
                 format!(
                     "Your statement: {statement}\n\
                      It replaces: {old}\n\
                      Rests on: {passages}\n\
+                     {marks}\
                      Data class: {class}\n\
                      Kept: {until}\n\
                      What it means: every later task allowed to read {class} data is told your \
-                     statement instead, until you reject or correct it.",
+                     statement instead, until you reject or correct it.{cleared}",
                     statement = shown_up_to(&correct.statement, MAX_MEMORY_STATEMENT_CHARS),
                     old = shown_up_to(&item.statement, MAX_MEMORY_STATEMENT_CHARS),
                     passages = passages_words(item),
@@ -2840,6 +3059,176 @@ fn documents_in_question(documents: &[delego_protocol::KnowledgeDocumentView]) -
     }
 }
 
+/// Why a document was removed, in words (M9 T9.8; ADR-036, 8).
+fn removal_reason_words(reason: &str) -> String {
+    match reason {
+        "GONE" => "no longer in its source".to_string(),
+        "SOURCE_REMOVED" => "its source was removed from Delego".to_string(),
+        "TOO_LARGE" => "too large to keep".to_string(),
+        "NOT_UTF8" => "not text Delego reads".to_string(),
+        "LINK" => "a link in its source, not a file".to_string(),
+        "SUBMODULE" => "another repository inside its source".to_string(),
+        "REFUSED_NAME" => "a name Delego refuses".to_string(),
+        "SAME_BUT_CASE" => "one of two files whose names differ only in case".to_string(),
+        other => shown(other),
+    }
+}
+
+/// The newer versions and removals a decision covers, a line each when there are any (M9 T9.8):
+/// "New version: …" and "Removed from their source: … (why)".
+fn marks_words(newer: &[String], removed: &[(String, String)]) -> String {
+    let mut words = String::new();
+    if !newer.is_empty() {
+        words.push_str(&format!("New version: {}\n", some_of(newer.to_vec(), "; ")));
+    }
+    if !removed.is_empty() {
+        words.push_str(&format!(
+            "Removed from their source: {}\n",
+            some_of(
+                removed
+                    .iter()
+                    .map(|(document, reason)| format!(
+                        "{document} ({})",
+                        removal_reason_words(reason)
+                    ))
+                    .collect(),
+                "; "
+            )
+        ));
+    }
+    words
+}
+
+/// A decision's newer versions and removals as [`marks_words`] says them.
+fn decision_marks(decision: &delego_protocol::KnowledgeDecisionView) -> String {
+    let document = |document: &delego_protocol::KnowledgeDocumentView| {
+        format!("{}, version {}", shown(&document.name), document.version)
+    };
+    marks_words(
+        &decision.newer.iter().map(document).collect::<Vec<_>>(),
+        &decision
+            .removed
+            .iter()
+            .map(|removed| (document(&removed.document), removed.reason.clone()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// A memory item's newer versions and removals as [`marks_words`] says them, named from Core's
+/// document list; one it no longer lists is still said, never left out.
+fn memory_marks(item: &delego_protocol::MemoryItemView, documents: &[NamedVersion]) -> String {
+    let named = |source_id: &str| {
+        documents
+            .iter()
+            .find(|document| document.source_id == source_id)
+            .map_or_else(
+                || "a document no longer listed".to_string(),
+                |document| format!("{}, version {}", shown(&document.name), document.version),
+            )
+    };
+    marks_words(
+        &item
+            .newer_versions
+            .iter()
+            .map(|source_id| named(source_id))
+            .collect::<Vec<_>>(),
+        &item
+            .removals
+            .iter()
+            .map(|removal| (named(&removal.source_id), removal.reason.clone()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// A document version a memory confirmation names (M9 T9.8): its file name and version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedVersion {
+    pub source_id: String,
+    pub name: String,
+    pub version: u32,
+}
+
+/// The removals of `item` that `named` cannot name, each with a passage the item cites of that
+/// version, to ask Core for its name. A removal names the newest version the item rests on,
+/// which may be older than the version Core's document list holds (independent review of T9.8,
+/// note to finding 3).
+fn passages_to_name(
+    item: &delego_protocol::MemoryItemView,
+    named: &[NamedVersion],
+) -> Vec<(String, u32)> {
+    let mut wanted: Vec<(String, u32)> = Vec::new();
+    for removal in &item.removals {
+        let known = named
+            .iter()
+            .any(|document| document.source_id == removal.source_id)
+            || wanted
+                .iter()
+                .any(|(source, _)| *source == removal.source_id);
+        if known {
+            continue;
+        }
+        let passage = item
+            .sources
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|source| source["source_id"].as_str() == Some(removal.source_id.as_str()))
+            .and_then(|source| source["passage"].as_u64())
+            .and_then(|passage| u32::try_from(passage).ok());
+        if let Some(passage) = passage {
+            wanted.push((removal.source_id.clone(), passage));
+        }
+    }
+    wanted
+}
+
+/// That a memory decision's marks are the item's as Core lists it now. Invariant (independent
+/// review of T9.8, finding 3): the confirmation draws the item's marks and the digest binds the
+/// message's, so the two are the same, in any order, or the confirmation is refused: a newer
+/// version or a removal is never confirmed unseen.
+fn memory_marks_sent(
+    item: &delego_protocol::MemoryItemView,
+    newer_versions: &[String],
+    removals: &[String],
+) -> Result<(), Rejection> {
+    let sorted = |ids: Vec<String>| {
+        let mut ids = ids;
+        ids.sort();
+        ids
+    };
+    let listed = (
+        sorted(item.newer_versions.clone()),
+        sorted(
+            item.removals
+                .iter()
+                .map(|removal| removal.removal_id.clone())
+                .collect(),
+        ),
+    );
+    let sent = (sorted(newer_versions.to_vec()), sorted(removals.to_vec()));
+    if listed != sent {
+        return Err(Rejection::new(
+            "conflict",
+            "the documents this statement rests on changed since the window read them: look again",
+        ));
+    }
+    Ok(())
+}
+
+/// A memory item's marks and what keeping it clears, as its confirmation says them.
+fn memory_marks_said(
+    item: &delego_protocol::MemoryItemView,
+    documents: &[NamedVersion],
+) -> (String, &'static str) {
+    let marks = memory_marks(item, documents);
+    let cleared = if marks.is_empty() {
+        ""
+    } else {
+        " It no longer needs a look for these changes to its documents."
+    };
+    (marks, cleared)
+}
+
 fn brief_words(entity: &delego_protocol::KnowledgeEntityBriefView) -> String {
     format!("{} ({})", shown(&entity.name), shown(&entity.kind))
 }
@@ -2867,6 +3256,13 @@ fn decision_words(
     let documents = documents_words(&decision.documents);
     let in_question = documents_in_question(&decision.documents);
     let class = format!("Data class: {}\n", shown(&decision.data_class));
+    // M9 T9.8: what changed since, that the decision covers.
+    let marks = decision_marks(decision);
+    let cleared = if marks.is_empty() {
+        ""
+    } else {
+        " They no longer need a look for these changes to their documents."
+    };
     let tainted = if decision.tainted > 0 {
         format!(
             "Proposed by a task that had read content Delego cannot vouch for: {}\n",
@@ -2900,31 +3296,44 @@ fn decision_words(
                      {class}\
                      {lines}\
                      From: {documents}\n\
+                     {marks}\
                      New entities, confirmed with them: {new}\n\
                      What it means: they become your statement (CONFIRMED), each resting on the \
                      passages it was proposed with, and so do the names the task gave their ends \
                      from these documents. Answers about your organization use them as \
-                     confirmed. You can reject or correct them later."
+                     confirmed. You can reject or correct them later.{cleared}"
                 ),
                 format!("Confirm {count}"),
                 "I have checked these relations and their passages".to_string(),
             )
         }
-        Message::KnowledgeLook(_) => (
-            format!(
-                "Say {} still hold against {in_question}?",
-                counted(count, "relation", "relations")
-            ),
-            format!(
-                "Relations: {count}\n\
-                 {lines}\
-                 New version: {documents}\n\
-                 What it means: you looked at the new version and they still hold. They stay \
-                 as they are and no longer need a look, until the document changes again."
-            ),
-            "Still holds".to_string(),
-            "I have looked at the new version".to_string(),
-        ),
+        Message::KnowledgeLook(_) => {
+            // M9 T9.8: against the newer versions and the documents removed it was shown.
+            let mut against = decision.newer.clone();
+            against.extend(
+                decision
+                    .removed
+                    .iter()
+                    .map(|removed| removed.document.clone()),
+            );
+            (
+                format!(
+                    "Say {} still hold against {}?",
+                    counted(count, "relation", "relations"),
+                    documents_in_question(&against)
+                ),
+                format!(
+                    "Relations: {count}\n\
+                     {lines}\
+                     {marks}\
+                     What it means: you looked at what changed and they still hold. They stay \
+                     as they are and no longer need a look for these changes, until their \
+                     documents change again."
+                ),
+                "Still holds".to_string(),
+                "I have looked at what changed".to_string(),
+            )
+        }
         Message::KnowledgeCorrect(_) => {
             let was = decision.lines.first().map_or_else(String::new, line_words);
             let now = decision
@@ -2938,8 +3347,9 @@ fn decision_words(
                      Your statement: {now}\n\
                      {tainted}\
                      Rests on: {documents}\n\
+                     {marks}\
                      What it means: your statement becomes CONFIRMED, as your words, resting on \
-                     the same passages; the earlier version is kept, superseded."
+                     the same passages; the earlier version is kept, superseded.{cleared}"
                 ),
                 "Correct".to_string(),
                 "I have checked my statement".to_string(),
@@ -4865,7 +5275,13 @@ fn check_plan(plan: &delego_protocol::PlanDefinition) -> Result<(), Rejection> {
         }
         // M6 T6.6: the shape only; Core checks the rest (`delego_ledger::check_plan`).
         if let Some(fan_out) = &step.fan_out {
-            if fan_out.items.is_empty() || fan_out.items.len() > 12 {
+            // M9 T9.8: a fan-out over a sync lists none; its items are named when it starts.
+            if fan_out.from_sync && !fan_out.items.is_empty() {
+                return Err(Rejection::invalid(
+                    "a fan-out over a sync lists no item: they are the documents it changed",
+                ));
+            }
+            if !fan_out.from_sync && (fan_out.items.is_empty() || fan_out.items.len() > 12) {
                 return Err(Rejection::invalid("a fan-out has 1 to 12 items"));
             }
             for item in &fan_out.items {
@@ -5714,6 +6130,8 @@ mod tests {
             supersedes: None,
             created_at_ms: 1,
             note: None,
+            newer_versions: Vec::new(),
+            removals: Vec::new(),
         }
     }
 
@@ -5732,8 +6150,9 @@ mod tests {
         let text = render_change(
             &keep.message,
             &Current::Memory {
-                item,
+                item: Box::new(item),
                 now_ms: 1_000_000,
+                documents: Vec::new(),
             },
         )
         .expect("text");
@@ -5770,8 +6189,9 @@ mod tests {
         let text = render_change(
             &keep.message,
             &Current::Memory {
-                item,
+                item: Box::new(item),
                 now_ms: 1_000_000,
+                documents: Vec::new(),
             },
         )
         .expect("text");
@@ -5800,8 +6220,9 @@ mod tests {
         let text = render_change(
             &keep.message,
             &Current::Memory {
-                item,
+                item: Box::new(item),
                 now_ms: 1_000_000,
+                documents: Vec::new(),
             },
         )
         .expect("text");
@@ -5858,6 +6279,7 @@ mod tests {
             version: 2,
             data_class: "CONFIDENTIAL".to_string(),
             from_inbox: true,
+            synced_from: None,
             header: vec!["server".to_string(), "supplier".to_string()],
             rows: 13,
             first_rows: Vec::new(),
@@ -5922,6 +6344,26 @@ mod tests {
         assert_eq!(text.confirm_label, "Import");
         let refused = render_change(&import.message, &Current::Nothing).expect_err("no preview");
         assert_eq!(refused.code, "internal");
+
+        // M9 T9.8 (T9.7's independent review, finding 4): a synced table names its source and
+        // its path, escaped, never the inbox; what it makes is still marked.
+        let mut synced = import_plan();
+        synced.from_inbox = false;
+        synced.synced_from = Some(delego_protocol::KnowledgeSyncedFromView {
+            source: "halvren\u{202e}docs".to_string(),
+            path: "inventories/servers.csv".to_string(),
+        });
+        let text =
+            render_change(&import.message, &Current::Import(Box::new(synced))).expect("text");
+        for line in [
+            "Document: serversvsc.csv, version 2, CONFIDENTIAL, synced from the source \
+             halvrendocs (inventories/servers.csv): content Delego cannot vouch for",
+            "marked as content Delego cannot vouch for",
+        ] {
+            assert!(text.content.contains(line), "{line}\n{}", text.content);
+        }
+        assert!(!text.content.contains("inbox"), "{}", text.content);
+        assert!(!text.content.contains('\u{202e}'), "{}", text.content);
     }
 
     /// M8 T8.5: an import's arguments are checked before anything reaches Core; the WebView never
@@ -5995,6 +6437,8 @@ mod tests {
             merged: Some(brief("Nordvik AS", "SUPPLIER")),
             tainted: 12,
             data_class: "INTERNAL".to_string(),
+            newer: Vec::new(),
+            removed: Vec::new(),
             digest: "d1".repeat(32),
         }
     }
@@ -6042,11 +6486,11 @@ mod tests {
             json!({"relation_version_ids": ["v1"], "newer_versions": ["s"]}),
         )
         .expect("valid");
-        let text = render_change(
-            &look.message,
-            &Current::Decision(Box::new(decision("LOOK"))),
-        )
-        .expect("text");
+        // M9 T9.8: Core's preview of a look names the newer versions it covers.
+        let mut looked = decision("LOOK");
+        looked.newer = looked.documents.clone();
+        let text =
+            render_change(&look.message, &Current::Decision(Box::new(looked))).expect("text");
         assert_eq!(text.confirm_label, "Still holds");
         assert!(
             text.content
@@ -6109,6 +6553,309 @@ mod tests {
         assert!(text.content.len() < 6_000, "{}", text.content.len());
     }
 
+    fn document(
+        source_id: &str,
+        name: &str,
+        version: u32,
+    ) -> delego_protocol::KnowledgeDocumentView {
+        delego_protocol::KnowledgeDocumentView {
+            source_id: source_id.to_string(),
+            name: name.to_string(),
+            version,
+            data_class: "INTERNAL".to_string(),
+        }
+    }
+
+    /// M9 T9.8 (ADR-036, 8; T9.5's independent review, finding 2): a decision covers the newer
+    /// versions and removals its confirmation showed, so the confirmation names each, a removal
+    /// with its reason, as untrusted text, and says what the decision clears.
+    #[test]
+    fn a_decisions_confirmation_shows_the_newer_versions_and_removals_it_covers() {
+        let mut look = decision("LOOK");
+        look.documents = Vec::new();
+        look.removed = vec![delego_protocol::KnowledgeRemovedView {
+            removal_id: "r1".to_string(),
+            reason: "GONE".to_string(),
+            document: document("s9", "servers\u{202E}vsc.csv", 2),
+        }];
+        let message = prepare(
+            "knowledge_look",
+            json!({"relation_version_ids": ["v1"], "removals": ["r1"]}),
+        )
+        .expect("valid");
+        let text =
+            render_change(&message.message, &Current::Decision(Box::new(look))).expect("text");
+        assert!(
+            text.content.contains(
+                "Removed from their source: serversvsc.csv, version 2 (no longer in its source)"
+            ),
+            "{}",
+            text.content
+        );
+        assert!(!text.content.contains('\u{202E}'), "{}", text.content);
+        assert!(!text.content.contains("New version:"), "{}", text.content);
+        assert!(
+            text.instruction.contains("serversvsc.csv, version 2"),
+            "{}",
+            text.instruction
+        );
+        assert_eq!(text.confirm_label, "Still holds");
+
+        let mut confirm = decision("CONFIRM");
+        confirm.newer = vec![document("s4", "it-notes.md", 4)];
+        confirm.removed = vec![delego_protocol::KnowledgeRemovedView {
+            removal_id: "r2".to_string(),
+            reason: "SOURCE_REMOVED".to_string(),
+            document: document("s7", "contracts.csv", 1),
+        }];
+        let message = prepare(
+            "knowledge_confirm",
+            json!({"relation_version_ids": ["v1"], "newer_versions": ["s4"], "removals": ["r2"]}),
+        )
+        .expect("valid");
+        for current in [confirm.clone(), {
+            let mut correct = confirm.clone();
+            correct.action = "CORRECT".to_string();
+            correct
+        }] {
+            let shown = if current.action == "CORRECT" {
+                prepare(
+                    "knowledge_correct",
+                    json!({"relation_version_id": "v1", "kind": "RUNS_ON", "from": "e1", "to": "e2", "newer_versions": ["s4"], "removals": ["r2"]}),
+                )
+                .expect("valid")
+            } else {
+                message.clone()
+            };
+            let text =
+                render_change(&shown.message, &Current::Decision(Box::new(current))).expect("text");
+            for words in [
+                "New version: it-notes.md, version 4",
+                "Removed from their source: contracts.csv, version 1 (its source was removed from Delego)",
+                "no longer need a look for these",
+            ] {
+                assert!(text.content.contains(words), "{words}: {}", text.content);
+            }
+        }
+        // Nothing changed: nothing more is said.
+        let text = render_change(
+            &prepare("knowledge_confirm", json!({"relation_version_ids": ["v1"]}))
+                .expect("valid")
+                .message,
+            &Current::Decision(Box::new(decision("CONFIRM"))),
+        )
+        .expect("text");
+        assert!(!text.content.contains("New version"), "{}", text.content);
+        assert!(!text.content.contains("Removed from"), "{}", text.content);
+    }
+
+    /// Independent review of T9.8, finding 3: a memory confirmation draws the item as Core lists
+    /// it now, while its digest binds the marks the window sent. When the two differ (a sync
+    /// removed a document, or brought one back, after the window read the item) the confirmation
+    /// is refused, so the person never confirms a newer version or a removal not shown.
+    #[test]
+    fn a_memory_confirmation_is_refused_when_its_marks_are_not_the_items() {
+        let mut item = memory_item(false);
+        item.status = "REVIEW".to_string();
+        item.newer_versions = vec!["s2".to_string(), "s3".to_string()];
+        item.removals = vec![delego_protocol::DocumentRemovalView {
+            removal_id: "r1".to_string(),
+            source_id: "s5".to_string(),
+            reason: "GONE".to_string(),
+            removed_at_ms: 5,
+        }];
+        let current = || Current::Memory {
+            item: Box::new(item.clone()),
+            now_ms: 1_000_000,
+            documents: Vec::new(),
+        };
+        for command in ["memory_keep", "memory_correct"] {
+            let args = |marks: Value| {
+                let mut args =
+                    json!({"memory_item_id": "m1", "statement": "Revenue grew 11% in Q3."});
+                if command == "memory_keep" {
+                    args.as_object_mut().expect("object").remove("statement");
+                }
+                for (key, value) in marks.as_object().expect("object") {
+                    args[key] = value.clone();
+                }
+                args
+            };
+            // The same marks, in any order: drawn.
+            let same = prepare(
+                command,
+                args(json!({"newer_versions": ["s3", "s2"], "removals": ["r1"]})),
+            )
+            .expect("valid");
+            assert!(
+                render_change(&same.message, &current()).is_ok(),
+                "{command}"
+            );
+            for marks in [
+                json!({}),
+                json!({"newer_versions": ["s2", "s3"]}),
+                json!({"removals": ["r1"]}),
+                json!({"newer_versions": ["s2"], "removals": ["r1"]}),
+                json!({"newer_versions": ["s2", "s3", "s4"], "removals": ["r1"]}),
+                json!({"newer_versions": ["s2", "s3"], "removals": ["r2"]}),
+            ] {
+                let other = prepare(command, args(marks.clone())).expect("valid");
+                let refused = render_change(&other.message, &current())
+                    .expect_err(&format!("{command} {marks}"));
+                assert_eq!(refused.code, "conflict", "{command} {marks}");
+                assert!(
+                    refused.message.contains("look again"),
+                    "{}",
+                    refused.message
+                );
+            }
+        }
+    }
+
+    /// Independent review of T9.8, note to finding 3: a removal names the newest version the
+    /// item rests on, which Core's document list may not hold; it is named from a passage the
+    /// item cites of that version, once.
+    #[test]
+    fn a_removed_version_core_does_not_list_is_named_from_a_passage_the_item_cites() {
+        let mut item = memory_item(false);
+        item.sources = json!([
+            {"source_id": "s1", "passage": 3},
+            {"source_id": "s1", "passage": 4},
+            {"source_id": "s7", "passage": 2}
+        ]);
+        let removal = |id: &str, source: &str| delego_protocol::DocumentRemovalView {
+            removal_id: id.to_string(),
+            source_id: source.to_string(),
+            reason: "GONE".to_string(),
+            removed_at_ms: 5,
+        };
+        item.newer_versions = vec!["s9".to_string()];
+        item.removals = vec![
+            removal("r1", "s1"),
+            removal("r2", "s7"),
+            removal("r3", "s8"),
+        ];
+        let listed = vec![NamedVersion {
+            source_id: "s7".to_string(),
+            name: "notes.md".to_string(),
+            version: 2,
+        }];
+        // s7 is listed, s8 cites no passage, s9 is a newer version Core lists.
+        assert_eq!(
+            passages_to_name(&item, &listed),
+            vec![("s1".to_string(), 3)]
+        );
+        let named = vec![
+            listed[0].clone(),
+            NamedVersion {
+                source_id: "s1".to_string(),
+                name: "servers.md".to_string(),
+                version: 1,
+            },
+        ];
+        assert!(passages_to_name(&item, &named).is_empty());
+        let marks = memory_marks(&item, &named);
+        assert!(
+            marks.contains("servers.md, version 1 (no longer in its source)"),
+            "{marks}"
+        );
+    }
+
+    /// M9 T9.8: keeping or correcting a memory item covers the newer versions and removals its
+    /// confirmation showed, named from Core's document list.
+    #[test]
+    fn keeping_memory_shows_the_newer_versions_and_removals_it_covers() {
+        let mut item = memory_item(false);
+        item.status = "REVIEW".to_string();
+        item.newer_versions = vec!["s2".to_string()];
+        item.removals = vec![delego_protocol::DocumentRemovalView {
+            removal_id: "r1".to_string(),
+            source_id: "s5".to_string(),
+            reason: "TOO_LARGE".to_string(),
+            removed_at_ms: 5,
+        }];
+        let listed = |source_id: &str, name: &str, version: u32| NamedVersion {
+            source_id: source_id.to_string(),
+            name: name.to_string(),
+            version,
+        };
+        let documents = vec![
+            listed("s2", "q3\u{202E}gpj.md", 2),
+            listed("s5", "big.csv", 3),
+        ];
+        for (command, args) in [
+            (
+                "memory_keep",
+                json!({"memory_item_id": "m1", "newer_versions": ["s2"], "removals": ["r1"]}),
+            ),
+            (
+                "memory_correct",
+                json!({"memory_item_id": "m1", "statement": "Revenue grew 11% in Q3.", "newer_versions": ["s2"], "removals": ["r1"]}),
+            ),
+        ] {
+            let message = prepare(command, args).expect("valid");
+            let text = render_change(
+                &message.message,
+                &Current::Memory {
+                    item: Box::new(item.clone()),
+                    now_ms: 1_000_000,
+                    documents: documents.clone(),
+                },
+            )
+            .expect("text");
+            for words in [
+                "New version: q3gpj.md, version 2",
+                "Removed from their source: big.csv, version 3 (too large to keep)",
+                "no longer needs a look for these",
+            ] {
+                assert!(
+                    text.content.contains(words),
+                    "{command} {words}: {}",
+                    text.content
+                );
+            }
+            assert!(!text.content.contains('\u{202E}'), "{}", text.content);
+        }
+        // A version Core no longer lists is still counted, never left out.
+        let message = prepare(
+            "memory_keep",
+            json!({"memory_item_id": "m1", "newer_versions": ["s2"], "removals": ["r1"]}),
+        )
+        .expect("valid");
+        let text = render_change(
+            &message.message,
+            &Current::Memory {
+                item: Box::new(item),
+                now_ms: 1_000_000,
+                documents: Vec::new(),
+            },
+        )
+        .expect("text");
+        assert!(
+            text.content
+                .contains("New version: a document no longer listed"),
+            "{}",
+            text.content
+        );
+        for (command, args) in [
+            (
+                "memory_keep",
+                json!({"memory_item_id": "m1", "removals": ["r1", "r1"]}),
+            ),
+            (
+                "memory_keep",
+                json!({"memory_item_id": "m1", "newer_versions": [""]}),
+            ),
+            (
+                "memory_correct",
+                json!({"memory_item_id": "m1", "statement": "x", "newer_versions": ["s 2"]}),
+            ),
+        ] {
+            let refused = prepare(command, args.clone()).expect_err("refused");
+            assert_eq!(refused.code, "invalid_argument", "{command} {args}");
+        }
+    }
+
     /// M8 T8.7: a decision's arguments are checked before anything reaches Core; the WebView
     /// never brings its own confirmation.
     #[test]
@@ -6137,9 +6884,35 @@ mod tests {
                 "knowledge_decision_preview",
                 json!({"action": "LOOK", "relation_version_ids": ["v1"]}),
             ),
+            // M9 T9.8: a merge names no newer version or removal; a decision on relations
+            // names each once, as an identifier.
             (
                 "knowledge_decision_preview",
-                json!({"action": "CONFIRM", "relation_version_ids": ["v1"], "newer_versions": ["s"]}),
+                json!({"action": "MERGE", "kept": "e1", "merged": "e2", "newer_versions": ["s"]}),
+            ),
+            (
+                "knowledge_decision_preview",
+                json!({"action": "MERGE", "kept": "e1", "merged": "e2", "removals": ["r"]}),
+            ),
+            (
+                "knowledge_look",
+                json!({"relation_version_ids": ["v1"], "removals": ["r", "r"]}),
+            ),
+            (
+                "knowledge_look",
+                json!({"relation_version_ids": ["v1"], "removals": [""]}),
+            ),
+            (
+                "knowledge_confirm",
+                json!({"relation_version_ids": ["v1"], "newer_versions": ["s 2"]}),
+            ),
+            (
+                "knowledge_correct",
+                json!({"relation_version_id": "v1", "kind": "RUNS_ON", "from": "e1", "to": "e2", "removals": ["r", "r"]}),
+            ),
+            (
+                "knowledge_decision_preview",
+                json!({"action": "LOOK", "relation_version_ids": ["v1"], "removals": []}),
             ),
             (
                 "knowledge_confirm",
@@ -6168,6 +6941,29 @@ mod tests {
                 refused.code, "invalid_argument",
                 "{command} {args}: {refused:?}"
             );
+        }
+        // M9 T9.8: a look at removals only, a confirmation and a correction that name what
+        // they were shown.
+        for (command, args) in [
+            (
+                "knowledge_look",
+                json!({"relation_version_ids": ["v1"], "removals": ["r"]}),
+            ),
+            (
+                "knowledge_confirm",
+                json!({"relation_version_ids": ["v1"], "newer_versions": ["s2"], "removals": ["r"]}),
+            ),
+            (
+                "knowledge_correct",
+                json!({"relation_version_id": "v1", "kind": "RUNS_ON", "from": "e1", "to": "e2", "newer_versions": ["s2"]}),
+            ),
+            (
+                "knowledge_decision_preview",
+                json!({"action": "CONFIRM", "relation_version_ids": ["v1"], "newer_versions": ["s2"]}),
+            ),
+        ] {
+            prepare(command, args.clone())
+                .unwrap_or_else(|refused| panic!("{command} {args}: {refused:?}"));
         }
         for (command, args) in [
             ("knowledge_confirm", json!({"relation_version_ids": ["v1"]})),
@@ -6200,8 +6996,9 @@ mod tests {
         let text = render_change(
             &keep.message,
             &Current::Memory {
-                item: memory_item(true),
+                item: Box::new(memory_item(true)),
                 now_ms: 1_000_000,
+                documents: Vec::new(),
             },
         )
         .expect("text");
@@ -6233,8 +7030,9 @@ mod tests {
         let text = render_change(
             &correct.message,
             &Current::Memory {
-                item: memory_item(false),
+                item: Box::new(memory_item(false)),
                 now_ms: 1_000_000,
+                documents: Vec::new(),
             },
         )
         .expect("text");
@@ -6651,6 +7449,7 @@ Returns  passages	with pages.
         let current = Current::Plan {
             plan: Box::new(plan),
             steps,
+            synced: None,
         };
         let text = render_change(&start.message, &current).expect("text");
         for shown in [
@@ -6694,6 +7493,7 @@ Returns  passages	with pages.
             let current = Current::Plan {
                 plan: Box::new(plan),
                 steps,
+                synced: None,
             };
             let text = render_change(&start.message, &current).expect("text");
             format!("{}\n{}", text.instruction, text.content)
@@ -6764,6 +7564,7 @@ Returns  passages	with pages.
             let current = Current::Plan {
                 plan: Box::new(plan),
                 steps,
+                synced: None,
             };
             render_change(&start.message, &current).expect("text")
         };
@@ -6807,6 +7608,7 @@ Returns  passages	with pages.
         read.fan_out = Some(delego_protocol::PlanFanOut {
             items: vec!["The March notes".to_string(), "The April notes".to_string()],
             max_items: 4,
+            from_sync: false,
         });
         plan.steps = vec![read.clone()];
         let steps = vec![PlanStepShown {
@@ -6819,6 +7621,7 @@ Returns  passages	with pages.
         let current = Current::Plan {
             plan: Box::new(plan),
             steps,
+            synced: None,
         };
         let text = render_change(&start.message, &current).expect("text");
         assert!(
@@ -6828,7 +7631,7 @@ Returns  passages	with pages.
             text.content
         );
         // M7 T7.2: one item is said as one.
-        let Current::Plan { plan, steps } = &current else {
+        let Current::Plan { plan, steps, .. } = &current else {
             unreachable!("a plan")
         };
         let (mut plan, mut steps) = (plan.clone(), steps.clone());
@@ -6841,7 +7644,15 @@ Returns  passages	with pages.
                 fan_out.items.truncate(1);
             }
         }
-        let text = render_change(&start.message, &Current::Plan { plan, steps }).expect("text");
+        let text = render_change(
+            &start.message,
+            &Current::Plan {
+                plan,
+                steps,
+                synced: None,
+            },
+        )
+        .expect("text");
         assert!(
             text.content
                 .contains("runs once for its 1 item (at most 4), at most 3 at once"),
@@ -6858,6 +7669,119 @@ Returns  passages	with pages.
         assert!(prepare("plan_add", json!({"plan": definition})).is_err());
         definition["steps"][0]["fan_out"]["items"] = json!(["The March notes"]);
         assert!(prepare("plan_add", json!({"plan": definition})).is_ok());
+    }
+
+    /// M9 T9.8 (Silviu, 21 Dec 2026: the sync chosen): a fan-out over a sync is confirmed with
+    /// the sync, its source and class, and each document it gives as an item, escaped and said to
+    /// be content Delego cannot vouch for; without Core's list of them it is not confirmed.
+    #[test]
+    fn a_fan_out_over_a_sync_is_confirmed_with_the_syncs_documents() {
+        let start = prepare(
+            "plan_start",
+            json!({"plan_id": "p1", "version": 2, "sync_id": "y1"}),
+        )
+        .expect("valid");
+        let mut plan = plan_view();
+        let mut read = plan.steps[0].clone();
+        read.fan_out = Some(delego_protocol::PlanFanOut {
+            items: Vec::new(),
+            max_items: 4,
+            from_sync: true,
+        });
+        plan.steps = vec![read.clone()];
+        let steps = vec![PlanStepShown {
+            step: read.clone(),
+            agent: investigator(),
+            model: None,
+            accounts: Vec::new(),
+            handover: None,
+        }];
+        let synced = delego_protocol::PlanItemsPreviewed {
+            sync: delego_protocol::PlanSyncView {
+                sync_id: "y1".to_string(),
+                number: 3,
+                source: "Company\u{202e}".to_string(),
+                data_class: "INTERNAL".to_string(),
+                ended_at_ms: 1,
+            },
+            steps: vec![delego_protocol::PlanStepItemsView {
+                step: read.key.clone(),
+                items: vec![
+                    "Document `a.md`, version 2, source_id `s1`, from the source Company."
+                        .to_string(),
+                    "Document `d\u{202e}.md`, version 1, source_id `s2`, from the source Company."
+                        .to_string(),
+                ],
+            }],
+        };
+        let current = Current::Plan {
+            plan: Box::new(plan.clone()),
+            steps: steps.clone(),
+            synced: Some(Box::new(synced.clone())),
+        };
+        let text = render_change(&start.message, &current).expect("text");
+        for line in [
+            "runs once for each of the 2 documents sync 3 of the source Company added or \
+             changed (at most 4), at most 3 at once",
+            "Documents from sync 3 of the source Company (INTERNAL), content Delego cannot vouch \
+             for:",
+            "- read: Document `a.md`, version 2, source_id `s1`, from the source Company.",
+            "- read: Document `d.md`, version 1, source_id `s2`, from the source Company.",
+        ] {
+            assert!(text.content.contains(line), "{line}\n{}", text.content);
+        }
+        assert!(!text.content.contains('\u{202e}'), "{}", text.content);
+        // Without Core's list, or with another sync's, it is not confirmed.
+        let missing = Current::Plan {
+            plan: Box::new(plan.clone()),
+            steps: steps.clone(),
+            synced: None,
+        };
+        assert_eq!(
+            render_change(&start.message, &missing)
+                .expect_err("no list")
+                .code,
+            "internal"
+        );
+        // Core's list of the same sync that leaves out a step fanning out over it is not
+        // confirmed either: that step's documents would go unshown.
+        let mut unlisted = synced.clone();
+        unlisted.steps.clear();
+        let without_step = Current::Plan {
+            plan: Box::new(plan.clone()),
+            steps: steps.clone(),
+            synced: Some(Box::new(unlisted)),
+        };
+        assert_eq!(
+            render_change(&start.message, &without_step)
+                .expect_err("a step unlisted")
+                .code,
+            "internal"
+        );
+        let mut other = synced;
+        other.sync.sync_id = "y2".to_string();
+        let another = Current::Plan {
+            plan: Box::new(plan),
+            steps,
+            synced: Some(Box::new(other)),
+        };
+        assert!(render_change(&start.message, &another).is_err());
+        // The window may send a fan-out over a sync with no items, never with some; a sync is
+        // named by its id.
+        let mut definition = json!({"name": "N", "steps": [{"key": "read",
+            "agent_id": "delego/investigator", "goal": "G",
+            "fan_out": {"items": [], "max_items": 2, "from_sync": true}}],
+            "limits": {"model_calls": 1, "total_tokens": 1, "rework_rounds": 0, "deadline_ms": 1}});
+        assert!(prepare("plan_add", json!({"plan": definition})).is_ok());
+        definition["steps"][0]["fan_out"]["items"] = json!(["The March notes"]);
+        assert!(prepare("plan_add", json!({"plan": definition})).is_err());
+        assert!(
+            prepare(
+                "plan_start",
+                json!({"plan_id": "p1", "version": 2, "sync_id": "a b"})
+            )
+            .is_err()
+        );
     }
 
     /// Fourth independent review, 28 Nov 2026 (finding 5b): a step's accounts and hand-over are
@@ -7210,6 +8134,7 @@ Returns  passages	with pages.
         let current = Current::Plan {
             plan: Box::new(plan),
             steps,
+            synced: None,
         };
         let text = render_change(&start.message, &current).expect("text");
         assert!(
@@ -7240,7 +8165,7 @@ Returns  passages	with pages.
         assert_eq!(text.confirm_label, "Run the plan");
 
         // M7 T7.2: one of each is said in the singular.
-        let Current::Plan { plan, steps } = &current else {
+        let Current::Plan { plan, steps, .. } = &current else {
             unreachable!("a plan")
         };
         let mut one = plan.clone();
@@ -7253,6 +8178,7 @@ Returns  passages	with pages.
         let single = Current::Plan {
             plan: one,
             steps: steps.clone(),
+            synced: None,
         };
         let text = render_change(&start.message, &single).expect("text");
         assert!(

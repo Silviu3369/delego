@@ -1,0 +1,78 @@
+{
+  "$defs": {
+    "PlanStepItemsView": {
+      "additionalProperties": false,
+      "description": "A step's items from a sync, in order: one per document it added or changed.",
+      "properties": {
+        "items": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "items"
+      ],
+      "type": "object"
+    },
+    "PlanSyncView": {
+      "additionalProperties": false,
+      "description": "A sync a plan's fan-out takes its items from (M9 T9.8).",
+      "properties": {
+        "data_class": {
+          "type": "string"
+        },
+        "ended_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "number": {
+          "description": "Of its source, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "description": "Its source's name, the person's words.",
+          "type": "string"
+        },
+        "sync_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sync_id",
+        "number",
+        "source",
+        "data_class",
+        "ended_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `plan.items_previewed`: the sync, and each step's items from it.",
+  "properties": {
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/PlanStepItemsView"
+      },
+      "type": "array"
+    },
+    "sync": {
+      "$ref": "#/$defs/PlanSyncView"
+    }
+  },
+  "required": [
+    "sync",
+    "steps"
+  ],
+  "title": "PlanItemsPreviewed",
+  "type": "object"
+}

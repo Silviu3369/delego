@@ -353,3 +353,28 @@ export function sizeText(bytes: number): string {
   }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** Why a sync removed a document from its source (M9 T9.8; ADR-036), as the native confirmation
+ * says it. */
+export function removalWords(reason: string): string {
+  switch (reason) {
+    case "GONE":
+      return "no longer in its source";
+    case "SOURCE_REMOVED":
+      return "its source was removed from Delego";
+    case "TOO_LARGE":
+      return "too large to keep";
+    case "NOT_UTF8":
+      return "not text Delego reads";
+    case "LINK":
+      return "a link in its source, not a file";
+    case "SUBMODULE":
+      return "another repository inside its source";
+    case "REFUSED_NAME":
+      return "a name Delego refuses";
+    case "SAME_BUT_CASE":
+      return "one of two files whose names differ only in case";
+    default:
+      return "removed from its source";
+  }
+}

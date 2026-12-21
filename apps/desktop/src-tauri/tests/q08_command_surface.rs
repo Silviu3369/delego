@@ -100,6 +100,7 @@ fn import_plan() -> KnowledgeImportPlanView {
         version: 1,
         data_class: "INTERNAL".to_string(),
         from_inbox: false,
+        synced_from: None,
         header: vec!["server".to_string(), "supplier".to_string()],
         rows: 13,
         first_rows: Vec::new(),
@@ -132,15 +133,23 @@ fn decision_view(action: &str) -> delego_protocol::KnowledgeDecisionView {
         from: from.to_string(),
         to: to.to_string(),
     };
+    let documents = vec![delego_protocol::KnowledgeDocumentView {
+        source_id: "s".to_string(),
+        name: "it-notes.md".to_string(),
+        version: 3,
+        data_class: "INTERNAL".to_string(),
+    }];
     delego_protocol::KnowledgeDecisionView {
         action: action.to_string(),
         count: 2,
-        documents: vec![delego_protocol::KnowledgeDocumentView {
-            source_id: "s".to_string(),
-            name: "it-notes.md".to_string(),
-            version: 3,
-            data_class: "INTERNAL".to_string(),
-        }],
+        // M9 T9.8: Core's preview of a look names the newer versions it covers.
+        newer: if action == "LOOK" {
+            documents.clone()
+        } else {
+            Vec::new()
+        },
+        removed: Vec::new(),
+        documents,
         new_entities: vec![
             brief("HFX-APP09", "SERVER"),
             brief("Nordvik AS", "SUPPLIER"),
@@ -392,6 +401,8 @@ fn listed_memory() -> MemoryItemView {
         supersedes: None,
         created_at_ms: 1_794_086_826_616,
         note: None,
+        newer_versions: Vec::new(),
+        removals: Vec::new(),
     }
 }
 

@@ -68,6 +68,12 @@ pub fn view(record: &MemoryRecord) -> MemoryItemView {
             step: note.step_key.clone(),
             source_deleted: note.source_deleted,
         }),
+        newer_versions: record.newer_versions.clone(),
+        removals: record
+            .removals
+            .iter()
+            .map(crate::knowledge::removal_view)
+            .collect(),
     }
 }
 
@@ -125,6 +131,40 @@ fn check_expiry(expires_at_ms: Option<i64>, now: Timestamp) -> Result<(), Refusa
     }
 }
 
+/// That a decision on `record` names exactly the newer versions and removals it needs a look for
+/// now (M9 T9.8). Invariant (T9.5's independent review, finding 2): the confirmation shows what
+/// the decision will cover, and the decision covers only what it names, so a document changed or
+/// removed since the window read the item refuses it.
+fn check_marks(
+    record: &MemoryRecord,
+    newer_versions: &[String],
+    removals: &[String],
+) -> Result<(), Refusal> {
+    let mut needed_newer = record.newer_versions.clone();
+    let mut needed_removals: Vec<String> = record
+        .removals
+        .iter()
+        .map(|removal| removal.removal_id.clone())
+        .collect();
+    let (mut newer, mut gone) = (newer_versions.to_vec(), removals.to_vec());
+    for list in [
+        &mut needed_newer,
+        &mut needed_removals,
+        &mut newer,
+        &mut gone,
+    ] {
+        list.sort();
+    }
+    if newer != needed_newer || gone != needed_removals {
+        return Err((
+            ErrorCode::Conflict,
+            "the documents this item rests on changed since the window read it: look again"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// What keeping needs, checked before the confirmation is asked for.
 pub fn check_keep(
     database: &Database,
@@ -133,7 +173,8 @@ pub fn check_keep(
     now: Timestamp,
 ) -> Result<(), Refusal> {
     check_expiry(keep.expires_at_ms, now)?;
-    decidable(database, workspace, &keep.memory_item_id, now).map(|_| ())
+    let record = decidable(database, workspace, &keep.memory_item_id, now)?;
+    check_marks(&record, &keep.newer_versions, &keep.removals)
 }
 
 /// What a correction needs, checked before the confirmation is asked for.
@@ -146,7 +187,8 @@ pub fn check_correct(
     check_memory_statement(&correct.statement)
         .map_err(|reason| (ErrorCode::InvalidBody, reason))?;
     check_expiry(correct.expires_at_ms, now)?;
-    decidable(database, workspace, &correct.memory_item_id, now).map(|_| ())
+    let record = decidable(database, workspace, &correct.memory_item_id, now)?;
+    check_marks(&record, &correct.newer_versions, &correct.removals)
 }
 
 fn decider(client: Client) -> &'static str {
@@ -168,8 +210,12 @@ pub fn keep(
         database,
         workspace,
         &keep.memory_item_id,
-        // A confirmation shows no removal yet (M9 T9.8), so it covers none.
-        ledger::PersonDecision { by, removals: &[] },
+        // It covers the newer versions and removals its confirmation showed (M9 T9.8).
+        ledger::PersonDecision {
+            by,
+            removals: &keep.removals,
+            newer_versions: &keep.newer_versions,
+        },
         keep.expires_at_ms.map(Timestamp::from_unix_millis),
         event(),
         now,
@@ -249,8 +295,12 @@ pub fn correct(
         &correct.memory_item_id,
         MemoryItemId::new(&mut SystemIds),
         &correct.statement,
-        // A confirmation shows no removal yet (M9 T9.8), so it covers none.
-        ledger::PersonDecision { by, removals: &[] },
+        // It covers the newer versions and removals its confirmation showed (M9 T9.8).
+        ledger::PersonDecision {
+            by,
+            removals: &correct.removals,
+            newer_versions: &correct.newer_versions,
+        },
         correct.expires_at_ms.map(Timestamp::from_unix_millis),
         event(),
         now,
@@ -324,4 +374,66 @@ pub fn pin_memory(
         })
         .collect();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use delego_ledger::{DocumentRemoved, RemovalReason};
+
+    fn item(newer: &[&str], removals: &[&str]) -> MemoryRecord {
+        MemoryRecord {
+            id: "m1".to_string(),
+            memory_id: "mem-1".to_string(),
+            version: 1,
+            statement: "FreightDesk runs on HFX-APP01.".to_string(),
+            sources: Vec::new(),
+            data_class: DataClass::Internal,
+            proposed_by_run: None,
+            tainted: false,
+            status: MemoryStatus::Review,
+            decided_by: Some("desktop".to_string()),
+            decided_at: Some(Timestamp::from_unix_millis(1)),
+            expires_at: None,
+            supersedes: None,
+            created_at: Timestamp::from_unix_millis(1),
+            note: None,
+            removals: removals
+                .iter()
+                .map(|id| DocumentRemoved {
+                    removal_id: (*id).to_string(),
+                    source_id: "notes-v1".to_string(),
+                    reason: RemovalReason::Gone,
+                    removed_at: Timestamp::from_unix_millis(2),
+                })
+                .collect(),
+            newer_versions: newer.iter().map(|id| (*id).to_string()).collect(),
+        }
+    }
+
+    fn names(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_string()).collect()
+    }
+
+    /// M9 T9.8: keeping or correcting an item names exactly the newer versions and the removals
+    /// it needs a look for now, in any order; one more, one fewer or another is refused as a
+    /// conflict, so the person looks again.
+    #[test]
+    fn q27_a_memory_decision_names_exactly_its_newer_versions_and_removals() {
+        let record = item(&["v3", "v2"], &["r2", "r1"]);
+        assert!(check_marks(&record, &names(&["v2", "v3"]), &names(&["r1", "r2"])).is_ok());
+        for (newer, removals) in [
+            (vec![], vec!["r1", "r2"]),
+            (vec!["v2"], vec!["r1", "r2"]),
+            (vec!["v2", "v3", "v4"], vec!["r1", "r2"]),
+            (vec!["v2", "v3"], vec![]),
+            (vec!["v2", "v3"], vec!["r1"]),
+            (vec!["v2", "v3"], vec!["r1", "r3"]),
+        ] {
+            let refused = check_marks(&record, &names(&newer), &names(&removals))
+                .expect_err("not those it needs");
+            assert_eq!(refused.0, ErrorCode::Conflict, "{newer:?} {removals:?}");
+        }
+        assert!(check_marks(&item(&[], &[]), &[], &[]).is_ok());
+    }
 }

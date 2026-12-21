@@ -18,7 +18,7 @@ use common::{
 use delego_storage::rusqlite::{Connection, OpenFlags};
 use delego_tools::connectors::{FakeChange, FakeRepository, RepositoryFault};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -993,6 +993,255 @@ const NEXT_DAY_AFTER_NINE: &str = "2027-01-12T08:00:01Z";
 const HALF_PAST_NINE: &str = "2027-01-11T08:30:00Z";
 
 /// A routine that syncs `source` each day at 09:00 in Brussels.
+/// W5's knowledge schema, added through `ctl` and enabled (M9 T9.8).
+fn enable_w5_schema(dir: &Path) {
+    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/w5/schema.json");
+    let added = ok(
+        dir,
+        &["knowledge", "schema", "add", schema.to_str().expect("path")],
+    );
+    let digest = text(&added["schema"]["digest"]);
+    ok(dir, &["knowledge", "schema", "enable", &digest]);
+}
+
+/// The ids of the relations `knowledge review` shows needing a look, sorted.
+fn to_look_at(review: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = review["to_look_at"]
+        .as_array()
+        .expect("to look at")
+        .iter()
+        .map(|relation| text(&relation["relation_version_id"]))
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// M9 T9.8 (Silviu, 21 Dec 2026: the maps of the last confirmed import; any document): a synced
+/// table imported once waits, after a sync changes it, with the maps it was imported with, and
+/// names its source, never the inbox; imported again with them, nothing waits. Once a sync
+/// removes it, the relations it states need a look that names the removal, and a look covers
+/// only the removals its preview showed.
+#[test]
+fn q27_a_synced_table_waits_with_its_saved_maps_and_its_removal_needs_a_look() {
+    let synced = Synced::start("saved-maps");
+    synced.repository.commit(&[write(
+        "docs/servers.csv",
+        b"server,supplier\nHFX-APP01,Nordvik Hosting\nHFX-APP02,Nordvik Hosting\n",
+    )]);
+    let (source, shown) = synced.added_and_synced("Company", "docs");
+    let first = text(&change_of(&shown, "servers.csv")["source_id"]);
+    enable_w5_schema(&synced.dir);
+    let maps = json!({"maps": [{
+        "from": {"column": "server", "kind": "SERVER"},
+        "to": {"column": "supplier", "kind": "SUPPLIER"},
+        "relation": "SUPPLIED_BY",
+    }]});
+    let map_file = synced.dir.join("maps.json");
+    std::fs::write(&map_file, maps.to_string()).expect("map file");
+    let map_path = map_file.to_str().expect("path");
+
+    // The preview and the import name the source and the path, never the inbox.
+    let preview = ok(&synced.dir, &["knowledge", "preview", &first, map_path]);
+    assert_eq!(preview["plan"]["from_inbox"], false, "{preview}");
+    assert_eq!(
+        preview["plan"]["synced_from"],
+        json!({"source": "Company", "path": "servers.csv"}),
+        "{preview}"
+    );
+    let imported = ok(&synced.dir, &["knowledge", "import", &first, map_path]);
+    assert_eq!(imported["plan"]["relations_new"], 2, "{imported}");
+    assert_eq!(imported["plan"]["synced_from"]["source"], "Company");
+    let review = ok(&synced.dir, &["knowledge", "review"]);
+    assert_eq!(review["imports"], json!([]), "{review}");
+
+    // A sync changes the table: its newest version waits with the maps it was imported with.
+    synced.repository.commit(&[write(
+        "docs/servers.csv",
+        b"server,supplier\nHFX-APP01,Nordvik Hosting\nHFX-APP02,Nordvik Hosting\n\
+          HFX-DB01,Nordvik Hosting\n",
+    )]);
+    let changed = synced.sync(&source);
+    let second = text(&change_of(&changed, "servers.csv")["source_id"]);
+    let review = ok(&synced.dir, &["knowledge", "review"]);
+    assert_eq!(
+        review["imports"],
+        json!([{
+            "source_id": second,
+            "name": "servers.csv",
+            "version": 2,
+            "data_class": "INTERNAL",
+            "from_inbox": false,
+            "synced_from": {"source": "Company", "path": "servers.csv"},
+            "imported_source_id": first,
+            "imported_version": 1,
+            "maps": maps["maps"],
+        }]),
+        "{review}"
+    );
+    assert_eq!(review["imports_more"], false, "{review}");
+    // Imported again with them: nothing waits.
+    let again = ok(&synced.dir, &["knowledge", "import", &second, map_path]);
+    assert_eq!(again["plan"]["relations_new"], 1, "{again}");
+    let review = ok(&synced.dir, &["knowledge", "review"]);
+    assert_eq!(review["imports"], json!([]), "{review}");
+    assert_eq!(to_look_at(&review), Vec::<String>::new(), "{review}");
+
+    // A sync removes the table: each relation it states needs a look naming the removal.
+    synced
+        .repository
+        .commit(&[FakeChange::Delete("docs/servers.csv".to_string())]);
+    let removed = synced.sync(&source);
+    assert_eq!(
+        change_of(&removed, "servers.csv")["change"],
+        "REMOVED",
+        "{removed}"
+    );
+    let review = ok(&synced.dir, &["knowledge", "review"]);
+    assert_eq!(
+        review["imports"],
+        json!([]),
+        "a removed table waits for nothing"
+    );
+    let relations = to_look_at(&review);
+    assert_eq!(relations.len(), 3, "{review}");
+    let mut removal_ids = BTreeSet::new();
+    for relation in review["to_look_at"].as_array().expect("to look at") {
+        assert!(relation.get("newer_versions").is_none(), "{relation}");
+        let removals = relation["removals"].as_array().expect("removals");
+        assert_eq!(removals.len(), 1, "{relation}");
+        assert_eq!(removals[0]["reason"], "GONE", "{relation}");
+        assert_eq!(removals[0]["source_id"], second.as_str(), "{relation}");
+        removal_ids.insert(text(&removals[0]["removal_id"]));
+    }
+    assert_eq!(removal_ids.len(), 1, "one removal of one file");
+    let removal = removal_ids.into_iter().next().expect("removal");
+    let mut look: Vec<&str> = vec!["knowledge", "decision", "look"];
+    look.extend(relations.iter().map(String::as_str));
+    let mut shown_look = look.clone();
+    shown_look.extend(["--removed", removal.as_str()]);
+    let preview = ok(&synced.dir, &shown_look);
+    assert_eq!(
+        preview["decision"]["removed"],
+        json!([{
+            "removal_id": removal,
+            "reason": "GONE",
+            "document": {
+                "source_id": second,
+                "name": "servers.csv",
+                "version": 2,
+                "data_class": "INTERNAL",
+            },
+        }]),
+        "{preview}"
+    );
+    // A look that names no removal, or another one, is refused.
+    let mut unshown = look.clone();
+    unshown.extend(["--newer", second.as_str()]);
+    assert!(refused(&synced.dir, &unshown).contains("look again"));
+    let mut wrong = look.clone();
+    wrong.extend(["--removed", "removal-that-is-not"]);
+    assert!(refused(&synced.dir, &wrong).contains("look again"));
+    // Looked at with the removal shown: nothing needs a look.
+    let mut looked: Vec<&str> = vec!["knowledge", "look"];
+    looked.extend(relations.iter().map(String::as_str));
+    looked.extend(["--removed", removal.as_str()]);
+    ok(&synced.dir, &looked);
+    let review = ok(&synced.dir, &["knowledge", "review"]);
+    assert_eq!(to_look_at(&review), Vec::<String>::new(), "{review}");
+}
+
+/// A plan of one step whose fan-out, of at most `max` items, takes them from a sync (M9 T9.8).
+fn plan_from_sync(dir: &Path, max: u32) -> String {
+    let definition = json!({
+        "name": "Map what the sync changed",
+        "steps": [{
+            "key": "read", "agent_id": "delego/investigator",
+            "goal": "Read the document your item names.",
+            "config": {"data_class": "INTERNAL",
+                       "budgets": {"model_calls": 2, "tool_calls": 2, "total_tokens": 100000,
+                                   "max_output_tokens": 2000, "model_attempts": 1},
+                       "model_script": [{"text": "Read."}]},
+            "fan_out": {"items": [], "max_items": max, "from_sync": true}
+        }],
+        "limits": {"model_calls": 20, "total_tokens": 900000, "rework_rounds": 0,
+                   "deadline_ms": 3600000}
+    });
+    let path = dir.join("plan.json");
+    std::fs::write(&path, definition.to_string()).expect("plan file");
+    let added = ok(dir, &["plan", "add", path.to_str().expect("path")]);
+    text(&added["plan"]["plan_id"])
+}
+
+/// M9 T9.8 (Silviu, 21 Dec 2026: the sync chosen): a plan whose fan-out takes its items from a
+/// sync shows, then starts with, one item per document the named sync added or changed, by
+/// path, not one it removed; without a sync, or with one of more documents than its limit, it is
+/// refused with its reason and starts nothing.
+#[test]
+fn q27_a_plan_fans_out_over_what_a_sync_changed_through_ctl() {
+    let synced = Synced::start("plan-from-sync");
+    synced.repository.commit(&company());
+    let (source, _) = synced.added_and_synced("Company", "docs");
+    synced.repository.commit(&[
+        write(
+            "docs/policy.md",
+            b"# Policy\n\nEvery invoice is approved twice.\n",
+        ),
+        FakeChange::Delete("docs/suppliers.csv".to_string()),
+        write("docs/contracts.md", b"Acme's contract ends in 2027.\n"),
+    ]);
+    let changed = synced.sync(&source);
+    let second = text(&latest(&changed)["sync_id"]);
+    let plan = plan_from_sync(&synced.dir, 2);
+
+    let item = |path: &str, version: u32| {
+        format!(
+            "Document `{path}`, version {version}, source_id `{}`, from the source Company.",
+            text(&change_of(&changed, path)["source_id"])
+        )
+    };
+    let shown = ok(
+        &synced.dir,
+        &["plan", "items", &plan, "1", "--sync", &second],
+    );
+    assert_eq!(shown["sync"]["number"], 2, "{shown}");
+    assert_eq!(shown["sync"]["source"], "Company", "{shown}");
+    assert_eq!(shown["sync"]["data_class"], "INTERNAL", "{shown}");
+    assert_eq!(
+        shown["steps"],
+        json!([{"step": "read", "items": [item("contracts.md", 1), item("policy.md", 2)]}]),
+        "{shown}"
+    );
+
+    assert!(refused(&synced.dir, &["plan", "run", &plan, "1"]).contains("name the sync"));
+    // A third sync adds three documents: more than the step's limit of 2.
+    synced.repository.commit(&[
+        write("docs/one.md", b"One.\n"),
+        write("docs/two.md", b"Two.\n"),
+        write("docs/three.md", b"Three.\n"),
+    ]);
+    let third = text(&latest(&synced.sync(&source))["sync_id"]);
+    assert!(
+        refused(&synced.dir, &["plan", "run", &plan, "1", "--sync", &third])
+            .contains("more than its limit of 2")
+    );
+    assert_eq!(count(&synced.dir, "SELECT count(*) FROM plan_runs"), 0);
+
+    let started = ok(&synced.dir, &["plan", "run", &plan, "1", "--sync", &second]);
+    let run = text(&started["run"]["plan_run_id"]);
+    let detail = ok(&synced.dir, &["plan", "detail", &run]);
+    let items: Vec<Value> = detail["run"]["steps"][0]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["text"].clone())
+        .collect();
+    assert_eq!(
+        items,
+        [json!(item("contracts.md", 1)), json!(item("policy.md", 2))],
+        "{detail}"
+    );
+}
+
 fn syncing_routine(source: &str) -> Value {
     json!({
         "name": "Company documents each morning",

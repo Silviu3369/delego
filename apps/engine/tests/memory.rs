@@ -240,9 +240,17 @@ fn a_newer_version_of_its_document_sends_a_kept_item_back_for_review() {
     let run = run_w1(&dir, &v2);
     assert!(memory_in_manifest(&dir, &run).is_empty());
 
-    // Kept again after a look: told again.
-    ok(&dir, &["memory", "keep", &id]);
+    // M9 T9.8: the item names the newer version, and keeping it covers only a version its
+    // confirmation showed: one that names none is refused.
+    assert_eq!(items(&dir)[0]["newer_versions"], json!([v2]));
+    let said = refused(&dir, &["memory", "keep", &id]);
+    assert!(said.contains("look again"), "{said}");
+    assert_eq!(items(&dir)[0]["status"], "REVIEW");
+
+    // Kept again after a look at the new version: told again.
+    ok(&dir, &["memory", "keep", &id, "--newer", &v2]);
     assert_eq!(items(&dir)[0]["status"], "KEPT");
+    assert!(items(&dir)[0].get("newer_versions").is_none());
     let run = run_w1(&dir, &v2);
     assert_eq!(memory_in_manifest(&dir, &run).len(), 1);
 }

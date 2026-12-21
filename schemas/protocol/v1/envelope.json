@@ -147,6 +147,8 @@
         "plan.shown",
         "plan.start",
         "plan.started",
+        "plan.items_preview",
+        "plan.items_previewed",
         "plan.stop",
         "plan.stopped",
         "plan.retry",

@@ -41,6 +41,7 @@ fn by(name: &str) -> PersonDecision<'_> {
     PersonDecision {
         by: name,
         removals: &[],
+        newer_versions: &[],
     }
 }
 
@@ -409,6 +410,43 @@ fn a_candidate_from_a_tainted_run_is_marked_tainted() {
     assert!(tainted.tainted);
 }
 
+/// M9 T9.8 (ADR-036, 8; independent review, finding 4): a proposal resting on a passage of a
+/// document Delego cannot vouch for (synced, or added through the inbox) is tainted, whatever
+/// run makes it, as a proposed relation is.
+#[test]
+fn q27_a_proposal_resting_on_a_tainted_document_is_tainted() {
+    let f = fixture("passage-taint");
+    add_source(
+        &f.database,
+        f.workspace,
+        "s-synced",
+        "sync:s1/notes.md",
+        1,
+        "INTERNAL",
+        NOW,
+    );
+    f.database
+        .writer()
+        .write(|tx| {
+            tx.execute("UPDATE sources SET taint = 1 WHERE id = 's-synced'", [])?;
+            Ok(())
+        })
+        .expect("taint the synced document");
+    let clean = propose_memory(
+        &f.database,
+        proposal(&f, "Clean.", cites("s-q3-v1", 1)),
+        event(),
+        NOW,
+    )
+    .expect("clean");
+    assert!(!clean.tainted);
+    let mut both = cites("s-q3-v1", 1);
+    both.extend(cites("s-synced", 0));
+    let synced =
+        propose_memory(&f.database, proposal(&f, "Synced.", both), event(), NOW).expect("synced");
+    assert!(synced.tainted, "{synced:?}");
+}
+
 #[test]
 fn a_correction_supersedes_and_never_overwrites() {
     let f = fixture("correct");
@@ -589,17 +627,32 @@ fn a_newer_version_of_a_cited_document_sends_the_item_back_for_review() {
     };
     assert_eq!(status(&q3.id), MemoryStatus::Review);
     assert_eq!(status(&notes.id), MemoryStatus::Kept);
-    // Kept again after a look: it holds until the document changes again.
-    keep_memory(
-        &f.database,
-        f.workspace,
-        &q3.id,
-        by("ctl"),
-        None,
-        event(),
-        at(4),
-    )
-    .expect("again");
+    // Kept again after a look at the newer version (M9 T9.8: a decision covers the versions its
+    // confirmation showed, not those added before it): it holds until the document changes
+    // again. Kept again without being shown it, it stays in REVIEW.
+    let item = memory_item(&reader(), &q3.id, at(3))
+        .expect("read")
+        .expect("item");
+    assert_eq!(item.newer_versions, ["s-q3-v2"]);
+    let keep = |newer: &[String]| {
+        let decision = PersonDecision {
+            by: "ctl",
+            removals: &[],
+            newer_versions: newer,
+        };
+        keep_memory(
+            &f.database,
+            f.workspace,
+            &q3.id,
+            decision,
+            None,
+            event(),
+            at(4),
+        )
+        .expect("again")
+    };
+    assert_eq!(keep(&[]).status, MemoryStatus::Review);
+    assert_eq!(keep(&item.newer_versions).status, MemoryStatus::Kept);
     assert_eq!(status(&q3.id), MemoryStatus::Kept);
 }
 
@@ -662,6 +715,7 @@ fn q27_an_item_resting_on_a_removed_document_is_in_review() {
         let decision = PersonDecision {
             by: "silviu",
             removals: &shown(id),
+            newer_versions: &[],
         };
         let when = at(when);
         keep_memory(&f.database, f.workspace, id, decision, None, event(), when).expect("kept")
@@ -729,6 +783,7 @@ fn q27_an_item_resting_on_a_removed_document_is_in_review() {
         PersonDecision {
             by: "silviu",
             removals: &shown(&proposed.id),
+            newer_versions: &[],
         },
         None,
         event(),
@@ -763,6 +818,7 @@ fn q27_keeping_an_item_covers_only_the_removals_it_showed() {
         let decision = PersonDecision {
             by: "silviu",
             removals,
+            newer_versions: &[],
         };
         let when = at(when);
         keep_memory(
@@ -870,4 +926,125 @@ fn q28_another_workspaces_removal_marks_nothing_here() {
         NOW,
     )
     .expect("not removed here");
+}
+
+/// M9 T9.8 (T9.5's independent review, findings 2 and 11): keeping or correcting an item covers
+/// the newer versions its confirmation showed and no other, compared by version, never by time;
+/// a newer version a removal hid was never shown.
+#[test]
+fn q27_keeping_an_item_covers_only_the_newer_versions_it_showed() {
+    let f = fixture("newer-unseen");
+    let item = propose_memory(
+        &f.database,
+        proposal(&f, "Revenue grew 12% in Q3.", cites("s-q3-v1", 1)),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    let other = propose_memory(
+        &f.database,
+        proposal(&f, "Q3 was a good quarter.", cites("s-q3-v1", 1)),
+        event(),
+        NOW,
+    )
+    .expect("proposed");
+    assert!(item.newer_versions.is_empty(), "what the person was shown");
+    // A newer version comes while the confirmation is open.
+    add_source(
+        &f.database,
+        f.workspace,
+        "s-q3-v2",
+        "file:q3.md",
+        2,
+        "INTERNAL",
+        at(1),
+    );
+    let read = |id: &str| {
+        memory_item(&f.database.reader().expect("reader"), id, at(2))
+            .expect("read")
+            .expect("item")
+    };
+    assert_eq!(read(&item.id).newer_versions, ["s-q3-v2"]);
+    assert_eq!(read(&item.id).status, MemoryStatus::Proposed);
+    let decide = |id: &str, newer: &[String], removals: &[String], when: i64| {
+        let decision = PersonDecision {
+            by: "silviu",
+            removals,
+            newer_versions: newer,
+        };
+        keep_memory(
+            &f.database,
+            f.workspace,
+            id,
+            decision,
+            None,
+            event(),
+            at(when),
+        )
+        .expect("kept")
+    };
+    let kept = decide(&item.id, &[], &[], 2);
+    assert_eq!(kept.status, MemoryStatus::Review);
+    assert_eq!(kept.newer_versions, ["s-q3-v2"]);
+    let shown = ["s-q3-v2".to_string()];
+    assert_eq!(decide(&item.id, &shown, &[], 3).status, MemoryStatus::Kept);
+    let payload = stream_events(
+        &f.database.reader().expect("reader"),
+        &StreamId::Workspace(f.workspace),
+        0,
+    )
+    .expect("events")
+    .pop()
+    .expect("an event")
+    .payload
+    .expect("payload");
+    assert_eq!(payload["newer_versions"], json!(["s-q3-v2"]));
+    // A correction: the same.
+    let correct = |newer: &[String], when: i64| {
+        let decision = PersonDecision {
+            by: "silviu",
+            removals: &[],
+            newer_versions: newer,
+        };
+        correct_memory(
+            &f.database,
+            f.workspace,
+            &read(&other.id).id,
+            MemoryItemId::new(&mut SystemIds),
+            "Q3 was good.",
+            decision,
+            None,
+            event(),
+            at(when),
+        )
+        .expect("corrected")
+    };
+    assert_eq!(correct(&[], 4).status, MemoryStatus::Review);
+
+    // A later version, with the clock gone back to before every decision: REVIEW again.
+    add_source(
+        &f.database,
+        f.workspace,
+        "s-q3-v3",
+        "file:q3.md",
+        3,
+        "INTERNAL",
+        at(-5),
+    );
+    assert_eq!(read(&item.id).status, MemoryStatus::Review);
+    assert_eq!(read(&item.id).newer_versions, ["s-q3-v3"]);
+
+    // Removed now: the removal is the reason, and the newer version is not shown. Kept with the
+    // removal shown, it needs another look once the file is there again.
+    mark_removed(&f.database, f.workspace, "r-1", "file:q3.md", false);
+    let now = read(&item.id);
+    assert!(now.newer_versions.is_empty());
+    assert_eq!(now.removals.len(), 1);
+    assert_eq!(
+        decide(&item.id, &[], &["r-1".to_string()], 6).status,
+        MemoryStatus::Kept
+    );
+    mark_removed(&f.database, f.workspace, "r-1", "file:q3.md", true);
+    assert_eq!(read(&item.id).status, MemoryStatus::Review);
+    assert_eq!(read(&item.id).newer_versions, ["s-q3-v3"]);
 }

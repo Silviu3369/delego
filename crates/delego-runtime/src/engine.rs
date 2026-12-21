@@ -91,6 +91,9 @@ fn item_message(pinned: &Value) -> Option<Message> {
         serde_json::from_value(pinned["plan"]["item"].clone()).ok()?;
     let from = if item.added_by == delego_ledger::ITEMS_OF_THE_PLAN {
         "from the plan's list".to_string()
+    } else if item.added_by.starts_with(delego_ledger::ITEMS_OF_A_SYNC) {
+        // M9 T9.8 (independent review, finding 1): a repository's path, never the person's.
+        "naming a document a sync added or changed, content Delego cannot vouch for".to_string()
     } else {
         format!("added by step `{}` of this plan", item.added_by)
     };
@@ -1666,4 +1669,36 @@ fn tool_result(
         }
         _ => json!({ "cancelled": true }).to_string(),
     })
+}
+
+#[cfg(test)]
+mod item_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn told(added_by: &str) -> String {
+        let pinned = json!({"plan": {"step": "read", "item": {
+            "n": 2, "text": "Document `notes.md`, version 3", "added_by": added_by
+        }}});
+        match item_message(&pinned) {
+            Some(Message::Data { text, .. }) => text,
+            other => panic!("not data: {other:?}"),
+        }
+    }
+
+    /// M6 T6.6; independent review of T9.8, finding 1: a run is told who added its item. A
+    /// sync's item names a repository's document, content Delego cannot vouch for, never the
+    /// plan's list or a step.
+    #[test]
+    fn a_run_is_told_whether_its_item_is_the_plans_a_steps_or_a_syncs() {
+        assert!(told("plan").contains("from the plan's list"));
+        assert!(told("check").contains("added by step `check` of this plan"));
+        let synced = told("sync:y1");
+        assert!(
+            synced.contains("a document a sync added or changed, content Delego cannot vouch for"),
+            "{synced}"
+        );
+        assert!(!synced.contains("plan's list") && !synced.contains("added by step"));
+        assert!(synced.contains("Document `notes.md`, version 3"));
+    }
 }

@@ -55,6 +55,7 @@ fn by(name: &str) -> PersonDecision<'_> {
     PersonDecision {
         by: name,
         removals: &[],
+        newer_versions: &[],
     }
 }
 
@@ -446,6 +447,7 @@ fn q25_every_change_is_an_event_on_the_workspace_chain() {
             to: other_server.clone(),
             by: "silviu".to_string(),
             removals: Vec::new(),
+            newer_versions: Vec::new(),
         },
         event(),
         NOW,
@@ -1315,6 +1317,7 @@ fn q25_a_correction_supersedes_and_the_words_are_the_persons() {
         to: to.to_string(),
         by: "silviu".to_string(),
         removals: Vec::new(),
+        newer_versions: Vec::new(),
     };
     refused(
         correct_relation(
@@ -1783,6 +1786,7 @@ fn q25_a_decided_source_relation_is_not_brought_back_by_its_rows() {
             to: other.clone(),
             by: "silviu".to_string(),
             removals: Vec::new(),
+            newer_versions: Vec::new(),
         },
         event(),
         NOW,

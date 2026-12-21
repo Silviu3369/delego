@@ -120,6 +120,15 @@ pub struct FanOut {
     pub items: Vec<String>,
     /// The most items it may have, those its coordinator adds included.
     pub max_items: u32,
+    /// Its items are the documents a sync added or changed, the sync named when the plan starts
+    /// (M9 T9.8; Silviu, 21 Dec 2026); the version lists none. A version that does not say so
+    /// reads, and is digested, as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_sync: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The paths item `item` of a fan-out step owns: the step's outputs with `{n}` as its number.
@@ -447,6 +456,17 @@ fn check_key(key: &str) -> Result<(), LedgerError> {
 /// names its step.
 pub const ITEMS_OF_THE_PLAN: &str = "plan";
 
+/// How an item a sync gave a fan-out names who added it (M9 T9.8): this, then the sync's id.
+/// Invariant (independent review of T9.8, finding 1): a sync's item is a repository's text, so
+/// it is never recorded as the plan's own list, and no step's key holds a `:`, so it is never
+/// read as a coordinator's either.
+pub const ITEMS_OF_A_SYNC: &str = "sync:";
+
+/// Who added the items sync `sync` gave a fan-out (`plan_run_items.added_by`).
+pub fn items_of_a_sync(sync: &str) -> String {
+    format!("{ITEMS_OF_A_SYNC}{sync}")
+}
+
 fn check_output_path(step: &str, path: &str) -> Result<(), LedgerError> {
     let checked = check_logical_path(path)
         .map_err(|error| invalid(format!("step `{step}`'s output `{path}`: {error}")))?;
@@ -546,7 +566,14 @@ fn check_fan_out(step: &PlanStep, fan_out: &FanOut) -> Result<(), LedgerError> {
             step.key
         )));
     }
-    if fan_out.items.is_empty() {
+    // M9 T9.8: a fan-out over a sync's documents lists none; they are named when it starts.
+    if fan_out.from_sync && !fan_out.items.is_empty() {
+        return Err(invalid(format!(
+            "step `{}` takes its items from a sync: it lists none",
+            step.key
+        )));
+    }
+    if !fan_out.from_sync && fan_out.items.is_empty() {
         return Err(invalid(format!(
             "step `{}` fans out: it has from 1 item to its limit",
             step.key
@@ -1657,9 +1684,107 @@ pub fn runnable_version(
     Ok(chosen)
 }
 
+/// The items a plan's start takes from a sync (M9 T9.8; Silviu, 21 Dec 2026): for each step whose
+/// fan-out takes them from one, an item per document `sync` added or changed, by path, as
+/// [`crate::sync_documents`] lists them. Refused with its reason: no sync named for such a step,
+/// a sync named for a plan with none, a sync of another workspace or still running, one that
+/// added or changed no document, a source of a class above the step's (its documents never
+/// reach a step that may send them further), and more documents than the step's limit.
+/// Invariant: what a step fans out over is exactly the sync's list, checked as any item is.
+pub fn items_from_sync(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    fields: &PlanFields,
+    sync: Option<&str>,
+) -> Result<BTreeMap<String, Vec<String>>, LedgerError> {
+    let takes: Vec<&PlanStep> = fields
+        .steps
+        .iter()
+        .filter(|step| {
+            step.fan_out
+                .as_ref()
+                .is_some_and(|fan_out| fan_out.from_sync)
+        })
+        .collect();
+    let Some(sync) = sync else {
+        if let Some(step) = takes.first() {
+            return Err(invalid(format!(
+                "step `{}` fans out over the documents a sync added or changed: name the sync",
+                step.key
+            )));
+        }
+        return Ok(BTreeMap::new());
+    };
+    if takes.is_empty() {
+        return Err(invalid(
+            "this plan takes nothing from a sync: start it without one",
+        ));
+    }
+    let synced = crate::sync_sources::sync_documents(connection, workspace, sync)?;
+    let source = &synced.source;
+    if synced.documents.is_empty() {
+        return Err(invalid(format!(
+            "sync {} of the source {} added or changed no document: there is nothing to fan \
+             out over",
+            synced.sync.number, source.name
+        )));
+    }
+    let mut items = Vec::new();
+    for document in &synced.documents {
+        let item = format!(
+            "Document `{}`, version {}, source_id `{}`, from the source {}.",
+            document.path, document.version, document.source_id, source.name
+        );
+        text_field("fan-out item", &item, FAN_OUT_ITEM_MAX_CHARS, false)?;
+        items.push(item);
+    }
+    let mut by_step = BTreeMap::new();
+    for step in takes {
+        let named = step.task["config"]["data_class"].as_str().unwrap_or("");
+        let class = DataClass::parse(named)
+            .ok_or_else(|| invalid(format!("step `{}` names no data class", step.key)))?;
+        if source.data_class > class {
+            return Err(invalid(format!(
+                "the source {} is {}, above step `{}`'s {}: its documents never reach a step \
+                 of a lower class",
+                source.name,
+                source.data_class.as_str(),
+                step.key,
+                class.as_str()
+            )));
+        }
+        let limit = step.fan_out.as_ref().map_or(0, |fan_out| fan_out.max_items);
+        if items.len() > limit as usize {
+            return Err(invalid(format!(
+                "sync {} of the source {} added or changed {} documents, more than its limit of \
+                 {limit} for step `{}`",
+                synced.sync.number,
+                source.name,
+                items.len(),
+                step.key
+            )));
+        }
+        by_step.insert(step.key.clone(), items.clone());
+    }
+    Ok(by_step)
+}
+
+/// A plan run to start: a version of a plan that may run (`runnable_version`), approved by `by`,
+/// with the sync its fan-outs take their items from, if any (M9 T9.8).
+#[derive(Clone, Debug)]
+pub struct PlanRunStart {
+    pub workspace: WorkspaceId,
+    pub plan_id: String,
+    pub version: u32,
+    pub sync: Option<String>,
+    pub by: String,
+    pub run: PlanRunId,
+}
+
 /// Starts a run of a version of a plan that may run (`runnable_version`), approved by `by`, with the event
 /// `plan.run_started` on the new plan run's stream. Every step starts PENDING; the deadline is
-/// the plan's, from now.
+/// the plan's, from now. A plan with a fan-out over a sync's documents starts with
+/// [`start_plan_run_with`].
 #[allow(clippy::too_many_arguments)]
 pub fn start_plan_run(
     database: &Database,
@@ -1671,11 +1796,38 @@ pub fn start_plan_run(
     event_id: EventId,
     now: Timestamp,
 ) -> Result<PlanRunRecord, LedgerError> {
-    let plan_id = plan_id.to_string();
-    let by = by.to_string();
+    let start = PlanRunStart {
+        workspace,
+        plan_id: plan_id.to_string(),
+        version,
+        sync: None,
+        by: by.to_string(),
+        run,
+    };
+    start_plan_run_with(database, start, event_id, now)
+}
+
+/// Starts a plan run as [`start_plan_run`] does, its fan-outs over a sync's documents given an
+/// item each, as [`items_from_sync`] lists them in the same transaction (M9 T9.8). The event
+/// names the sync.
+pub fn start_plan_run_with(
+    database: &Database,
+    start: PlanRunStart,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<PlanRunRecord, LedgerError> {
+    let PlanRunStart {
+        workspace,
+        plan_id,
+        version,
+        sync,
+        by,
+        run,
+    } = start;
     let run_text = run.to_string();
     database.writer().transact(move |tx| {
         let latest = runnable_version(tx, workspace, &plan_id, version)?;
+        let from_sync = items_from_sync(tx, workspace, &latest.fields, sync.as_deref())?;
         let deadline = now.unix_millis() + latest.fields.limits.deadline_ms;
         tx.execute(
             "INSERT INTO plan_runs (id, workspace_id, plan_id, version, status, approved_by,
@@ -1702,33 +1854,35 @@ pub fn start_plan_run(
                     i64::from(step.fan_out.is_some())
                 ],
             )?;
-            // M6 T6.6: each item of a fan-out, pending, as the version lists it.
-            for (index, text) in step
-                .fan_out
-                .iter()
-                .flat_map(|fan_out| fan_out.items.iter())
-                .enumerate()
-            {
+            // M6 T6.6: each item of a fan-out, pending, as the version lists it; M9 T9.8: or as
+            // the sync named lists its documents, recorded as the sync's.
+            let (listed, added_by) = match (from_sync.get(&step.key), &sync) {
+                (Some(items), Some(sync)) => (items.as_slice(), items_of_a_sync(sync)),
+                _ => (
+                    step.fan_out
+                        .as_ref()
+                        .map_or(&[][..], |fan_out| fan_out.items.as_slice()),
+                    ITEMS_OF_THE_PLAN.to_string(),
+                ),
+            };
+            for (index, text) in listed.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO plan_run_items (plan_run_id, step_key, item, text, added_by,
                                                  status)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING')",
-                    params![
-                        run_text,
-                        step.key,
-                        index as i64 + 1,
-                        text,
-                        ITEMS_OF_THE_PLAN
-                    ],
+                    params![run_text, step.key, index as i64 + 1, text, added_by],
                 )?;
             }
         }
-        let body = json!({
+        let mut body = json!({
             "plan_id": plan_id,
             "version": version,
             "by": by,
             "deadline_at": deadline,
         });
+        if let Some(sync) = &sync {
+            body["sync_id"] = json!(sync);
+        }
         append_with_payload(
             tx,
             event_id,

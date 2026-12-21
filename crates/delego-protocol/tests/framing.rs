@@ -859,6 +859,8 @@ fn round_trip_of_every_message_kind() {
         Message::MemoryKeep(MemoryKeep {
             memory_item_id: "m".to_string(),
             expires_at_ms: Some(9),
+            newer_versions: vec!["s2".to_string()],
+            removals: vec!["r1".to_string()],
             confirmed: Some(serde_json::json!({"change": "memory.keep"})),
         }),
         Message::MemoryKept(MemoryKept {
@@ -874,6 +876,8 @@ fn round_trip_of_every_message_kind() {
             memory_item_id: "m".to_string(),
             statement: "Revenue grew 12% in Q3 2026.".to_string(),
             expires_at_ms: None,
+            newer_versions: Vec::new(),
+            removals: vec!["r1".to_string()],
             confirmed: None,
         }),
         Message::MemoryCorrected(MemoryCorrected {
@@ -1002,10 +1006,29 @@ fn round_trip_of_every_message_kind() {
         Message::PlanStart(PlanStart {
             plan_id: "p".to_string(),
             version: 1,
+            sync_id: Some("y".to_string()),
             confirmed: Some(serde_json::json!({"change": "plan.start"})),
         }),
         Message::PlanStarted(PlanStarted {
             run: plan_run_view(),
+        }),
+        Message::PlanItemsPreview(delego_protocol::PlanItemsPreview {
+            plan_id: "p".to_string(),
+            version: 1,
+            sync_id: "y".to_string(),
+        }),
+        Message::PlanItemsPreviewed(delego_protocol::PlanItemsPreviewed {
+            sync: delego_protocol::PlanSyncView {
+                sync_id: "y".to_string(),
+                number: 2,
+                source: "Company".to_string(),
+                data_class: "INTERNAL".to_string(),
+                ended_at_ms: 4,
+            },
+            steps: vec![delego_protocol::PlanStepItemsView {
+                step: "read".to_string(),
+                items: vec!["Document `a.md`, version 2, source_id `s`.".to_string()],
+            }],
         }),
         Message::PlanStop(PlanStop {
             plan_run_id: "r".to_string(),
@@ -1368,11 +1391,37 @@ fn round_trip_of_every_message_kind() {
             merges_more: false,
             entities: vec![entity_brief()],
             documents: vec![document_view()],
+            imports: vec![delego_protocol::KnowledgeImportWaitingView {
+                source_id: "s3".to_string(),
+                name: "servers.csv".to_string(),
+                version: 3,
+                data_class: "INTERNAL".to_string(),
+                from_inbox: false,
+                synced_from: Some(delego_protocol::KnowledgeSyncedFromView {
+                    source: "halvren-docs".to_string(),
+                    path: "inventories/servers.csv".to_string(),
+                }),
+                imported_source_id: "s2".to_string(),
+                imported_version: 2,
+                maps: vec![KnowledgeImportMap {
+                    from: KnowledgeImportEnd {
+                        column: "server".to_string(),
+                        kind: "SERVER".to_string(),
+                    },
+                    to: KnowledgeImportEnd {
+                        column: "supplier".to_string(),
+                        kind: "SUPPLIER".to_string(),
+                    },
+                    relation: "SUPPLIED_BY".to_string(),
+                }],
+            }],
+            imports_more: true,
         }),
         Message::KnowledgeDecisionPreview(KnowledgeDecisionPreview {
             action: "CORRECT".to_string(),
             relation_version_ids: vec!["v".to_string()],
-            newer_versions: Vec::new(),
+            newer_versions: vec!["s2".to_string()],
+            removals: vec!["r1".to_string()],
             kind: Some("RUNS_ON".to_string()),
             from: Some("e1".to_string()),
             to: Some("e2".to_string()),
@@ -1396,16 +1445,25 @@ fn round_trip_of_every_message_kind() {
                 merged: Some(entity_brief()),
                 tainted: 1,
                 data_class: "INTERNAL".to_string(),
+                newer: vec![document_view()],
+                removed: vec![delego_protocol::KnowledgeRemovedView {
+                    removal_id: "r1".to_string(),
+                    reason: "GONE".to_string(),
+                    document: document_view(),
+                }],
                 digest: "ab".repeat(32),
             },
         }),
         Message::KnowledgeConfirm(KnowledgeConfirm {
             relation_version_ids: vec!["v1".to_string(), "v2".to_string()],
+            newer_versions: vec!["s2".to_string()],
+            removals: Vec::new(),
             confirmed: Some(serde_json::json!({"change": "knowledge.confirm"})),
         }),
         Message::KnowledgeLook(KnowledgeLook {
             relation_version_ids: vec!["v1".to_string()],
             newer_versions: vec!["d2".to_string()],
+            removals: vec!["r1".to_string()],
             confirmed: None,
         }),
         Message::KnowledgeCorrect(KnowledgeCorrect {
@@ -1413,6 +1471,8 @@ fn round_trip_of_every_message_kind() {
             kind: "RUNS_ON".to_string(),
             from: "e1".to_string(),
             to: "e2".to_string(),
+            newer_versions: Vec::new(),
+            removals: vec!["r1".to_string()],
             confirmed: None,
         }),
         Message::KnowledgeReject(KnowledgeReject {
@@ -1906,6 +1966,7 @@ fn plan_definition() -> PlanDefinition {
             fan_out: Some(PlanFanOut {
                 items: vec!["The March notes".to_string(), "The April notes".to_string()],
                 max_items: 3,
+                from_sync: false,
             }),
         }],
         limits: PlanLimitsView {
@@ -2135,6 +2196,17 @@ fn memory_item() -> MemoryItemView {
             step: "read".to_string(),
             source_deleted: true,
         }),
+        newer_versions: vec!["s2".to_string()],
+        removals: vec![removal_view()],
+    }
+}
+
+fn removal_view() -> delego_protocol::DocumentRemovalView {
+    delego_protocol::DocumentRemovalView {
+        removal_id: "r1".to_string(),
+        source_id: "s3".to_string(),
+        reason: "GONE".to_string(),
+        removed_at_ms: 4,
     }
 }
 
@@ -2192,6 +2264,7 @@ fn relation_view() -> KnowledgeRelationView {
         created_at_ms: 2,
         needs_look: true,
         newer_versions: vec!["s2".to_string()],
+        removals: vec![removal_view()],
     }
 }
 
@@ -2234,6 +2307,10 @@ fn import_plan() -> KnowledgeImportPlanView {
         version: 2,
         data_class: "INTERNAL".to_string(),
         from_inbox: false,
+        synced_from: Some(delego_protocol::KnowledgeSyncedFromView {
+            source: "halvren-docs".to_string(),
+            path: "inventories/servers.csv".to_string(),
+        }),
         header: vec!["server".to_string(), "supplier".to_string()],
         rows: 2,
         first_rows: vec![KnowledgeImportRowView {

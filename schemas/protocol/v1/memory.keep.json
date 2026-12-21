@@ -15,6 +15,19 @@
     },
     "memory_item_id": {
       "type": "string"
+    },
+    "newer_versions": {
+      "description": "The newer document versions and the removals the confirmation showed (the item's\n`newer_versions` and `removals`): the decision covers these and no other (M9 T9.8).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "removals": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

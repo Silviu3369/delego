@@ -25,6 +25,7 @@
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge_read::{entity_visible, read_relation, resolve};
+use crate::knowledge_review::see_newer_versions;
 use crate::knowledge_schema::{KnowledgeSchema, parse_knowledge_schema, repeated};
 use crate::relations::{PassagesRead, passages_returned};
 use crate::synced_files::{
@@ -193,6 +194,8 @@ pub struct RelationCorrection {
     pub by: String,
     /// The removals the confirmation showed ([`PersonDecision::removals`]).
     pub removals: Vec<String>,
+    /// The newer versions of documents it showed ([`PersonDecision::newer_versions`]).
+    pub newer_versions: Vec<String>,
 }
 
 /// The person's merge of entity `merged` into entity `kept`.
@@ -454,7 +457,10 @@ impl ReturnedPassages {
 }
 
 /// Checks the passages of a proposal: each one `run` could read (of its workspace, of a class at
-/// most its own, existing). Answers the highest of their classes and the run's, the run's own, and its taint.
+/// most its own, existing). Answers the highest of their classes and the run's, the run's own, and
+/// whether it is tainted: when its run is, or when a passage it rests on is of a document Delego
+/// cannot vouch for, added through the inbox or synced (M9 T9.8). The second holds even if the
+/// run was never marked: the taint is the ledger's, not only the runtime's.
 fn check_passages(
     tx: &Connection,
     workspace: WorkspaceId,
@@ -478,6 +484,7 @@ fn check_passages(
         ));
     }
     let mut class = run_class;
+    let mut tainted = taint == 1;
     // ADR-035 (6): each passage one of the run's own read tools returned to it (M8 T8.6).
     let returned = returned.of(tx, &run.to_string())?;
     for source in sources {
@@ -515,8 +522,14 @@ fn check_passages(
             .map(|(_, stored)| stored)
             .ok_or_else(|| invalid("the document is gone"))?;
         class = class.max(class_of(&stored)?);
+        let untrusted: i64 = tx.query_row(
+            "SELECT taint FROM sources WHERE id = ?1",
+            params![source.source_id],
+            |row| row.get(0),
+        )?;
+        tainted = tainted || untrusted == 1;
     }
-    Ok((class, run_class, taint == 1))
+    Ok((class, run_class, tainted))
 }
 
 /// Checks a statement against the records (ADR-035, 2, 4 and 5).
@@ -1367,10 +1380,12 @@ where
     }
     let (versions, by) = (versions.to_vec(), decision.by.to_string());
     let removals = decision.removals.to_vec();
+    let newer_versions = decision.newer_versions.to_vec();
     database.writer().transact(move |tx| {
         let decision = PersonDecision {
             by: &by,
             removals: &removals,
+            newer_versions: &newer_versions,
         };
         let (digest, schema) = enabled_schema(tx, workspace)?;
         let mut confirmed = Vec::new();
@@ -1405,6 +1420,8 @@ where
             let sources = sources_of(tx, version)?;
             let relation = &stored.relation_id;
             let seen = see_the_removals(tx, workspace, relation, &sources, decision, now)?;
+            let newest = read_version(tx, version)?.newer_versions;
+            let shown = see_newer_versions(tx, workspace, relation, &newest, decision, now)?;
             supersede(tx, version, &by, now)?;
             let id = EntityRelationId::new(&mut ids).to_string();
             insert_version(
@@ -1432,6 +1449,7 @@ where
                 "version": stored.version + 1,
                 "names": names,
                 "removals": seen,
+                "newer_versions": shown,
             }));
             made.push(id);
         }
@@ -1495,8 +1513,12 @@ pub fn correct_relation(
         let decision = PersonDecision {
             by: &correction.by,
             removals: &correction.removals,
+            newer_versions: &correction.newer_versions,
         };
         let seen = see_the_removals(tx, workspace, &old.relation_id, &sources, decision, now)?;
+        let newest = read_version(tx, &correction.version)?.newer_versions;
+        let relation = &old.relation_id;
+        let shown = see_newer_versions(tx, workspace, relation, &newest, decision, now)?;
         supersede(tx, &correction.version, &correction.by, now)?;
         let id = correction.id.to_string();
         let carried = StoredVersion {
@@ -1529,6 +1551,7 @@ pub fn correct_relation(
             "to": carried.to,
             "by": correction.by,
             "removals": seen,
+            "newer_versions": shown,
         });
         let stream = StreamId::Workspace(workspace);
         append_with_payload(

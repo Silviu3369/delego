@@ -18,7 +18,7 @@ Delego computes the chain of impact itself, from the relations that were importe
    - `relations`: the SOURCE and CONFIRMED relations the chain rests on; a dependency names the entity it `affects`;
    - `inferred_apart`: INFERRED relations, proposed by a model and not confirmed by the person;
    - `gaps`: an entity of the chain with none of a relation its kind is expected to have (`missing`).
-   A relation whose `needs_look` is true rests on a document that has a newer version: its source changed since.
+   A relation whose `needs_look` is true rests on a document that has a newer version (`newer_versions`) or that was removed from its source (`removed`, with its `reason`): its source changed since.
 3. **Look closer, when needed.** To explain one entity's relations, call `graph.neighbours` with its `entity_id`. Use what it answers to explain, never to change the chain.
 4. **Write the answer.** Call `artifact.write` once, with `path` `impact.json` (when this run is a step of a plan, the path your step owns, which the work board in your instructions names on the line marked "(this step)"; when your step runs once for each item, the path of the item this run works on), `media_type` `application/json` and `content` a JSON object with exactly these fields:
    - `start`: the start's `id`;
@@ -27,7 +27,7 @@ Delego computes the chain of impact itself, from the relations that were importe
    - `chain`: for every relation in `relations`, an object with its `id` as `relation`, its `tier`, and `source_changed` set to its `needs_look`;
    - `inferred_apart`: the `id` of every relation in `inferred_apart`;
    - `gaps`: every gap, as its `entity` and `missing`;
-   - `summary`: the answer in plain words: what fails and in how many steps, which suppliers and contracts apply, who is responsible, which relations are only proposed and not confirmed, which relations rest on a changed document, and what is not known (the gaps). It names every entity in `affected` and in `listed`, each by one of its `names` exactly as written, and no other entity of the organization, except one the task itself names and the ends of the relations in `inferred_apart`: a check by code refuses any other summary. When two of them, or one of them and the start, have the same name, name each of them, with its kind. Name a document by its whole file name, as the tool gives it.
+   - `summary`: the answer in plain words: what fails and in how many steps, which suppliers and contracts apply, who is responsible, which relations are only proposed and not confirmed, which relations rest on a changed document or on one removed from its source, and what is not known (the gaps). It names every entity in `affected` and in `listed`, each by one of its `names` exactly as written, and no other entity of the organization, except one the task itself names and the ends of the relations in `inferred_apart`: a check by code refuses any other summary. When two of them, or one of them and the start, have the same name, name each of them, with its kind. Name a document by its whole file name, as the tool gives it.
 5. **Finish.** Answer the user with the summary, and name the answer's path.
 
 ## Rules

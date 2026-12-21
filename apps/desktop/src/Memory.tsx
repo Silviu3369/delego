@@ -3,7 +3,7 @@ import { useState } from "react";
 import { call, type MemoryItemView, type PassageText } from "./core";
 import { usePolled } from "./poll";
 import { Facts, Glyph, Pill, Untrusted, type Tone } from "./ui";
-import { describe, localTime } from "./words";
+import { describe, localTime, removalWords } from "./words";
 
 // M5 T5.8 (ux.md §4.7): Library → Memory. A model only proposes a fact, with the passages it
 // rests on and the task that proposed it; the person keeps it (for no end, or for a while),
@@ -71,6 +71,14 @@ function FactCard({
   const open = ["PROPOSED", "KEPT", "REVIEW", "EXPIRED"].includes(item.status);
   const name = short(item.statement);
   const expiry = () => (days === null ? undefined : Date.now() + days * DAY_MS);
+  // M9 T9.8: keeping or correcting names the newer versions and removals the window showed; Core
+  // refuses it if they changed since.
+  const newer = item.newer_versions ?? [];
+  const removals = item.removals ?? [];
+  const marks = {
+    ...(newer.length > 0 ? { newer_versions: newer } : {}),
+    ...(removals.length > 0 ? { removals: removals.map((removal) => removal.removal_id) } : {}),
+  };
   const act = (command: "memory_keep" | "memory_correct" | "memory_reject", args: Record<string, unknown>, done: string) => {
     setBusy(true);
     setProblem(null);
@@ -125,6 +133,10 @@ function FactCard({
         ))}
         {sourcesOf(item).length === 0 && <span className="small muted">It rests on no passage of your documents.</span>}
       </div>
+      {newer.length > 0 && <p className="small">A document it rests on has a newer version: keeping it again says it still holds against it.</p>}
+      {removals.map((removal) => (
+        <p key={removal.removal_id} className="small">{`A document it rests on was removed from its source: ${removalWords(removal.reason)}.`}</p>
+      ))}
       {passage && (
         <blockquote className="quote">
           <p className="small muted">{`From ${passage.name} (version ${passage.version}), passage ${passage.passage}:`}</p>
@@ -152,7 +164,7 @@ function FactCard({
               type="button"
               className="btn btn-primary"
               disabled={busy}
-              onClick={() => act("memory_keep", { expires_at_ms: expiry() }, `Kept: later tasks are told “${name}” as your statement.`)}
+              onClick={() => act("memory_keep", { expires_at_ms: expiry(), ...marks }, `Kept: later tasks are told “${name}” as your statement.`)}
               aria-label={`Keep “${name}”…`}
             >
               Keep…
@@ -169,7 +181,7 @@ function FactCard({
                   type="button"
                   className="btn btn-primary"
                   disabled={busy || !statement.trim()}
-                  onClick={() => act("memory_correct", { statement: statement.trim(), expires_at_ms: expiry() }, `Corrected: later tasks are told “${short(statement)}” instead.`)}
+                  onClick={() => act("memory_correct", { statement: statement.trim(), expires_at_ms: expiry(), ...marks }, `Corrected: later tasks are told “${short(statement)}” instead.`)}
                 >
                   Keep the correction…
                 </button>

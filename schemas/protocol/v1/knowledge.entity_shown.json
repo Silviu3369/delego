@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "DocumentRemovalView": {
+      "additionalProperties": false,
+      "description": "A document a relation or a memory item rests on that is removed now, and that the person has\nnot seen removed for it (M9 T9.8; ADR-036, 8). A decision on the item shows it and covers it\nonly when its confirmation showed it.",
+      "properties": {
+        "reason": {
+          "description": "Why: `GONE` (no longer in its source), `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`,\n`REFUSED_NAME`, `SAME_BUT_CASE`, or `SOURCE_REMOVED` (the person removed the source from\nDelego).",
+          "type": "string"
+        },
+        "removal_id": {
+          "type": "string"
+        },
+        "removed_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "source_id": {
+          "description": "The newest version of the document the item rests on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "removal_id",
+        "source_id",
+        "reason",
+        "removed_at_ms"
+      ],
+      "type": "object"
+    },
     "KnowledgeDocumentView": {
       "additionalProperties": false,
       "description": "A document version a knowledge record rests on, as a window names it (M8 T8.7).",
@@ -227,6 +255,13 @@
         "relation_version_id": {
           "description": "This version's id.",
           "type": "string"
+        },
+        "removals": {
+          "description": "Each document it rests on that is removed now, unseen by the person for it (M9 T9.8;\nADR-036, 8): what a look, a confirmation or a correction is against too.",
+          "items": {
+            "$ref": "#/$defs/DocumentRemovalView"
+          },
+          "type": "array"
         },
         "schema_digest": {
           "type": "string"

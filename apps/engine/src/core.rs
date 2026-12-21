@@ -1519,6 +1519,9 @@ impl CoreState {
             ),
             Message::PlanList(_) => crate::plans::list(&self.database, self.workspace),
             Message::PlanGet(get) => crate::plans::show(&self.database, self.workspace, get),
+            Message::PlanItemsPreview(preview) => {
+                crate::plans::items_preview(&self.database, self.workspace, preview)
+            }
             Message::PlanRunGet(get) => {
                 crate::plans::run_detail(&self.database, self.workspace, get)
             }
