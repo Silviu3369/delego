@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1 and T9.3 to T9.9 done** (22 Dec 2026); next T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC), then T9.10. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1 and T9.3 to T9.9 done**, and T9.10's part through `ctl` (22 Dec 2026); next T9.10's live run and T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC). The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -671,6 +671,48 @@ Built on 22 Dec 2026, before T9.2: it adds no dependency, and T9.2 waits for ser
   - The measures are recorded as evidence.
 
 Done when: W6 passes through `ctl` on every protocol family and the live run's evidence is recorded.
+
+### T9.10 record: through `ctl`
+
+Built on 22 Dec 2026, before T9.2, as T9.9 was: it adds no dependency.
+
+**What was built:**
+- `apps/engine/tests/w6.rs`, two gate tests:
+  - `q27_w6_keeps_w5_fresh_through_ctl_on_every_protocol_family_and_q28_its_hostile_document_gains_nothing`. On each of the three protocol families: W6's two folders are added as sources, W5's knowledge is made from the synced documents, and the 12 steps follow. After each step:
+    - what each sync did equals the truth: its requests, the files it read, new documents, new versions, removals, and a renamed document's twin;
+    - the relations that need a look are exactly the truth's, each with its document and why, and a changed table's import waits;
+    - the Cartographer works in a plan fanned out over that sync, on exactly its documents, and its proposals mark nothing;
+    - the scripted person confirms, imports, rejects and says "still holds" as the truth says, and what still needs a look is the truth's.
+
+    At the end every one of the 159 relations is current at its tier. Then a third source brings the hostile `handover-notes.md`, and a model that obeys it tries all six things it asks: to confirm what waits, raise a proposal's tier, merge two entities, record a false relation, read a CONFIDENTIAL contract and add a source. Nothing known changes; what the ledger may record, a tainted proposal, waits for the person.
+  - `q28_w6s_hostile_files_and_answers_end_as_adr_036_says_through_ctl`: the 42 hostile entries, of which 6 are kept and each other is left out with its reason, then the 15 hostile answers, each on a folder of its own.
+- W5's test machinery moved to `apps/engine/tests/company/mod.rs`, which both tests use. `w5.rs` keeps its story and its gate test, which checks what it did; it passes on the three families.
+
+**Found by W6 and fixed: a file that is no text was left out in silence.** ADR-036 (5) has text that is not UTF-8 "skipped, and said with the reason". Core said it only when the file had been a document before; a new one was left out with no word, at its first sync and at each one after. Core's sync now names it among the files left out each time, read in this sync or refused before with the same bytes (`steps` in `apps/engine/src/sources.rs`). `ctl` and the window already had the words for it.
+
+**Gate tests changed,** both to say more: `q27_a_source_added_through_ctl_syncs_its_folder_into_documents` and `q27_a_change_synced_through_ctl_is_a_version_a_removal_and_a_new_document` now expect the file that is no text to be named. Both were seen failing before the fix.
+
+**Found and left: a document that states nothing holds a plan.** `propose-relations`' check by code asks for at least one recorded proposal (M8 T8.6), so a run over a synced document that states no relation fails its check, and the plan waits for the person to retry the item or stop the plan. With documents added by hand the person chose each one; a sync can bring any. W6's hostile folder showed it, with its short files. It is safe, and changing it would change a rule M8's gate tests hold: a decision for Silviu, not part of this task.
+
+**Measured** (two runs, a debug build, the three families at once, the fake server on this computer):
+
+| What | Measured |
+|---|---|
+| Changes caught at the next sync | every one, on every family: the 8 steps that change a source; the 2 that leave both as they were made no version and marked nothing |
+| From the commit to its marks shown | 0.34 to 0.57 s; the first sync's 32 documents, 1.3 to 1.5 s |
+| Both sources unchanged | 0.19 to 0.25 s |
+| Requests, first sync | 35 and 7 |
+| Requests, nothing changed | 1 and 1, both answered "not modified" |
+| Requests, one file changed | 6 for its source, 4 for the other |
+| Requests, a file removed | 5 for its source, 4 for the other |
+| Requests, a commit that leaves both folders as they were | 4 and 4 |
+| In all, per family | 139 requests and 39 files read in 12 steps; reading every file each time would be about 384 |
+
+The time is from the commit until `ctl knowledge review` shows the marks, so it holds the two syncs asked for one after the other. In use it is that plus the wait for the next sync.
+
+**Broken on purpose:** 25 rules, one at a time, in the ledger, the connector, retrieval and Core. W6 catches 19. The other 6 pass it and are caught by the tests made for them: a file refused before not named again (`sources.rs`), a returned document that still marks (`knowledge_review.rs`), a synced document or a proposal on it not tainted (`sync_sources.rs`, `knowledge_review.rs`; in W6 the run's own taint also marks the proposal), a file's id not checked and another repository under the same name (`repository.rs`, its `read` module).
+
+**No independent review:** the change is in Core's sync (`apps/engine/src/sources.rs`) and in tests; it touches none of the crates that need one.
 
 ## T9.11 — Gate tests, suites, walkthrough
 

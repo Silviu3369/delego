@@ -343,8 +343,18 @@ fn q27_a_source_added_through_ctl_syncs_its_folder_into_documents() {
         ]),
         "{shown}"
     );
-    // The image is of another type; the text that is not UTF-8 is read once and kept as nothing.
-    assert_eq!(sync["skipped"]["OTHER_TYPE"], 1, "{shown}");
+    // The image is of another type; the text that is not UTF-8 is read once and kept as nothing,
+    // and the person is told (ADR-036, 5; M9 T9.10).
+    assert_eq!(
+        sync["skipped"],
+        json!({"NOT_UTF8": 1, "OTHER_TYPE": 1}),
+        "{shown}"
+    );
+    assert_eq!(
+        sync["skipped_files"],
+        json!([{"path": "latin.txt", "reason": "NOT_UTF8"}]),
+        "{shown}"
+    );
     assert_eq!(shown["documents"], 3, "{shown}");
     assert_eq!(shown["removed_documents"], 0, "{shown}");
     assert!(shown["source"]["repository_id"].is_string(), "{shown}");
@@ -443,8 +453,14 @@ fn q27_a_change_synced_through_ctl_is_a_version_a_removal_and_a_new_document() {
     );
     assert_eq!(shown["documents"], 3, "{shown}");
     assert_eq!(shown["removed_documents"], 1, "{shown}");
-    // Only the two changed files were read: not the unchanged ones, nor the text refused before.
+    // Only the two changed files were read: not the unchanged ones, nor the text refused before,
+    // which the person is told of again.
     assert_eq!(synced.blob_requests() - blobs, 2);
+    assert_eq!(
+        sync["skipped_files"],
+        json!([{"path": "latin.txt", "reason": "NOT_UTF8"}]),
+        "{shown}"
+    );
 
     // The new version's passages are its own; the old one's stay with it.
     let policy = text(&change_of(&shown, "policy.md")["source_id"]);

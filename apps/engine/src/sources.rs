@@ -32,7 +32,7 @@ use delego_domain::{
     Timestamp, WorkspaceId,
 };
 use delego_ledger::sync_sources::{
-    self as syncing, NewSyncSource, SyncEnd, SyncRecord, SyncSourceRecord, SyncStart,
+    self as syncing, NewSyncSource, SkippedFile, SyncEnd, SyncRecord, SyncSourceRecord, SyncStart,
     SyncStartedBy, SyncStatus, SyncStop, SyncedState, UnderSync,
 };
 use delego_ledger::synced_files::{self as files, RemovalReason, SyncedFile, SyncedFileRecord};
@@ -779,6 +779,13 @@ async fn steps(
     // The paths that are text now, and those read in this sync and refused.
     let mut text_now = BTreeSet::new();
     let mut refused_now = BTreeSet::new();
+    // What the person is told was left out: also each file that is no text, read now or before
+    // (ADR-036, 5).
+    let mut skipped = listing.skipped.clone();
+    let not_text = |path: &str| SkippedFile {
+        path: path.to_string(),
+        reason: RemovalReason::NotUtf8,
+    };
     for file in &listing.files {
         let record = by_path.get(file.path.as_str());
         if to_read.contains(file.path.as_str()) {
@@ -797,6 +804,7 @@ async fn steps(
                         DocumentRemovalId::new(&mut SystemIds),
                     )?;
                     refused_now.insert(file.path.as_str());
+                    skipped.push(not_text(&file.path));
                 }
             }
             continue;
@@ -805,6 +813,7 @@ async fn steps(
         let refused = record.and_then(|record| record.refused_blob_id.as_deref())
             == Some(file.blob_id.as_str());
         if refused {
+            skipped.push(not_text(&file.path));
             continue;
         }
         text_now.insert(file.path.as_str());
@@ -842,7 +851,7 @@ async fn steps(
             tree_id: Some(tree.tree_id().to_string()),
             etag,
         },
-        skipped: listing.skipped.clone(),
+        skipped,
         other_types: listing.other_types,
     })
 }

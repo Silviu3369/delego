@@ -189,6 +189,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "backup"
 required-features = ["dev-approvals", "dev-fakes", "failpoints"]
 
+# M9 T9.10: W6, W5 kept fresh by its sources' syncs, through ctl on every protocol family.
+[[test]]
+name = "w6"
+required-features = ["dev-approvals", "dev-fakes"]
+
 # M9 T9.7: sources that sync, through ctl, on the fake repository; `wait` holds a sync.
 [[test]]
 name = "sources"
