@@ -1,10 +1,10 @@
 import { CalendarClock } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { call, type CoreAgent, type FiringView, type RoutineView, type SourceShown } from "./core";
+import { call, type CoreAgent, type FiringView, type RoutineView, type SourceShown, type SourceView } from "./core";
 import { PlansPart } from "./Plans";
 import { usePolled } from "./poll";
-import { placeWords } from "./Sources";
+import { placeWords, sourceWaits } from "./Sources";
 import { Facts, Glyph, PageHead, Pill, type Tone } from "./ui";
 import { dataClassText, describe, effectText, localitiesText } from "./words";
 
@@ -13,7 +13,9 @@ import { dataClassText, describe, effectText, localitiesText } from "./words";
 // and their classes), when it fires next, what it does when the PC was off or asleep (said
 // plainly) and what each firing created. Enabling one lets tasks run with no one watching, so
 // the shell completes it in the native confirmation from Core's record (Silviu, 21 Nov 2026);
-// pausing needs none. Everything shown is Core's answer.
+// pausing needs none. Everything shown is Core's answer. A routine may sync a source instead of
+// giving an agent a task (ADR-036, 10; M9 T9.13): the form then names only the source, when it
+// fires and what a missed firing does.
 
 const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 
@@ -265,12 +267,50 @@ function RoutineCard({
   );
 }
 
+/** What a new routine does, with the name proposed for it. */
+const PROPOSED_NAME = { task: "Monday inbox", sync: "Weekly sync" };
+
+/**
+ * The source a routine syncs (M9 T9.13): none is chosen for the person, and one whose account
+ * was removed, which never syncs again, is named but not offered (Core refuses it).
+ */
+function SourcePick({ sources, problem, chosen, onChoose, busy }: { sources: SourceView[] | null; problem: string | null; chosen: SourceView | undefined; onChoose: (sourceId: string) => void; busy: boolean }) {
+  const offered = (sources ?? []).filter((source) => !source.account_removed);
+  const never = (sources ?? []).filter((source) => source.account_removed);
+  const waits = chosen && sourceWaits(chosen);
+  return (
+    <>
+      {problem && <p role="alert">{`The sources could not be read: ${problem}`}</p>}
+      {sources && offered.length === 0 && <p className="small">No source to sync yet: add one in Connections, Sources first.</p>}
+      {offered.length > 0 && (
+        <label className="field">
+          <span>Source to sync</span>
+          <select value={chosen?.sync_source_id ?? ""} onChange={(event) => onChoose(event.target.value)} disabled={busy}>
+            <option value="">Choose a source</option>
+            {offered.map((source) => (
+              <option key={source.sync_source_id} value={source.sync_source_id}>
+                {source.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {never.length > 0 && <p className="small muted">{`Not offered, since its account was removed: ${never.map((source) => source.name).join(", ")}.`}</p>}
+      {chosen && <p className="small muted">{`It reads ${placeWords(chosen)}, and keeps what changed as documents. No agent and no model takes part.`}</p>}
+      {waits && <p className="small">{waits}</p>}
+    </>
+  );
+}
+
 const DEFAULT_GOAL = "Write an evidence report on what came into the inbox: what each new file says, with citations, and what needs attention.";
 
 function RoutineForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outcome: string) => void }) {
   const models = useModels();
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const [name, setName] = useState("Monday inbox");
+  const sources = usePolled<{ sources: SourceView[] }>("source_list");
+  const [does, setDoes] = useState<keyof typeof PROPOSED_NAME>("task");
+  const [sourceId, setSourceId] = useState("");
+  const [name, setName] = useState(PROPOSED_NAME.task);
   const [agentId, setAgentId] = useState(agents.some((agent) => agent.agent_id === "delego/investigator") ? "delego/investigator" : (agents[0]?.agent_id ?? ""));
   const [goal, setGoal] = useState(DEFAULT_GOAL);
   const [weekly, setWeekly] = useState(true);
@@ -286,27 +326,40 @@ function RoutineForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outco
   const [problem, setProblem] = useState<string | null>(null);
   const agent = agents.find((candidate) => candidate.agent_id === agentId);
   const choice = models.models.find((model) => `${model.provider}/${model.model}` === modelKey) ?? models.models[0];
-  const save = () => {
-    if (!agent) {
-      return;
+  const syncs = does === "sync";
+  // Only one the last answer still lists: a source removed meanwhile is no longer chosen.
+  const source = sources.value?.sources.find((candidate) => candidate.sync_source_id === sourceId && !candidate.account_removed);
+  const choose = (next: keyof typeof PROPOSED_NAME) => {
+    if (name === PROPOSED_NAME[does]) {
+      setName(PROPOSED_NAME[next]);
     }
-    setBusy(true);
-    setProblem(null);
+    setDoes(next);
+  };
+  /** What an agent's routine names; null when no agent is chosen. */
+  const taskFields = (): Record<string, unknown> | null => {
+    if (!agent) {
+      return null;
+    }
     const config: Record<string, unknown> = { data_class: dataClass, budgets: agent.limits, ask_user: false };
     if (choice) {
       config.model = { provider: choice.provider, model: choice.model };
     }
+    return { agent_id: agentId, goal: goal.trim(), config, acceptance: {}, retries, ...(inbox ? { inbox: "NEW" } : {}) };
+  };
+  const save = () => {
+    // Core refuses a routine that syncs a source and names anything of a task (ADR-036, 10).
+    const what = syncs ? source && { sync_source_id: source.sync_source_id } : taskFields();
+    if (!what) {
+      return;
+    }
+    setBusy(true);
+    setProblem(null);
     const routine: Record<string, unknown> = {
       name: name.trim(),
-      agent_id: agentId,
-      goal: goal.trim(),
-      config,
-      acceptance: {},
+      ...what,
       trigger: weekly ? { every: "week", on: weekday, at: at.trim() } : { every: "day", at: at.trim() },
       time_zone: timeZone.trim(),
       missed: catchUp ? "LATEST_ONCE" : "SKIP",
-      retries,
-      ...(inbox ? { inbox: "NEW" } : {}),
     };
     call("routine_add", { routine })
       .then(() => onAdded(`Saved as a draft: enable ${name.trim()} to let it run.`))
@@ -316,25 +369,40 @@ function RoutineForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outco
   return (
     <section className="card stack" aria-label="New routine">
       <h3 className="block-title">New routine</h3>
+      <div className="small grant-pick" role="radiogroup" aria-label="What it does">
+        <span>What it does:</span>
+        <label>
+          <input type="radio" name="routine-does" checked={!syncs} disabled={busy} onChange={() => choose("task")} /> Give an agent a task
+        </label>
+        <label>
+          <input type="radio" name="routine-does" checked={syncs} disabled={busy} onChange={() => choose("sync")} /> Sync a source
+        </label>
+      </div>
       <label className="field">
         <span>Routine name</span>
         <input value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={busy} />
       </label>
-      <label className="field">
-        <span>Agent</span>
-        <select value={agentId} onChange={(event) => setAgentId(event.target.value)} disabled={busy}>
-          {agents.map((candidate) => (
-            <option key={candidate.agent_id} value={candidate.agent_id}>
-              {`${candidate.name}: ${candidate.role} (${effectText(candidate.max_class)})`}
-            </option>
-          ))}
-        </select>
-      </label>
-      {agent && <p className="small muted">{`It may use: ${agent.tools.map((tool) => `${tool.tool_id} (${effectText(tool.class)})`).join(", ")}. In M5 a routine runs only an agent that reads, and writes nothing outside Delego.`}</p>}
-      <label className="field">
-        <span>Task for the agent</span>
-        <textarea value={goal} onChange={(event) => setGoal(event.target.value)} rows={3} maxLength={4000} disabled={busy} />
-      </label>
+      {syncs ? (
+        <SourcePick sources={sources.value?.sources ?? null} problem={sources.problem} chosen={source} onChoose={setSourceId} busy={busy} />
+      ) : (
+        <>
+          <label className="field">
+            <span>Agent</span>
+            <select value={agentId} onChange={(event) => setAgentId(event.target.value)} disabled={busy}>
+              {agents.map((candidate) => (
+                <option key={candidate.agent_id} value={candidate.agent_id}>
+                  {`${candidate.name}: ${candidate.role} (${effectText(candidate.max_class)})`}
+                </option>
+              ))}
+            </select>
+          </label>
+          {agent && <p className="small muted">{`It may use: ${agent.tools.map((tool) => `${tool.tool_id} (${effectText(tool.class)})`).join(", ")}. In M5 a routine runs only an agent that reads, and writes nothing outside Delego.`}</p>}
+          <label className="field">
+            <span>Task for the agent</span>
+            <textarea value={goal} onChange={(event) => setGoal(event.target.value)} rows={3} maxLength={4000} disabled={busy} />
+          </label>
+        </>
+      )}
       <div className="small grant-pick" role="radiogroup" aria-label="How often">
         <span>How often:</span>
         <label>
@@ -364,51 +432,57 @@ function RoutineForm({ agents, onAdded }: { agents: CoreAgent[]; onAdded: (outco
         <span>Time zone (IANA, as Europe/Brussels)</span>
         <input value={timeZone} onChange={(event) => setTimeZone(event.target.value)} maxLength={64} disabled={busy} />
       </label>
-      <label className="field">
-        <span>Model</span>
-        <select value={choice ? `${choice.provider}/${choice.model}` : ""} onChange={(event) => setModelKey(event.target.value)} disabled={busy}>
-          {models.models.length === 0 && <option value="">No model enabled: add one in Connections</option>}
-          {models.models.map((model) => (
-            <option key={`${model.provider}/${model.model}`} value={`${model.provider}/${model.model}`}>
-              {`${model.model} of ${model.provider}${model.locality ? `, ${localitiesText([model.locality])}` : ""}`}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="field">
-        <span>Data it may read</span>
-        <select value={dataClass} onChange={(event) => setDataClass(event.target.value)} disabled={busy}>
-          {["PUBLIC", "INTERNAL", "CONFIDENTIAL"].map((cls) => (
-            <option key={cls} value={cls}>
-              {dataClassText(cls)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="small">
-        <input type="checkbox" checked={inbox} disabled={busy} onChange={(event) => setInbox(event.target.checked)} /> Read the files new in the inbox since it last looked
-      </label>
+      {!syncs && (
+        <>
+          <label className="field">
+            <span>Model</span>
+            <select value={choice ? `${choice.provider}/${choice.model}` : ""} onChange={(event) => setModelKey(event.target.value)} disabled={busy}>
+              {models.models.length === 0 && <option value="">No model enabled: add one in Connections</option>}
+              {models.models.map((model) => (
+                <option key={`${model.provider}/${model.model}`} value={`${model.provider}/${model.model}`}>
+                  {`${model.model} of ${model.provider}${model.locality ? `, ${localitiesText([model.locality])}` : ""}`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Data it may read</span>
+            <select value={dataClass} onChange={(event) => setDataClass(event.target.value)} disabled={busy}>
+              {["PUBLIC", "INTERNAL", "CONFIDENTIAL"].map((cls) => (
+                <option key={cls} value={cls}>
+                  {dataClassText(cls)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="small">
+            <input type="checkbox" checked={inbox} disabled={busy} onChange={(event) => setInbox(event.target.checked)} /> Read the files new in the inbox since it last looked
+          </label>
+        </>
+      )}
       <div className="small grant-pick" role="radiogroup" aria-label="When the PC is off or asleep at that time">
         <span>When the PC is off or asleep at that time:</span>
         <label>
-          <input type="radio" name="routine-missed" checked={!catchUp} disabled={busy} onChange={() => setCatchUp(false)} /> Nothing runs (shown as missed)
+          <input type="radio" name="routine-missed" checked={!catchUp} disabled={busy} onChange={() => setCatchUp(false)} /> {syncs ? "Nothing syncs (shown as missed)" : "Nothing runs (shown as missed)"}
         </label>
         <label>
-          <input type="radio" name="routine-missed" checked={catchUp} disabled={busy} onChange={() => setCatchUp(true)} /> Run the latest missed firing once
+          <input type="radio" name="routine-missed" checked={catchUp} disabled={busy} onChange={() => setCatchUp(true)} /> {syncs ? "Sync once, for the latest missed firing" : "Run the latest missed firing once"}
         </label>
       </div>
-      <label className="field">
-        <span>If a task fails, try again</span>
-        <select value={retries} onChange={(event) => setRetries(Number(event.target.value))} disabled={busy}>
-          {[0, 1, 2, 3].map((n) => (
-            <option key={n} value={n}>
-              {n === 0 ? "No" : n === 1 ? "Once, 15 minutes later" : `Up to ${n} times, 15 minutes apart`}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!syncs && (
+        <label className="field">
+          <span>If a task fails, try again</span>
+          <select value={retries} onChange={(event) => setRetries(Number(event.target.value))} disabled={busy}>
+            {[0, 1, 2, 3].map((n) => (
+              <option key={n} value={n}>
+                {n === 0 ? "No" : n === 1 ? "Once, 15 minutes later" : `Up to ${n} times, 15 minutes apart`}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <div className="row form-foot">
-        <button type="button" className="btn btn-primary" disabled={busy || !agent || !name.trim() || !goal.trim()} onClick={save}>
+        <button type="button" className="btn btn-primary" disabled={busy || !name.trim() || (syncs ? !source : !agent || !goal.trim())} onClick={save}>
           Save as a draft
         </button>
       </div>
@@ -438,7 +512,7 @@ export function WorkflowsPlace({ onOpenRun, onAssign }: { onOpenRun: (runId: str
   };
   return (
     <section className="page" aria-labelledby="workflows-title">
-      <PageHead id="workflows-title" title="Workflows" lead="Plans: agents' tasks run in order, checked by a coordinator. Routines: an agent's task on a schedule. Each step and each firing creates an ordinary task you can open.">
+      <PageHead id="workflows-title" title="Workflows" lead="Plans: agents' tasks run in order, checked by a coordinator. Routines: an agent's task, or a source's sync, on a schedule. Each step, and each firing of an agent's routine, creates an ordinary task you can open.">
         <button type="button" className="btn" onClick={() => setAdding((on) => !on)} aria-expanded={adding}>
           New routine…
         </button>
@@ -453,7 +527,7 @@ export function WorkflowsPlace({ onOpenRun, onAssign }: { onOpenRun: (runId: str
           </p>
         )}
         {adding && agents.length > 0 && <RoutineForm agents={agents} onAdded={changed} />}
-        {listing.value && byRoutine.size === 0 && !adding && <p className="muted">No routine yet. A routine runs an agent's task every day or every week, at a local time.</p>}
+        {listing.value && byRoutine.size === 0 && !adding && <p className="muted">No routine yet. A routine gives an agent a task, or syncs a source, every day or every week, at a local time.</p>}
         {[...byRoutine.values()].map((versions) => (
           <RoutineCard key={versions[0].routine_id} versions={versions} agents={byId} onChanged={changed} onOpenRun={onOpenRun} />
         ))}

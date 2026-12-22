@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1, T9.3 to T9.10 and T9.12 done** (22 Dec 2026); next T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC), then T9.11, the gate. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0 to T9.10, T9.12 and T9.13 done** (23 Dec 2026); next T9.11, the gate. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -660,7 +660,7 @@ Built on 22 Dec 2026, before T9.2: it adds no dependency, and T9.2 waits for ser
 
 **No independent review:** the change touches none of the crates that need one (`delego-policy`, `delego-tools`, `delego-ledger`, `delego-win`, `delego-package`). Core still refuses what it refused, and a source is still added, and a plan started, only in the native confirmation.
 
-**Left:** making a routine that syncs from the window. It is not in this task's list; `ctl routine add` makes one, and the window enables, shows and pauses it.
+**Left:** making a routine that syncs from the window. It is not in this task's list; `ctl routine add` makes one, and the window enables, shows and pauses it. (Made in the window since T9.13.)
 
 ## T9.10 — W6, the gate's workload
 
@@ -786,6 +786,25 @@ Done when: W6's plan over a sync with a document that states nothing ends withou
   Its second round read the fixes: each finding closed but the one kept, nothing critical or important, three minor ones, fixed the same way, and sentences in the docs that said more than the code does, corrected. A word that a second call of the run repeated was not answered alike when that second call was sent again after a change; each call's key is kept now. A run given an old version of a document, which no run reads any more, failed its check though it had spoken of the newest one; that counts now, and the check says when a document was removed or replaced. The window did not say that enabling another schema empties the list. Left as they are, both on the safe side: a goal that names a document's source id only to leave it out counts it as given, and a version stored before this fix from a file that is not text stays the document's latest, refused by `source.read`. Left too, and not on the safe side: a document that a person's own item names only by its path is not looked for, so a run may pass over it; a sync's items always give the source id.
 
   Its third round read those fixes: all three closed, and one minor finding. When the newer version was of a class above the run's, the check asked for a word on it, which no such run can give; it now says that this task may not read it. The words are for the person: no model gets them.
+
+## T9.13 — A routine that syncs, made in the window
+
+Added on 22 Dec 2026 and done before T9.11, on the gate's code (Silviu, as recommended). T9.7 built such a routine in Core, the native confirmation and `ctl`; T9.9 left its form for later.
+
+- **"New routine…"** asks first what it does: "Give an agent a task", as before, or "Sync a source".
+- **A sync's routine names** only the source, when it fires and what a missed firing does. ADR-036 (10) allows nothing else, and Core refuses it.
+- **No source is chosen for the person.** One whose account was removed never syncs again, so it is named and not offered. One that waits (for a token, or because the service asked) is offered, with what it waits for.
+- **It is saved as a draft,** and enabled only in the native confirmation, which shows the source from Core's record (T9.7). Neither changes here.
+- **Library → Knowledge:** the rows of several lines, centred until now, start at the left edge.
+
+Done when: the window's test makes such a routine, enables it, and its firing syncs the source with no task.
+
+**Status (22 Dec 2026).** Done. `ux.md` §4.5 says what is built.
+
+- **The tests came first** and failed: `routineSync.test.tsx`, 9 tests of the form. `t99_…`, with the real window and Core's test clock, now makes the routine, enables it natively and sees its Monday firing begin a sync that finds the changed file, with no task. That part was written after the form; its first run failed on a mistake of its own, the name of the native confirmation's button ("Let it sync", since T9.7).
+- **Broken on purpose:** 17 rules of the form, one at a time. One escaped: a source chosen, whose account is removed before saving, stayed chosen. Core would have refused it; the form's ninth test has it now.
+- **Found while looking at the form:** the window's text fields had the browser's own border and no room around their text, unlike the lists beside them, in every form. They have the same style now, in light and dark.
+- **No independent review:** the change is in the window alone. No command, no check of Core and no confirmation changed.
 
 ## T9.11 — Gate tests, suites, walkthrough
 

@@ -4286,8 +4286,10 @@ fn repository_file(path: &str, text: &str) -> delego_tools::connectors::FakeChan
 /// confirmation, synced, and removed in Connections → Sources, against the fake repository.
 /// What a sync changed is shown there and in Library → Documents by its source and path; the
 /// table it changed waits in Library → Knowledge with the relations it was imported with, and is
-/// imported again; a plan starts over the documents of the sync chosen for it; removing the
-/// source marks its documents and writes nothing to the repository.
+/// imported again; a plan starts over the documents of the sync chosen for it; a routine that
+/// syncs the source is made in Workflows and enabled in the native confirmation, and at its hour,
+/// by Core's test clock, begins a sync with no task (T9.13); removing the source marks its
+/// documents and writes nothing to the repository.
 #[test]
 fn t99_a_source_is_added_synced_and_removed_in_the_window() {
     let _one_window = one_window_at_a_time();
@@ -4540,6 +4542,65 @@ fn t99_a_source_is_added_synced_and_removed_in_the_window() {
         ],
         "{detail}"
     );
+
+    // T9.13: a routine that syncs it, from the form of Workflows. No source is chosen for the
+    // person, and what it saves names nothing of a task. Monday 11 Jan 2027, 08:00 in Brussels.
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    window.press_when_shown(MAIN_WINDOW, "New routine\u{2026}");
+    window.when_shown("what the routine does", || {
+        window.select_tab("Sync a source")
+    });
+    window.when_shown("the source to sync", || {
+        window.choose_option("Source to sync", "Company")
+    });
+    window.when_shown("the time zone", || {
+        window.fill("Time zone (IANA, as Europe/Brussels)", "Europe/Brussels")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Save as a draft");
+    window.wait_for(&[
+        "Saved as a draft: enable Weekly sync to let it run.".to_string(),
+        "Every Monday at 09:00 (Europe/Brussels)".to_string(),
+        "the source Company: owner/repository, branch main, folder docs".to_string(),
+        "It is not tried again; the next firing syncs again.".to_string(),
+    ]);
+    let routine = until_ctl(&dir, &["routine", "list"], |body| {
+        body["routines"][0]["routine_id"]
+            .as_str()
+            .map(str::to_string)
+    });
+    let (draft, _) = routine_shown(&dir, &routine);
+    assert_eq!(draft["sync_source_id"], source_id.as_str(), "{draft}");
+    assert_eq!(draft["agent_id"], "", "{draft}");
+    assert_eq!(draft["goal"], "", "{draft}");
+    assert_eq!(draft["missed"], "SKIP", "{draft}");
+    window.press_when_shown(MAIN_WINDOW, "Enable \u{201c}Weekly sync\u{201d}\u{2026}");
+    window.confirm_change("Let it sync");
+    let enabled = until_ctl(&dir, &["routine", "show", &routine], |body| {
+        let latest = body["versions"][0].clone();
+        (latest["status"] == "ENABLED").then_some(latest)
+    });
+    assert_eq!(enabled["enabled_by"], "desktop (native confirmation)");
+    remote.commit(&[repository_file(
+        "docs/contracts.md",
+        "Acme's contract ends in 2028.\n",
+    )]);
+    set_clock(&dir, instant("2027-01-11T08:00:01Z"));
+    let synced = ended(3);
+    assert_eq!(synced["last_sync"]["started_by"], "ROUTINE", "{synced}");
+    assert_eq!(
+        synced["last_sync"]["changes"],
+        json!({"VERSION": 1}),
+        "{synced}"
+    );
+    let (_, firings) = routine_shown(&dir, &routine);
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(firings[0]["outcome"], "ON_TIME", "{firings:?}");
+    assert_eq!(firings[0]["sync_id"], synced["last_sync"]["sync_id"]);
+    assert!(firings[0]["task_id"].is_null(), "{firings:?}");
+    window.wait_for(&[
+        "Ran on time".to_string(),
+        "It began a sync: see the source in Connections, Sources.".to_string(),
+    ]);
 
     // Removed: its documents are marked, and nothing was ever written to the repository.
     window.open_place("Connections", "the Sources tab", || {
