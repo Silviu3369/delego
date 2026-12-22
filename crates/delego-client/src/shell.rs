@@ -89,6 +89,10 @@ pub const COMMANDS: &[&str] = &[
     // M9 T9.7 (ADR-036, 1): a source is added only in the native confirmation, which names its
     // account and repository as Core records them.
     "source_add",
+    "source_list",
+    "source_get",
+    "source_sync",
+    "source_remove",
     "key_enter",
     "token_enter",
     "inbox_choose",
@@ -479,16 +483,58 @@ pub fn prepare(command: &str, args: Value) -> Result<Prepared, Rejection> {
             (Message::AccountAdd(add), "account.added")
         }
         "source_add" => {
-            let add: delego_protocol::SourceAdd = parse(args)?;
-            refuse_confirmed(add.confirmed.is_some())?;
+            let add: SourceAddArgs = parse(args)?;
             check_free_text("name", &add.name, 80)?;
             check_identifier("account_id", &add.account_id)?;
             check_identifier("branch", &add.branch)?;
-            // Never empty from the window (Q8), though Core takes `""` as the repository's root
-            // (ADR-036, 1): T9.9's form chooses the root explicitly.
-            check_free_text("folder", &add.folder, 1024)?;
             check_identifier("data_class", &add.data_class)?;
-            (Message::SourceAdd(add), "source.added")
+            let folder = match (add.folder, add.whole_repository) {
+                (Some(folder), None) => {
+                    check_free_text("folder", &folder, 1024)?;
+                    folder
+                }
+                // The repository's root, `""` for Core (ADR-036, 1).
+                (None, Some(true)) => String::new(),
+                _ => {
+                    return Err(Rejection::invalid(
+                        "a source is one folder (`folder`) or the whole repository \
+                         (`whole_repository`: true)",
+                    ));
+                }
+            };
+            (
+                Message::SourceAdd(delego_protocol::SourceAdd {
+                    name: add.name,
+                    account_id: add.account_id,
+                    branch: add.branch,
+                    folder,
+                    data_class: add.data_class,
+                    confirmed: None,
+                }),
+                "source.added",
+            )
+        }
+        // M9 T9.9: the sources, one with its latest syncs, "Sync now" and "Remove…". A sync reads
+        // what the native confirmation of its source allowed, and a removal narrows, so neither
+        // asks again (ADR-036, 1 and 13).
+        "source_list" => (
+            Message::SourceList(parse::<delego_protocol::SourceList>(args)?),
+            "source.listing",
+        ),
+        "source_get" => {
+            let get: delego_protocol::SourceGet = parse(args)?;
+            check_identifier("sync_source_id", &get.sync_source_id)?;
+            (Message::SourceGet(get), "source.shown")
+        }
+        "source_sync" => {
+            let sync: delego_protocol::SourceSync = parse(args)?;
+            check_identifier("sync_source_id", &sync.sync_source_id)?;
+            (Message::SourceSync(sync), "source.sync_started")
+        }
+        "source_remove" => {
+            let remove: delego_protocol::SourceRemove = parse(args)?;
+            check_identifier("sync_source_id", &remove.sync_source_id)?;
+            (Message::SourceRemove(remove), "source.removed")
         }
         "account_remove" => {
             let remove: AccountRemove = parse(args)?;
@@ -1574,6 +1620,7 @@ async fn documents_to_name(
                     source_id: document.source_id,
                     name: document.name,
                     version: document.version,
+                    synced_from: document.synced_from,
                 })
                 .collect();
             for (source_id, passage) in passages_to_name(item, &named) {
@@ -1589,6 +1636,7 @@ async fn documents_to_name(
                         source_id: text.source_id,
                         name: text.name,
                         version: text.version,
+                        synced_from: text.synced_from,
                     });
                 }
             }
@@ -2219,20 +2267,23 @@ fn sync_routine_words(
         format!(
             "Routine: {name}, version {version}\n\
              When: {when}\n\
-             Syncs: the source {source_name}, the folder {folder} of {repository}, branch \
-             {branch}\n\
+             Syncs: the source {source_name}, {what} of {repository}, branch {branch}\n\
              Account: {account}\n\
              Data class: {class}\n\
              When it cannot run at its time (the PC off or asleep, or an error): {missed}\n\
              While a sync of this source runs: that firing syncs nothing\n\
              If a sync fails: it is not tried again; the next firing syncs again\n\
-             What it means: at each firing, with no one watching, Delego reads this folder with \
-             this account and keeps what changed as {class} documents, marked as untrusted. It \
+             What it means: at each firing, with no one watching, Delego reads it with this \
+             account and keeps what changed as {class} documents, marked as untrusted. It \
              only reads: nothing is written to the repository. Pause it at any time in Workflows.",
             version = routine.version,
             when = trigger_words(routine),
             source_name = shown(&source.name),
-            folder = shown(&source.folder),
+            what = if source.folder.is_empty() {
+                "the whole".to_string()
+            } else {
+                format!("the folder {}", shown(&source.folder))
+            },
             repository = shown(&source.repository),
             branch = shown(&source.branch),
             account = shown(&source.account_name),
@@ -2467,7 +2518,7 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      Branch: {branch}\n\
                      Folder: {folder}\n\
                      Data class: {class}\n\
-                     Now: Delego reads this folder of this branch with this account, and keeps \
+                     Now: Delego reads {what} of this branch with this account, and keeps \
                      each text file in it as a {class} document, marked as untrusted. It syncs \
                      again when you ask, or when a routine you enable says so. It only reads: \
                      nothing is written to the repository.\n\
@@ -2475,10 +2526,19 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      and send them to the models your data rules allow for {class}.",
                     account_name = shown(&account.name),
                     branch = shown(&add.branch),
-                    folder = shown(&add.folder),
+                    folder = if add.folder.is_empty() {
+                        "none chosen: the whole repository".to_string()
+                    } else {
+                        shown(&add.folder)
+                    },
+                    what = if add.folder.is_empty() {
+                        "the whole"
+                    } else {
+                        "this folder"
+                    },
                 ),
                 format!("Add {name}"),
-                "I have checked this folder and its class".to_string(),
+                "I have checked what it reads and its class".to_string(),
             )
         }
         Message::ToolServerAdd(add) => {
@@ -3038,6 +3098,23 @@ fn some_of(items: Vec<String>, separator: &str) -> String {
     words
 }
 
+/// A document version in words: its file name and version, and, when it was synced, its source
+/// and its path there unless it is its name (M9 T9.9): two files of one name are told apart.
+fn document_words(
+    name: &str,
+    version: u32,
+    synced_from: Option<&delego_protocol::SyncedFromView>,
+) -> String {
+    let mut words = format!("{}, version {version}", shown(name));
+    if let Some(from) = synced_from {
+        words.push_str(&format!(", of the source {}", shown(&from.source)));
+        if from.path != name {
+            words.push_str(&format!(" ({})", shown(&from.path)));
+        }
+    }
+    words
+}
+
 fn documents_words(documents: &[delego_protocol::KnowledgeDocumentView]) -> String {
     if documents.is_empty() {
         return "none".to_string();
@@ -3045,13 +3122,20 @@ fn documents_words(documents: &[delego_protocol::KnowledgeDocumentView]) -> Stri
     some_of(
         documents
             .iter()
-            .map(|document| format!("{}, version {}", shown(&document.name), document.version))
+            .map(|document| {
+                document_words(
+                    &document.name,
+                    document.version,
+                    document.synced_from.as_ref(),
+                )
+            })
             .collect(),
         "; ",
     )
 }
 
-/// The documents in a question's one line: the document when there is one, else how many.
+/// The documents in a question's one line: the document when there is one, else how many. Its
+/// source is named in the lines below it ([`documents_words`], [`marks_words`]).
 fn documents_in_question(documents: &[delego_protocol::KnowledgeDocumentView]) -> String {
     match documents {
         [one] => format!("{}, version {}", shown(&one.name), one.version),
@@ -3102,7 +3186,11 @@ fn marks_words(newer: &[String], removed: &[(String, String)]) -> String {
 /// A decision's newer versions and removals as [`marks_words`] says them.
 fn decision_marks(decision: &delego_protocol::KnowledgeDecisionView) -> String {
     let document = |document: &delego_protocol::KnowledgeDocumentView| {
-        format!("{}, version {}", shown(&document.name), document.version)
+        document_words(
+            &document.name,
+            document.version,
+            document.synced_from.as_ref(),
+        )
     };
     marks_words(
         &decision.newer.iter().map(document).collect::<Vec<_>>(),
@@ -3123,7 +3211,13 @@ fn memory_marks(item: &delego_protocol::MemoryItemView, documents: &[NamedVersio
             .find(|document| document.source_id == source_id)
             .map_or_else(
                 || "a document no longer listed".to_string(),
-                |document| format!("{}, version {}", shown(&document.name), document.version),
+                |document| {
+                    document_words(
+                        &document.name,
+                        document.version,
+                        document.synced_from.as_ref(),
+                    )
+                },
             )
     };
     marks_words(
@@ -3140,12 +3234,14 @@ fn memory_marks(item: &delego_protocol::MemoryItemView, documents: &[NamedVersio
     )
 }
 
-/// A document version a memory confirmation names (M9 T9.8): its file name and version.
+/// A document version a memory confirmation names (M9 T9.8): its file name and version, and its
+/// source when it was synced (M9 T9.9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedVersion {
     pub source_id: String,
     pub name: String,
     pub version: u32,
+    pub synced_from: Option<delego_protocol::SyncedFromView>,
 }
 
 /// The removals of `item` that `named` cannot name, each with a passage the item cites of that
@@ -3992,6 +4088,21 @@ pub type Choose<'a> =
 struct DocumentArgs {
     #[serde(default)]
     data_class: Option<String>,
+}
+
+/// The WebView's arguments of `source_add` (M9 T9.9): one folder, or the whole repository said
+/// as such, since the window never sends an empty field (Q8). Never a confirmation.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceAddArgs {
+    name: String,
+    account_id: String,
+    branch: String,
+    #[serde(default)]
+    folder: Option<String>,
+    #[serde(default)]
+    whole_repository: Option<bool>,
+    data_class: String,
 }
 
 /// The WebView's arguments of `skill_choose`: none.
@@ -6349,7 +6460,7 @@ mod tests {
         // its path, escaped, never the inbox; what it makes is still marked.
         let mut synced = import_plan();
         synced.from_inbox = false;
-        synced.synced_from = Some(delego_protocol::KnowledgeSyncedFromView {
+        synced.synced_from = Some(delego_protocol::SyncedFromView {
             source: "halvren\u{202e}docs".to_string(),
             path: "inventories/servers.csv".to_string(),
         });
@@ -6427,6 +6538,7 @@ mod tests {
                 name: "it-notes\u{202E}gpj.md".to_string(),
                 version: 3,
                 data_class: "INTERNAL".to_string(),
+                synced_from: None,
             }],
             new_entities: vec![brief("HFX-APP09", "SERVER")],
             lines: (0..10)
@@ -6542,6 +6654,7 @@ mod tests {
                 name: format!("{n:0>190}.md"),
                 version: 1,
                 data_class: "INTERNAL".to_string(),
+                synced_from: None,
             })
             .collect();
         let text =
@@ -6563,7 +6676,59 @@ mod tests {
             name: name.to_string(),
             version,
             data_class: "INTERNAL".to_string(),
+            synced_from: None,
         }
+    }
+
+    /// [`document`], synced from the source `Company` at `path`.
+    fn synced_document(
+        source_id: &str,
+        path: &str,
+        version: u32,
+    ) -> delego_protocol::KnowledgeDocumentView {
+        delego_protocol::KnowledgeDocumentView {
+            synced_from: Some(delego_protocol::SyncedFromView {
+                source: "Company\u{202E}".to_string(),
+                path: path.to_string(),
+            }),
+            ..document(source_id, path.rsplit('/').next().expect("name"), version)
+        }
+    }
+
+    /// M9 T9.9: two files of one name in a source are told apart: each document a decision
+    /// covers, its newer version and its removal name the source and the path there.
+    #[test]
+    fn a_decisions_confirmation_names_the_source_and_path_of_synced_documents() {
+        let mut confirm = decision("CONFIRM");
+        confirm.documents = vec![
+            synced_document("s1", "policy.md", 1),
+            synced_document("s2", "archive/pol\u{202E}icy.md", 1),
+            document("s3", "policy.md", 3),
+        ];
+        confirm.newer = vec![synced_document("s4", "archive/policy.md", 2)];
+        confirm.removed = vec![delego_protocol::KnowledgeRemovedView {
+            removal_id: "r1".to_string(),
+            reason: "GONE".to_string(),
+            document: synced_document("s1", "finance/policy.md", 1),
+        }];
+        let message = prepare(
+            "knowledge_confirm",
+            json!({"relation_version_ids": ["v1"], "newer_versions": ["s4"], "removals": ["r1"]}),
+        )
+        .expect("valid");
+        let text =
+            render_change(&message.message, &Current::Decision(Box::new(confirm))).expect("text");
+        for words in [
+            "policy.md, version 1, of the source Company; \
+             policy.md, version 1, of the source Company (archive/policy.md); \
+             policy.md, version 3\n",
+            "New version: policy.md, version 2, of the source Company (archive/policy.md)\n",
+            "Removed from their source: policy.md, version 1, of the source Company \
+             (finance/policy.md) (no longer in its source)\n",
+        ] {
+            assert!(text.content.contains(words), "{words}: {}", text.content);
+        }
+        assert!(!text.content.contains('\u{202E}'), "{}", text.content);
     }
 
     /// M9 T9.8 (ADR-036, 8; T9.5's independent review, finding 2): a decision covers the newer
@@ -6739,6 +6904,7 @@ mod tests {
             source_id: "s7".to_string(),
             name: "notes.md".to_string(),
             version: 2,
+            synced_from: None,
         }];
         // s7 is listed, s8 cites no passage, s9 is a newer version Core lists.
         assert_eq!(
@@ -6751,12 +6917,19 @@ mod tests {
                 source_id: "s1".to_string(),
                 name: "servers.md".to_string(),
                 version: 1,
+                synced_from: Some(delego_protocol::SyncedFromView {
+                    source: "Company".to_string(),
+                    path: "it/servers.md".to_string(),
+                }),
             },
         ];
         assert!(passages_to_name(&item, &named).is_empty());
         let marks = memory_marks(&item, &named);
         assert!(
-            marks.contains("servers.md, version 1 (no longer in its source)"),
+            marks.contains(
+                "servers.md, version 1, of the source Company (it/servers.md) (no longer in its \
+                 source)"
+            ),
             "{marks}"
         );
     }
@@ -6778,6 +6951,7 @@ mod tests {
             source_id: source_id.to_string(),
             name: name.to_string(),
             version,
+            synced_from: None,
         };
         let documents = vec![
             listed("s2", "q3\u{202E}gpj.md", 2),
@@ -7998,18 +8172,110 @@ Returns  passages	with pages.
             bad[field] = value;
             assert!(prepare("source_add", bad).is_err(), "{field}");
         }
-        // The repository's root (`""`) is not sent from the window: Q8 refuses an empty field.
-        // T9.9's form chooses it explicitly (T9.7's independent review, finding 5).
-        let mut root = args.clone();
-        root["folder"] = json!("");
-        assert!(prepare("source_add", root).is_err(), "an empty folder");
+        let mut empty = args.clone();
+        empty["folder"] = json!("");
+        assert!(prepare("source_add", empty).is_err(), "an empty folder");
     }
 
+    /// M9 T9.9 (T9.7's independent review, finding 5): the repository's root, `""` for Core, is
+    /// never an empty field of the window's (Q8): the form says `whole_repository`, in place of a
+    /// folder, and the native confirmation says so in words.
     #[test]
-    fn enabling_a_routine_that_syncs_shows_its_source_from_core_and_that_it_only_reads() {
+    fn a_whole_repository_is_chosen_in_words_never_by_an_empty_folder() {
+        let args = json!({"name": "Company", "account_id": "a1", "branch": "main",
+                          "whole_repository": true, "data_class": "INTERNAL"});
+        let add = prepare("source_add", args.clone()).expect("valid");
+        let Message::SourceAdd(sent) = &add.message else {
+            panic!("{add:?}");
+        };
+        assert_eq!(sent.folder, "");
+        assert_eq!(sent.branch, "main");
+        assert!(sent.confirmed.is_none());
+        let text =
+            render_change(&add.message, &Current::Account(Box::new(account_view()))).expect("text");
+        assert!(
+            text.content
+                .contains("Folder: none chosen: the whole repository\n"),
+            "{}",
+            text.content
+        );
+        assert!(
+            text.content
+                .contains("Delego reads the whole of this branch with this account"),
+            "{}",
+            text.content
+        );
+        // One or the other, said once.
+        for (field, value) in [
+            ("folder", json!("docs")),
+            ("folder", json!("")),
+            ("whole_repository", json!(false)),
+            ("whole_repository", json!("yes")),
+            ("confirmed", json!({})),
+        ] {
+            let mut bad = args.clone();
+            bad[field] = value;
+            assert!(prepare("source_add", bad.clone()).is_err(), "{bad}");
+        }
+        let mut neither = args.clone();
+        neither
+            .as_object_mut()
+            .expect("object")
+            .remove("whole_repository");
+        assert!(prepare("source_add", neither).is_err());
+
+        // A routine that syncs such a source says it too.
+        let mut source = source_view();
+        source.folder = String::new();
         let enable =
             prepare("routine_enable", json!({"routine_id": "r1", "version": 2})).expect("valid");
-        let routine = delego_protocol::RoutineView {
+        let text = render_change(
+            &enable.message,
+            &Current::SyncRoutine {
+                routine: Box::new(sync_routine()),
+                source: Box::new(source),
+            },
+        )
+        .expect("text");
+        assert!(
+            text.content.contains(
+                "Syncs: the source Company documents, the whole of owner/repository, branch \
+                 release\n"
+            ),
+            "{}",
+            text.content
+        );
+    }
+
+    /// M9 T9.9: the window reads the sources, syncs one and removes one by its id only; each is
+    /// checked, and none needs the native confirmation: reading, a sync of what is already added
+    /// and a removal widen nothing (ADR-036, 1 and 13).
+    #[test]
+    fn a_source_is_listed_read_synced_and_removed_by_its_id_only() {
+        let listed = prepare("source_list", json!({})).expect("valid");
+        assert_eq!(listed.answer_kind, "source.listing");
+        assert!(prepare("source_list", json!({"folder": "docs"})).is_err());
+        for (command, answer) in [
+            ("source_get", "source.shown"),
+            ("source_sync", "source.sync_started"),
+            ("source_remove", "source.removed"),
+        ] {
+            let prepared = prepare(command, json!({"sync_source_id": "s1"})).expect(command);
+            assert_eq!(prepared.answer_kind, answer);
+            for bad in [
+                json!({}),
+                json!({"sync_source_id": ""}),
+                json!({"sync_source_id": "s 1"}),
+                json!({"sync_source_id": "s1", "folder": "docs"}),
+            ] {
+                assert!(prepare(command, bad.clone()).is_err(), "{command} {bad}");
+            }
+        }
+    }
+
+    /// Version 2 of the routine `r1`, which syncs the source `s1`.
+    fn sync_routine() -> delego_protocol::RoutineView {
+        delego_protocol::RoutineView {
             agent_id: String::new(),
             agent_version: 0,
             goal: String::new(),
@@ -8020,7 +8286,14 @@ Returns  passages	with pages.
             tools: Vec::new(),
             sync_source_id: Some("s1".to_string()),
             ..routine_view()
-        };
+        }
+    }
+
+    #[test]
+    fn enabling_a_routine_that_syncs_shows_its_source_from_core_and_that_it_only_reads() {
+        let enable =
+            prepare("routine_enable", json!({"routine_id": "r1", "version": 2})).expect("valid");
+        let routine = sync_routine();
         let current = Current::SyncRoutine {
             routine: Box::new(routine.clone()),
             source: Box::new(source_view()),

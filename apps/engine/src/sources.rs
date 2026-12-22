@@ -41,7 +41,7 @@ use delego_observability::failpoint;
 use delego_protocol::{
     ErrorCode, Message, SameContentView, SkippedFileView, SourceAdd, SourceAdded, SourceGet,
     SourceListing, SourceRemove, SourceRemoved, SourceShown, SourceSync, SourceSyncStarted,
-    SourceView, SyncChangeView, SyncView,
+    SourceView, SyncChangeView, SyncView, SyncedFromView,
 };
 use delego_secrets::{CredentialRef, CredentialStore};
 use delego_storage::Database;
@@ -336,6 +336,61 @@ pub fn drive(syncs: &Syncing, start: SyncStart) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------
 // Views
 // ---------------------------------------------------------------------------------------------
+
+/// Names where synced documents come from, each source read once (M9 T9.8, T9.9).
+pub(crate) struct SourceNames<'a> {
+    reader: &'a delego_storage::rusqlite::Connection,
+    workspace: WorkspaceId,
+    known: BTreeMap<String, String>,
+}
+
+impl<'a> SourceNames<'a> {
+    pub(crate) fn new(
+        reader: &'a delego_storage::rusqlite::Connection,
+        workspace: WorkspaceId,
+    ) -> SourceNames<'a> {
+        SourceNames {
+            reader,
+            workspace,
+            known: BTreeMap::new(),
+        }
+    }
+
+    /// The source and the path there of the document of `origin`; `None` for one added by hand
+    /// or through the inbox. A source removed from Delego is still named, as its record is kept.
+    pub(crate) fn synced_from(&mut self, origin: &str) -> Result<Option<SyncedFromView>, Refusal> {
+        let Some(synced) = origin.strip_prefix("sync:") else {
+            return Ok(None);
+        };
+        let (id, path) = synced.split_once('/').unwrap_or(("", synced));
+        let source = match self.known.get(id) {
+            Some(name) => name.clone(),
+            None => {
+                let name = syncing::sync_source(self.reader, self.workspace, id)
+                    .map_err(internal)?
+                    .map_or_else(
+                        || "a source no longer known".to_string(),
+                        |record| record.name,
+                    );
+                self.known.insert(id.to_string(), name.clone());
+                name
+            }
+        };
+        Ok(Some(SyncedFromView {
+            source,
+            path: path.to_string(),
+        }))
+    }
+}
+
+/// [`SourceNames::synced_from`] of one document.
+pub(crate) fn synced_from(
+    reader: &delego_storage::rusqlite::Connection,
+    workspace: WorkspaceId,
+    origin: &str,
+) -> Result<Option<SyncedFromView>, Refusal> {
+    SourceNames::new(reader, workspace).synced_from(origin)
+}
 
 fn source_view(
     reader: &delego_storage::rusqlite::Connection,

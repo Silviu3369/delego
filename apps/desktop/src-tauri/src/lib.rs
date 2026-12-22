@@ -362,6 +362,27 @@ async fn source_add<R: Runtime>(
     confirmed_change(app, link, confirmations, "source_add", args).await
 }
 
+/// M9 T9.9: the sources, one with its latest syncs, "Sync now" and "Remove…".
+#[tauri::command]
+async fn source_list(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "source_list", args).await
+}
+
+#[tauri::command]
+async fn source_get(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "source_get", args).await
+}
+
+#[tauri::command]
+async fn source_sync(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "source_sync", args).await
+}
+
+#[tauri::command]
+async fn source_remove(link: Link<'_>, args: Value) -> Answer {
+    shell::call(link.inner(), "source_remove", args).await
+}
+
 /// The file dialog in use, and whether one is open: one at a time.
 struct Choosers {
     choose: ChoosePath,
@@ -1210,6 +1231,10 @@ pub fn build<R: Runtime>(
             account_add,
             account_remove,
             source_add,
+            source_list,
+            source_get,
+            source_sync,
+            source_remove,
             key_enter,
             token_enter,
             inbox_choose,

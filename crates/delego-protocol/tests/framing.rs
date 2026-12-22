@@ -411,6 +411,11 @@ fn round_trip_of_every_message_kind() {
                 bytes: 120,
                 added_at_ms: 1_794_086_826_616,
                 from_inbox: false,
+                synced_from: Some(synced_from()),
+                removed: Some(DocumentRemovedView {
+                    reason: "GONE".to_string(),
+                    at_ms: 1_797_929_647_859,
+                }),
             }],
         }),
         Message::SkillImport(SkillImport {
@@ -538,6 +543,7 @@ fn round_trip_of_every_message_kind() {
             version: 1,
             passage: 1,
             name: "q3.md".to_string(),
+            synced_from: Some(synced_from()),
             text: "Revenue grew 12%.".to_string(),
         }),
         Message::AccountAdd(AccountAdd {
@@ -1252,6 +1258,7 @@ fn round_trip_of_every_message_kind() {
                 status: Some("SUCCEEDED".to_string()),
                 by_agent: false,
                 from_inbox: false,
+                synced_from: None,
             },
             related: vec![RelatedView {
                 relation: "RETRIEVED".to_string(),
@@ -1264,6 +1271,7 @@ fn round_trip_of_every_message_kind() {
                     status: None,
                     by_agent: true,
                     from_inbox: false,
+                    synced_from: None,
                 },
                 to: RelatedItemView {
                     kind: "DOCUMENT".to_string(),
@@ -1273,7 +1281,8 @@ fn round_trip_of_every_message_kind() {
                     data_class: Some("INTERNAL".to_string()),
                     status: None,
                     by_agent: false,
-                    from_inbox: true,
+                    from_inbox: false,
+                    synced_from: Some(synced_from()),
                 },
                 via: None,
                 step: 2,
@@ -1397,7 +1406,7 @@ fn round_trip_of_every_message_kind() {
                 version: 3,
                 data_class: "INTERNAL".to_string(),
                 from_inbox: false,
-                synced_from: Some(delego_protocol::KnowledgeSyncedFromView {
+                synced_from: Some(delego_protocol::SyncedFromView {
                     source: "halvren-docs".to_string(),
                     path: "inventories/servers.csv".to_string(),
                 }),
@@ -2277,12 +2286,20 @@ fn entity_brief() -> KnowledgeEntityBriefView {
     }
 }
 
+fn synced_from() -> SyncedFromView {
+    SyncedFromView {
+        source: "Company".to_string(),
+        path: "finance/q3.md".to_string(),
+    }
+}
+
 fn document_view() -> KnowledgeDocumentView {
     KnowledgeDocumentView {
         source_id: "s".to_string(),
         name: "it-notes.md".to_string(),
         version: 2,
         data_class: "INTERNAL".to_string(),
+        synced_from: Some(synced_from()),
     }
 }
 
@@ -2307,7 +2324,7 @@ fn import_plan() -> KnowledgeImportPlanView {
         version: 2,
         data_class: "INTERNAL".to_string(),
         from_inbox: false,
-        synced_from: Some(delego_protocol::KnowledgeSyncedFromView {
+        synced_from: Some(delego_protocol::SyncedFromView {
             source: "halvren-docs".to_string(),
             path: "inventories/servers.csv".to_string(),
         }),

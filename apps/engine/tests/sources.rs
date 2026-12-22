@@ -361,7 +361,17 @@ fn q27_a_source_added_through_ctl_syncs_its_folder_into_documents() {
         .unwrap_or_else(|| panic!("{policy} not listed: {listed}"))
         .clone();
     assert_eq!(document["data_class"], "INTERNAL", "{document}");
-    assert_eq!(document["from_inbox"], true, "{document}");
+    // T9.9: its source named, never the inbox; as untrusted as what the inbox brings.
+    assert_eq!(
+        document["synced_from"],
+        json!({"source": "Company", "path": "policy.md"}),
+        "{document}"
+    );
+    assert_eq!(document["from_inbox"], false, "{document}");
+    assert_eq!(
+        count(&synced.dir, "SELECT count(*) FROM sources WHERE taint = 0"),
+        0
+    );
     let passage = ok(&synced.dir, &["passage", "show", &policy, "1"]);
     assert!(
         passage
@@ -628,6 +638,109 @@ fn q28_a_rate_limit_is_waited_for_and_never_tried_again_by_itself() {
         "{shown}"
     );
     assert_eq!(synced.requests(), requests, "nothing tried again by itself");
+}
+
+/// `document list`'s documents, each under its source and path (`-` for one added by hand).
+fn documents_by_place(dir: &Path) -> BTreeMap<String, Value> {
+    ok(dir, &["document", "list"])["documents"]
+        .as_array()
+        .expect("documents")
+        .iter()
+        .map(|document| {
+            let place = match document.get("synced_from") {
+                Some(from) => format!("{}: {}", text(&from["source"]), text(&from["path"])),
+                None => format!("-: {}", text(&document["name"])),
+            };
+            (place, document.clone())
+        })
+        .collect()
+}
+
+/// M9 T9.9: a synced document names its source and its path there wherever Core names it, so two
+/// files of one name are told apart, and is never said to come from the inbox; one removed from
+/// its source is still listed, as removed, with why and when, until its file is back.
+#[test]
+fn q27_a_synced_document_names_its_source_and_a_removed_one_says_so() {
+    let synced = Synced::start("named");
+    synced.repository.commit(&company());
+    synced
+        .repository
+        .commit(&[write("docs/notes/policy.md", b"An older policy.\n")]);
+    let by_hand = synced.dir.join("policy.md");
+    std::fs::write(&by_hand, "The person's own policy.\n").expect("file");
+    ok(
+        &synced.dir,
+        &["document", "add", by_hand.to_str().expect("path")],
+    );
+    let (source, _) = synced.added_and_synced("Company", "docs");
+
+    let listed = documents_by_place(&synced.dir);
+    assert_eq!(
+        listed.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "-: policy.md",
+            "Company: notes/meeting.txt",
+            "Company: notes/policy.md",
+            "Company: policy.md",
+            "Company: suppliers.csv",
+        ]
+    );
+    for document in listed.values() {
+        assert_eq!(document["from_inbox"], false, "{document}");
+        assert!(document.get("removed").is_none(), "{document}");
+    }
+    let older = text(&listed["Company: notes/policy.md"]["source_id"]);
+    let from = json!({"source": "Company", "path": "notes/policy.md"});
+    let passage = ok(&synced.dir, &["passage", "show", &older, "0"]);
+    assert_eq!(passage["synced_from"], from, "{passage}");
+    let related = ok(&synced.dir, &["relations", "show", "document", &older]);
+    assert_eq!(related["start"]["synced_from"], from, "{related}");
+    assert_eq!(related["start"]["from_inbox"], false, "{related}");
+    let own = text(&listed["-: policy.md"]["source_id"]);
+    let passage = ok(&synced.dir, &["passage", "show", &own, "0"]);
+    assert!(passage.get("synced_from").is_none(), "{passage}");
+
+    // Removed: still listed, with why and when; the others are not.
+    let suppliers = b"supplier,country\nAcme,BE\n";
+    synced
+        .repository
+        .commit(&[FakeChange::Delete("docs/suppliers.csv".to_string())]);
+    synced.sync(&source);
+    let listed = documents_by_place(&synced.dir);
+    assert_eq!(listed.len(), 5, "{listed:?}");
+    for (place, document) in &listed {
+        if place == "Company: suppliers.csv" {
+            assert_eq!(document["removed"]["reason"], "GONE", "{document}");
+            assert!(document["removed"]["at_ms"].is_i64(), "{document}");
+        } else {
+            assert!(document.get("removed").is_none(), "{document}");
+        }
+    }
+    // Back: a document again.
+    synced
+        .repository
+        .commit(&[write("docs/suppliers.csv", suppliers)]);
+    synced.sync(&source);
+    let listed = documents_by_place(&synced.dir);
+    assert!(
+        listed["Company: suppliers.csv"].get("removed").is_none(),
+        "{listed:?}"
+    );
+
+    // Its source removed from Delego: each still names it, as removed; the person's own is not.
+    ok(&synced.dir, &["source", "remove", &source]);
+    let listed = documents_by_place(&synced.dir);
+    assert_eq!(listed.len(), 5, "{listed:?}");
+    for (place, document) in &listed {
+        if place.starts_with("Company: ") {
+            assert_eq!(
+                document["removed"]["reason"], "SOURCE_REMOVED",
+                "{document}"
+            );
+        } else {
+            assert!(document.get("removed").is_none(), "{document}");
+        }
+    }
 }
 
 #[test]
@@ -1130,6 +1243,7 @@ fn q27_a_synced_table_waits_with_its_saved_maps_and_its_removal_needs_a_look() {
                 "name": "servers.csv",
                 "version": 2,
                 "data_class": "INTERNAL",
+                "synced_from": {"source": "Company", "path": "servers.csv"},
             },
         }]),
         "{preview}"

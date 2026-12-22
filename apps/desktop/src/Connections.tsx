@@ -2,6 +2,7 @@ import { Cpu, KeyRound, Plus, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { call, type AccountView, type ConnectorView, type ModelView, type ProviderView, type ToolView } from "./core";
 import { usePolled } from "./poll";
+import { Sources } from "./Sources";
 import { ToolServers } from "./ToolServers";
 import { Facts, Glyph, PageHead, Pill } from "./ui";
 import {
@@ -20,11 +21,12 @@ import {
 // providers, and each model's qualification per capability, with a paused qualification and how
 // to continue it. Tools: the catalogue of this build's tools, read-only. Tool servers (M5 T5.12,
 // ToolServers.tsx): remote MCP servers and the review of each tool. Accounts (M4 T4.2): what
-// a connector acts on, its one destination and its token's name. Everything shown is Core's
+// a connector acts on, its one destination and its token's name. Sources (M9 T9.9, Sources.tsx):
+// the folders Delego reads with an account and keeps in step. Everything shown is Core's
 // answer; every change goes through a shell command that Core checks; a key or a token is typed
 // only in the shell's Windows prompt.
 
-export type ConnectionsTab = "models" | "tools" | "servers" | "accounts";
+export type ConnectionsTab = "models" | "tools" | "servers" | "accounts" | "sources";
 
 const CLASSES = ["PUBLIC", "INTERNAL", "CONFIDENTIAL"];
 const LOCALITIES = ["LOCAL", "LAN", "REMOTE"];
@@ -707,10 +709,11 @@ export function ConnectionsPlace({ initial }: { initial?: ConnectionsTab }) {
     ["tools", "Tools"],
     ["servers", "Tool servers"],
     ["accounts", "Accounts"],
+    ["sources", "Sources"],
   ];
   return (
     <section className="page" aria-labelledby="connections-title">
-      <PageHead id="connections-title" title="Connections" lead="The parts Delego works with: the models it may call, the tools agents may use, the tool servers that offer more of them, and the accounts connectors act on." />
+      <PageHead id="connections-title" title="Connections" lead="The parts Delego works with: the models it may call, the tools agents may use, the tool servers that offer more of them, the accounts connectors act on, and the sources Delego keeps in step." />
       <div className="tabs" role="tablist" aria-label="Connections">
         {tabs.map(([name, label]) => (
           <button key={name} type="button" role="tab" aria-selected={tab === name} className="tab" onClick={() => setTab(name)}>
@@ -722,6 +725,7 @@ export function ConnectionsPlace({ initial }: { initial?: ConnectionsTab }) {
       {tab === "tools" && <ToolsCatalogue />}
       {tab === "servers" && <ToolServers />}
       {tab === "accounts" && <Accounts />}
+      {tab === "sources" && <Sources />}
     </section>
   );
 }

@@ -250,6 +250,21 @@ describe("Library → Knowledge", () => {
     expect(sent).not.toHaveProperty("confirmed");
   });
 
+  // M9 T9.9: Core refuses a table removed from its source, so the list leaves it out.
+  it("offers a synced table by its source and path, and never one removed from it", async () => {
+    calls.answers.set("knowledge_schema_list", { schemas: [schema(true)] });
+    calls.answers.set("document_list", {
+      documents: [
+        { ...document("servers.csv", "text/csv", "s1"), synced_from: { source: "Company", path: "inventories/servers.csv" } },
+        { ...document("gone.csv", "text/csv", "s2"), synced_from: { source: "Company", path: "gone.csv" }, removed: { reason: "GONE", at_ms: 1 } },
+      ],
+    });
+    render(<KnowledgePlace onOpenRun={() => {}} />);
+    const card = await screen.findByRole("region", { name: "Import relations from a table" });
+    const table = await within(card).findByRole("combobox", { name: "CSV document to import" });
+    expect(within(table).getAllByRole("option").map((option) => option.textContent)).toEqual(["servers.csv, version 1, of the source Company (inventories/servers.csv) (INTERNAL)"]);
+  });
+
   it("says when the person did not confirm, and a change of the maps asks for a new preview", async () => {
     calls.answers.set("knowledge_schema_list", { schemas: [schema(true)] });
     calls.answers.set("document_list", { documents: [document("inventory-servers.csv", "text/csv", "s1")] });

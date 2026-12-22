@@ -1,8 +1,9 @@
 import { ListChecks, Workflow } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { type AccountView, type ConnectorView, call, type ContentDeleted, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanLimitsView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView } from "./core";
+import { type AccountView, type ConnectorView, call, type ContentDeleted, type CoreAgent, type MemoryItemView, type PlanIssueView, type PlanItemView, type PlanLimitsView, type PlanMoveView, type PlanNoteView, type PlanOriginView, type PlanProposalView, type PlanRunStepView, type PlanRunView, type PlanStepView, type PlanSummaryView, type PlanView, type SourceShown, type SourceView, type SyncView } from "./core";
 import { usePolled } from "./poll";
+import { syncWords } from "./Sources";
 import { DelegoCard, Facts, Glyph, Pill, type Tone, Untrusted } from "./ui";
 import { dataClassText, describe, effectText, localTime, localitiesText, plural } from "./words";
 
@@ -262,6 +263,10 @@ export function proposalWords(proposal: PlanProposalView): string {
 
 /** How a fan-out step runs, in words (M6 T6.6). */
 export function fanOutWords(fanOut: NonNullable<PlanStepView["fan_out"]>): string {
+  // M9 T9.9: the documents are named only when the plan starts, from the sync chosen then.
+  if (fanOut.from_sync) {
+    return `Once for each document a sync added, changed or brought back (at most ${fanOut.max_items}), at most 3 at once. You choose the sync when you start the plan`;
+  }
   return `Once for each of its ${plural(fanOut.items.length, "item", "items")} (at most ${fanOut.max_items}), at most 3 at once: ${fanOut.items.join("; ")}`;
 }
 
@@ -312,7 +317,7 @@ export function PlanSteps({ plan, agents, accounts = [] }: { plan: PlanView; age
         const coordinates = step.coordinates ?? [];
         const acts = stepAccountWords(step, accounts);
         const proposedBy = modelOf(step.goal_by ?? plan.origin);
-        const itemsBy = modelOf(step.items_by ?? plan.origin);
+        const itemsBy = step.fan_out?.from_sync ? null : modelOf(step.items_by ?? plan.origin);
         return (
           <li key={step.key}>
             <h5>{`${index + 1}. ${step.key}: ${agentText(step, agents)}`}</h5>
@@ -593,6 +598,72 @@ function PlanRunPart(props: Omit<Parameters<typeof PlanRunCard>[0], "run"> & { r
   );
 }
 
+/** The ended syncs of a source that gave documents to work on, newest first: Core refuses one
+ * that runs, or that added, changed or brought back none. */
+export function syncsToTake(syncs: SyncView[]): SyncView[] {
+  return syncs.filter((sync) => sync.status !== "RUNNING" && ["NEW", "VERSION", "BACK"].some((change) => (sync.changes[change] ?? 0) > 0));
+}
+
+/** The syncs of one source to choose from. */
+function SyncOptions({ sourceId, chosen, onChoose, busy }: { sourceId: string; chosen: string; onChoose: (syncId: string) => void; busy: boolean }) {
+  const read = usePolled<SourceShown>("source_get", { sync_source_id: sourceId });
+  const syncs = syncsToTake(read.value?.syncs ?? []);
+  if (read.problem) {
+    return <p role="alert">{`Its syncs could not be read: ${read.problem}`}</p>;
+  }
+  if (read.value && syncs.length === 0) {
+    return <p className="small muted">None of its latest syncs added or changed a document.</p>;
+  }
+  return (
+    <label className="field">
+      <span>Sync to take documents from</span>
+      <select value={chosen} onChange={(event) => onChoose(event.target.value)} disabled={busy}>
+        <option value="">Choose a sync</option>
+        {syncs.map((sync) => (
+          <option key={sync.sync_id} value={sync.sync_id}>
+            {`${syncWords(sync)} (${localTime(sync.ended_at_ms ?? sync.started_at_ms)})`}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** M9 T9.9 (Silviu, 21 Dec 2026): the sync whose documents a plan's fan-out runs for, chosen by
+ * the person each time the plan starts, never by Delego: the native confirmation lists them. */
+function SyncChoice({ version, chosen, onChoose, busy }: { version: number; chosen: string; onChoose: (syncId: string) => void; busy: boolean }) {
+  const listing = usePolled<{ sources: SourceView[] }>("source_list");
+  const [sourceId, setSourceId] = useState("");
+  const sources = listing.value?.sources ?? [];
+  return (
+    <div className="assign-cols" role="group" aria-label={`What version ${version} works on`}>
+      {listing.problem && <p role="alert">{`The sources could not be read: ${listing.problem}`}</p>}
+      {listing.value && sources.length === 0 && <p className="small">This plan works on what a sync changed: add a source in Connections, Sources first.</p>}
+      {sources.length > 0 && (
+        <label className="field">
+          <span>Source to take documents from</span>
+          <select
+            value={sourceId}
+            onChange={(event) => {
+              setSourceId(event.target.value);
+              onChoose("");
+            }}
+            disabled={busy}
+          >
+            <option value="">Choose a source</option>
+            {sources.map((source) => (
+              <option key={source.sync_source_id} value={source.sync_source_id}>
+                {source.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {sourceId && <SyncOptions key={sourceId} sourceId={sourceId} chosen={chosen} onChoose={onChoose} busy={busy} />}
+    </div>
+  );
+}
+
 /** One version that may run: who proposed it, its steps, its limits and its own approval. */
 function VersionPart({
   plan,
@@ -606,9 +677,12 @@ function VersionPart({
   agents: Map<string, CoreAgent>;
   accounts: AccountView[];
   busy: boolean;
-  onRun: () => void;
+  onRun: (syncId?: string) => void;
   onOpenRun: (runId: string) => void;
 }) {
+  // M9 T9.9: a plan that takes items from a sync starts only with one the person chose.
+  const fromSync = plan.steps.some((step) => step.fan_out?.from_sync);
+  const [syncId, setSyncId] = useState("");
   const by = proposerWords(plan.origin);
   // T7.2's independent review (finding 2): the person's version that keeps a proposal's words.
   const kept = keptWords(plan);
@@ -634,8 +708,9 @@ function VersionPart({
       )}
       <PlanSteps plan={plan} agents={agents} accounts={accounts} />
       <Facts rows={[["Limits across its steps", limitsWords(plan.limits)]]} />
+      {fromSync && <SyncChoice version={plan.version} chosen={syncId} onChoose={setSyncId} busy={busy} />}
       <div className="row form-foot">
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={onRun} aria-label={by ? `Approve and run version ${plan.version}, proposed by ${by}…` : nameBy ? `Approve and run version ${plan.version}, its name written by ${nameBy}…` : `Approve and run “${plan.name}”…`}>
+        <button type="button" className="btn btn-primary" disabled={busy || (fromSync && syncId === "")} onClick={() => onRun(fromSync ? syncId : undefined)} aria-label={by ? `Approve and run version ${plan.version}, proposed by ${by}…` : nameBy ? `Approve and run version ${plan.version}, its name written by ${nameBy}…` : `Approve and run “${plan.name}”…`}>
           {by || nameBy ? `Approve and run version ${plan.version}…` : "Approve and run…"}
         </button>
       </div>
@@ -736,7 +811,7 @@ function PlanCard({
           accounts={accounts}
           busy={busy}
           onOpenRun={onOpenRun}
-          onRun={() => act("plan_start", { plan_id: summary.plan_id, version: version.version }, `Started: version ${version.version} runs its steps in order.`)}
+          onRun={(syncId) => act("plan_start", { plan_id: summary.plan_id, version: version.version, ...(syncId ? { sync_id: syncId } : {}) }, `Started: version ${version.version} runs its steps in order.`)}
         />
       ))}
       <p className="small muted">Running opens a Windows confirmation outside this window; only that confirmation starts it. It approves no action: each step's actions still follow your permissions.</p>
@@ -770,6 +845,8 @@ export type StepDraft = {
   /** M6 T6.6: the items it runs once for, one per line; none for a step that runs once. */
   items?: string;
   maxItems?: number;
+  /** M9 T9.9: its items are the documents of the sync chosen when the plan starts; none here. */
+  fromSync?: boolean;
   /** M6 T6.9: the account chosen for each tool of its agent that acts on one, by tool id. */
   accounts?: Record<string, string>;
   /** M7 T7.2: for a step of a version being changed, its agent, config and acceptance as that
@@ -795,6 +872,9 @@ export function stepsWithoutAccount(steps: StepDraft[], agents: CoreAgent[], con
     })
     .map((step) => step.key.trim() || "?");
 }
+
+/** The most items one fan-out step runs for, as Core allows. */
+const FAN_OUT_MAX = 12;
 
 /** The items a step's draft names, one per line, without empty lines. */
 function itemsOf(step: StepDraft): string[] {
@@ -847,7 +927,9 @@ export function planDefinition(
         }),
         outputs: step.output.trim() ? [step.output.trim()] : [],
         ...(step.coordinates.length > 0 ? { coordinates: step.coordinates.filter((key) => step.waitsFor.includes(key)) } : {}),
-        ...(step.items !== undefined ? { fan_out: { items, max_items: Math.max(step.maxItems ?? items.length, items.length) } } : {}),
+        ...(step.items !== undefined
+          ? { fan_out: step.fromSync ? { items: [], max_items: step.maxItems ?? FAN_OUT_MAX, from_sync: true } : { items, max_items: Math.max(step.maxItems ?? items.length, items.length) } }
+          : {}),
       };
     }),
     limits,
@@ -900,7 +982,7 @@ export function draftOf(plan: PlanView): { name: string; steps: StepDraft[]; mod
       inputs: step.inputs.map((input) => input.step),
       output: step.outputs[0] ?? "",
       dataClass: typeof step.config.data_class === "string" ? step.config.data_class : "INTERNAL",
-      ...(step.fan_out ? { items: step.fan_out.items.join("\n"), maxItems: step.fan_out.max_items } : {}),
+      ...(step.fan_out ? { items: step.fan_out.items.join("\n"), maxItems: step.fan_out.max_items, ...(step.fan_out.from_sync ? { fromSync: true } : {}) } : {}),
       accounts: Object.fromEntries(Object.entries(bindings).flatMap(([tool, binding]) => (binding.connection_id ? [[tool, binding.connection_id]] : []))),
       kept: { agentId: step.agent_id, config: step.config, acceptance: step.acceptance },
     };
@@ -1081,7 +1163,7 @@ function PlanForm({
                       index,
                       event.target.checked
                         ? { items: "", maxItems: 3, output: step.output.includes("{n}") ? step.output : `reports/${step.key.trim() || "step"}-{n}.json` }
-                        : { items: undefined, maxItems: undefined, output: step.output.replace("-{n}", "").replace("{n}", "") },
+                        : { items: undefined, maxItems: undefined, fromSync: undefined, output: step.output.replace("-{n}", "").replace("{n}", "") },
                     )
                   }
                 />{" "}
@@ -1090,13 +1172,21 @@ function PlanForm({
             )}
             {step.items !== undefined && (
               <>
-                <label className="field">
-                  <span>{`Step ${index + 1} items, one per line (each its own task, at most 3 at once)`}</span>
-                  <textarea value={step.items} onChange={(event) => change(index, { items: event.target.value })} rows={3} disabled={busy} />
+                <label className="small">
+                  <input type="checkbox" checked={step.fromSync ?? false} disabled={busy} onChange={(event) => change(index, event.target.checked ? { fromSync: true, maxItems: FAN_OUT_MAX } : { fromSync: undefined, maxItems: 3 })} />{" "}
+                  {`Step ${index + 1} takes its items from a sync of a source`}
                 </label>
+                {step.fromSync ? (
+                  <p className="small muted">Its items are the documents one sync added, changed or brought back, each its own task, at most 3 at once. You choose the sync when you start the plan, and the Windows confirmation lists them.</p>
+                ) : (
+                  <label className="field">
+                    <span>{`Step ${index + 1} items, one per line (each its own task, at most 3 at once)`}</span>
+                    <textarea value={step.items} onChange={(event) => change(index, { items: event.target.value })} rows={3} disabled={busy} />
+                  </label>
+                )}
                 <label className="field">
-                  <span>{`Step ${index + 1} at most this many items, with those its coordinator adds`}</span>
-                  <input type="number" min={1} max={12} value={step.maxItems ?? 3} onChange={(event) => change(index, { maxItems: Number(event.target.value) })} disabled={busy} />
+                  <span>{step.fromSync ? `Step ${index + 1} at most this many documents (a sync with more is refused)` : `Step ${index + 1} at most this many items, with those its coordinator adds`}</span>
+                  <input type="number" min={1} max={FAN_OUT_MAX} value={step.maxItems ?? 3} onChange={(event) => change(index, { maxItems: Number(event.target.value) })} disabled={busy} />
                 </label>
                 <p className="small muted">Its output path names each item with {"{n}"}: item 2 owns the path with 2 in its place. Leave it empty when its runs write no file.</p>
               </>
@@ -1166,7 +1256,7 @@ function PlanForm({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy || !name.trim() || unchosen.length > 0 || steps.some((step) => !step.key.trim() || !step.goal.trim() || (step.items !== undefined && itemsOf(step).length === 0))}
+          disabled={busy || !name.trim() || unchosen.length > 0 || steps.some((step) => !step.key.trim() || !step.goal.trim() || (step.items !== undefined && !step.fromSync && itemsOf(step).length === 0))}
           onClick={save}
         >
           {from ? "Save as a new version (a draft)" : "Save the plan as a draft"}

@@ -42,6 +42,17 @@
         "source_id": {
           "type": "string"
         },
+        "synced_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SyncedFromView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Synced from a source (M9 T9.9): two files of one name are told apart by it."
+        },
         "version": {
           "format": "uint32",
           "minimum": 0,
@@ -229,6 +240,23 @@
       },
       "required": [
         "source_id"
+      ],
+      "type": "object"
+    },
+    "SyncedFromView": {
+      "additionalProperties": false,
+      "description": "Where a synced document comes from (M9 T9.8): its source's name and its path there, words\nof the person and of the repository.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "path"
       ],
       "type": "object"
     }

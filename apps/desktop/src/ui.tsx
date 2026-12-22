@@ -75,6 +75,17 @@ export function Untrusted({ source, children }: { source: string; children: Reac
   );
 }
 
+/** The same marking in a table's cell, in Delego's words only (M9 T9.9). A quote in a cell is left
+ * out of the cell's accessible name, so a screen reader would not say it: this is no quote. */
+export function UntrustedMark({ source, children }: { source: string; children: string }) {
+  return (
+    <span className="untrusted">
+      <span className="untrusted-k">{`${source} · not verified`}</span>
+      <span>{children}</span>
+    </span>
+  );
+}
+
 /** Label and value pairs. */
 export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   return (

@@ -76,6 +76,12 @@ export type Command =
   | "plan_propose"
   | "account_add"
   | "account_remove"
+  // M9 T9.9: sources; adding one is completed in the native confirmation.
+  | "source_add"
+  | "source_list"
+  | "source_get"
+  | "source_sync"
+  | "source_remove"
   | "key_enter"
   | "token_enter"
   | "inbox_choose"
@@ -442,6 +448,66 @@ export type AccountView = {
   added_at_ms: number;
 };
 
+/** A folder of an account's repository that Delego keeps in step (M9; ADR-036). */
+export type SourceView = {
+  sync_source_id: string;
+  name: string;
+  account_id: string;
+  account_name: string;
+  repository: string;
+  branch: string;
+  /** Empty for the whole repository. */
+  folder: string;
+  data_class: string;
+  added_by: string;
+  added_at_ms: number;
+  repository_id?: string;
+  account_removed: boolean;
+  /** The service refused its account: a new token lets it sync again. */
+  waits_for_account: boolean;
+  /** Nothing is sent before: the service asked to wait. */
+  not_before_ms?: number;
+  removed_at_ms?: number;
+  last_sync?: SyncView;
+};
+
+/** One sync of a source (M9; ADR-036). */
+export type SyncView = {
+  sync_id: string;
+  number: number;
+  /** ADDED, ON_DEMAND or ROUTINE. */
+  started_by: string;
+  /** RUNNING, COMPLETE or INCOMPLETE. */
+  status: string;
+  /** For a complete one: NOT_MODIFIED, SAME_FOLDER or CHANGED. */
+  found?: string;
+  /** For an incomplete one: why, and Core's words about it. */
+  because?: string;
+  detail?: string;
+  commit_id?: string;
+  /** How many documents, by NEW, VERSION, BACK and REMOVED. */
+  changes: Record<string, number>;
+  /** How many files it left out, by reason; OTHER_TYPE is only counted. */
+  skipped: Record<string, number>;
+  skipped_files: { path: string; reason: string }[];
+  started_at_ms: number;
+  ended_at_ms?: number;
+};
+
+/** One document a sync changed; its path is the repository's. */
+export type SyncChangeView = { path: string; change: string; source_id: string; version: number; removal_id?: string; reason?: string };
+
+/** One source with its latest syncs (at most 20) and what the last one changed. */
+export type SourceShown = {
+  source: SourceView;
+  syncs: SyncView[];
+  changes: SyncChangeView[];
+  /** A document removed and one made with the same content: probably a file renamed. */
+  same_content: { removed: string; new: string }[];
+  documents: number;
+  removed_documents: number;
+};
+
 /** A connector of this build: what an account for it needs. */
 export type ConnectorView = {
   connector: string;
@@ -543,6 +609,8 @@ export type RoutineView = {
   next_firing_ms: number | null;
   next_firing_local: string | null;
   created_at_ms: number;
+  /** M9 T9.7: the source each firing syncs instead of creating a task; it then has no agent. */
+  sync_source_id?: string;
   /** The tools its task resolved to when this version was written: what enabling it shows,
    * and all a firing may use (Core holds a routine whose tools changed since). */
   tools?: { tool_id: string; version: string; class: string; egress: boolean; destination?: string | null }[];
@@ -564,6 +632,8 @@ export type FiringView = {
   attempts: number;
   retry_at_ms: number | null;
   decided_at_ms: number;
+  /** The sync it began, for a routine that syncs a source (M9 T9.7). */
+  sync_id?: string;
 };
 
 export type PassageText = {
@@ -571,6 +641,7 @@ export type PassageText = {
   version: number;
   passage: number;
   name: string;
+  synced_from?: SyncedFromView;
   text: string;
 };
 
@@ -611,6 +682,7 @@ export type RelatedItemView = {
   status?: string;
   by_agent: boolean;
   from_inbox: boolean;
+  synced_from?: SyncedFromView;
 };
 
 /** One relation of a neighbourhood (M7 T7.13): step 1 is the start's own, step 2 one of the
@@ -755,7 +827,7 @@ export type KnowledgeReviewListing = {
 };
 
 /** Where a synced document comes from (M9 T9.8): its source's name and its path there. */
-export type KnowledgeSyncedFromView = { source: string; path: string };
+export type SyncedFromView = { source: string; path: string };
 
 /** A CSV document waiting to be imported again with the maps it was last imported with (M9 T9.8). */
 export type KnowledgeImportWaitingView = {
@@ -764,7 +836,7 @@ export type KnowledgeImportWaitingView = {
   version: number;
   data_class: string;
   from_inbox: boolean;
-  synced_from?: KnowledgeSyncedFromView;
+  synced_from?: SyncedFromView;
   imported_source_id: string;
   imported_version: number;
   maps: KnowledgeImportMap[];
@@ -797,7 +869,7 @@ export type KnowledgeImportPlanView = {
   /** Added through the inbox: what the import makes is marked as content Delego cannot vouch for. */
   from_inbox: boolean;
   /** M9 T9.8: synced from a source, as untrusted as the inbox. */
-  synced_from?: KnowledgeSyncedFromView;
+  synced_from?: SyncedFromView;
   header: string[];
   rows: number;
   first_rows: { row: number; cells: string[] }[];
@@ -826,6 +898,10 @@ export type DocumentView = {
   bytes: number;
   added_at_ms: number;
   from_inbox: boolean;
+  /** M9 T9.9: synced from a source, as untrusted as the inbox. */
+  synced_from?: SyncedFromView;
+  /** No longer in its source: no task reads it; its versions stay. */
+  removed?: { reason: string; at_ms: number };
 };
 
 /** One stored skill package; a validated one says what a review needs (T3.7). */

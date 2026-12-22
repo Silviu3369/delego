@@ -1,6 +1,6 @@
 // Plain words for what Core records (M3 T3.6). Every screen says what happened and what to do,
 // never only a code; the code stays visible too, so the user and Core say the same thing.
-import { isRejection } from "./core";
+import { isRejection, type PassageText, type SyncedFromView } from "./core";
 
 export function describe(error: unknown): string {
   if (isRejection(error)) {
@@ -352,6 +352,39 @@ export function sizeText(bytes: number): string {
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The longest path shown whole. */
+const PATH_SHOWN = 200;
+
+/** A path or a name from a repository (M9 T9.9), shown with what it hides: a character that shows
+ * nothing, reorders the text or reads as a space is named by its code, and a run of spaces is
+ * counted, so no name can read as another. A long one is cut in its middle: its file name stays. */
+export function pathText(path: string): string {
+  const shown = path
+    .replace(/ {2,}/g, (run) => `‹${run.length} spaces›`)
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/gu, (hidden) => `‹U+${(hidden.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}›`);
+  const characters = [...shown];
+  if (characters.length <= PATH_SHOWN) {
+    return shown;
+  }
+  return `${characters.slice(0, 60).join("")}…${characters.slice(characters.length - (PATH_SHOWN - 61)).join("")}`;
+}
+
+/** A document version in words, as the native confirmations name it: "policy.md, version 2", and
+ * for a synced one its source, and its path there when it is not its name (M9 T9.9). */
+export function versionText(document: { name: string; version: number | string; synced_from?: SyncedFromView }): string {
+  return `${pathText(document.name)}, version ${document.version}${sourcePlace(document)}`;
+}
+
+function sourcePlace(document: { name: string; synced_from?: SyncedFromView }): string {
+  const from = document.synced_from;
+  return from ? `, of the source ${from.source}${from.path === document.name ? "" : ` (${pathText(from.path)})`}` : "";
+}
+
+/** Where a passage shown is from: "From policy.md (version 2), passage 3". */
+export function passageFrom(passage: PassageText): string {
+  return `From ${pathText(passage.name)} (version ${passage.version})${sourcePlace(passage)}, passage ${passage.passage}`;
 }
 
 /** Why a sync removed a document from its source (M9 T9.8; ADR-036), as the native confirmation

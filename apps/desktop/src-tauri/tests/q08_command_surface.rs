@@ -138,6 +138,7 @@ fn decision_view(action: &str) -> delego_protocol::KnowledgeDecisionView {
         name: "it-notes.md".to_string(),
         version: 3,
         data_class: "INTERNAL".to_string(),
+        synced_from: None,
     }];
     delego_protocol::KnowledgeDecisionView {
         action: action.to_string(),
@@ -1357,6 +1358,10 @@ fn valid(command: &str) -> (Value, &'static str) {
             json!({"name": "Company", "account_id": run, "branch": "main", "folder": "docs", "data_class": "INTERNAL"}),
             "source.add",
         ),
+        "source_list" => (json!({}), "source.list"),
+        "source_get" => (json!({"sync_source_id": run}), "source.get"),
+        "source_sync" => (json!({"sync_source_id": run}), "source.sync"),
+        "source_remove" => (json!({"sync_source_id": run}), "source.remove"),
         "agent_list" => (json!({}), "agent.list"),
         "agent_get" => (json!({"agent_id": "delego/investigator"}), "agent.get"),
         // The token is typed in the shell's prompt; Core is only asked for the account's record.

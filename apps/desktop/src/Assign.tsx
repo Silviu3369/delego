@@ -155,7 +155,8 @@ export function AssignWork({
     }
   }, [defined, fromCore, models]);
   const inbox = useInboxAdd();
-  const documentCount = documents.value?.documents.length ?? null;
+  // Those a task may read: not one removed from its source (M9 T9.9).
+  const documentCount = documents.value?.documents.filter((doc) => !doc.removed).length ?? null;
 
   useEffect(() => {
     if (!modelKey && models.length > 0) {

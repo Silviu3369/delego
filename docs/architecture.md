@@ -876,7 +876,7 @@ Planned in M8 (`milestones/M8-organizational-knowledge.md`). As built so far (T8
 
 ### 13.6 Sources that sync (ADR-036, M9)
 
-Decided on 20 Dec 2026; built in M9 (T9.5 to T9.9). The ledger's records (T9.5), the connector's read side (T9.6), Core's syncs, on demand and by a routine (T9.7), and the knowledge layer after a sync (T9.8) are built.
+Decided on 20 Dec 2026; built in M9 (T9.5 to T9.9). The ledger's records (T9.5), the connector's read side (T9.6), Core's syncs, on demand and by a routine (T9.7), the knowledge layer after a sync (T9.8) and sources in the window (T9.9) are built.
 - **A source** is one folder of one branch of an account's repository, with one data class the person chose. Its files become documents, versioned as any other (§13.4) and untrusted as the inbox's are.
 - **Core syncs**, after the source is added, on "Sync now" and by a routine. It is the one use of a connector outside the worker's dispatcher: no agent, no run, no operation, and only `GET` requests. A `syncs` row, committed before the first request, is its durable record.
 - **It reads what changed:** the branch, the folder's tree, then only the files whose blob id differs. A listing that is not whole changes nothing.

@@ -15,7 +15,9 @@
 # approval, the window closed to the tray and brought back by a second start (M7 T7.12; the
 # windows notify quietly, so nothing reaches the notification centre), a table's relations imported
 # in Library → Knowledge (M8 T8.5), and proposals confirmed in batches, corrected, merged and
-# looked at again there (M8 T8.7), with the real desktop window
+# looked at again there (M8 T8.7), and a source added, synced and removed in Connections → Sources
+# on the fake repository, its changed table imported again and a plan started over what the sync
+# changed (M9 T9.9), with the real desktop window
 # (tests/integration/main.rs), one
 # window at a time. Builds what it needs first: the frontend (apps/desktop/dist), the development
 # desktop and the development engine.

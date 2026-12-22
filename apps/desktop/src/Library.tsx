@@ -7,8 +7,8 @@ import { OutputView } from "./RunView";
 import { KnowledgePlace } from "./Knowledge";
 import { MemoryPlace } from "./Memory";
 import { RelatedCard } from "./Related";
-import { Glyph, PageHead, Untrusted } from "./ui";
-import { dataClassText, describe, localTime, sizeText } from "./words";
+import { Glyph, PageHead, UntrustedMark } from "./ui";
+import { dataClassText, describe, localTime, pathText, removalWords, sizeText } from "./words";
 
 // M3 T3.7 (ux.md §4.7): the Library. Reports and, since M5 T5.6, tables, each with its version,
 // the task that wrote it and its agent, opened in the reader with its citations (shown as text,
@@ -121,6 +121,11 @@ function InboxCard() {
   );
 }
 
+/** A document as its Related button names it: a synced one by its path and source. */
+function relatedName(doc: DocumentView): string {
+  return doc.synced_from ? `${pathText(doc.synced_from.path)} of ${doc.synced_from.source}` : doc.name;
+}
+
 function Documents({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const listing = usePolled<{ documents: DocumentView[] }>("document_list");
   const [related, setRelated] = useState<string | null>(null);
@@ -186,9 +191,12 @@ function Documents({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
             {documents.map((doc) => (
               <tr key={doc.source_id}>
                 <td>
-                  {doc.name}
+                  {pathText(doc.name)}
                   <span className="small muted block">{sizeText(doc.bytes)}</span>
-                  {doc.from_inbox && <Untrusted source="Added through the inbox">Its text is content Delego cannot vouch for.</Untrusted>}
+                  {/* M9 T9.9: removed from its source; its versions stay, and open from what rests on them. */}
+                  {doc.removed && <span className="small block">{`Removed: ${removalWords(doc.removed.reason)} (${localTime(doc.removed.at_ms)}). It stays listed, but no task reads it any more.`}</span>}
+                  {doc.synced_from && <UntrustedMark source={`Synced from the source ${doc.synced_from.source}: ${pathText(doc.synced_from.path)}`}>Its text is content Delego cannot vouch for.</UntrustedMark>}
+                  {doc.from_inbox && <UntrustedMark source="Added through the inbox">Its text is content Delego cannot vouch for.</UntrustedMark>}
                 </td>
                 <td>{dataClassText(doc.data_class).split(":")[0]}</td>
                 <td>{doc.version}</td>
@@ -199,7 +207,7 @@ function Documents({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
                     type="button"
                     className="btn btn-quiet"
                     aria-expanded={related === doc.source_id}
-                    aria-label={`Related to ${doc.name}`}
+                    aria-label={`Related to ${relatedName(doc)}`}
                     onClick={() => setRelated(related === doc.source_id ? null : doc.source_id)}
                   >
                     Related
@@ -212,7 +220,7 @@ function Documents({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
       )}
       {/* M7 T7.13: the document's relations, all its versions'. */}
       {related && documents.some((doc) => doc.source_id === related) && (
-        <section className="card" aria-label={`Related to ${documents.find((doc) => doc.source_id === related)?.name ?? "the document"}`}>
+        <section className="card" aria-label={`Related to ${documents.filter((doc) => doc.source_id === related).map(relatedName).join("")}`}>
           <RelatedCard key={related} kind="DOCUMENT" id={related} onOpenRun={onOpenRun} />
         </section>
       )}

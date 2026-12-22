@@ -296,6 +296,7 @@ impl<'a> Names<'a> {
             status: None,
             by_agent: false,
             from_inbox: false,
+            synced_from: None,
         };
         match node.kind {
             NodeKind::Run => self.run(&mut view)?,
@@ -371,7 +372,9 @@ impl<'a> Names<'a> {
         if let Some((origin, version, taint)) = row {
             view.name = Some(file_name(&origin));
             view.version = Some(version.to_string());
-            view.from_inbox = taint == 1;
+            view.synced_from =
+                crate::sources::synced_from(self.connection, self.workspace, &origin)?;
+            view.from_inbox = taint == 1 && view.synced_from.is_none();
         }
         Ok(())
     }

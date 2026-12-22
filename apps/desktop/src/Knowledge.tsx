@@ -7,12 +7,12 @@ import {
   type KnowledgeImportPlanView,
   type KnowledgeImportWaitingView,
   type KnowledgeSchemaView,
-  type KnowledgeSyncedFromView,
+  type SyncedFromView,
 } from "./core";
 import { EntitiesCard, EntityPage, ReviewCard } from "./KnowledgeReview";
 import { usePolled } from "./poll";
 import { Facts, Glyph, Pill } from "./ui";
-import { dataClassText, describe, localTime, plural } from "./words";
+import { dataClassText, describe, localTime, pathText, plural, versionText } from "./words";
 
 // M8 T8.5 (ux.md §4.7; ADR-035, 3): Library → Knowledge. A knowledge schema says which entities
 // and relations the workspace records; the person adds its file in the shell's Windows dialog and
@@ -43,9 +43,9 @@ export function mapsOf(rows: MapRow[], schema: KnowledgeSchemaView): KnowledgeIm
 
 /** Where a table comes from when Delego cannot vouch for it (M8 T8.5; M9 T9.8: synced from a
  * source, named with its path), in the native confirmation's words; nothing for one added by hand. */
-export function originWords(document: { from_inbox: boolean; synced_from?: KnowledgeSyncedFromView }): string {
+export function originWords(document: { from_inbox: boolean; synced_from?: SyncedFromView }): string {
   if (document.synced_from) {
-    return `synced from the source ${document.synced_from.source} (${document.synced_from.path}): content Delego cannot vouch for`;
+    return `synced from the source ${document.synced_from.source} (${pathText(document.synced_from.path)}): content Delego cannot vouch for`;
   }
   return document.from_inbox ? "added through the inbox: content Delego cannot vouch for" : "";
 }
@@ -197,7 +197,8 @@ function PlanView({ plan }: { plan: KnowledgeImportPlanView }) {
 
 function ImportCard({ schema }: { schema: KnowledgeSchemaView }) {
   const listing = usePolled<{ documents: DocumentView[] }>("document_list");
-  const tables = (listing.value?.documents ?? []).filter((doc) => doc.media_type === "text/csv");
+  // M9 T9.9: one removed from its source is imported no more (Core refuses it).
+  const tables = (listing.value?.documents ?? []).filter((doc) => doc.media_type === "text/csv" && !doc.removed);
   const [chosen, setChosen] = useState("");
   const [read, setRead] = useState<KnowledgeImportPlanView | null>(null);
   const [rows, setRows] = useState<MapRow[]>([]);
@@ -272,7 +273,7 @@ function ImportCard({ schema }: { schema: KnowledgeSchemaView }) {
             >
               {tables.map((doc) => (
                 <option key={doc.source_id} value={doc.source_id}>
-                  {`${doc.name}, version ${doc.version} (${doc.data_class})`}
+                  {`${versionText(doc)} (${doc.data_class})`}
                 </option>
               ))}
             </select>
@@ -448,11 +449,13 @@ function WaitingImport({ waiting, onDone }: { waiting: KnowledgeImportWaitingVie
   };
   return (
     <li className="row-item stack" aria-label={name}>
-      <span>
-        {`${name} (${waiting.data_class})`}
-        {origin && <span className="small muted block">{origin.charAt(0).toUpperCase() + origin.slice(1)}</span>}
-      </span>
-      <span className="small">{`Imported last as version ${waiting.imported_version}, with: ${waiting.maps.map(mapWords).join("; ")}`}</span>
+      {/* Each text of a named row is a paragraph: a screen reader is given only the row's name for
+       * text that is directly in it (M9 T9.9). */}
+      <div>
+        <p>{`${name} (${waiting.data_class})`}</p>
+        {origin && <p className="small muted">{origin.charAt(0).toUpperCase() + origin.slice(1)}</p>}
+      </div>
+      <p className="small">{`Imported last as version ${waiting.imported_version}, with: ${waiting.maps.map(mapWords).join("; ")}`}</p>
       <div className="row">
         <button type="button" className="btn" onClick={look} disabled={busy} aria-label={`Preview ${name}`}>
           Preview

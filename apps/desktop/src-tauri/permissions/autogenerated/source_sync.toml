@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-source-sync"
+description = "Enables the source_sync command without any pre-configured scope."
+commands.allow = ["source_sync"]
+
+[[permission]]
+identifier = "deny-source-sync"
+description = "Denies the source_sync command without any pre-configured scope."
+commands.deny = ["source_sync"]

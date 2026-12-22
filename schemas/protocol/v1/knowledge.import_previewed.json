@@ -159,7 +159,7 @@
         "synced_from": {
           "anyOf": [
             {
-              "$ref": "#/$defs/KnowledgeSyncedFromView"
+              "$ref": "#/$defs/SyncedFromView"
             },
             {
               "type": "null"
@@ -239,7 +239,7 @@
       ],
       "type": "object"
     },
-    "KnowledgeSyncedFromView": {
+    "SyncedFromView": {
       "additionalProperties": false,
       "description": "Where a synced document comes from (M9 T9.8): its source's name and its path there, words\nof the person and of the repository.",
       "properties": {

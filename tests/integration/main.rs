@@ -11,6 +11,10 @@
 //!
 //! T4.6: W2 from a report's task page to the receipt, on the fake repository.
 //!
+//! M9 T9.9: a source added, synced and removed in Connections → Sources on the fake repository;
+//! what the sync changed shown there and in Library → Documents, the changed table imported
+//! again from Library → Knowledge, and a plan started over the sync's documents.
+//!
 //! M5 T5.17: a standing permission made with an approval in the native confirmation, listed in
 //! Permissions with its use, and revoked there.
 //!
@@ -527,6 +531,16 @@ exit 2
     /// as a change) and the list collapsed again. It does not type: the keyboard focus is not
     /// needed. False when either is not there (yet).
     fn choose_option(&self, field: &str, option: &str) -> bool {
+        self.choose_option_named(field, option, false)
+    }
+
+    /// The same, for the first option whose name starts with `start`: one that also says when
+    /// something was (M9 T9.9).
+    fn choose_option_starting(&self, field: &str, start: &str) -> bool {
+        self.choose_option_named(field, start, true)
+    }
+
+    fn choose_option_named(&self, field: &str, option: &str, starting: bool) -> bool {
         const SCRIPT: &str = r#"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
@@ -535,6 +549,7 @@ if (-not $process -or $process.MainWindowHandle -eq 0) { exit 2 }
 $root = $A::FromHandle($process.MainWindowHandle)
 $named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_FIELD)
 $option = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $env:DELEGO_UI_OPTION)
+if ($env:DELEGO_UI_STARTING -eq "1") { $option = [System.Windows.Automation.Condition]::TrueCondition }
 foreach ($list in @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named))) {
   $expand = $null
   if (-not $list.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) { continue }
@@ -542,6 +557,7 @@ foreach ($list in @($root.FindAll([System.Windows.Automation.TreeScope]::Descend
   $chosen = $false
   for ($i = 0; $i -lt 20 -and -not $chosen; $i++) {
     foreach ($found in @($list.FindAll([System.Windows.Automation.TreeScope]::Descendants, $option))) {
+      if (-not $found.Current.Name.StartsWith($env:DELEGO_UI_OPTION, [StringComparison]::Ordinal)) { continue }
       $item = $null
       if ($found.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$item)) {
         $item.Select()
@@ -563,6 +579,7 @@ exit 2
             .env("DELEGO_UI_PID", self.0.id().to_string())
             .env("DELEGO_UI_FIELD", field)
             .env("DELEGO_UI_OPTION", option)
+            .env("DELEGO_UI_STARTING", if starting { "1" } else { "0" })
             .status()
             .expect("powershell runs")
             .success()
@@ -4058,4 +4075,310 @@ fn t87_proposals_are_confirmed_in_batches_in_the_window() {
         suppliers.iter().all(|entity| entity["merged"] == json!([])),
         "{suppliers:?}"
     );
+}
+
+/// The files the source test reads: a folder of a company's repository at its first commit.
+fn company_files() -> Vec<delego_tools::connectors::FakeChange> {
+    [
+        ("docs/policy.md", "# Policy\n\nEvery invoice is approved.\n"),
+        ("docs/notes.md", "FreightDesk runs on HFX-APP01.\n"),
+        (
+            "docs/servers.csv",
+            "server,supplier\nHFX-APP01,Nordvik Hosting\n",
+        ),
+        ("elsewhere.md", "Not in the folder.\n"),
+    ]
+    .into_iter()
+    .map(|(path, text)| repository_file(path, text))
+    .collect()
+}
+
+fn repository_file(path: &str, text: &str) -> delego_tools::connectors::FakeChange {
+    delego_tools::connectors::FakeChange::Write {
+        path: path.to_string(),
+        mode: "100644".to_string(),
+        bytes: text.as_bytes().to_vec(),
+    }
+}
+
+/// M9 T9.9 (gate Q27's part) in the real window: a source is added only in the native
+/// confirmation, synced, and removed in Connections → Sources, against the fake repository.
+/// What a sync changed is shown there and in Library → Documents by its source and path; the
+/// table it changed waits in Library → Knowledge with the relations it was imported with, and is
+/// imported again; a plan starts over the documents of the sync chosen for it; removing the
+/// source marks its documents and writes nothing to the repository.
+#[test]
+fn t99_a_source_is_added_synced_and_removed_in_the_window() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "sources");
+    let token = format!("ui-sources-token-{}", std::process::id());
+    let remote = fake_repository(&token);
+    remote.commit(&company_files());
+    let api = remote.base_url();
+    let _core = Core::start_with_env(&dir, &[("DELEGO_DEV_REPOSITORY_API", &api)]);
+    let connector = answered(&dir, &["account", "list"])["connectors"][0]["connector"]
+        .as_str()
+        .expect("connector")
+        .to_string();
+    let account = format!("ui-sources-{}", std::process::id());
+    let added = answered(
+        &dir,
+        &[
+            "account",
+            "add",
+            &account,
+            "--connector",
+            &connector,
+            "--destination",
+            "owner/repository",
+        ],
+    );
+    let credential = added["account"]["credential_ref"]
+        .as_str()
+        .expect("token name")
+        .to_string();
+    let _token = TestToken::store(&credential, &token);
+    let schema = repository().join("fixtures").join("w5").join("schema.json");
+    let schema = answered(
+        &dir,
+        &["knowledge", "schema", "add", schema.to_str().expect("path")],
+    )["schema"]["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    answered(&dir, &["knowledge", "schema", "enable", &schema]);
+
+    // Added only in the native confirmation: "Not now" adds nothing and reads nothing.
+    let window = Desktop::open(&desktop, &dir);
+    window.open_place("Connections", "the Sources tab", || {
+        window.select_tab("Sources")
+    });
+    window.wait_for(&["No source yet.".to_string()]);
+    window.press_when_shown(MAIN_WINDOW, "Add a source\u{2026}");
+    window.when_shown("the source's name", || {
+        window.fill("Source name", "Company")
+    });
+    window.when_shown("the folder", || window.fill("Folder", "docs"));
+    window.when_shown("the class", || {
+        window.choose_option_starting("Data class of its documents", "Internal (INTERNAL)")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Add the source\u{2026}");
+    window.when_shown("the confirmation", || {
+        window.press(CHANGE_CONFIRMATION, NOT_NOW)
+    });
+    window.wait_for(&[
+        "Not added: the change was not confirmed in the native window; nothing was changed"
+            .to_string(),
+    ]);
+    assert_eq!(answered(&dir, &["source", "list"])["sources"], json!([]));
+    assert_eq!(remote.requests().len(), 0, "nothing was read");
+    window.press_when_shown(MAIN_WINDOW, "Add the source\u{2026}");
+    window.confirm_change("Add Company");
+    let ended = |number: u64| {
+        until_ctl(&dir, &["source", "list"], |body| {
+            let source = &body["sources"][0];
+            (source["last_sync"]["number"] == number && source["last_sync"]["status"] == "COMPLETE")
+                .then(|| source.clone())
+        })
+    };
+    let source = ended(1);
+    assert_eq!(source["folder"], "docs", "{source}");
+    assert_eq!(source["data_class"], "INTERNAL", "{source}");
+    window.wait_for(&[
+        "Added Company. Its first sync started.".to_string(),
+        "owner/repository, branch main, folder docs".to_string(),
+    ]);
+    line_shown(&window, "the first sync", |line| {
+        line.starts_with("Sync 1: 3 new (")
+    });
+
+    // The table's relations are imported once; then the folder changes and is synced again.
+    let source_id = source["sync_source_id"]
+        .as_str()
+        .expect("source")
+        .to_string();
+    let shown = answered(&dir, &["source", "show", &source_id]);
+    let table = shown["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .find(|change| change["path"] == "servers.csv")
+        .and_then(|change| change["source_id"].as_str())
+        .expect("the table")
+        .to_string();
+    let maps = dir.join("supplied-by.map.json");
+    std::fs::write(
+        &maps,
+        json!({"maps": [{
+            "from": {"column": "server", "kind": "SERVER"},
+            "to": {"column": "supplier", "kind": "SUPPLIER"},
+            "relation": "SUPPLIED_BY",
+        }]})
+        .to_string(),
+    )
+    .expect("maps");
+    answered(
+        &dir,
+        &["knowledge", "import", &table, maps.to_str().expect("path")],
+    );
+    remote.commit(&[
+        repository_file(
+            "docs/servers.csv",
+            "server,supplier\nHFX-APP01,Nordvik Hosting\nHFX-APP02,Nordvik Hosting\n",
+        ),
+        repository_file("docs/contracts.md", "Acme's contract ends in 2027.\n"),
+        delego_tools::connectors::FakeChange::Delete("docs/notes.md".to_string()),
+    ]);
+    window.press_when_shown(MAIN_WINDOW, "Sync Company now");
+    ended(2);
+    line_shown(&window, "the second sync", |line| {
+        line.starts_with("Sync 2: 1 new, 1 changed, 1 removed (")
+    });
+    window.press_when_shown(MAIN_WINDOW, "What the last sync of Company changed");
+    window.wait_for(&[
+        "3 documents now, and 1 removed.".to_string(),
+        "contracts.md: new".to_string(),
+        "servers.csv: changed, now version 2".to_string(),
+        "notes.md: removed, no longer in its source".to_string(),
+    ]);
+
+    // Library → Documents names each one's source and path, and marks the removed one.
+    window.open_place("Library", "the Documents tab", || {
+        window.select_tab("Documents")
+    });
+    // A row's first cell is one line of the accessibility tree: what a screen reader says.
+    line_shown(&window, "the changed document", |line| {
+        line.starts_with("servers.csv ")
+            && line.contains("Synced from the source Company: servers.csv \u{b7} not verified")
+    });
+    line_shown(&window, "the removed document", |line| {
+        line.starts_with("notes.md ")
+            && line.contains("Removed: no longer in its source (")
+            && line.contains("Synced from the source Company: notes.md \u{b7} not verified")
+    });
+    assert!(
+        !window.text().contains("Added through the inbox"),
+        "a synced document is never said to come through the inbox"
+    );
+
+    // Library → Knowledge: the changed table waits with the relations it was imported with.
+    window.when_shown("the Knowledge tab", || window.select_tab("Knowledge"));
+    window.wait_for(&[
+        "Tables changed since you imported them".to_string(),
+        "Imported last as version 1, with: SERVER in column server SUPPLIED_BY SUPPLIER in \
+         column supplier"
+            .to_string(),
+        "Synced from the source Company (servers.csv): content Delego cannot vouch for".to_string(),
+        // The relation the first import made, in Core's tier, waits for a look too.
+        "Rests on row 2 of servers.csv, version 1, of the source Company".to_string(),
+        "Newer since: servers.csv, version 2, of the source Company".to_string(),
+        "As a document states it \u{b7} INTERNAL".to_string(),
+    ]);
+    window.press_when_shown(MAIN_WINDOW, "Preview servers.csv, version 2");
+    let import = "Import servers.csv, version 2\u{2026}";
+    window.press_when_shown(MAIN_WINDOW, import);
+    window.confirm_change("Import");
+    until_ctl(&dir, &["knowledge", "review"], |body| {
+        (body["imports"] == json!([])).then_some(())
+    });
+    assert_eq!(knowledge_relations(&dir).len(), 2);
+
+    // Workflows: a plan over what a sync changed starts with the sync the person chooses.
+    let plan_file = dir.join("plan.json");
+    std::fs::write(
+        &plan_file,
+        json!({
+            "name": "Read what changed",
+            "steps": [{
+                "key": "read", "agent_id": "delego/investigator",
+                "goal": "Read the document your item names.",
+                "config": {"data_class": "INTERNAL",
+                           "budgets": {"model_calls": 2, "tool_calls": 2, "total_tokens": 100000,
+                                       "max_output_tokens": 2000, "model_attempts": 1},
+                           "model_script": [{"text": "Read."}]},
+                "fan_out": {"items": [], "max_items": 4, "from_sync": true}
+            }],
+            "limits": {"model_calls": 20, "total_tokens": 900000, "rework_rounds": 0,
+                       "deadline_ms": 3600000}
+        })
+        .to_string(),
+    )
+    .expect("plan");
+    let plan =
+        answered(&dir, &["plan", "add", plan_file.to_str().expect("path")])["plan"]["plan_id"]
+            .as_str()
+            .expect("plan")
+            .to_string();
+    let sync = answered(&dir, &["source", "show", &source_id])["syncs"][0]["sync_id"]
+        .as_str()
+        .expect("sync")
+        .to_string();
+    window.open_place("Workflows", "the plan's source", || {
+        window.choose_option("Source to take documents from", "Company")
+    });
+    window.when_shown("the sync to take documents from", || {
+        window.choose_option_starting(
+            "Sync to take documents from",
+            "Sync 2: 1 new, 1 changed, 1 removed (",
+        )
+    });
+    window.press_when_shown(
+        MAIN_WINDOW,
+        "Approve and run \u{201c}Read what changed\u{201d}\u{2026}",
+    );
+    window.confirm_change("Run the plan");
+    let run = until_ctl(&dir, &["plan", "show", &plan], |body| {
+        let run = body["runs"].get(0)?.clone();
+        ["SUCCEEDED", "WAITING", "STOPPED"]
+            .contains(&run["status"].as_str().unwrap_or(""))
+            .then_some(run)
+    });
+    assert_eq!(run["approved_by"], "desktop (native confirmation)", "{run}");
+    let run_id = run["plan_run_id"].as_str().expect("plan run").to_string();
+    let detail = answered(&dir, &["plan", "detail", &run_id]);
+    let items = detail["run"]["steps"][0]["items"]
+        .as_array()
+        .expect("items");
+    let given: Vec<(bool, &str)> = items
+        .iter()
+        .map(|item| {
+            let text = item["text"].as_str().expect("item");
+            (
+                item["added_by"] == format!("sync:{sync}"),
+                text.split(", source_id").next().expect("the document"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        given,
+        [
+            (true, "Document `contracts.md`, version 1"),
+            (true, "Document `servers.csv`, version 2"),
+        ],
+        "{detail}"
+    );
+
+    // Removed: its documents are marked, and nothing was ever written to the repository.
+    window.open_place("Connections", "the Sources tab", || {
+        window.select_tab("Sources")
+    });
+    window.press_when_shown(MAIN_WINDOW, "Remove Company\u{2026}");
+    window.press_when_shown(MAIN_WINDOW, "Remove the source");
+    window.wait_for(&[
+        "Removed Company: its 3 documents are marked as removed, and Delego reads the \
+         repository for it no more."
+            .to_string(),
+        "No source yet.".to_string(),
+    ]);
+    assert_eq!(answered(&dir, &["source", "list"])["sources"], json!([]));
+    let documents = answered(&dir, &["document", "list"]);
+    for document in documents["documents"].as_array().expect("documents") {
+        assert_eq!(document["synced_from"]["source"], "Company", "{document}");
+        assert!(document["removed"]["reason"].is_string(), "{document}");
+    }
+    for request in remote.requests() {
+        assert_eq!(request.method, "GET", "{}", request.path);
+    }
 }

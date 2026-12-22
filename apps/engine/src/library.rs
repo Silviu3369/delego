@@ -17,14 +17,15 @@
 //!   a run reads it.
 //! - Each change is recorded as an event in the workspace's stream.
 
+use crate::sources::SourceNames;
 use delego_artifacts::store::{ContentStore, DocumentFile, Kind, ingest_file};
 use delego_domain::Locality;
 use delego_domain::{DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::record_workspace_event;
 use delego_protocol::{
-    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentListing, DocumentView,
-    ErrorCode, InboxAdd, InboxAdded, Message, SkillEnable, SkillEnabled, SkillImport,
-    SkillImported, SkillListing, SkillView,
+    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentListing,
+    DocumentRemovedView, DocumentView, ErrorCode, InboxAdd, InboxAdded, Message, SkillEnable,
+    SkillEnabled, SkillImport, SkillImported, SkillListing, SkillView,
 };
 use delego_retrieval::index_source;
 use delego_runtime::{RunConfig, SkillFilePin, SkillPin};
@@ -265,14 +266,19 @@ pub fn add_to_inbox(
 }
 
 /// The workspace's documents, each once at its latest version, newest first (T3.7). A document
-/// is named by its file name only; the folder it came from stays in Core.
+/// is named by its file name only; the folder it came from stays in Core. A synced one names its
+/// source and its path there (M9 T9.9), and one removed from its source is listed as removed.
 pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {
     let reader = database.reader().map_err(internal)?;
     let mut statement = reader
         .prepare(
             "SELECT s.id, s.origin, s.version, s.data_class, s.media_type, s.size, s.taint,
-                    s.fetched_at, (SELECT COUNT(*) FROM passages p WHERE p.source_id = s.id)
+                    s.fetched_at, (SELECT COUNT(*) FROM passages p WHERE p.source_id = s.id),
+                    d.reason, d.removed_at
              FROM sources s
+             LEFT JOIN document_removals d
+               ON d.workspace_id = s.workspace_id AND d.origin = s.origin
+              AND d.returned_at IS NULL
              WHERE s.workspace_id = ?1
                AND s.version = (SELECT MAX(t.version) FROM sources t
                                 WHERE t.workspace_id = s.workspace_id AND t.origin = s.origin)
@@ -291,12 +297,20 @@ pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Mes
                 taint: r.get(6)?,
                 fetched_at: r.get(7)?,
                 passages: r.get(8)?,
+                removed_reason: r.get(9)?,
+                removed_at: r.get(10)?,
             })
         })
         .map_err(internal)?;
+    let mut names = SourceNames::new(&reader, workspace);
     let mut documents = Vec::new();
     for row in rows {
         let row = row.map_err(internal)?;
+        let synced_from = names.synced_from(&row.origin)?;
+        let removed = row
+            .removed_reason
+            .zip(row.removed_at)
+            .map(|(reason, at_ms)| DocumentRemovedView { reason, at_ms });
         documents.push(DocumentView {
             name: file_name(&row.origin),
             source_id: row.source_id,
@@ -306,7 +320,9 @@ pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Mes
             media_type: row.media_type,
             bytes: u64::try_from(row.size).unwrap_or(0),
             added_at_ms: row.fetched_at,
-            from_inbox: row.taint == 1,
+            from_inbox: row.taint == 1 && synced_from.is_none(),
+            synced_from,
+            removed,
         });
     }
     Ok(Message::DocumentListing(DocumentListing { documents }))
@@ -323,6 +339,8 @@ struct DocumentRow {
     taint: i64,
     fetched_at: i64,
     passages: i64,
+    removed_reason: Option<String>,
+    removed_at: Option<i64>,
 }
 
 /// The file name of a source's origin (`file:<path>`), without its folder.

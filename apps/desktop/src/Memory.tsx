@@ -3,7 +3,7 @@ import { useState } from "react";
 import { call, type MemoryItemView, type PassageText } from "./core";
 import { usePolled } from "./poll";
 import { Facts, Glyph, Pill, Untrusted, type Tone } from "./ui";
-import { describe, localTime, removalWords } from "./words";
+import { describe, localTime, passageFrom, removalWords } from "./words";
 
 // M5 T5.8 (ux.md §4.7): Library → Memory. A model only proposes a fact, with the passages it
 // rests on and the task that proposed it; the person keeps it (for no end, or for a while),
@@ -139,7 +139,7 @@ function FactCard({
       ))}
       {passage && (
         <blockquote className="quote">
-          <p className="small muted">{`From ${passage.name} (version ${passage.version}), passage ${passage.passage}:`}</p>
+          <p className="small muted">{`${passageFrom(passage)}:`}</p>
           <p>{passage.text}</p>
         </blockquote>
       )}

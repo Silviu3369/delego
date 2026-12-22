@@ -12,7 +12,7 @@ import { DelegoCard, Facts, Glyph, Meter, ModelText, Pill, Untrusted } from "./u
 import { RelatedCard } from "./Related";
 import { connectionText, reportOf, stepsOf, usageOf, useRun, type Step } from "./useRun";
 import { useWatchlist } from "./Watchlist";
-import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
+import { EFFECT, TERMINAL, dataClassText, describe, eventWithKind, passageFrom, stateWords, statusText, stepName, stepStatusText, waitingText } from "./words";
 
 // M3 T3.6, T3.6a: a run, on the task page of ux.md §4.3: goal, state, what it was given, the
 // limits used, live steps, approvals, the report with clickable citations, the code check,
@@ -233,7 +233,7 @@ export function OutputView({ artifactId }: { artifactId: string }) {
         {passageProblem && <p role="alert">{`The passage could not be read: ${passageProblem}`}</p>}
         {passage && (
           <blockquote className="quote">
-            <p className="small muted">{`From ${passage.name} (version ${passage.version}), passage ${passage.passage}:`}</p>
+            <p className="small muted">{`${passageFrom(passage)}:`}</p>
             <p className="plain">{passage.text}</p>
           </blockquote>
         )}

@@ -79,6 +79,14 @@ describe("related items' words", () => {
     expect(itemText(item("PLAN_RUN", "p1", { by_agent: true, status: "SUCCEEDED" }))).toBe("A run of a plan an agent proposed (succeeded)");
   });
 
+  // M9 T9.9: a synced document names its source and its path there, never the inbox.
+  it("name a synced document by its source, as content Delego cannot vouch for", () => {
+    const document = { kind: "DOCUMENT" as const, id: "d", name: "policy.md", version: "2", by_agent: false, from_inbox: false };
+    expect(itemText({ ...document, synced_from: { source: "Company", path: "archive/policy.md" } })).toBe("policy.md, version 2, of the source Company (archive/policy.md): content Delego cannot vouch for");
+    expect(itemText({ ...document, from_inbox: true })).toBe("policy.md, version 2, added through the inbox: content Delego cannot vouch for");
+    expect(itemText(document)).toBe("policy.md, version 2");
+  });
+
   it("say each relation from the side of the item nearer the start, keeping retrieved, given and cited apart", () => {
     expect(relationLabel("RETRIEVED", true)).toBe("Documents it retrieved");
     expect(relationLabel("RETRIEVED", false)).toBe("Tasks that retrieved it");

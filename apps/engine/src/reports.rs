@@ -152,6 +152,7 @@ pub fn passage_text(
         version,
         passage: get.passage,
         name: file_name(&origin),
+        synced_from: crate::sources::synced_from(&reader, workspace, &origin)?,
         text,
     }))
 }

@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1, T9.3, T9.4, T9.5, T9.6, T9.7 and T9.8 done** (21 Dec 2026); next T9.2, after 22 Dec 2026, then T9.9. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1 and T9.3 to T9.9 done** (22 Dec 2026); next T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC), then T9.10. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -627,6 +627,35 @@ The two end-to-end tests written after their code (`q27_a_synced_table_waits_wit
 - **The UI suite.** A window test adds a source on the fake server, syncs, sees a change marked and the preview waiting, and removes the source.
 
 Done when: the window's test passes in the UI suite.
+
+### T9.9 record
+
+Built on 22 Dec 2026, before T9.2: it adds no dependency, and T9.2 waits for serde's release to be two weeks old.
+
+**What was built:**
+- **Documents name their source** (T9.7's and T9.8's reviews). `DocumentView`, `RelatedItemView`, `KnowledgeDocumentView` and `PassageText` say where a synced document comes from (`synced_from`: the source and the path), and `DocumentView` says when and why one was removed (`removed`). `from_inbox` is now said only of a document of the inbox: Library and Related called a synced one "added through the inbox".
+- **The shell's commands** `source_list`, `source_get`, `source_sync` and `source_remove`, each by the source's id only. `source_add` takes either a folder or `whole_repository: true`, never an empty folder; the native confirmation says "none chosen: the whole repository" and "the whole of this branch". Where a native confirmation names a document version, a synced one names its source and path.
+- **Connections → Sources**, **Library → Documents**, and wherever a document version is named: as `ux.md` §4.6 and §4.7 say.
+- **Workflows:** a fan-out step over a sync, and the sync chosen when its plan starts (§4.5). A routine that syncs, made with `ctl`, was drawn with an empty agent and task; it is now shown by its source.
+
+**Found by the window's test: text a screen reader was not given.** Windows' accessibility tree leaves out a quote inside a table's cell, and text that is directly in a list row with a name of its own. So a screen reader did not say that a document in Library is not verified (since T3.7, for the inbox), nor a relation's "Proposed by a task's model … · not verified" in Library → Knowledge (since M8 T8.7), nor what a waiting table was imported with (T9.8). The marking in a cell is now no quote (`UntrustedMark`), and each text of a named row is a paragraph; the window's test reads them from that tree.
+
+**Gate tests changed,** both to say more:
+- `q27_a_source_added_through_ctl_syncs_its_folder_into_documents` expected a synced document to say `from_inbox: true`. It now expects `false` with its source and path, and reads from the database that each one is still untrusted.
+- `q27_a_synced_table_waits_with_its_saved_maps_and_its_removal_needs_a_look` compares a document's whole answer, which now has `synced_from`.
+- Q8's lists of commands and valid arguments have the four new commands.
+
+**The tests,** Core's and the shell's written first and seen failing:
+- through `ctl`: `q27_a_synced_document_names_its_source_and_a_removed_one_says_so`;
+- the shell: `a_whole_repository_is_chosen_in_words_never_by_an_empty_folder`, `a_source_is_listed_read_synced_and_removed_by_its_id_only`, `a_decisions_confirmation_names_the_source_and_path_of_synced_documents`;
+- the window's fast tests: `sources.test.tsx` and `workflowsSync.test.tsx` (new), and additions to `plans.test.tsx`, `related.test.tsx` and `knowledge.test.tsx`;
+- **the real window:** `t99_a_source_is_added_synced_and_removed_in_the_window`, against the fake repository. "Not now" adds nothing and sends no request; confirmed, the folder is synced. Its table is imported (through `ctl`), then the repository changes: "Sync now" shows one new, one changed and one removed document; Library → Documents names their source and marks the removed one; Library → Knowledge has the changed table waiting with its maps, previewed and imported from there. A plan starts over the sync chosen in Workflows, with exactly the two documents it added or changed; the source is removed, its documents marked. Every request the repository received was a `GET`.
+
+**Broken on purpose:** 38 rules, one at a time: 28 of the window's, 10 of Core's and the shell's. 37 were caught at once. One was not, a table removed from its source offered for import (Core refuses it): `knowledge.test.tsx` now has it.
+
+**No independent review:** the change touches none of the crates that need one (`delego-policy`, `delego-tools`, `delego-ledger`, `delego-win`, `delego-package`). Core still refuses what it refused, and a source is still added, and a plan started, only in the native confirmation.
+
+**Left:** making a routine that syncs from the window. It is not in this task's list; `ctl routine add` makes one, and the window enables, shows and pauses it.
 
 ## T9.10 — W6, the gate's workload
 

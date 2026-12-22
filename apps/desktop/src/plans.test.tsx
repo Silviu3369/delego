@@ -302,6 +302,21 @@ describe("a fan-out", () => {
     expect("fan_out" in definition.steps[1]).toBe(false);
   });
 
+  // M9 T9.9: its items are a sync's documents, named when the plan starts; the form gives none.
+  it("is written by the form over what a sync changed, and shown so", () => {
+    const agents = [...AGENTS.values()];
+    const steps: StepDraft[] = [
+      { key: "map", agentId: "delego/investigator", goal: "Map it.", waitsFor: [], coordinates: [], inputs: [], output: "", dataClass: "INTERNAL", items: "left over", fromSync: true, maxItems: 12 },
+    ];
+    const definition = planDefinition("What changed", steps, agents, undefined, PLAN.limits);
+    expect(definition.steps[0].fan_out).toEqual({ items: [], max_items: 12, from_sync: true });
+    render(<PlanSteps plan={{ ...PLAN, steps: [{ ...PLAN.steps[0], fan_out: { items: [], max_items: 12, from_sync: true } }], origin: { by: "PLANNER", run_id: "r", created_at_ms: 1 } as PlanView["origin"] }} agents={AGENTS} />);
+    const list = screen.getByRole("list", { name: /^The steps of/ });
+    expect(list.textContent).toContain("Once for each document a sync added, changed or brought back (at most 12), at most 3 at once. You choose the sync when you start the plan");
+    // It has no items of anyone's: none is quoted as a model's.
+    expect(list.textContent).not.toContain("its items, written by");
+  });
+
   // M8 T8.9: a fan-out whose runs write no file (W5's proposals) owns no output.
   it("owns no output when its output path is left empty", () => {
     const agents = [...AGENTS.values()];
@@ -808,6 +823,9 @@ describe("changing a plan", () => {
     expect(draft.steps[0].items).toBe("March\nApril");
     expect(draft.steps[0].maxItems).toBe(4);
     expect(planDefinition(draft.name, draft.steps, agents, draft.model, draft.limits).steps[0].fan_out).toEqual({ items: ["March", "April"], max_items: 4 });
+    // M9 T9.9: one over a sync stays one over a sync.
+    const synced = draftOf({ ...EDITABLE, steps: [{ ...EDITABLE.steps[0], fan_out: { items: [], max_items: 9, from_sync: true } }] });
+    expect(planDefinition(synced.name, synced.steps, agents, synced.model, synced.limits).steps[0].fan_out).toEqual({ items: [], max_items: 9, from_sync: true });
     const publishing = { ...EDITABLE.steps[0], config: { ...EDITABLE.steps[0].config, connections: { "repository.publish": { connection_id: "acc-1" } } } };
     expect(draftOf({ ...EDITABLE, steps: [publishing] }).steps[0].accounts).toEqual({ "repository.publish": "acc-1" });
   });

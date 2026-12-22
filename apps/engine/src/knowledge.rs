@@ -18,6 +18,7 @@
 //!   (`relations.rs`), and the ledger never records anything `SECRET` (ADR-035, 5).
 //! - Names as their sources state them: words from documents, which a window shows as data.
 
+use crate::sources::synced_from;
 use delego_artifacts::store::{ContentStore, Kind};
 use delego_domain::{DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::{
@@ -34,7 +35,7 @@ use delego_protocol::{
     KnowledgeRelationKindView, KnowledgeRelationList, KnowledgeRelationListing,
     KnowledgeRelationShow, KnowledgeRelationShown, KnowledgeRelationView, KnowledgeSchemaAdd,
     KnowledgeSchemaAdded, KnowledgeSchemaEnable, KnowledgeSchemaListing, KnowledgeSchemaView,
-    KnowledgeSourceView, KnowledgeSyncedFromView, Message,
+    KnowledgeSourceView, Message, SyncedFromView,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
@@ -416,40 +417,13 @@ fn map_view(map: &ImportMap) -> KnowledgeImportMap {
     }
 }
 
-/// Where a synced document comes from (M9 T9.8): its source's name and its path there; `None`
-/// for a document added by hand or through the inbox. A source removed from Delego is still
-/// named, as its record is kept.
-pub(crate) fn synced_from(
-    reader: &Connection,
-    workspace: WorkspaceId,
-    origin: &str,
-) -> Result<Option<KnowledgeSyncedFromView>, Refusal> {
-    let Some(synced) = origin.strip_prefix("sync:") else {
-        return Ok(None);
-    };
-    let (source, path) = synced.split_once('/').unwrap_or(("", synced));
-    let name = ledger::sync_sources::sync_source(reader, workspace, source)
-        .map_err(internal)?
-        .map_or_else(
-            || "a source no longer known".to_string(),
-            |record| record.name,
-        );
-    Ok(Some(KnowledgeSyncedFromView {
-        source: name,
-        path: path.to_string(),
-    }))
-}
-
 /// A document's file name, from its recorded origin (`file:<path>`): a window is shown no path.
 pub(crate) fn file_name(origin: &str) -> String {
     let path = origin.strip_prefix("file:").unwrap_or(origin);
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }
 
-fn plan_view(
-    plan: &ImportPlan,
-    synced: Option<KnowledgeSyncedFromView>,
-) -> KnowledgeImportPlanView {
+fn plan_view(plan: &ImportPlan, synced: Option<SyncedFromView>) -> KnowledgeImportPlanView {
     let line = |line: &ledger::ImportLine| KnowledgeImportLineView {
         kind: line.kind.clone(),
         from: line.from.clone(),

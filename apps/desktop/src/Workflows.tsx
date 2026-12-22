@@ -1,9 +1,10 @@
 import { CalendarClock } from "lucide-react";
 import { useState } from "react";
 import { useModels } from "./Assign";
-import { call, type CoreAgent, type FiringView, type RoutineView } from "./core";
+import { call, type CoreAgent, type FiringView, type RoutineView, type SourceShown } from "./core";
 import { PlansPart } from "./Plans";
 import { usePolled } from "./poll";
+import { placeWords } from "./Sources";
 import { Facts, Glyph, PageHead, Pill, type Tone } from "./ui";
 import { dataClassText, describe, effectText, localitiesText } from "./words";
 
@@ -55,7 +56,7 @@ export function statusWords(status: string): { words: string; tone: Tone } {
  * A firing's outcome in words, with Core's reason where it has one: why a firing was missed
  * (sixteenth independent review, 1 Dec 2026: never a cause Delego does not know).
  */
-export function outcomeWords(firing: Pick<FiringView, "outcome" | "reason">): { words: string; tone: Tone } {
+export function outcomeWords(firing: Pick<FiringView, "outcome" | "reason">, syncs = false): { words: string; tone: Tone } {
   switch (firing.outcome) {
     case "ON_TIME":
       return { words: "Ran on time", tone: "ok" };
@@ -64,7 +65,7 @@ export function outcomeWords(firing: Pick<FiringView, "outcome" | "reason">): { 
     case "MISSED":
       return { words: `Missed: ${firing.reason ?? "not decided in time"}`, tone: "plain" };
     case "OVERLAP":
-      return { words: "Skipped: its previous task was still running", tone: "plain" };
+      return { words: syncs ? "Skipped: its source was still syncing" : "Skipped: its previous task was still running", tone: "plain" };
     case "NOTHING_NEW":
       return { words: "Nothing new in the inbox: no task", tone: "plain" };
     default:
@@ -108,7 +109,7 @@ function definitionOf(routine: RoutineView): Record<string, unknown> {
   };
 }
 
-function Firings({ routineId, zone, onOpenRun }: { routineId: string; zone: string; onOpenRun: (runId: string) => void }) {
+function Firings({ routineId, zone, syncs, onOpenRun }: { routineId: string; zone: string; syncs: boolean; onOpenRun: (runId: string) => void }) {
   const shown = usePolled<{ firings: FiringView[] }>("routine_get", { routine_id: routineId });
   const firings = (shown.value?.firings ?? []).slice(0, 10);
   if (shown.problem) {
@@ -120,13 +121,14 @@ function Firings({ routineId, zone, onOpenRun }: { routineId: string; zone: stri
   return (
     <div className="stack" role="group" aria-label="Its firings, newest first">
       {firings.map((firing) => {
-        const outcome = outcomeWords(firing);
+        const outcome = outcomeWords(firing, syncs);
         const when = zoned(firing.scheduled_at_ms, zone);
         const run = firing.runs[firing.runs.length - 1];
         return (
           <section key={`${firing.version}-${firing.scheduled_at_ms}`} className="row firing" aria-label={`Firing of ${firing.local_time}`}>
             <span className="small grow">{when}</span>
             <Pill tone={outcome.tone}>{outcome.words}</Pill>
+            {firing.sync_id && <span className="small">It began a sync: see the source in Connections, Sources.</span>}
             {firing.inputs.length > 0 && <span className="small">{`Read ${firing.inputs.join(", ")}`}</span>}
             {firing.runs.length > 1 && <span className="small">{`Tried ${firing.runs.length} times`}</span>}
             {firingNote(firing) && (
@@ -142,6 +144,21 @@ function Firings({ routineId, zone, onOpenRun }: { routineId: string; zone: stri
         );
       })}
     </div>
+  );
+}
+
+/** What a routine that syncs a source does (M9 T9.7, T9.9): it has no agent, task or model. */
+function SyncedSource({ sourceId }: { sourceId: string }) {
+  const read = usePolled<SourceShown>("source_get", { sync_source_id: sourceId });
+  const source = read.value?.source;
+  return (
+    <Facts
+      rows={[
+        ["Syncs", source ? `the source ${source.name}: ${placeWords(source)}${source.removed_at_ms !== undefined ? "; removed from Delego" : ""}` : read.problem ? `a source that could not be read: ${read.problem}` : "reading its source…"],
+        ["What it may do", "Only reads: Delego reads the source and keeps what changed as documents. No agent and no model takes part."],
+        ...(source ? ([["Data", dataClassText(source.data_class)]] as [string, string][]) : []),
+      ]}
+    />
   );
 }
 
@@ -180,7 +197,9 @@ function RoutineCard({
     recorded.length > 0
       ? recorded.map((tool) => `${tool.tool_id}: ${effectText(tool.class)}${tool.egress ? `, leaves this computer${tool.destination ? ` for ${tool.destination}` : ""}` : ""}`).join("; ")
       : "none recorded: write it again to run it";
-  const model = shown.config.model as { provider: string; model: string } | undefined;
+  // M9 T9.7: a routine that syncs a source has no agent, and its config is empty.
+  const syncs = shown.sync_source_id !== undefined;
+  const model = syncs ? undefined : (shown.config.model as { provider: string; model: string } | undefined);
   return (
     <section className="card" aria-label={`Routine ${name}`}>
       <div className="model-head">
@@ -194,18 +213,23 @@ function RoutineCard({
         rows={[
           ["When", triggerWords(shown)],
           ...(shown.status === "ENABLED" && shown.next_firing_ms !== null ? ([["Next", zoned(shown.next_firing_ms, shown.time_zone)]] as [string, string][]) : []),
-          ["Agent", `${agent?.name ?? shown.agent_id}, version ${shown.agent_version}`],
-          ["What it may do", tools],
-          ["Task", shown.goal],
-          ["Model", model ? `${model.model} of ${model.provider}` : "the agent's"],
-          ["Data", dataClassText((shown.config.data_class as string | undefined) ?? null)],
+          ...(syncs
+            ? []
+            : ([
+                ["Agent", `${agent?.name ?? shown.agent_id}, version ${shown.agent_version}`],
+                ["What it may do", tools],
+                ["Task", shown.goal],
+                ["Model", model ? `${model.model} of ${model.provider}` : "the agent's"],
+                ["Data", dataClassText((shown.config.data_class as string | undefined) ?? null)],
+              ] as [string, string][])),
           ...(shown.inbox ? ([["Inbox", "Reads the files new in the inbox since it last looked (up to 20); when nothing is new, no task."]] as [string, string][]) : []),
           ["When it cannot run at its time", missedWords(shown.missed)],
-          ["If a task fails", retryWords(shown.retries)],
+          syncs ? ["If a sync fails", "It is not tried again; the next firing syncs again."] : ["If a task fails", retryWords(shown.retries)],
           ...(shown.status_reason ? ([["Why it stopped", shown.status_reason]] as [string, string][]) : []),
           ...(running && latest.version !== running.version ? ([["Newer version", `Version ${latest.version} is a draft: enable it to replace this one.`]] as [string, string][]) : []),
         ]}
       />
+      {shown.sync_source_id !== undefined && <SyncedSource sourceId={shown.sync_source_id} />}
       <div className="row form-foot">
         {latest.status !== "ENABLED" && latest.status !== "NEEDS_REVIEW" && (
           <button
@@ -218,7 +242,7 @@ function RoutineCard({
             Enable…
           </button>
         )}
-        {latest.status === "NEEDS_REVIEW" && (
+        {latest.status === "NEEDS_REVIEW" && !syncs && (
           <button
             type="button"
             className="btn"
@@ -236,7 +260,7 @@ function RoutineCard({
       </div>
       {latest.status !== "ENABLED" && <p className="small muted">Enabling opens a Windows confirmation outside this window; only that confirmation lets it run.</p>}
       {problem && <p role="alert">{problem}</p>}
-      <Firings routineId={shown.routine_id} zone={shown.time_zone} onOpenRun={onOpenRun} />
+      <Firings routineId={shown.routine_id} zone={shown.time_zone} syncs={shown.sync_source_id !== undefined} onOpenRun={onOpenRun} />
     </section>
   );
 }

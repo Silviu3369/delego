@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "DocumentRemovedView": {
+      "additionalProperties": false,
+      "description": "Why and when a synced document was removed (M9 T9.9; ADR-036, 8).",
+      "properties": {
+        "at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "reason": {
+          "description": "`GONE`, `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`, `REFUSED_NAME`, `SAME_BUT_CASE` or\n`SOURCE_REMOVED`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "at_ms"
+      ],
+      "type": "object"
+    },
     "DocumentView": {
       "additionalProperties": false,
       "description": "One document of the workspace, at its latest version (T3.7). It is named by its file name\nonly: no folder of the person's disk reaches a client.",
@@ -35,8 +55,30 @@
           "minimum": 0,
           "type": "integer"
         },
+        "removed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DocumentRemovedView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "No longer in its source (M9 T9.9): nothing reads it any more; its versions stay."
+        },
         "source_id": {
           "type": "string"
+        },
+        "synced_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SyncedFromView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Synced from a source (M9 T9.9), as untrusted as the inbox."
         },
         "version": {
           "format": "uint32",
@@ -54,6 +96,23 @@
         "bytes",
         "added_at_ms",
         "from_inbox"
+      ],
+      "type": "object"
+    },
+    "SyncedFromView": {
+      "additionalProperties": false,
+      "description": "Where a synced document comes from (M9 T9.8): its source's name and its path there, words\nof the person and of the repository.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "path"
       ],
       "type": "object"
     }

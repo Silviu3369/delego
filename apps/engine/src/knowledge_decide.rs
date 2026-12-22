@@ -191,14 +191,16 @@ fn document(
         )
         .optional()
         .map_err(internal)?;
-    Ok(
-        found.map(|(origin, version, data_class)| KnowledgeDocumentView {
-            source_id: source_id.to_string(),
-            name: file_name(&origin),
-            version: u32::try_from(version).unwrap_or(u32::MAX),
-            data_class,
-        }),
-    )
+    let Some((origin, version, data_class)) = found else {
+        return Ok(None);
+    };
+    Ok(Some(KnowledgeDocumentView {
+        source_id: source_id.to_string(),
+        name: file_name(&origin),
+        version: u32::try_from(version).unwrap_or(u32::MAX),
+        data_class,
+        synced_from: crate::sources::synced_from(reader, workspace, &origin)?,
+    }))
 }
 
 fn merge_proposal_view(record: &MergeProposalRecord) -> KnowledgeMergeProposalView {

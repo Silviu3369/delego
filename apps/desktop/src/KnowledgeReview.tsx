@@ -18,7 +18,7 @@ import {
 } from "./core";
 import { usePolled } from "./poll";
 import { Glyph, Pill } from "./ui";
-import { describe, plural, removalWords } from "./words";
+import { describe, passageFrom, plural, removalWords, versionText } from "./words";
 
 // M8 T8.7 (ux.md §4.7; ADR-035, 2, 9, 10 and 12): Library → Knowledge's review. What runs
 // proposed waits for the person's yes, grouped by the document it rests on; the person ticks
@@ -66,7 +66,7 @@ export function relationText(relation: { kind: string; from: string; to: string 
 }
 
 export function documentText(document: KnowledgeDocumentView | undefined): string {
-  return document ? `${document.name}, version ${document.version}` : "a document not shown here";
+  return document ? versionText(document) : "a document not shown here";
 }
 
 /** Where a record rests: "row 12 of servers.csv, version 2" or "passage 3 of it-notes.md, version 1". */
@@ -225,7 +225,7 @@ function Grounds({
       </div>
       {passage && (
         <blockquote className="quote">
-          <p className="small muted">{`From ${passage.name} (version ${passage.version}), passage ${passage.passage}:`}</p>
+          <p className="small muted">{`${passageFrom(passage)}:`}</p>
           <p>{passage.text}</p>
         </blockquote>
       )}
@@ -389,10 +389,11 @@ function RelationItem({
     <li className="row-item stack" aria-label={text}>
       <div className="row">
         {onTick && <input type="checkbox" checked={ticked ?? false} disabled={busy} aria-label={`Choose ${text}`} onChange={(e) => onTick(e.target.checked)} />}
-        <span className="grow">
-          {text}
-          <span className="small muted block">{`${voice} · ${relation.data_class}`}</span>
-        </span>
+        {/* Paragraphs, so that a screen reader is given them besides the row's name (M9 T9.9). */}
+        <div className="grow">
+          <p>{text}</p>
+          <p className="small muted">{`${voice} · ${relation.data_class}`}</p>
+        </div>
         {relation.needs_look && <Pill tone="warn">Needs a look</Pill>}
         {onOpenEntity && (
           <>
@@ -546,10 +547,10 @@ function MergeProposal({
   return (
     <li className="row-item stack" aria-label={`Merge ${title}`}>
       <div className="row">
-        <span className="grow">
-          {`Proposed to be one: ${title}`}
-          <span className="small muted block">{`${tierWords("INFERRED")}${proposal.tainted ? ", which had read content Delego cannot vouch for" : ""} · not verified · ${proposal.data_class}`}</span>
-        </span>
+        <div className="grow">
+          <p>{`Proposed to be one: ${title}`}</p>
+          <p className="small muted">{`${tierWords("INFERRED")}${proposal.tainted ? ", which had read content Delego cannot vouch for" : ""} · not verified · ${proposal.data_class}`}</p>
+        </div>
         {proposal.already_one && <Pill tone="ok">Already one</Pill>}
       </div>
       <Grounds sources={proposal.sources} documents={listing.documents} run={proposal.proposed_by_run} onOpenRun={onOpenRun} />

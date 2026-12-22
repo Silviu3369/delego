@@ -3285,6 +3285,9 @@ pub struct RelatedItemView {
     /// A document added through the inbox: content Delego cannot vouch for.
     #[serde(default)]
     pub from_inbox: bool,
+    /// A document synced from a source (M9 T9.9), as untrusted as the inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_from: Option<SyncedFromView>,
 }
 
 /// One relation of a neighbourhood (M7 T7.13).
@@ -3685,7 +3688,7 @@ pub struct KnowledgeImportPlanView {
     /// Synced from a source (M9 T9.8; T9.7's independent review, finding 4): content Delego
     /// cannot vouch for, as from the inbox; what the import makes from it is marked tainted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub synced_from: Option<KnowledgeSyncedFromView>,
+    pub synced_from: Option<SyncedFromView>,
     pub header: Vec<String>,
     /// Rows of data read.
     pub rows: u32,
@@ -3732,6 +3735,9 @@ pub struct KnowledgeDocumentView {
     pub name: String,
     pub version: u32,
     pub data_class: String,
+    /// Synced from a source (M9 T9.9): two files of one name are told apart by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_from: Option<SyncedFromView>,
 }
 
 /// An entity as a list names it (M8 T8.7): its kind and the first of its names a window may
@@ -3799,7 +3805,7 @@ pub struct KnowledgeReviewListing {
 /// of the person and of the repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct KnowledgeSyncedFromView {
+pub struct SyncedFromView {
     pub source: String,
     pub path: String,
 }
@@ -3819,7 +3825,7 @@ pub struct KnowledgeImportWaitingView {
     /// Added through the inbox: content Delego cannot vouch for.
     pub from_inbox: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub synced_from: Option<KnowledgeSyncedFromView>,
+    pub synced_from: Option<SyncedFromView>,
     /// The version last imported, and the maps the person confirmed it with.
     pub imported_source_id: String,
     pub imported_version: u32,
@@ -5144,6 +5150,23 @@ pub struct DocumentView {
     pub added_at_ms: i64,
     /// Added through the inbox: content Delego cannot vouch for.
     pub from_inbox: bool,
+    /// Synced from a source (M9 T9.9), as untrusted as the inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_from: Option<SyncedFromView>,
+    /// No longer in its source (M9 T9.9): nothing reads it any more; its versions stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<DocumentRemovedView>,
+}
+
+/// Why and when a synced document was removed (M9 T9.9; ADR-036, 8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentRemovedView {
+    /// `GONE`, `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`, `REFUSED_NAME`, `SAME_BUT_CASE` or
+    /// `SOURCE_REMOVED`.
+    pub reason: String,
+    /// Unix milliseconds.
+    pub at_ms: i64,
 }
 
 /// Body of `document.listing`, newest first.
@@ -5309,6 +5332,9 @@ pub struct PassageText {
     pub passage: u32,
     /// The source's file name only, never a full path.
     pub name: String,
+    /// The document was synced from a source (M9 T9.9): its name there and its path in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_from: Option<SyncedFromView>,
     pub text: String,
 }
 
