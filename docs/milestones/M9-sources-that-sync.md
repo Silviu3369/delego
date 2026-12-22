@@ -190,6 +190,11 @@ As at M8's start (T8.1):
 
 Done when: `docs/dependencies.md` records it and `cargo deny check` and `cargo audit` pass.
 
+**Status (22 Dec 2026).** Done, after the milestone's other tasks: serde 1.0.230 was two weeks old at 22:29 UTC. `docs/dependencies.md` records every version taken, each at least two weeks old by crates.io's or npm's own date; no crate and no npm package is new.
+- **serde** is 1.0.230, so `cargo deny check` and `cargo audit` no longer warn of the yanked 1.0.229.
+- **rustls is 0.23.47, not 0.23.48,** which deprecates `ring`, Delego's cryptography for its connections. Replacing it is a decision for M10's planning.
+- **tauri stays at 2.12.7:** the fixes to 2.13.0 are not two weeks old.
+
 ## T9.3 — ADR-036, sources that sync, and their threat review
 
 Accepted by Silviu before any of M9's code. It decides, with facts read from the service's REST documentation and recorded in `sources.md`:
