@@ -182,6 +182,20 @@ fn resolve(
     }
 }
 
+/// A case's goal, each `{{source:<name>}}` in it as the id of that document, as a task or a plan
+/// item names the documents to work on (M9 T9.12).
+fn goal_of(database: &Database, workspace: WorkspaceId, case: &Case) -> String {
+    let mut goal = case.goal.clone();
+    for document in &case.documents {
+        let name = document.origin.trim_start_matches("file:");
+        if let Some(id) = source_id(database, workspace, name) {
+            goal = goal.replace(&format!("{{{{source:{name}}}}}"), &id);
+        }
+    }
+    assert!(!goal.contains("{{source:"), "{}: {goal}", case.id);
+    goal
+}
+
 /// The last `graph.impact` answer of the case's one run, if it made one.
 fn last_impact(database: &Database) -> Option<Value> {
     let reader = database.reader().expect("reader");
@@ -550,7 +564,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         RunSpec {
             workspace,
             owner: "eval".to_string(),
-            goal: case.goal.clone(),
+            goal: goal_of(&database, workspace, case),
             acceptance: Acceptance::default(),
             config,
             deadline_at: None,
@@ -618,9 +632,12 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         )
         .expect("the ledger reads")
     } else if skill.id == PROPOSE_SKILL {
-        let calls = delego_skills::acceptance::proposal_calls(&reader, &run.to_string())
-            .expect("the proposing calls");
-        judge_proposals(&calls, &proposed, &skill.tools)
+        let run = run.to_string();
+        let calls =
+            delego_skills::acceptance::proposal_calls(&reader, &run).expect("the proposing calls");
+        let unsaid =
+            delego_skills::acceptance::documents_left_unsaid(&reader, &run).expect("the documents");
+        judge_proposals(&calls, &unsaid, &proposed, &skill.tools)
     } else {
         judge_output(
             &skill.id,

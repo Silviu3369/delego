@@ -177,12 +177,12 @@ function entity(id: string, kind: string, names: string[], merged: string[] = []
   };
 }
 
-function place() {
+function place(listing = review(), onOpenRun: (run: string) => void = () => {}) {
   calls.answers.set("knowledge_schema_list", { schemas: [SCHEMA] });
   calls.answers.set("document_list", { documents: [] });
-  calls.answers.set("knowledge_review", review());
+  calls.answers.set("knowledge_review", listing);
   calls.answers.set("knowledge_entity_list", { entities: [], more: false });
-  render(<KnowledgePlace onOpenRun={() => {}} />);
+  render(<KnowledgePlace onOpenRun={onOpenRun} />);
 }
 
 function sent(command: string): unknown[] {
@@ -287,6 +287,41 @@ describe("Proposed, waiting for your yes", () => {
     fireEvent.click(within(done).getByRole("button", { name: "Reject the merge of HFX-APP01 and HFX-APP09 (SERVER)" }));
     await screen.findByText("The proposal to merge HFX-APP01 and HFX-APP09 (SERVER) is rejected.");
     expect(sent("knowledge_merge_reject")).toEqual([{ merge_proposal_id: "m2" }]);
+  });
+});
+
+// M9 T9.12: the documents a task said state no relation, apart from the proposals and never as
+// known: a model's word, which only the reading behind it was checked.
+describe("Documents said to state no relation", () => {
+  const RULES: KnowledgeDocumentView = { source_id: "rules-v1", name: "kitchen-rules.md", version: 1, data_class: "INTERNAL" };
+  const said = { source_id: "rules-v1", run_id: "run-7", data_class: "INTERNAL", created_at_ms: 1 };
+
+  it("are listed with the task that said so, as not verified", async () => {
+    const opened: string[] = [];
+    place(review({ no_relations: [said], documents: [NOTES, MORE, SERVERS_V1, SERVERS_V2, RULES] }), (run) => opened.push(run));
+    const group = await screen.findByRole("group", { name: "Said to state no relation: 1 document" });
+    // Closed until the person opens it, beside the proposals that do wait for them.
+    expect(group).toHaveProperty("open", false);
+    expect(within(group).getByText(/Delego checked only that the task read the whole document/)).toBeTruthy();
+    // Each way a document leaves the list is told, another schema among them (independent review).
+    expect(group.textContent).toContain("once a relation or a merge rests on it, once it changes or is removed, or once you enable another schema");
+    const items = within(within(group).getByRole("list", { name: "Documents said to state no relation", hidden: true })).getAllByRole("listitem", { hidden: true });
+    expect(items.length).toBe(1);
+    expect(items[0].textContent).toContain("kitchen-rules.md, version 1");
+    expect(items[0].textContent).toContain("A task's model said so · not verified");
+    fireEvent.click(within(items[0]).getByRole("button", { name: "Open the task that said so of kitchen-rules.md, version 1", hidden: true }));
+    expect(opened).toEqual(["run-7"]);
+    expect(within(group).queryByText(/More than the 500 shown/)).toBeNull();
+  });
+
+  it("say when there are more, and show nothing when there are none", async () => {
+    place(review({ no_relations: [said], no_relations_more: true, documents: [RULES] }));
+    const group = await screen.findByRole("group", { name: "Said to state no relation: more than 1 document" });
+    expect(within(group).getByText("More than the 500 shown.")).toBeTruthy();
+    cleanup();
+    place();
+    await screen.findByRole("region", { name: "From it-notes.md, version 3" });
+    expect(screen.queryByText(/Said to state no relation/)).toBeNull();
   });
 });
 

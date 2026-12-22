@@ -19,8 +19,8 @@ use delego_ledger::{
     ProposedEntity, ProposedMerge, ProposedRelation, RelationStatement, Statement, StreamId, Tier,
     ToolIdentity, activate, add_knowledge_schema, begin_attempt, claim, create_run,
     create_workspace, enable_knowledge_schema, end_attempt, knowledge_entities,
-    knowledge_relations, merge_entities, propose, propose_knowledge, state_entity, state_relation,
-    stream_events, taint,
+    knowledge_none_found_by, knowledge_relations, knowledge_without_relations, merge_entities,
+    propose, propose_knowledge, state_entity, state_relation, stream_events, taint,
 };
 use delego_policy::{Basis, Decision, POLICY_VERSION};
 use delego_storage::Database;
@@ -270,6 +270,30 @@ impl Fixture {
         relations: Vec<ProposedRelation>,
         merges: Vec<ProposedMerge>,
     ) -> Result<ProposalOutcome, LedgerError> {
+        self.propose_and_none_in(run, key, (entities, relations, merges), &[])
+    }
+
+    /// `run` says that no relation is stated in `documents`, and proposes nothing else.
+    fn none_in(
+        &self,
+        run: RunId,
+        key: &str,
+        documents: &[&str],
+    ) -> Result<ProposalOutcome, LedgerError> {
+        self.propose_and_none_in(run, key, (vec![], vec![], vec![]), documents)
+    }
+
+    fn propose_and_none_in(
+        &self,
+        run: RunId,
+        key: &str,
+        (entities, relations, merges): (
+            Vec<ProposedEntity>,
+            Vec<ProposedRelation>,
+            Vec<ProposedMerge>,
+        ),
+        documents: &[&str],
+    ) -> Result<ProposalOutcome, LedgerError> {
         propose_knowledge(
             &self.database,
             KnowledgeProposal {
@@ -279,10 +303,67 @@ impl Fixture {
                 entities,
                 relations,
                 merges,
+                no_relations_in: documents.iter().map(|id| id.to_string()).collect(),
             },
             SystemIds,
             NOW,
         )
+    }
+
+    /// `source.read` returned `source` from `start` to its end.
+    fn read_to_the_end(&self, run: RunId, source: &str, start: u32) {
+        self.tool(
+            run,
+            "source.read",
+            json!({"source_id": source, "start": start, "next": null}),
+        );
+    }
+
+    /// `source.read` answered `run`, asking for `source` from `start`, that nothing is there.
+    fn read_nothing(&self, run: RunId, source: &str, start: u32) {
+        self.tool(
+            run,
+            "source.read",
+            json!({"source_id": source, "start": start, "text": "", "next": null}),
+        );
+    }
+
+    /// `sql`, with the workspace as its one parameter.
+    fn execute(&self, sql: &str) {
+        let (sql, workspace) = (sql.to_string(), self.workspace.to_string());
+        self.database
+            .writer()
+            .write(move |tx| {
+                tx.execute(&sql, params![workspace])?;
+                Ok(())
+            })
+            .expect("changed");
+    }
+
+    /// A repository's folder, `docs`, as a document's removal names one.
+    fn a_synced_folder(&self) {
+        self.execute(
+            "INSERT INTO accounts (id, workspace_id, name, connector, destination,
+                                   credential_ref, created_at)
+             VALUES ('docs', ?1, 'docs', 'example', 'halvren/documents', 'delego/account/docs', 0)",
+        );
+        self.execute(
+            "INSERT INTO sync_sources (id, workspace_id, name, account_id, branch, folder,
+                                       data_class, added_by, added_at)
+             VALUES ('docs', ?1, 'docs', 'docs', 'main', '', 'INTERNAL', 'silviu', 0)",
+        );
+    }
+
+    /// The documents a reader of `ceiling` sees listed as stating no relation, with who said so.
+    fn listed_without(&self, ceiling: DataClass) -> Vec<(String, String)> {
+        let listed = knowledge_without_relations(&self.reader(), self.workspace, ceiling, 500)
+            .expect("listed");
+        assert!(!listed.more);
+        listed
+            .items
+            .into_iter()
+            .map(|record| (record.source_id, record.run_id))
+            .collect()
     }
 
     /// The workspace stream's events, by kind.
@@ -1382,4 +1463,669 @@ fn q25_a_merge_proposal_answers_alike_whether_the_person_merged_entities_the_run
     }
     assert_eq!(answers[0], Ok((2, 0, 1)));
     assert_eq!(answers[0], answers[1]);
+}
+
+#[test]
+fn q27_a_run_says_a_document_it_read_whole_states_no_relation() {
+    let f = fixture("none-in");
+    let run = f.internal_run;
+    f.read(run, "notes-v1", 0, 3);
+    f.read_to_the_end(run, "notes-v1", 3);
+    let before = f.workspace_events().len();
+    let made = f.none_in(run, "op-1", &["notes-v1"]).expect("said");
+    assert_eq!(made.no_relations_in, ["notes-v1"]);
+    assert_eq!(
+        (made.entities, made.relations.len(), made.merges.len()),
+        (0, 0, 0)
+    );
+    let said = vec![("notes-v1".to_string(), run.to_string())];
+    assert_eq!(f.listed_without(DataClass::Internal), said);
+    assert_eq!(
+        f.workspace_events()[before..],
+        ["knowledge.no_relations_found"],
+        "one event, in the same transaction"
+    );
+    // The same call sent again, or said again by the same run, is the same word.
+    for key in ["op-1", "op-2"] {
+        let again = f.none_in(run, key, &["notes-v1"]).expect("again");
+        assert_eq!(again.no_relations_in, ["notes-v1"]);
+    }
+    assert_eq!(f.workspace_events().len(), before + 1);
+    assert_eq!(f.listed_without(DataClass::Internal), said);
+    // It is no knowledge: no entity, no relation, nothing for the person's yes.
+    assert!(f.relations(DataClass::Confidential).is_empty());
+    let entities = knowledge_entities(&f.reader(), f.workspace, DataClass::Confidential);
+    assert!(entities.expect("entities").is_empty());
+    let by_run = knowledge_none_found_by(
+        &f.reader(),
+        f.workspace,
+        &run.to_string(),
+        DataClass::Internal,
+        50,
+    );
+    assert_eq!(by_run.expect("its own").items.len(), 1);
+}
+
+#[test]
+fn q27_a_document_is_said_to_state_no_relation_only_when_every_passage_was_returned() {
+    let f = fixture("none-in-whole");
+    let run = f.internal_run;
+    let before = f.workspace_events();
+    refused(
+        f.none_in(run, "op-1", &["notes-v1"]),
+        &["document 1", "passage 0 of `notes-v1`", "read"],
+    );
+    // All but its last passage; then all but one in the middle.
+    f.read(run, "notes-v1", 0, 3);
+    f.read(run, "notes-v1", 4, 5);
+    refused(f.none_in(run, "op-2", &["notes-v1"]), &["passage 3 of"]);
+    f.read(run, "notes-v1", 3, 4);
+    refused(f.none_in(run, "op-3", &["notes-v1"]), &["passage 5 of"]);
+    // Another run's reading is not this one's.
+    f.read_to_the_end(f.confidential_run, "notes-v1", 0);
+    refused(f.none_in(run, "op-4", &["notes-v1"]), &["passage 5 of"]);
+    assert_eq!(f.workspace_events(), before, "nothing was recorded");
+    assert!(f.listed_without(DataClass::Confidential).is_empty());
+    f.read_to_the_end(run, "notes-v1", 5);
+    f.none_in(run, "op-5", &["notes-v1"])
+        .expect("read whole now");
+}
+
+#[test]
+fn q27_an_empty_document_is_said_to_state_no_relation_once_read() {
+    let f = fixture("none-in-empty");
+    let run = f.internal_run;
+    f.database
+        .writer()
+        .write(|tx| {
+            tx.execute("DELETE FROM passages WHERE source_id = 'notes-v1'", [])?;
+            Ok(())
+        })
+        .expect("emptied");
+    refused(f.none_in(run, "op-1", &["notes-v1"]), &["read"]);
+    // Read from a later passage, it says nothing of the document's start.
+    f.read_nothing(run, "notes-v1", 3);
+    refused(f.none_in(run, "op-2", &["notes-v1"]), &["passage 0 of"]);
+    f.read_nothing(run, "notes-v1", 0);
+    f.none_in(run, "op-3", &["notes-v1"]).expect("said");
+    assert_eq!(f.listed_without(DataClass::Internal).len(), 1);
+}
+
+/// Independent review of T9.12, finding 1: a read that returned no text returned no passage. A
+/// document whose passages are stored after such a read was not read by it.
+#[test]
+fn q27_a_read_that_returned_no_text_never_covers_passages_stored_later() {
+    let f = fixture("none-in-stored-later");
+    let run = f.internal_run;
+    f.read_nothing(run, "notes-v1", 0);
+    refused(f.none_in(run, "op-1", &["notes-v1"]), &["passage 0 of"]);
+    refused(
+        f.propose(
+            run,
+            "op-2",
+            vec![entity("SERVER", "HFX-APP01", passage("notes-v1", 1))],
+            vec![],
+            vec![],
+        ),
+        &["passage 1 of `notes-v1` was not returned"],
+    );
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.none_in(run, "op-3", &["notes-v1"]).expect("read now");
+}
+
+/// Independent review of T9.12, finding 3: a call sent again after its answer was lost is
+/// answered as it was, whatever became of its documents since: its names, its relation, its
+/// merge and its word.
+#[test]
+fn q27_a_call_sent_again_after_its_documents_were_removed_answers_what_it_made() {
+    let f = fixture("again-after-removal");
+    let run = f.internal_run;
+    f.read(run, "notes-v1", 0, 6);
+    f.read_to_the_end(run, "servers-v1", 0);
+    let whole = |key: &str| {
+        f.propose_and_none_in(
+            run,
+            key,
+            (
+                vec![
+                    entity("APPLICATION", "FreightDesk", passage("notes-v1", 1)),
+                    entity("SERVER", "HFX-APP01", passage("notes-v1", 1)),
+                    entity("SERVER", "HFX-APP02", passage("notes-v1", 2)),
+                ],
+                vec![relation(
+                    "RUNS_ON",
+                    ("APPLICATION", "FreightDesk"),
+                    ("SERVER", "HFX-APP01"),
+                    vec![passage("notes-v1", 1)],
+                )],
+                vec![merge(
+                    ("SERVER", "HFX-APP01"),
+                    ("SERVER", "HFX-APP02"),
+                    vec![passage("notes-v1", 2)],
+                )],
+            ),
+            &["servers-v1"],
+        )
+    };
+    let made = whole("op-1").expect("made");
+    f.a_synced_folder();
+    for (id, origin) in [("r-1", "file:it-notes.md"), ("r-2", "file:servers.csv")] {
+        f.execute(&format!(
+            "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                            removed_at)
+             VALUES ('{id}', ?1, '{origin}', 'docs', 'GONE', 1)"
+        ));
+    }
+    let before = f.workspace_events().len();
+    assert_eq!(whole("op-1").expect("sent again"), made);
+    assert_eq!(f.workspace_events().len(), before, "nothing new");
+    // A new statement from a removed document is refused as before, also by the same run.
+    refused(
+        f.propose(
+            run,
+            "op-2",
+            vec![entity("SERVER", "HFX-DB01", passage("notes-v1", 3))],
+            vec![],
+            vec![],
+        ),
+        &["entity 1", "was removed"],
+    );
+    // And so is another run's statement of a name this run already gave.
+    f.read(f.confidential_run, "notes-v1", 0, 6);
+    refused(
+        f.propose(
+            f.confidential_run,
+            "op-3",
+            vec![entity("SERVER", "HFX-APP01", passage("notes-v1", 1))],
+            vec![],
+            vec![],
+        ),
+        &["entity 1", "was removed"],
+    );
+}
+
+/// Independent review of T9.12, second round: a word a later call of the run repeats is recorded
+/// once, and yet each of the calls, sent again, is answered as it was: after a relation the run
+/// proposed since, after another schema, and after the document's removal.
+#[test]
+fn q27_every_call_that_said_a_word_is_answered_alike_when_sent_again() {
+    let f = fixture("none-in-repeated");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.imported_entity("APPLICATION", "FreightDesk", 2);
+    f.imported_entity("SERVER", "HFX-APP01", 2);
+    let calls = ["op-1", "op-2", "op-3"];
+    let before = f.workspace_events().len();
+    for key in calls {
+        f.none_in(run, key, &["notes-v1"]).expect("said");
+    }
+    assert_eq!(f.workspace_events().len(), before + 1, "one word");
+    assert_eq!(f.listed_without(DataClass::Internal).len(), 1);
+    let stated = relation(
+        "RUNS_ON",
+        ("APPLICATION", "FreightDesk"),
+        ("SERVER", "HFX-APP01"),
+        vec![passage("notes-v1", 1)],
+    );
+    f.propose(run, "op-4", vec![], vec![stated], vec![])
+        .expect("proposed");
+    let all_again = |after: &str| {
+        let before = f.workspace_events().len();
+        for key in calls {
+            f.none_in(run, key, &["notes-v1"])
+                .unwrap_or_else(|error| panic!("{key} after {after}: {error}"));
+        }
+        assert_eq!(f.workspace_events().len(), before, "nothing new: {after}");
+    };
+    all_again("a relation from it");
+    let second = add_knowledge_schema(
+        &f.database,
+        f.workspace,
+        &schema_without_contracts(),
+        event(),
+        NOW,
+    )
+    .expect("schema 2");
+    enable_knowledge_schema(
+        &f.database,
+        f.workspace,
+        &second.digest,
+        "silviu",
+        event(),
+        NOW,
+    )
+    .expect("enabled");
+    all_again("another schema");
+    f.a_synced_folder();
+    f.execute(
+        "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                        removed_at)
+         VALUES ('r-1', ?1, 'file:it-notes.md', 'docs', 'GONE', 1)",
+    );
+    all_again("its removal");
+    let its_own = knowledge_none_found_by(
+        &f.reader(),
+        f.workspace,
+        &run.to_string(),
+        DataClass::Internal,
+        50,
+    );
+    assert_eq!(its_own.expect("its own").items.len(), 1, "one document");
+}
+
+/// Independent review of T9.12, finding 4: what a reader may not see never changes what it is
+/// told. A relation, or a newer version, above its class leaves the document on its list.
+#[test]
+fn q27_what_a_reader_may_not_see_never_takes_a_document_off_its_list() {
+    let f = fixture("none-in-above");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.none_in(run, "op-1", &["notes-v1"]).expect("said");
+    f.imported_entity("APPLICATION", "FreightDesk", 2);
+    f.imported_entity("SERVER", "HFX-APP01", 2);
+    f.imported_entity("SERVER", "HFX-APP02", 3);
+    f.read(f.confidential_run, "notes-v1", 0, 6);
+    let here = |f: &Fixture| {
+        (
+            f.listed_without(DataClass::Internal).len(),
+            f.listed_without(DataClass::Confidential).len(),
+        )
+    };
+    assert_eq!(here(&f), (1, 1));
+    // A CONFIDENTIAL run's relation from it is CONFIDENTIAL, and so is its merge.
+    let stated = relation(
+        "RUNS_ON",
+        ("APPLICATION", "FreightDesk"),
+        ("SERVER", "HFX-APP01"),
+        vec![passage("notes-v1", 1)],
+    );
+    f.propose(f.confidential_run, "op-2", vec![], vec![stated], vec![])
+        .expect("proposed");
+    assert_eq!(here(&f), (1, 0), "a relation above the reader's class");
+
+    let f = fixture("none-in-above-merge");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.none_in(run, "op-1", &["notes-v1"]).expect("said");
+    f.imported_entity("SERVER", "HFX-APP01", 2);
+    f.imported_entity("SERVER", "HFX-APP02", 3);
+    f.read(f.confidential_run, "notes-v1", 0, 6);
+    let one = merge(
+        ("SERVER", "HFX-APP01"),
+        ("SERVER", "HFX-APP02"),
+        vec![passage("notes-v1", 2)],
+    );
+    f.propose(f.confidential_run, "op-2", vec![], vec![], vec![one])
+        .expect("proposed");
+    assert_eq!(here(&f), (1, 0), "a merge above the reader's class");
+
+    let f = fixture("none-in-above-version");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.none_in(run, "op-1", &["notes-v1"]).expect("said");
+    f.execute(
+        "INSERT INTO sources (id, workspace_id, origin, version, sha256, media_type, size,
+                              taint, fetched_at, data_class)
+         VALUES ('notes-v2', ?1, 'file:it-notes.md', 2, zeroblob(32), 'text/plain', 10, 0, 3,
+                 'CONFIDENTIAL')",
+    );
+    assert_eq!(here(&f), (1, 0), "a newer version above the reader's class");
+}
+
+/// Independent review of T9.12, finding 5: "no relation" means none of the kinds of the schema
+/// enabled when it was said. Another schema enabled, the word tells nothing of its kinds: the
+/// document leaves the list, until a run says it again, even the same one; the call that said it
+/// first, sent again, is answered as it was.
+#[test]
+fn q27_a_word_said_under_one_schema_says_nothing_of_another() {
+    let f = fixture("none-in-schemas");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.none_in(run, "op-1", &["notes-v1"]).expect("said");
+    let enabled = || -> String {
+        f.reader()
+            .query_row(
+                "SELECT digest FROM knowledge_schemas WHERE enabled = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the enabled schema")
+    };
+    let first = enabled();
+    let enable = |digest: &str| {
+        enable_knowledge_schema(&f.database, f.workspace, digest, "silviu", event(), NOW)
+            .expect("enabled");
+    };
+    let second = add_knowledge_schema(
+        &f.database,
+        f.workspace,
+        &schema_without_contracts(),
+        event(),
+        NOW,
+    )
+    .expect("schema 2")
+    .digest;
+    enable(&second);
+    assert!(f.listed_without(DataClass::Internal).is_empty());
+    let before = f.workspace_events().len();
+    f.none_in(run, "op-1", &["notes-v1"]).expect("sent again");
+    assert_eq!(f.workspace_events().len(), before, "nothing new");
+    assert!(f.listed_without(DataClass::Internal).is_empty());
+    f.none_in(run, "op-2", &["notes-v1"])
+        .expect("said of these");
+    assert_eq!(f.workspace_events().len(), before + 1);
+    assert_eq!(f.listed_without(DataClass::Internal).len(), 1);
+    enable(&first);
+    assert_eq!(f.listed_without(DataClass::Internal).len(), 1);
+    let its_own = knowledge_none_found_by(
+        &f.reader(),
+        f.workspace,
+        &run.to_string(),
+        DataClass::Internal,
+        50,
+    );
+    assert_eq!(its_own.expect("its own").items.len(), 1, "one document");
+}
+
+#[test]
+fn q27_a_run_says_nothing_of_a_document_it_may_not_read() {
+    let f = fixture("none-in-class");
+    // An INTERNAL run whose receipt names a CONFIDENTIAL document, which no read tool returns.
+    f.read_to_the_end(f.internal_run, "contract-v1", 0);
+    let hidden = refused(
+        f.none_in(f.internal_run, "op-1", &["contract-v1"]),
+        &["document 1"],
+    );
+    let unknown = refused(
+        f.none_in(f.internal_run, "op-2", &["no-such-one"]),
+        &["document 1"],
+    );
+    assert_eq!(
+        hidden.replace("contract-v1", "no-such-one"),
+        unknown,
+        "a document above its class reads as one that does not exist"
+    );
+    // Said by a CONFIDENTIAL run, it is CONFIDENTIAL, also of an INTERNAL document.
+    f.read_to_the_end(f.confidential_run, "contract-v1", 0);
+    f.read_to_the_end(f.confidential_run, "notes-v1", 0);
+    f.none_in(f.confidential_run, "op-3", &["contract-v1", "notes-v1"])
+        .expect("said");
+    assert!(f.listed_without(DataClass::Internal).is_empty());
+    assert_eq!(f.listed_without(DataClass::Confidential).len(), 2);
+    // A SECRET run, and another workspace's, say nothing.
+    let secret = new_run(&f.database, f.workspace, "SECRET");
+    f.tool_in(
+        secret,
+        "source.read",
+        Some(AttemptResult::Succeeded {
+            receipt: json!({"source_id": "notes-v1", "start": 0, "next": null}),
+        }),
+    );
+    refused(f.none_in(secret.run, "op-4", &["notes-v1"]), &["SECRET"]);
+    let elsewhere = WorkspaceId::new(&mut SystemIds);
+    create_workspace(&f.database, elsewhere, "other", event(), NOW).expect("workspace");
+    let foreign = new_run(&f.database, elsewhere, "INTERNAL");
+    f.tool_in(
+        foreign,
+        "source.read",
+        Some(AttemptResult::Succeeded {
+            receipt: json!({"source_id": "notes-v1", "start": 0, "next": null}),
+        }),
+    );
+    refused(
+        f.none_in(foreign.run, "op-5", &["notes-v1"]),
+        &["another workspace"],
+    );
+}
+
+#[test]
+fn q27_a_document_a_proposal_rests_on_is_not_said_to_state_no_relation() {
+    let f = fixture("none-in-contradicted");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.imported_entity("APPLICATION", "FreightDesk", 2);
+    f.imported_entity("SERVER", "HFX-APP01", 2);
+    f.imported_entity("SERVER", "HFX-APP02", 3);
+    let runs_on = || {
+        relation(
+            "RUNS_ON",
+            ("APPLICATION", "FreightDesk"),
+            ("SERVER", "HFX-APP01"),
+            vec![passage("notes-v1", 1)],
+        )
+    };
+    let one = || {
+        merge(
+            ("SERVER", "HFX-APP01"),
+            ("SERVER", "HFX-APP02"),
+            vec![passage("notes-v1", 2)],
+        )
+    };
+    let before = f.workspace_events();
+    for (key, relations, merges) in [
+        ("op-1", vec![runs_on()], vec![]),
+        ("op-2", vec![], vec![one()]),
+    ] {
+        refused(
+            f.propose_and_none_in(run, key, (vec![], relations, merges), &["notes-v1"]),
+            &["document 1", "rests on it"],
+        );
+    }
+    assert_eq!(f.workspace_events(), before, "the whole call is refused");
+    // In a call after the one that proposed it, too.
+    f.propose(run, "op-3", vec![], vec![runs_on()], vec![])
+        .expect("proposed");
+    refused(
+        f.none_in(run, "op-4", &["notes-v1"]),
+        &["document 1", "rests on it"],
+    );
+    // Another run may still say so; the document has a proposal, so it is not listed.
+    f.read_to_the_end(f.confidential_run, "notes-v1", 0);
+    f.none_in(f.confidential_run, "op-5", &["notes-v1"])
+        .expect("another run's word");
+    assert!(f.listed_without(DataClass::Confidential).is_empty());
+    let by_run = knowledge_none_found_by(
+        &f.reader(),
+        f.workspace,
+        &f.confidential_run.to_string(),
+        DataClass::Confidential,
+        50,
+    );
+    assert_eq!(by_run.expect("its own").items.len(), 1, "still its word");
+}
+
+#[test]
+fn q27_a_document_leaves_the_list_once_a_proposal_a_newer_version_or_a_removal_comes() {
+    // A relation, or a merge, a run proposes later from it.
+    for later in ["relation", "merge"] {
+        let f = fixture(&format!("none-in-later-{later}"));
+        let run = f.internal_run;
+        f.read_to_the_end(run, "notes-v1", 0);
+        f.imported_entity("APPLICATION", "FreightDesk", 2);
+        f.imported_entity("SERVER", "HFX-APP01", 2);
+        f.imported_entity("SERVER", "HFX-APP02", 3);
+        f.none_in(run, "op-1", &["notes-v1"]).expect("said");
+        assert_eq!(f.listed_without(DataClass::Internal).len(), 1);
+        let (relations, merges) = if later == "relation" {
+            let stated = relation(
+                "RUNS_ON",
+                ("APPLICATION", "FreightDesk"),
+                ("SERVER", "HFX-APP01"),
+                vec![passage("notes-v1", 1)],
+            );
+            (vec![stated], vec![])
+        } else {
+            let stated = merge(
+                ("SERVER", "HFX-APP01"),
+                ("SERVER", "HFX-APP02"),
+                vec![passage("notes-v1", 2)],
+            );
+            (vec![], vec![stated])
+        };
+        f.propose(run, "op-2", vec![], relations, merges)
+            .expect("a run may see it was wrong");
+        assert!(f.listed_without(DataClass::Internal).is_empty(), "{later}");
+        // The first call sent again is answered as it was; the word said anew is refused.
+        f.none_in(run, "op-1", &["notes-v1"]).expect("sent again");
+        refused(f.none_in(run, "op-3", &["notes-v1"]), &["rests on it"]);
+        assert!(f.listed_without(DataClass::Internal).is_empty(), "{later}");
+    }
+    // A newer version nobody read; a removal, and the file back.
+    let f = fixture("none-in-newer");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.none_in(run, "op-1", &["notes-v1"]).expect("said");
+    f.a_synced_folder();
+    f.execute(
+        "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                        removed_at)
+         VALUES ('removal-1', ?1, 'file:it-notes.md', 'docs', 'GONE', 1)",
+    );
+    assert!(f.listed_without(DataClass::Internal).is_empty(), "removed");
+    // The call sent again after its answer was lost is answered as it was; another run's new
+    // word on a removed document is refused.
+    f.none_in(run, "op-1", &["notes-v1"])
+        .expect("the same call");
+    f.read_to_the_end(f.confidential_run, "notes-v1", 0);
+    refused(
+        f.none_in(f.confidential_run, "op-2", &["notes-v1"]),
+        &["document 1", "was removed"],
+    );
+    f.execute("UPDATE document_removals SET returned_at = 2 WHERE workspace_id = ?1");
+    assert_eq!(f.listed_without(DataClass::Internal).len(), 1, "back");
+    f.execute(
+        "INSERT INTO sources (id, workspace_id, origin, version, sha256, media_type, size,
+                              taint, fetched_at, data_class)
+         VALUES ('notes-v2', ?1, 'file:it-notes.md', 2, zeroblob(32), 'text/plain', 10, 0, 3,
+                 'INTERNAL')",
+    );
+    assert!(f.listed_without(DataClass::Internal).is_empty(), "newer");
+}
+
+/// Several runs may say it of one document: it is listed once, with the run that said it last.
+/// A listing longer than its limit says that there are more.
+#[test]
+fn q27_a_document_several_runs_say_it_of_is_listed_once_with_the_last() {
+    let f = fixture("none-in-several");
+    let fence = new_run(&f.database, f.workspace, "INTERNAL");
+    let receipt = json!({"source_id": "notes-v1", "start": 0, "next": null});
+    f.tool_in(
+        fence,
+        "source.read",
+        Some(AttemptResult::Succeeded { receipt }),
+    );
+    let later = fence.run;
+    f.read_to_the_end(f.internal_run, "notes-v1", 0);
+    f.read_to_the_end(f.internal_run, "servers-v1", 0);
+    let say = |run: RunId, documents: &[&str], after_ms: i64| {
+        propose_knowledge(
+            &f.database,
+            KnowledgeProposal {
+                workspace: f.workspace,
+                run,
+                key: format!("op-{after_ms}"),
+                entities: vec![],
+                relations: vec![],
+                merges: vec![],
+                no_relations_in: documents.iter().map(|id| id.to_string()).collect(),
+            },
+            SystemIds,
+            Timestamp::from_unix_millis(NOW.unix_millis() + after_ms),
+        )
+        .expect("said")
+    };
+    say(f.internal_run, &["notes-v1"], 0);
+    say(f.internal_run, &["servers-v1"], 1);
+    say(later, &["notes-v1"], 2);
+    assert_eq!(
+        f.listed_without(DataClass::Internal),
+        [
+            ("servers-v1".to_string(), f.internal_run.to_string()),
+            ("notes-v1".to_string(), later.to_string()),
+        ],
+        "once each, oldest first, with who said so last"
+    );
+    let listed = |limit: usize| {
+        knowledge_without_relations(&f.reader(), f.workspace, DataClass::Internal, limit)
+            .map(|listed| (listed.items.len(), listed.more))
+            .expect("listed")
+    };
+    assert_eq!((listed(1), listed(2)), ((1, true), (2, false)));
+    let its_own = |limit: usize| {
+        let run = f.internal_run.to_string();
+        knowledge_none_found_by(&f.reader(), f.workspace, &run, DataClass::Internal, limit)
+            .map(|listed| (listed.items.len(), listed.more))
+            .expect("its own")
+    };
+    assert_eq!((its_own(1), its_own(2)), ((1, true), (2, false)));
+}
+
+/// "No relation" means none of the enabled schema's kinds: without one, nothing is said.
+#[test]
+fn q27_without_an_enabled_schema_no_document_is_said_to_state_no_relation() {
+    let f = fixture("none-in-no-schema");
+    f.read_to_the_end(f.internal_run, "notes-v1", 0);
+    let workspace = f.workspace.to_string();
+    let schemas = |sql: &str| {
+        let (sql, workspace) = (sql.to_string(), workspace.clone());
+        f.database
+            .writer()
+            .write(move |tx| Ok(tx.execute(&sql, params![workspace])?))
+            .expect("changed")
+    };
+    let changed = schemas("UPDATE knowledge_schemas SET enabled = 0 WHERE workspace_id = ?1");
+    assert_eq!(changed, 1);
+    refused(
+        f.none_in(f.internal_run, "op-1", &["notes-v1"]),
+        &["document 1", "schema"],
+    );
+    assert!(f.listed_without(DataClass::Internal).is_empty());
+}
+
+#[test]
+fn q27_a_call_names_each_document_that_was_not_read_whole_and_records_nothing() {
+    let f = fixture("none-in-mixed");
+    let run = f.internal_run;
+    f.read_to_the_end(run, "notes-v1", 0);
+    f.read(run, "servers-v1", 0, 2);
+    let before = f.workspace_events();
+    let named = refused(
+        f.propose_and_none_in(
+            run,
+            "op-1",
+            (
+                vec![entity("SERVER", "HFX-APP01", passage("notes-v1", 1))],
+                vec![],
+                vec![],
+            ),
+            &["notes-v1", "servers-v1"],
+        ),
+        &["nothing was recorded", "document 2", "`servers-v1`"],
+    );
+    assert!(!named.contains("document 1"), "{named}");
+    assert_eq!(f.workspace_events(), before);
+    // The same document twice, and a call with nothing at all.
+    refused(
+        f.none_in(run, "op-2", &["notes-v1", "notes-v1"]),
+        &["document 2", "twice"],
+    );
+    refused(
+        f.none_in(run, "op-3", &[]),
+        &["at least one", "states no relation"],
+    );
+    // They count towards the call's limit.
+    let many: Vec<&str> = std::iter::repeat_n("notes-v1", PROPOSALS_MAX + 1).collect();
+    refused(f.none_in(run, "op-4", &many), &["at most"]);
+    // An entity the document names is no relation: the two stand together.
+    f.propose_and_none_in(
+        run,
+        "op-5",
+        (
+            vec![entity("SERVER", "HFX-APP01", passage("notes-v1", 1))],
+            vec![],
+            vec![],
+        ),
+        &["notes-v1"],
+    )
+    .expect("named, and no relation");
 }

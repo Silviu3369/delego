@@ -1425,6 +1425,8 @@ fn round_trip_of_every_message_kind() {
                 }],
             }],
             imports_more: true,
+            no_relations: vec![no_relations_view()],
+            no_relations_more: true,
         }),
         Message::KnowledgeDecisionPreview(KnowledgeDecisionPreview {
             action: "CORRECT".to_string(),
@@ -1520,6 +1522,8 @@ fn round_trip_of_every_message_kind() {
             more: true,
             entities: vec![entity_brief()],
             documents: vec![document_view()],
+            no_relations: vec![no_relations_view()],
+            no_relations_more: true,
         }),
         Message::SourceAdd(SourceAdd {
             name: "Company".to_string(),
@@ -2274,6 +2278,15 @@ fn relation_view() -> KnowledgeRelationView {
         needs_look: true,
         newer_versions: vec!["s2".to_string()],
         removals: vec![removal_view()],
+    }
+}
+
+fn no_relations_view() -> delego_protocol::KnowledgeNoRelationsView {
+    delego_protocol::KnowledgeNoRelationsView {
+        source_id: "s".to_string(),
+        run_id: "r".to_string(),
+        data_class: "INTERNAL".to_string(),
+        created_at_ms: 1,
     }
 }
 

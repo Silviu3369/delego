@@ -6,9 +6,10 @@ use super::{
 use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
+use delego_artifacts::store::{ContentStore, Kind};
 use delego_domain::{SideEffectClass, WorkspaceId};
-use delego_retrieval::{SourceText, read_source};
-use delego_storage::rusqlite::Connection;
+use delego_retrieval::{SourceText, passages_of, read_source};
+use delego_storage::rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 pub struct SourceRead {
@@ -42,6 +43,28 @@ pub(super) fn source_receipt(
     })
 }
 
+/// Whether document version `source_id` is really empty: its stored bytes are text that holds no
+/// passage. A version may have no passage stored for another reason: its file was not text, or
+/// Core stopped before they were (independent review of T9.12, finding 1).
+fn is_blank(
+    reader: &Connection,
+    store: &ContentStore,
+    source_id: &str,
+) -> Result<bool, ToolFailure> {
+    let transient = |error: String| ToolFailure::Transient(error);
+    let sha256: [u8; 32] = reader
+        .query_row(
+            "SELECT sha256 FROM sources WHERE id = ?1",
+            params![source_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| transient(error.to_string()))?;
+    let bytes = store
+        .read(Kind::Source, &sha256)
+        .map_err(|error| transient(error.to_string()))?;
+    Ok(std::str::from_utf8(&bytes).is_ok_and(|text| passages_of(text).is_empty()))
+}
+
 impl Tool for SourceRead {
     fn descriptor(&self) -> ToolDescriptor {
         descriptor(
@@ -71,7 +94,7 @@ impl Tool for SourceRead {
         invocation: ToolInvocation<'a>,
         _token: &'a DispatchToken,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>> {
-        let database = self.builtins.database.clone();
+        let (database, store) = (self.builtins.database.clone(), self.builtins.store.clone());
         let scope = scope_of(invocation.run);
         let source_id = text_argument(invocation.arguments, "source_id");
         let start = invocation.arguments["start"].as_u64().unwrap_or(0);
@@ -84,14 +107,21 @@ impl Tool for SourceRead {
                     .reader()
                     .map_err(|error| ToolFailure::Transient(error.to_string()))?;
                 // Unknown and forbidden look the same: the model learns nothing it may not read.
-                match read_source(&reader, &scope, &source_id, start, READ_MAX_BYTES)
+                let read = read_source(&reader, &scope, &source_id, start, READ_MAX_BYTES)
                     .map_err(|error| ToolFailure::Transient(error.to_string()))?
-                {
-                    Some(text) => Ok(source_receipt(&reader, scope.workspace, text, start)),
-                    None => Err(ToolFailure::Definite(
-                        "no such source in this run's scope".to_string(),
-                    )),
+                    .ok_or_else(|| {
+                        ToolFailure::Definite("no such source in this run's scope".to_string())
+                    })?;
+                // An answer that a document is empty is what a run may say it states no relation
+                // on (M9 T9.12): it is given only of one that is.
+                if start == 0 && read.text.is_empty() && !is_blank(&reader, &store, &source_id)? {
+                    return Err(ToolFailure::Definite(
+                        "the text of this document is not stored, so it cannot be read: the \
+                         person can add the document again"
+                            .to_string(),
+                    ));
                 }
+                Ok(source_receipt(&reader, scope.workspace, read, start))
             },
             ToolFailure::Definite("the read stopped unexpectedly".to_string()),
         )

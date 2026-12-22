@@ -3873,7 +3873,12 @@ HFX-APP04 was added in March.\n";
 
 /// The note's version added to the Library, INTERNAL, as `it-notes.md`.
 fn add_it_note(dir: &Path, text: &str) -> String {
-    let path = dir.join("it-notes.md");
+    add_note(dir, "it-notes.md", text)
+}
+
+/// A note added to the Library, INTERNAL, as `name`: its source id.
+fn add_note(dir: &Path, name: &str, text: &str) -> String {
+    let path = dir.join(name);
     std::fs::write(&path, text).expect("note");
     answered(
         dir,
@@ -3957,6 +3962,43 @@ fn proposing_turns(family: &str, source: &str) -> Vec<FakeReply> {
     .collect()
 }
 
+/// A document that states no relation, and what the second task is asked of it.
+const KITCHEN_RULES: &str = "# Kitchen rules\n\nWash your cup after use.\n";
+const KITCHEN_GOAL: &str = "Propose the entities and relations that kitchen-rules.md states.";
+
+/// The proposing skill's turns over a document that states no relation (M9 T9.12): the document
+/// read, the call that says so, the answer.
+fn stating_nothing_turns(family: &str, source: &str) -> Vec<FakeReply> {
+    let names = ToolNames::new([
+        "knowledge.schema",
+        "workspace.search",
+        "source.read",
+        "relation.propose",
+    ])
+    .expect("names");
+    let call = |id: &str, tool: &str, arguments: Value| Script::ToolCall {
+        call_id: id.to_string(),
+        wire_name: names.to_wire(tool),
+        arguments,
+    };
+    [
+        call(
+            "call_read",
+            "source.read",
+            json!({"source_id": source, "start": 0}),
+        ),
+        call(
+            "call_none",
+            "relation.propose",
+            json!({"no_relations_in": [source]}),
+        ),
+        Script::Text("The document states no relation.".to_string()),
+    ]
+    .iter()
+    .map(|script| render(family, script, true).expect("rendered"))
+    .collect()
+}
+
 /// The current relation `from kind to` as `ctl knowledge relations` lists it, by its ends' names.
 fn relation_named(dir: &Path, from: &str, kind: &str, to: &str) -> Option<Value> {
     let entities = answered(dir, &["knowledge", "entities"])["entities"]
@@ -3989,7 +4031,9 @@ fn relation_named(dir: &Path, from: &str, kind: &str, to: &str) -> Option<Value>
 /// with none; a merge a task proposed is made in the native confirmation, another rejected.
 /// The note's new version makes the confirmed relations need a look, cleared by "Still holds"
 /// in the native confirmation. On an entity's page a relation is corrected (confirmed
-/// natively) and a merge undone. What `ctl` reads back is what the window decided.
+/// natively) and a merge undone. What `ctl` reads back is what the window decided. A second
+/// task's word that its document states no relation (M9 T9.12) is listed apart, closed until the
+/// person opens it, with that task.
 #[test]
 fn t87_proposals_are_confirmed_in_batches_in_the_window() {
     let _one_window = one_window_at_a_time();
@@ -4021,6 +4065,8 @@ fn t87_proposals_are_confirmed_in_batches_in_the_window() {
     let family = FAMILIES[0];
     let mut replies = qualification(family);
     replies.extend(proposing_turns(family, &v1));
+    let rules = add_note(&dir, "kitchen-rules.md", KITCHEN_RULES);
+    replies.extend(stating_nothing_turns(family, &rules));
     let provider = fake_provider(replies);
     answered(
         &dir,
@@ -4040,33 +4086,56 @@ fn t87_proposals_are_confirmed_in_batches_in_the_window() {
     );
     answered(&dir, &["model", "enable", "fake", FAKE_MODEL]);
     answered(&dir, &["model", "qualify", "fake", FAKE_MODEL]);
-    let run = submit(
-        &dir,
-        &json!({
-            "goal": "Propose the entities and relations that it-notes.md states.",
-            "acceptance": {},
-            "config": {
-                "system": [], "tools": [], "max_class": "R2", "data_class": "INTERNAL",
-                "budgets": {"model_calls": 16, "tool_calls": 30, "total_tokens": 400000,
-                            "max_output_tokens": 8000, "model_attempts": 1},
-                "skill": {"id": "delego/propose-relations"},
-                "model": {"provider": "fake", "model": FAKE_MODEL}
-            }
-        }),
-    );
-    let done = wait_for_run(&dir, &run, |body| {
-        !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
-    });
-    assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    for goal in [
+        "Propose the entities and relations that it-notes.md states.",
+        KITCHEN_GOAL,
+    ] {
+        let run = submit(
+            &dir,
+            &json!({
+                "goal": goal,
+                "acceptance": {},
+                "config": {
+                    "system": [], "tools": [], "max_class": "R2", "data_class": "INTERNAL",
+                    "budgets": {"model_calls": 16, "tool_calls": 30, "total_tokens": 400000,
+                                "max_output_tokens": 8000, "model_attempts": 1},
+                    "skill": {"id": "delego/propose-relations"},
+                    "model": {"provider": "fake", "model": FAKE_MODEL}
+                }
+            }),
+        );
+        let done = wait_for_run(&dir, &run, |body| {
+            !["QUEUED", "ACTIVE"].contains(&body["status"].as_str().unwrap_or(""))
+        });
+        assert_eq!(done["status"], "SUCCEEDED", "{done}");
+    }
 
     let window = Desktop::open(&desktop, &dir);
     window.open_place("Library", "the Knowledge tab", || {
         window.select_tab("Knowledge")
     });
-    window.wait_for(&[
+    let shown = window.wait_for(&[
         "From it-notes.md, version 1".to_string(),
         "Entities proposed to be one".to_string(),
     ]);
+
+    // The document said to state nothing, once its list is opened, and the task that said so.
+    let open_it = "Open the task that said so of kitchen-rules.md, version 1";
+    assert!(!shown.contains(open_it), "closed at first: {shown}");
+    window.press_when_shown(MAIN_WINDOW, "Said to state no relation: 1 document");
+    let shown = window.wait_for(&[open_it.to_string()]);
+    assert!(
+        shown.contains("A task's model said so \u{b7} not verified"),
+        "{shown}"
+    );
+    window.press_when_shown(MAIN_WINDOW, open_it);
+    window.when_shown("the task that said so", || {
+        window.text().contains(KITCHEN_GOAL)
+    });
+    window.open_place("Library", "the Knowledge tab", || {
+        window.select_tab("Knowledge")
+    });
+    window.wait_for(&["From it-notes.md, version 1".to_string()]);
 
     // Two proposals ticked; "Not now" in the native confirmation leaves them waiting.
     for relation in [

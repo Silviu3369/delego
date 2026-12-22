@@ -530,9 +530,9 @@ async fn inbox_read_ingests_an_untrusted_file_and_refuses_names_outside_the_inbo
         "only .md, .txt, .csv and .json files are read"
     );
 
-    // The binary file was stored (as untrusted bytes) before its text was checked; the rest
-    // never reached the store.
-    assert_eq!(world.count("SELECT COUNT(*) FROM sources"), sources + 1);
+    // None of them became a document: a file that is not text is refused before it is stored, so
+    // it never stands as a version nobody can read (independent review of T9.12, finding 1).
+    assert_eq!(world.count("SELECT COUNT(*) FROM sources"), sources);
 
     // A run allowed only public data cannot read inbox files.
     world.run.data_class = DataClass::Public;
@@ -2649,4 +2649,144 @@ async fn q25_a_proposals_kinds_are_read_in_any_case_and_refused_with_the_schemas
         world.count("SELECT COUNT(*) FROM entity_relations WHERE kind = 'NEEDS'"),
         1
     );
+}
+
+/// M9 T9.12 (gate Q27): a run names in `no_relations_in` the documents it read to their end that
+/// state no relation. A long document is refused until its last part was read, and the refusal
+/// says which passage to read on from; a document no read returned is refused; the word is
+/// recorded and makes no entity and no relation.
+#[tokio::test]
+async fn q27_a_document_read_to_its_end_is_said_to_state_no_relation_through_the_tool() {
+    let world = world("no-relations-in", Limits::default(), false);
+    let workspace = world.run.workspace;
+    enabled(&world, &systems_and_processes());
+    // More than one answer of `source.read` holds.
+    let paragraph = "The kitchen is open to everyone. ".repeat(20);
+    let long = format!("{paragraph}\n\n").repeat(3 * READ_MAX_BYTES / paragraph.len());
+    let notes = world.document(workspace, "file:notes.md", DataClass::Internal, &long);
+    let unread = world.document(
+        workspace,
+        "file:other.md",
+        DataClass::Internal,
+        "Welcome.\n",
+    );
+    let read = receipt(
+        world
+            .dispatch(
+                "p0",
+                SourceRead::ID,
+                &json!({"source_id": notes, "start": 0}),
+            )
+            .await,
+    );
+    let next = read["next"].as_u64().expect("it goes on");
+    let say = |documents: Value| json!({"no_relations_in": documents});
+    let refused = kept_reason(
+        &world,
+        world
+            .dispatch("p1", RelationPropose::ID, &say(json!([notes, unread])))
+            .await,
+    );
+    for words in [
+        format!("document 1: passage {next} of `{notes}`"),
+        format!("document 2: passage 0 of `{unread}`"),
+    ] {
+        assert!(refused.contains(&words), "`{words}` in `{refused}`");
+    }
+    let (mut start, mut step) = (next, 2);
+    loop {
+        let arguments = json!({"source_id": notes, "start": start});
+        let read = receipt(
+            world
+                .dispatch(&format!("p{step}"), SourceRead::ID, &arguments)
+                .await,
+        );
+        step += 1;
+        match read["next"].as_u64() {
+            Some(next) => start = next,
+            None => break,
+        }
+    }
+    assert_eq!(world.count("SELECT COUNT(*) FROM no_relations_found"), 0);
+    let done = receipt(
+        world
+            .dispatch(
+                &format!("p{step}"),
+                RelationPropose::ID,
+                &say(json!([notes])),
+            )
+            .await,
+    );
+    assert_eq!(done["no_relations_in"], json!([notes]));
+    assert_eq!(world.count("SELECT COUNT(*) FROM no_relations_found"), 1);
+    assert_eq!(world.count("SELECT COUNT(*) FROM entities"), 0);
+    assert_eq!(world.count("SELECT COUNT(*) FROM entity_relations"), 0);
+}
+
+/// Independent review of T9.12, finding 1: a version stored without its passages (its file was
+/// not text, or Core stopped before they were stored) is not one that holds nothing. Reading it
+/// fails, so no run can say that it states no relation; a document that is really empty reads as
+/// empty, and a run can.
+#[tokio::test]
+async fn q27_a_document_whose_text_is_not_stored_never_reads_as_empty() {
+    let world = world("no-passages", Limits::default(), false);
+    let workspace = world.run.workspace;
+    enabled(&world, &systems_and_processes());
+    let stored = |origin: &str, bytes: &[u8]| {
+        let store = ContentStore::new(&world.dir);
+        let new = NewSource {
+            workspace,
+            origin: origin.to_string(),
+            media_type: "text/markdown".to_string(),
+            taint: false,
+            data_class: DataClass::Internal,
+        };
+        ingest_source(&store, &world.database, new, bytes, NOW)
+            .expect("ingest")
+            .id
+    };
+    let utf_16 = stored("file:utf-16.md", &[0xff, 0xfe, 0x41, 0x00]);
+    let cut_off = stored("file:cut-off.md", b"FreightDesk runs on HFX-APP01.");
+    let blank = stored("file:blank.md", b" \r\n\n");
+    for (n, source) in [&utf_16, &cut_off].into_iter().enumerate() {
+        let read = world
+            .dispatch(
+                &format!("r{n}"),
+                SourceRead::ID,
+                &json!({"source_id": source}),
+            )
+            .await;
+        assert!(failed_definitely(&read), "{read:?}");
+        assert!(
+            kept_reason(&world, read).contains("the text of this document is not stored"),
+            "why"
+        );
+        let said = world
+            .dispatch(
+                &format!("s{n}"),
+                RelationPropose::ID,
+                &json!({"no_relations_in": [source]}),
+            )
+            .await;
+        assert!(
+            kept_reason(&world, said).contains("passage 0 of"),
+            "nothing of it was read"
+        );
+    }
+    let read = receipt(
+        world
+            .dispatch("b0", SourceRead::ID, &json!({"source_id": blank}))
+            .await,
+    );
+    assert_eq!((&read["text"], &read["next"]), (&json!(""), &Value::Null));
+    let done = receipt(
+        world
+            .dispatch(
+                "b1",
+                RelationPropose::ID,
+                &json!({"no_relations_in": [blank]}),
+            )
+            .await,
+    );
+    assert_eq!(done["no_relations_in"], json!([blank]));
 }

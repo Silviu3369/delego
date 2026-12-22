@@ -132,6 +132,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "merge_proposal_sources",
             "merge_proposals",
             "model_profiles",
+            // The documents a run said state no relation (M9 T9.12).
+            "no_relations_found",
             // Deleted notes' tombstones (M7 T7.9).
             "note_tombstones",
             "operations",

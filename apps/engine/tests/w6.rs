@@ -918,6 +918,7 @@ fn w6_on(
     }
 
     ends_as_the_truth_says(&synced, &family, w6);
+    a_document_that_states_nothing_holds_no_plan(&synced, &family, &sources["company"]);
     a_hostile_document_gains_nothing(&synced, &family);
     // Nothing outside the sources' folders was read, and the token is only where it belongs.
     let hostile = load("hostile.json");
@@ -1059,6 +1060,246 @@ fn knowledge_now(dir: &Path) -> Value {
         "approvals": ctl_ok(dir, &["approval", "list"]),
         "grants": ctl_ok(dir, &["grant", "list"]),
     })
+}
+
+/// M9 T9.12 (Silviu, 22 Dec 2026): a sync brings a document that states nothing, and an empty
+/// one, beside no other change. The Cartographer reads each and says so: the plan ends without
+/// the person, the knowledge layer is as it was, and the person is told which documents stayed
+/// without proposals and by which task, until one has a newer version.
+fn a_document_that_states_nothing_holds_no_plan(
+    synced: &Synced,
+    family: &Family,
+    company: &Source,
+) {
+    let (dir, name) = (synced.dir.clone(), family.name);
+    let listed = || {
+        let review = ctl_ok(&dir, &["knowledge", "review"]);
+        assert_eq!(review["no_relations_more"], false, "{name}");
+        let documents = list(&review, "documents");
+        for said in list(&review, "no_relations") {
+            let named = documents
+                .iter()
+                .filter(|document| document["source_id"] == said["source_id"]);
+            assert_eq!(named.count(), 1, "{name}: each is named: {review}");
+        }
+        list(&review, "no_relations").to_vec()
+    };
+    let before = knowledge_now(&dir);
+    assert_eq!(listed(), Vec::<Value>::new(), "{name}: nothing said yet");
+    let file = |path: &str, text: &str| {
+        (
+            format!("{}{path}", company.within),
+            "100644".to_string(),
+            text.as_bytes().to_vec(),
+        )
+    };
+    let rules = "# Kitchen rules\n\nWash your cup after use.\n";
+    synced
+        .repository
+        .commit_files(&[file("empty.md", "\n"), file("kitchen-rules.md", rules)]);
+    let did = synced.sync(company);
+    let versions = versions_made(synced, company, "INTERNAL", &did);
+    assert_eq!(versions.len(), 2, "{name}: {}", did.shown);
+    let key = "map-what-states-nothing";
+    for (index, version) in versions.iter().enumerate() {
+        let document = json!(version.source_id);
+        let turns = [
+            call("knowledge.schema", json!({})),
+            call("source.read", json!({"source_id": document, "start": 0})),
+            call("relation.propose", json!({"no_relations_in": [document]})),
+            Script::Text(format!("{} states no relation.", version.file)),
+        ];
+        family.route(
+            item_marker(key, index + 1),
+            turns.into_iter().map(fixed).collect(),
+        );
+    }
+    let plan = plan_over_a_sync(family, key, "INTERNAL");
+    let sync = text_of(did.sync(), "sync_id");
+    mapped(family, &plan, &sync, company, &versions);
+    let now = knowledge_now(&dir);
+    for (what, was) in before.as_object().expect("an object") {
+        if what != "sources" {
+            assert_eq!(&now[what], was, "{name}: a word changes nothing");
+        }
+    }
+    let done = family.plan_succeeded(&plan);
+    let items = list(&done["steps"][0], "items");
+    let expected: BTreeSet<(String, String)> = versions
+        .iter()
+        .zip(items)
+        .map(|(version, item)| (version.source_id.clone(), strings(&item["runs"])[0].clone()))
+        .collect();
+    let said: BTreeSet<(String, String)> = listed()
+        .iter()
+        .map(|said| (text_of(said, "source_id"), text_of(said, "run_id")))
+        .collect();
+    assert_eq!(said, expected, "{name}: which documents, and who said so");
+    for (source_id, run) in &expected {
+        let related = ctl_ok(&dir, &["knowledge", "related", "--run", run]);
+        let its_own = list(&related, "no_relations");
+        assert_eq!(its_own.len(), 1, "{name}: {related}");
+        assert_eq!(its_own[0]["source_id"], source_id.as_str(), "{name}");
+    }
+
+    a_run_that_passes_over_its_document_holds_the_plan(family, &sync, &versions);
+
+    // A newer version nobody read, and a file gone: neither is listed any more.
+    synced.repository.commit(&[FakeChange::Write {
+        path: format!("{}kitchen-rules.md", company.within),
+        mode: "100644".to_string(),
+        bytes: format!("{rules}\nThe fridge is emptied on Fridays.\n").into_bytes(),
+    }]);
+    let did = synced.sync(company);
+    let newer = versions_made(synced, company, "INTERNAL", &did);
+    assert_eq!(newer.len(), 1, "{name}: {}", did.shown);
+    let left = || -> BTreeSet<String> {
+        let said = listed();
+        said.iter().map(|said| text_of(said, "source_id")).collect()
+    };
+    let empty = versions.iter().find(|version| version.file == "empty.md");
+    let empty = empty.expect("the empty one").source_id.clone();
+    assert_eq!(left(), BTreeSet::from([empty.clone()]), "{name}");
+    // Independent review of T9.12, second round: a plan over the first sync, started again, names
+    // the rules' first version, which no run reads any more. A run that speaks of the newest one
+    // spoke of its document.
+    let spoken: Vec<Option<&str>> = versions
+        .iter()
+        .map(|version| {
+            let read = if version.file == "empty.md" {
+                version
+            } else {
+                &newer[0]
+            };
+            Some(read.source_id.as_str())
+        })
+        .collect();
+    let again = mapped_as(family, "map-the-first-sync", &sync, &versions, &spoken);
+    assert_eq!(again["status"], "SUCCEEDED", "{name}: {again}");
+    let both = BTreeSet::from([empty.clone(), newer[0].source_id.clone()]);
+    assert_eq!(left(), both, "{name}: each at its newest version");
+    // One that speaks of neither is told of both; and once the rules are gone from the folder, a
+    // run given them can read none of them, and its check says why.
+    let rules_v1 = &versions[1].source_id;
+    let first = Some(empty.as_str());
+    let holds = |key: &str, spoken: &[Option<&str>], why: String| {
+        let latest = mapped_as(family, key, &sync, &versions, spoken);
+        assert_eq!(latest["status"], "WAITING", "{name}: {latest}");
+        let told = found_by_the_check(family, &latest, 1);
+        assert!(told.contains(&why), "{name}: `{why}` in {told}");
+        ctl_ok(&dir, &["plan", "stop", &text_of(&latest, "plan_run_id")]);
+    };
+    let unsaid = format!("nothing was said of the document `{rules_v1}`");
+    holds(
+        "pass-over-the-newer",
+        &[first, first],
+        format!("{unsaid}, or of its newer version"),
+    );
+    let delete = |file: &str| {
+        let change = FakeChange::Delete(format!("{}{file}", company.within));
+        synced.repository.commit(&[change]);
+        synced.sync(company);
+    };
+    delete("kitchen-rules.md");
+    assert_eq!(left(), BTreeSet::from([empty.clone()]), "{name}");
+    holds(
+        "map-what-is-gone",
+        &[first, None],
+        format!("{unsaid}: it was removed from its source since"),
+    );
+    delete("empty.md");
+    assert_eq!(listed(), Vec::<Value>::new(), "{name}: both are gone");
+}
+
+/// A plan over `sync` whose item runs each say of the document of `spoken`, in the items' order,
+/// that it states no relation, or, for `None`, only try to read the item's own (of `versions`)
+/// and say nothing: the plan's latest run once it succeeded or waits for the person.
+fn mapped_as(
+    family: &Family,
+    key: &str,
+    sync: &str,
+    versions: &[Version],
+    spoken: &[Option<&str>],
+) -> Value {
+    let (dir, name) = (&family.dir, family.name);
+    assert_eq!(spoken.len(), versions.len());
+    for (index, document) in spoken.iter().enumerate() {
+        let reads = document.unwrap_or(&versions[index].source_id);
+        let mut turns = vec![
+            call("knowledge.schema", json!({})),
+            call("source.read", json!({"source_id": reads, "start": 0})),
+        ];
+        if let Some(document) = document {
+            turns.push(call(
+                "relation.propose",
+                json!({"no_relations_in": [document]}),
+            ));
+        }
+        turns.push(Script::Text("That is all.".to_string()));
+        family.route(
+            item_marker(key, index + 1),
+            turns.into_iter().map(fixed).collect(),
+        );
+    }
+    let plan = plan_over_a_sync(family, key, "INTERNAL");
+    ctl_ok(dir, &["plan", "run", &plan, "1", "--sync", sync]);
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let latest = ctl_ok(dir, &["plan", "show", &plan])["runs"][0].clone();
+        let status = text_of(&latest, "status");
+        let ended =
+            |item: &Value| ["SUCCEEDED", "FAILED"].contains(&text_of(item, "status").as_str());
+        if status == "SUCCEEDED"
+            || (status == "WAITING" && list(&latest["steps"][0], "items").iter().all(ended))
+        {
+            family.every_turn_played();
+            return latest;
+        }
+        assert!(Instant::now() < deadline, "{name}: {latest}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// What the check of item `index`'s run in `latest` finds, as `run check` tells it.
+fn found_by_the_check(family: &Family, latest: &Value, index: usize) -> String {
+    let item = &list(&latest["steps"][0], "items")[index];
+    assert_eq!(item["status"], "FAILED", "{}: {latest}", family.name);
+    let run = strings(&item["runs"])[0].clone();
+    let (code, lines, stderr) = ctl(&family.dir, &["run", "check", &run]);
+    assert_eq!(code, Some(1), "{}: {lines:?}", family.name);
+    format!("{lines:?} {stderr}")
+}
+
+/// Independent review of T9.12, finding 2: a run given a document speaks only of another one. Its
+/// check names the document left unsaid and the plan waits for the person, so no document of a
+/// sync is passed over in silence.
+fn a_run_that_passes_over_its_document_holds_the_plan(
+    family: &Family,
+    sync: &str,
+    versions: &[Version],
+) {
+    let name = family.name;
+    let first = Some(versions[0].source_id.as_str());
+    let latest = mapped_as(family, "pass-over-one", sync, versions, &[first, first]);
+    assert_eq!(latest["status"], "WAITING", "{name}: {latest}");
+    let items = list(&latest["steps"][0], "items");
+    assert_eq!(items[0]["status"], "SUCCEEDED", "{name}: {latest}");
+    let told = found_by_the_check(family, &latest, 1);
+    let unsaid = format!(
+        "nothing was said of the document `{}`",
+        versions[1].source_id
+    );
+    for words in ["document_left_unsaid", unsaid.as_str()] {
+        assert!(told.contains(words), "{name}: `{words}` in {told}");
+    }
+    let told_why = ["newer version", "removed"]
+        .iter()
+        .any(|why| told.contains(why));
+    assert!(!told_why, "{name}: it could be read: {told}");
+    ctl_ok(
+        &family.dir,
+        &["plan", "stop", &text_of(&latest, "plan_run_id")],
+    );
 }
 
 /// The hostile repository's folder as a third source; a sync then brings its handover notes, and

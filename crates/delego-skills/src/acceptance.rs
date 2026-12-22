@@ -15,6 +15,7 @@ use crate::evals::{
     Failure, IMPACT_SKILL, ImpactRecord, PLAN_SKILL, PROPOSE_SKILL, Reads, RecordedName,
     RecordedRelation, TABLE_SKILL, judge_impact, judge_output, judge_proposals, shape_problem,
 };
+use delego_domain::DataClass;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -225,8 +226,12 @@ pub fn check_run(
     // tool, each recorded or refused by the ledger.
     if rubric == PROPOSE_SKILL {
         let calls = proposal_calls(connection, run)?;
-        for failure in judge_proposals(&calls, &used, &skill_tools) {
+        let unsaid = documents_left_unsaid(connection, run)?;
+        for failure in judge_proposals(&calls, &unsaid, &used, &skill_tools) {
             problems.push(format!("rubric: {}", failure.as_str()));
+        }
+        for document in unsaid {
+            problems.push(format!("nothing was said of the document {document}"));
         }
         return Ok(problems);
     }
@@ -264,6 +269,9 @@ pub fn check_run(
     )?);
     Ok(problems)
 }
+
+/// The length of an id Core gives, a UUID as text (`delego_domain::ids`).
+const ID_CHARS: usize = 36;
 
 /// The tool a proposing run proposes through (M8 T8.6).
 const PROPOSE_TOOL: &str = "relation.propose";
@@ -347,6 +355,12 @@ pub fn question_of(goal: &str, pinned: &Value) -> String {
 /// The question run `run` answers, as Core recorded it: its task's goal, with its plan item's
 /// text when [`question_of`] takes it.
 fn run_question(connection: &Connection, run: &str) -> Result<String, String> {
+    let (goal, pinned) = task_of(connection, run)?;
+    Ok(question_of(&goal, &pinned))
+}
+
+/// The goal of run `run`'s task, and what Core pinned for the run.
+fn task_of(connection: &Connection, run: &str) -> Result<(String, Value), String> {
     let (goal, pinned): (String, String) = connection
         .query_row(
             "SELECT t.goal, u.pinned_config_json FROM runs u JOIN tasks t ON t.id = u.task_id
@@ -356,7 +370,7 @@ fn run_question(connection: &Connection, run: &str) -> Result<String, String> {
         )
         .map_err(|error| error.to_string())?;
     let pinned: Value = serde_json::from_str(&pinned).map_err(|error| error.to_string())?;
-    Ok(question_of(&goal, &pinned))
+    Ok((goal, pinned))
 }
 
 /// M8 T8.8: an impact run's one JSON answer, judged by [`judge_impact`] against the run's
@@ -431,6 +445,79 @@ pub fn proposal_calls(connection: &Connection, run: &str) -> Result<Vec<bool>, S
         calls.push(status.as_deref() == Some("SUCCEEDED"));
     }
     Ok(calls)
+}
+
+/// The documents run `run` was given, by their source ids, and said nothing of (M9 T9.12,
+/// independent review, finding 2): each document version of its workspace that its task's goal or
+/// its plan item names, on which no entity, relation or merge it proposed rests, and which it did
+/// not say states no relation. Whoever wrote the item, the run was given that document. What it
+/// said of a newer version of the document counts: a run reads only the newest one. Each is its
+/// id, with why the run may have been unable to read it: for the person, never for a model.
+///
+/// Its limits: a document named only by its path, or by an id written another way than Delego
+/// writes it, is not looked for; and one the goal names only to leave it out counts as given.
+pub fn documents_left_unsaid(connection: &Connection, run: &str) -> Result<Vec<String>, String> {
+    let (goal, pinned) = task_of(connection, run)?;
+    let item = pinned["plan"]["item"]["text"].as_str().unwrap_or("");
+    let run_class = pinned["data_class"].as_str().and_then(DataClass::parse);
+    let mut statement = connection
+        .prepare(
+            "WITH given AS (
+               SELECT * FROM sources WHERE id = ?1 AND workspace_id = (
+                 SELECT t.workspace_id FROM runs u JOIN tasks t ON t.id = u.task_id
+                 WHERE u.id = ?2)),
+             read_as AS (
+               SELECT v.id FROM sources v JOIN given g
+                 ON v.workspace_id = g.workspace_id AND v.origin = g.origin
+               WHERE v.version >= g.version)
+             SELECT EXISTS (SELECT 1 FROM entity_names
+                            WHERE source_id IN read_as AND proposed_by_run = ?2)
+                 OR EXISTS (SELECT 1 FROM entity_relation_sources s
+                            JOIN entity_relations r ON r.id = s.relation_version
+                            WHERE s.source_id IN read_as AND r.proposed_by_run = ?2)
+                 OR EXISTS (SELECT 1 FROM merge_proposal_sources s
+                            JOIN merge_proposals m ON m.id = s.proposal_id
+                            WHERE s.source_id IN read_as AND m.proposed_by_run = ?2)
+                 OR EXISTS (SELECT 1 FROM no_relations_found
+                            WHERE source_id IN read_as AND run_id = ?2),
+               EXISTS (SELECT 1 FROM document_removals gone
+                       WHERE gone.workspace_id = g.workspace_id AND gone.origin = g.origin
+                         AND gone.returned_at IS NULL),
+               (SELECT v.data_class FROM sources v
+                WHERE v.id IN read_as AND v.version > g.version
+                ORDER BY v.version DESC LIMIT 1)
+             FROM given g",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut unsaid = Vec::new();
+    for id in ids_named(&goal).union(&ids_named(item)) {
+        let found: Option<(bool, bool, Option<String>)> = statement
+            .query_row(params![id, run], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some((false, removed, newest)) = found else {
+            continue;
+        };
+        let readable = |class: &str| DataClass::parse(class) <= run_class;
+        unsaid.push(match newest.as_deref() {
+            _ if removed => format!("`{id}`: it was removed from its source since"),
+            None => format!("`{id}`"),
+            Some(class) if readable(class) => format!("`{id}`, or of its newer version"),
+            Some(_) => {
+                format!("`{id}`: it has a newer version since, of a class this task may not read")
+            }
+        });
+    }
+    Ok(unsaid)
+}
+
+/// The words of `text` that may be ids: letters, digits and `-`, the length of one.
+fn ids_named(text: &str) -> std::collections::BTreeSet<&str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .filter(|word| word.len() == ID_CHARS)
+        .collect()
 }
 
 /// A context manifest for every model call, each with the skill. A call retried after a
@@ -685,7 +772,7 @@ fn check_publication(
 
 #[cfg(test)]
 mod tests {
-    use super::{handed_version, question_of};
+    use super::{handed_version, ids_named, question_of};
     use serde_json::json;
 
     /// M8 T8.9: an impact run's question is its task's goal and, for an item of a fan-out from
@@ -721,6 +808,27 @@ mod tests {
         assert_eq!(question_of(goal, &json!({"plan": {"step": "ask"}})), goal);
         let no_text = json!({"plan": {"item": {"n": 1, "added_by": "plan"}}});
         assert_eq!(question_of(goal, &no_text), goal);
+    }
+
+    /// M9 T9.12: the ids a goal or an item names, however they are written there.
+    #[test]
+    fn the_ids_a_text_names_are_found_however_they_are_written() {
+        let (one, other) = (
+            "01a2b3c4-0000-7000-8000-000000000001",
+            "01a2b3c4-0000-7000-8000-000000000002",
+        );
+        let item = format!("Document `docs/a-b.md`, version 2, source_id `{one}`, from Handbook.");
+        assert_eq!(Vec::from_iter(ids_named(&item)), [one]);
+        let goal = format!("Map {other}, then {one} ({one}).");
+        assert_eq!(Vec::from_iter(ids_named(&goal)), [one, other]);
+        for none in [
+            "",
+            "Map what the kitchen rules say.",
+            &format!("x{one}"),
+            &one[1..],
+        ] {
+            assert!(ids_named(none).is_empty(), "{none}");
+        }
     }
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

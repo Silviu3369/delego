@@ -232,7 +232,7 @@ pub(crate) enum VersionsShown {
 impl VersionsShown {
     /// The highest class rank a version shown may have, as `stale_documents` ranks them:
     /// PUBLIC 0, INTERNAL 1, CONFIDENTIAL 2, any other 3.
-    fn rank(self) -> i64 {
+    pub(crate) fn rank(self) -> i64 {
         match self {
             VersionsShown::Every => 3,
             VersionsShown::Within(ceiling) => match ceiling.min(DataClass::Confidential) {

@@ -3,7 +3,7 @@
 //! bytes, and start-up reconciliation removes exactly what the crash left behind.
 
 use delego_artifacts::store::{
-    ContentStore, DocumentFile, NewArtifact, NewSource, Step, StoreError, artifact,
+    ContentStore, DocumentFile, NewArtifact, NewSource, Reconciled, Step, StoreError, artifact,
     create_artifact, create_artifact_unless_unchanged, ingest_file, ingest_source, reconcile,
 };
 use delego_domain::{ArtifactId, Clock, SystemIds, Timestamp, WorkspaceId};
@@ -316,6 +316,15 @@ fn documents_are_read_only_through_the_path_rules() {
         ingest_file(&store, &database, file("big.md"), NOW),
         Err(StoreError::TooLarge)
     ));
+    // UTF-16, as another editor saves it: refused before anything of it is stored.
+    std::fs::write(folder.join("utf-16.md"), [0xff, 0xfe, 0x41, 0x00]).expect("not UTF-8");
+    let refused = ingest_file(&store, &database, file("utf-16.md"), NOW);
+    assert!(matches!(refused, Err(StoreError::NotText)), "{refused:?}");
+    assert_eq!(rows(&database, "sources"), 0);
+    assert_eq!(
+        reconcile(&store, &database).expect("reconciled"),
+        Reconciled::default()
+    );
     let mut outside = file("q3/notes.md");
     outside.taint = true;
     assert!(

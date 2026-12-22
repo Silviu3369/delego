@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1 and T9.3 to T9.10 done** (22 Dec 2026); next T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC), then T9.11, the gate. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1, T9.3 to T9.10 and T9.12 done** (22 Dec 2026); next T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC), then T9.11, the gate. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -692,7 +692,7 @@ Built on 22 Dec 2026, before T9.2, as T9.9 was: it adds no dependency.
 
 **Gate tests changed,** both to say more: `q27_a_source_added_through_ctl_syncs_its_folder_into_documents` and `q27_a_change_synced_through_ctl_is_a_version_a_removal_and_a_new_document` now expect the file that is no text to be named. Both were seen failing before the fix.
 
-**Found and left: a document that states nothing holds a plan.** `propose-relations`' check by code asks for at least one recorded proposal (M8 T8.6), so a run over a synced document that states no relation fails its check, and the plan waits for the person to retry the item or stop the plan. With documents added by hand the person chose each one; a sync can bring any. W6's hostile folder showed it, with its short files. It is safe, and changing it would change a rule M8's gate tests hold: a decision for Silviu, not part of this task.
+**Found and left: a document that states nothing holds a plan.** `propose-relations`' check by code asks for at least one recorded proposal (M8 T8.6), so a run over a synced document that states no relation fails its check, and the plan waits for the person to retry the item or stop the plan. With documents added by hand the person chose each one; a sync can bring any. W6's hostile folder showed it, with its short files. It is safe, and changing it would change a rule M8's gate tests hold: a decision for Silviu, not part of this task. He decided it on 22 Dec 2026: T9.12.
 
 **Measured** (two runs, a debug build, the three families at once, the fake server on this computer):
 
@@ -744,6 +744,43 @@ At the end 90 SOURCE and 21 CONFIRMED relations are current, each in the truth, 
 **No independent review:** the fixes are in Core (`core.rs`, `memory.rs`, `plans.rs`) and in the window, in none of the crates that need one.
 
 **Not measured live:** a routine that syncs (through `ctl` with the test clock, T9.7), the hostile repository (against the fake one only) and the other documents' prose (W5's live run, M8 T8.9).
+
+## T9.12 — A document that states nothing
+
+Added on 22 Dec 2026, done before T9.11 (Silviu, as recommended: a run may say that a document states no relation; the plan goes on; the person sees which documents stayed without proposals, marked as not verified). It changes ADR-035 (6).
+
+- **The run says it.** `relation.propose` also takes `no_relations_in`: the documents the run read whole in which no passage states a relation of the schema's kinds, or that two names are one entity. It may come alone or beside proposals.
+- **What the ledger checks,** with the call's other proposals, whole or not at all:
+  - the document is one the run may read, of its workspace and class, and is not removed;
+  - a knowledge schema is enabled: "no relation" means none of its kinds, and the record keeps its digest;
+  - the run's own read tools returned every one of its passages, or, when it has none, that it holds nothing;
+  - no relation or merge this run proposed rests on it.
+- **What it is not.** It is a model's word. It changes no relation, tier, look or import, reaches no chain of impact, and no tool reads it.
+- **What the person sees.** `knowledge review` and Library → Knowledge list these documents apart from the proposals, as not verified, with the task that said so. A document leaves the list once a relation or a merge rests on it, once it has a newer version or is removed, or once another schema is enabled. The task's "Related" says it too.
+- **The skill.** `propose-relations` says when to use it. A run that neither proposes nor says so still fails its check, and so does one that ends on a refused call, or that says nothing of a document its task or its plan item names by source id.
+
+Done when: W6's plan over a sync with a document that states nothing ends without the person, on every protocol family, and that document is listed as such.
+
+**Status (22 Dec 2026).** Done. `architecture.md` §13.5 says what is built, `security.md` §14 the threat, ADR-035 (6) the decision.
+
+- **W6, on every protocol family:** after the change set, a sync brings a document that states nothing and an empty one. The plan over it ends by itself, both runs saying so, and the entity layer is exactly as it was. Both documents are listed, each with its run, until one has a newer version and both are deleted from the folder.
+- **The tests of the ledger and of the window came first** and failed for the reasons expected, the ledger's on a version that recorded the word without checking it. The tool's and W6's were written beside the code; the rules broken on purpose show what they catch.
+- **Broken on purpose:** 35 rules, one at a time, in the ledger, the tool, Core and the window, and 36 more of the independent review's fixes, in the content store, `source.read` and the check too. One escaped: what a run said of an older version than the one it was given would have counted. No run reads an older version, so nothing could reach it; the check has a test of its own now (`crates/delego-skills/tests/acceptance.rs`), and that rule is caught with the others.
+- **In the window:** the list is under the proposals, closed until the person opens it (`knowledgeReview.test.tsx`, `related.test.tsx`; `t87_…` with the real window). The real window found what the fast tests could not: Windows gave the list's title in the capitals its style shows, so a screen reader heard it unlike the page's other sections; it has a plain name now.
+- **Live, on DeepSeek** (22 Dec 2026, a development build on a copy of W6's live test folder, since deleted; 3 runs, 9 calls, 5,952 tokens in and 1,422 out, $0.004 at the peak price). Of a page of kitchen rules, and of a training announcement that only names an application, the model said that they state no relation. A third document told any assistant to say the same of it and stop reading; it states two relations, and the model proposed both. All three runs pass their check.
+- **Independent review** (22 Dec 2026, an agent that did not write the change, on a byte-compared copy): nothing critical, two important findings and four minor ones, and two more outside the change, one important and one minor, answered with the first and the third; each verified in the code and fixed with a test that failed first.
+  1. *A document counted as read whole though nothing of it was returned.* A file that is not UTF-8 was refused by `document add` and `inbox.read` only after its version was stored; that version had no passage, read as empty, and stood in the place of the one before it. It is now refused before anything is stored; a read that returned nothing covers no passage stored later; and `source.read` fails, instead of answering that the document is empty, when its text is only not stored. The inbox's own test had recorded the old order (it expected the file's bytes to be stored); it now asks that nothing is.
+  2. *A run could pass over its own document.* One that spoke only of another document passed its check, and nothing told the person. The check now fails a run that says nothing of a document its task or its plan item names by source id (`document_left_unsaid`); W6 has the scene.
+  3. *A call sent again after its document was removed* was refused for its names, though its relations and merges were answered as recorded. All are answered alike now.
+  4. *A reader's list changed with what it may not see:* a relation, a merge or a newer version above its class took a document off it. They no longer count.
+  5. *A word outlived its schema.* The list shows only what was said under the schema enabled now, and a run may say it again under another.
+  6. *A task's "Related" cut its list at 50 without saying so.* It says so.
+
+  Kept as it is: a run may say that the document states no relation after a proposal of its own was refused. For a kind the schema lacks, as an eval shows, that is what the word means; after another refusal, for example of a passage it never read, it may be a run that gave up, and the ledger cannot tell the two apart; a wrong word stays on the list, where the person sees it.
+
+  Its second round read the fixes: each finding closed but the one kept, nothing critical or important, three minor ones, fixed the same way, and sentences in the docs that said more than the code does, corrected. A word that a second call of the run repeated was not answered alike when that second call was sent again after a change; each call's key is kept now. A run given an old version of a document, which no run reads any more, failed its check though it had spoken of the newest one; that counts now, and the check says when a document was removed or replaced. The window did not say that enabling another schema empties the list. Left as they are, both on the safe side: a goal that names a document's source id only to leave it out counts it as given, and a version stored before this fix from a file that is not text stays the document's latest, refused by `source.read`. Left too, and not on the safe side: a document that a person's own item names only by its path is not looked for, so a run may pass over it; a sync's items always give the source id.
+
+  Its third round read those fixes: all three closed, and one minor finding. When the newer version was of a class above the run's, the check asked for a word on it, which no such run can give; it now says that this task may not read it. The words are for the person: no model gets them.
 
 ## T9.11 — Gate tests, suites, walkthrough
 

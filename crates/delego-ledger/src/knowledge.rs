@@ -456,18 +456,13 @@ impl ReturnedPassages {
     }
 }
 
-/// Checks the passages of a proposal: each one `run` could read (of its workspace, of a class at
-/// most its own, existing). Answers the highest of their classes and the run's, the run's own, and
-/// whether it is tainted: when its run is, or when a passage it rests on is of a document Delego
-/// cannot vouch for, added through the inbox or synced (M9 T9.8). The second holds even if the
-/// run was never marked: the taint is the ledger's, not only the runtime's.
-fn check_passages(
+/// The data class of `run`, which proposes to `workspace`, and whether it is tainted. A run of
+/// another workspace, or a SECRET one, proposes nothing.
+fn proposing_run(
     tx: &Connection,
     workspace: WorkspaceId,
     run: RunId,
-    sources: &[KnowledgeSource],
-    returned: &mut ReturnedPassages,
-) -> Result<(DataClass, DataClass, bool), LedgerError> {
+) -> Result<(DataClass, bool), LedgerError> {
     let Some((run_workspace, taint, run_class)) = run_of(tx, run)? else {
         return Err(invalid("no such run"));
     };
@@ -483,8 +478,68 @@ fn check_passages(
             "a SECRET run's proposal is never knowledge: nothing SECRET is",
         ));
     }
+    Ok((run_class, taint == 1))
+}
+
+/// Checks that `run` read the whole of document version `source_id` (M9 T9.12): a document of its
+/// workspace, of a class at most its own and not removed, every passage of which its own read
+/// tools returned to it; one with no passage, once they returned its empty text. Answers the
+/// higher of the document's class and the run's. A document the run may not read is answered as
+/// one that does not exist.
+pub(crate) fn check_read_whole(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    run: RunId,
+    source_id: &str,
+    returned: &mut ReturnedPassages,
+) -> Result<DataClass, LedgerError> {
+    let (run_class, _) = proposing_run(tx, workspace, run)?;
+    let class = document(tx, source_id)?
+        .filter(|(owner, _)| *owner == workspace.to_string())
+        .and_then(|(_, stored)| DataClass::parse(&stored))
+        .filter(|stored| *stored <= run_class)
+        .ok_or_else(|| {
+            invalid(format!(
+                "`{source_id}` is not a document this run could read"
+            ))
+        })?;
+    // A version's passages are numbered from 0 without a gap (`record_passages`).
+    let passages: i64 = tx.query_row(
+        "SELECT count(*) FROM passages WHERE source_id = ?1",
+        params![source_id],
+        |row| row.get(0),
+    )?;
+    let passages = u64::try_from(passages).unwrap_or(u64::MAX);
+    let returned = returned.of(tx, &run.to_string())?;
+    let missing = match passages {
+        0 => (!returned.found_empty(source_id)).then_some(0),
+        _ => (0..passages).find(|passage| !returned.covers(source_id, *passage)),
+    };
+    if let Some(missing) = missing {
+        return Err(invalid(format!(
+            "passage {missing} of `{source_id}` was not returned to this run by its read tools: \
+             read the whole document first"
+        )));
+    }
+    check_not_removed(tx, source_id)?;
+    Ok(class.max(run_class))
+}
+
+/// Checks the passages of a proposal: each one `run` could read (of its workspace, of a class at
+/// most its own, existing). Answers the highest of their classes and the run's, the run's own, and
+/// whether it is tainted: when its run is, or when a passage it rests on is of a document Delego
+/// cannot vouch for, added through the inbox or synced (M9 T9.8). The second holds even if the
+/// run was never marked: the taint is the ledger's, not only the runtime's.
+fn check_passages(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    run: RunId,
+    sources: &[KnowledgeSource],
+    returned: &mut ReturnedPassages,
+) -> Result<(DataClass, DataClass, bool), LedgerError> {
+    let (run_class, run_tainted) = proposing_run(tx, workspace, run)?;
     let mut class = run_class;
-    let mut tainted = taint == 1;
+    let mut tainted = run_tainted;
     // ADR-035 (6): each passage one of the run's own read tools returned to it (M8 T8.6).
     let returned = returned.of(tx, &run.to_string())?;
     for source in sources {
@@ -671,6 +726,50 @@ pub fn state_entity(
     })
 }
 
+/// What the same statement of `name` made of `entity` when it was recorded, if it was: of the
+/// same tier, the same row or passage and, for a proposal, the same run. A proposed name is its
+/// run's own statement: another run's statement of it from the same passage, maybe of another
+/// class or taint, never stands for it (M8 T8.6).
+fn stated_before(
+    tx: &Connection,
+    entity: &str,
+    name: &str,
+    statement: &Statement,
+) -> Result<Option<EntityStated>, LedgerError> {
+    let (tier, run) = match statement {
+        Statement::Imported { .. } => (Tier::Source, None),
+        Statement::Proposed { run, .. } => (Tier::Inferred, Some(run.to_string())),
+    };
+    let source = &statement.sources()[0];
+    let (source_row, passage) = columns(source);
+    let known: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM entity_names
+         WHERE entity_id = ?1 AND name = ?2 AND tier = ?3 AND source_id = ?4
+           AND COALESCE(source_row, -1) = COALESCE(?5, -1)
+           AND COALESCE(passage, -1) = COALESCE(?6, -1)
+           AND COALESCE(proposed_by_run, '') = COALESCE(?7, '')",
+        params![
+            entity,
+            name,
+            tier.as_str(),
+            source.source_id,
+            source_row,
+            passage,
+            run
+        ],
+        |row| row.get(0),
+    )?;
+    if !known {
+        return Ok(None);
+    }
+    Ok(Some(EntityStated {
+        entity_id: entity.to_string(),
+        read_as: resolve(tx, entity)?,
+        created: false,
+        name_added: false,
+    }))
+}
+
 /// [`state_entity`] within the caller's transaction (an import states many in one).
 pub(crate) fn state_entity_in(
     tx: &Transaction<'_>,
@@ -685,9 +784,6 @@ pub(crate) fn state_entity_in(
     }
     {
         let workspace = statement.workspace;
-        let checked = check_statement(tx, workspace, &statement.statement, returned)?;
-        let source = &checked.sources[0];
-        let (source_row, passage) = columns(source);
         let normalized = normalize_entity_name(&name);
         let existing: Option<String> = tx
             .query_row(
@@ -697,34 +793,23 @@ pub(crate) fn state_entity_in(
                 |row| row.get(0),
             )
             .optional()?;
-        if let Some(entity) = &existing {
-            // A proposed name is its run's own statement: another run's statement of it from the
-            // same passage, maybe of another class or taint, never stands for it (M8 T8.6).
-            let known: bool = tx.query_row(
-                "SELECT count(*) > 0 FROM entity_names
-                 WHERE entity_id = ?1 AND name = ?2 AND tier = ?3 AND source_id = ?4
-                   AND COALESCE(source_row, -1) = COALESCE(?5, -1)
-                   AND COALESCE(passage, -1) = COALESCE(?6, -1)
-                   AND COALESCE(proposed_by_run, '') = COALESCE(?7, '')",
-                params![
-                    entity,
-                    name,
-                    checked.tier.as_str(),
-                    source.source_id,
-                    source_row,
-                    passage,
-                    checked.run
-                ],
-                |row| row.get(0),
-            )?;
-            if known {
-                return Ok(EntityStated {
-                    entity_id: entity.clone(),
-                    read_as: resolve(tx, entity)?,
-                    created: false,
-                    name_added: false,
-                });
-            }
+        // A run's own statement sent again answers what it made before anything else is checked,
+        // as its relations and merges do: its document may have been removed since (independent
+        // review of T9.12, finding 3). It was checked whole when it was recorded.
+        let again = || match &existing {
+            Some(entity) => stated_before(tx, entity, &name, &statement.statement),
+            None => Ok(None),
+        };
+        if matches!(statement.statement, Statement::Proposed { .. })
+            && let Some(known) = again()?
+        {
+            return Ok(known);
+        }
+        let checked = check_statement(tx, workspace, &statement.statement, returned)?;
+        let source = &checked.sources[0];
+        let (source_row, passage) = columns(source);
+        if let Some(known) = again()? {
+            return Ok(known);
         }
         // Only a new statement is checked against the schema enabled now: the same statement sent
         // again answers what it made, also after the person enabled another schema (independent

@@ -146,6 +146,38 @@ describe("the Related list", () => {
     expect(await screen.findByText("Nothing is related to it yet.")).toBeTruthy();
   });
 
+  // M9 T9.12: a task that proposed nothing because its document states nothing says so here.
+  it("names the documents a task said state no relation, as its model's word", async () => {
+    calls.answers.set("relations_get", listing());
+    calls.answers.set("knowledge_related", {
+      relations: [],
+      more: false,
+      entities: [],
+      documents: [{ source_id: "rules-v1", name: "kitchen-rules.md", version: 1, data_class: "INTERNAL" }],
+      no_relations: [{ source_id: "rules-v1", run_id: "r1", data_class: "INTERNAL", created_at_ms: 1 }],
+    });
+    render(<RelatedCard kind="RUN" id="r1" />);
+    const list = await screen.findByRole("list", { name: "Documents its model said state no relation" });
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["kitchen-rules.md, version 1 (not verified)"]);
+    expect(screen.queryByRole("list", { name: "Relations it proposed" })).toBeNull();
+    expect(screen.queryByText("More than the 50 shown.")).toBeNull();
+  });
+
+  // Independent review of T9.12, finding 6: a list that was cut says so.
+  it("says when a task said it of more documents than it shows", async () => {
+    calls.answers.set("relations_get", listing());
+    calls.answers.set("knowledge_related", {
+      relations: [],
+      more: false,
+      entities: [],
+      documents: [{ source_id: "rules-v1", name: "kitchen-rules.md", version: 1, data_class: "INTERNAL" }],
+      no_relations: [{ source_id: "rules-v1", run_id: "r1", data_class: "INTERNAL", created_at_ms: 1 }],
+      no_relations_more: true,
+    });
+    render(<RelatedCard kind="RUN" id="r1" />);
+    expect(await screen.findByText("More than the 50 shown.")).toBeTruthy();
+  });
+
   it("says why Core shows none for a task with secret data, as a note, and a failure as an alert", async () => {
     calls.refusals.set("relations_get", { code: "refused", message: "the run holds secret data, whose relations are never shown" });
     render(<RelatedCard kind="RUN" id="r9" />);

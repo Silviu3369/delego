@@ -151,7 +151,8 @@ fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Makes the stopped Core's database the one M6's last build left: migration 40 added two
+/// Makes the stopped Core's database the one M6's last build left: migration 41 added
+/// one table, empty until a run says a document states no relation (M9 T9.12), migration 40 two
 /// tables, empty until a person's decision or an import, and recorded the newer versions earlier
 /// decisions saw, none in the test's Core (M9 T9.8), migration 39 rebuilt the
 /// routines' two tables (M9 T9.7), made again here as migration 38 left them, from the same SQL
@@ -167,14 +168,28 @@ fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
 fn as_m6_left_it(dir: &Path) {
     assert_eq!(
         known(),
-        40,
-        "this test undoes migrations 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        41,
+        "this test undoes migrations 41, 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
     // holds the database, closing the connection below would leave the write-ahead log behind.
     released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
+        // Migration 41 (M9 T9.12) added one table, empty until a run says a document states no
+        // relation.
+        let said: i64 = connection
+            .query_row("SELECT count(*) FROM no_relations_found", [], |row| {
+                row.get(0)
+            })
+            .expect("no_relations_found");
+        assert_eq!(said, 0, "nothing to carry back");
+        connection
+            .execute_batch(
+                "DROP TABLE no_relations_found;
+                 DELETE FROM schema_migrations WHERE version = 41;",
+            )
+            .expect("migration 41 undone");
         // Migration 40 (M9 T9.8) added two tables and recorded what earlier decisions saw: the
         // test's Core decided nothing, so they and the looks are empty.
         for table in [

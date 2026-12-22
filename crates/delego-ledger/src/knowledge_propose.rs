@@ -9,6 +9,8 @@
 //!   does not exist.
 //! - A proposal is INFERRED, never more; it is tainted when its run read untrusted content.
 //! - A merge is only proposed: only the person merges two entities (`entity_merges`).
+//! - A run says that a document states no relation only of one it read whole, and on which no
+//!   relation or merge it proposed rests (M9 T9.12). It is the run's word, never knowledge.
 //! - A call is recorded whole or not at all: one wrong proposal records nothing, and the answer
 //!   names each problem (Silviu, 12 Dec 2026).
 //! - The same operation's call sent again is the same proposal: nothing new is recorded.
@@ -19,8 +21,9 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge::{
     EntityStatement, KnowledgeSource, RelationStatement, ReturnedPassages, Statement,
-    check_statement, enabled_schema, invalid, normalize_entity_name, not_a_relation_kind,
-    not_an_entity_kind, proposed_under_key, state_entity_in, state_relation_in,
+    check_read_whole, check_statement, enabled_schema, invalid, normalize_entity_name,
+    not_a_relation_kind, not_an_entity_kind, proposed_under_key, state_entity_in,
+    state_relation_in,
 };
 use crate::knowledge_read::names_visible;
 use crate::knowledge_schema::{KnowledgeSchema, REFUSAL_MAX_CHARS, cut, listed_kinds, repeated};
@@ -33,7 +36,7 @@ use delego_storage::rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 use std::collections::BTreeMap;
 
-/// The most entities, relations and merges one call proposes, together.
+/// The most entities, relations, merges and documents without relations one call names, together.
 pub const PROPOSALS_MAX: usize = 50;
 
 /// An entity as a run names it: its kind and one of its names.
@@ -78,6 +81,9 @@ pub struct KnowledgeProposal {
     pub entities: Vec<ProposedEntity>,
     pub relations: Vec<ProposedRelation>,
     pub merges: Vec<ProposedMerge>,
+    /// The document versions the run read whole in which no passage states a relation of the
+    /// schema's kinds, or that two names are one entity (M9 T9.12).
+    pub no_relations_in: Vec<String>,
 }
 
 /// What a call recorded: how many names it proposed, each relation's version id and each merge
@@ -88,6 +94,8 @@ pub struct ProposalOutcome {
     pub entities: usize,
     pub relations: Vec<String>,
     pub merges: Vec<String>,
+    /// The documents recorded as stating no relation, as the call named them.
+    pub no_relations_in: Vec<String>,
 }
 
 /// Records `proposal` in one transaction: its names, then its relations, then its merges, each
@@ -102,15 +110,20 @@ pub fn propose_knowledge<I>(
 where
     I: IdSource + Send + 'static,
 {
-    let count = proposal.entities.len() + proposal.relations.len() + proposal.merges.len();
+    let count = proposal.entities.len()
+        + proposal.relations.len()
+        + proposal.merges.len()
+        + proposal.no_relations_in.len();
     if count == 0 {
         return Err(invalid(
-            "a proposal holds at least one entity, relation or merge",
+            "a proposal holds at least one entity, relation or merge, or names a document that \
+             states no relation",
         ));
     }
     if count > PROPOSALS_MAX {
         return Err(invalid(format!(
-            "a proposal holds at most {PROPOSALS_MAX} entities, relations and merges together"
+            "a proposal holds at most {PROPOSALS_MAX} entities, relations, merges and documents \
+             together"
         )));
     }
     if proposal.key.trim().is_empty() {
@@ -210,6 +223,22 @@ fn record<I: IdSource>(
             Err(other) => return Err(other),
         }
     }
+    // Last, so that a relation or a merge of this same call that rests on the document counts.
+    for (index, source_id) in proposal.no_relations_in.iter().enumerate() {
+        let twice = proposal.no_relations_in[..index].contains(source_id);
+        let event = EventId::new(&mut ids);
+        match no_relations_in(tx, proposal, source_id, twice, &mut returned, event, now) {
+            Ok(()) => {}
+            Err(LedgerError::InvalidOperation(reason)) => {
+                problems.push(Problem {
+                    text: format!("document {}: {reason}", index + 1),
+                    entity_kinds: Vec::new(),
+                    relation_kind: None,
+                });
+            }
+            Err(other) => return Err(other),
+        }
+    }
     if !problems.is_empty() {
         // Returning an error rolls the whole transaction back: nothing of the call is recorded.
         let schema = match enabled_schema(tx, proposal.workspace) {
@@ -224,7 +253,89 @@ fn record<I: IdSource>(
         entities: proposal.entities.len(),
         relations,
         merges,
+        no_relations_in: proposal.no_relations_in.clone(),
     })
+}
+
+/// Records that the run read document version `source_id` whole and says it states no relation
+/// of the enabled schema's kinds (M9 T9.12). Said again by the same run, of the same schema's
+/// kinds, it is the same word: only the call's key is kept, with no event. The same call sent
+/// again, after its answer was lost, is answered alike whatever became of the document or the
+/// schema since; so are its names, its relations and its merges (independent review, findings 3
+/// and 5, and its second round).
+fn no_relations_in(
+    tx: &Transaction<'_>,
+    proposal: &KnowledgeProposal,
+    source_id: &str,
+    twice: bool,
+    returned: &mut ReturnedPassages,
+    event: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    if twice {
+        return Err(invalid(format!("`{source_id}` is named twice")));
+    }
+    let (workspace, run) = (proposal.workspace.to_string(), proposal.run.to_string());
+    let (contradicted, sent_before): (bool, bool) = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM entity_relation_sources rs
+                        JOIN entity_relations r ON r.id = rs.relation_version
+                        WHERE rs.source_id = ?1 AND r.proposed_by_run = ?2)
+             OR EXISTS (SELECT 1 FROM merge_proposal_sources ms
+                        JOIN merge_proposals m ON m.id = ms.proposal_id
+                        WHERE ms.source_id = ?1 AND m.proposed_by_run = ?2),
+                EXISTS (SELECT 1 FROM no_relations_found n
+                        WHERE n.source_id = ?1 AND n.run_id = ?2 AND n.workspace_id = ?3
+                          AND n.proposal_key = ?4)",
+        params![source_id, run, workspace, proposal.key],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if sent_before {
+        return Ok(());
+    }
+    if contradicted {
+        return Err(invalid(format!(
+            "a relation or a merge this run proposed rests on it: `{source_id}` states one"
+        )));
+    }
+    let class = check_read_whole(tx, proposal.workspace, proposal.run, source_id, returned)?;
+    let (schema, _) = enabled_schema(tx, proposal.workspace)?;
+    let said_before: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM no_relations_found
+                        WHERE source_id = ?1 AND run_id = ?2 AND schema_digest = ?3)",
+        params![source_id, run, schema],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO no_relations_found (workspace_id, source_id, run_id, data_class,
+                                         schema_digest, proposal_key, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            workspace,
+            source_id,
+            run,
+            class.as_str(),
+            schema,
+            proposal.key,
+            now.unix_millis()
+        ],
+    )?;
+    if said_before {
+        return Ok(());
+    }
+    append_with_payload(
+        tx,
+        event,
+        StreamId::Workspace(proposal.workspace),
+        "knowledge.no_relations_found",
+        &json!({
+            "source_id": source_id,
+            "run": run,
+            "data_class": class.as_str(),
+            "schema": schema,
+        }),
+        now,
+    )?;
+    Ok(())
 }
 
 /// The most characters of one problem: a name or kind the model sent is repeated in it.

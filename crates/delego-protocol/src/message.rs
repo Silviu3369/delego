@@ -3799,6 +3799,24 @@ pub struct KnowledgeReviewListing {
     pub imports: Vec<KnowledgeImportWaitingView>,
     #[serde(default)]
     pub imports_more: bool,
+    /// The documents that stayed without proposals because a run said they state no relation (M9
+    /// T9.12), oldest first.
+    #[serde(default)]
+    pub no_relations: Vec<KnowledgeNoRelationsView>,
+    #[serde(default)]
+    pub no_relations_more: bool,
+}
+
+/// A document version a run read whole and said states no relation (M9 T9.12): a model's word.
+/// Delego checked only that the run read the whole document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeNoRelationsView {
+    pub source_id: String,
+    /// The run that said so; the last one, when several did.
+    pub run_id: String,
+    pub data_class: String,
+    pub created_at_ms: i64,
 }
 
 /// Where a synced document comes from (M9 T9.8): its source's name and its path there, words
@@ -4062,6 +4080,12 @@ pub struct KnowledgeRelatedListing {
     pub more: bool,
     pub entities: Vec<KnowledgeEntityBriefView>,
     pub documents: Vec<KnowledgeDocumentView>,
+    /// For a run: the documents it said state no relation (M9 T9.12), at most 50.
+    #[serde(default)]
+    pub no_relations: Vec<KnowledgeNoRelationsView>,
+    /// Whether it said so of more documents than these.
+    #[serde(default)]
+    pub no_relations_more: bool,
 }
 
 // ---------------------------------------------------------------------------------------------

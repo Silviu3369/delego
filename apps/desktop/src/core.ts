@@ -824,7 +824,15 @@ export type KnowledgeReviewListing = {
    * maps of that import. */
   imports?: KnowledgeImportWaitingView[];
   imports_more?: boolean;
+  /** M9 T9.12: the documents that stayed without proposals because a task's model said they state
+   * no relation. */
+  no_relations?: KnowledgeNoRelationsView[];
+  no_relations_more?: boolean;
 };
+
+/** A document version a task read whole and its model said states no relation (M9 T9.12). Delego
+ * checked only the reading. */
+export type KnowledgeNoRelationsView = { source_id: string; run_id: string; data_class: string; created_at_ms: number };
 
 /** Where a synced document comes from (M9 T9.8): its source's name and its path there. */
 export type SyncedFromView = { source: string; path: string };
@@ -858,6 +866,9 @@ export type KnowledgeRelatedListing = {
   more: boolean;
   entities: KnowledgeEntityBriefView[];
   documents: KnowledgeDocumentView[];
+  /** For a run (M9 T9.12): the documents it said state no relation, at most 50. */
+  no_relations?: KnowledgeNoRelationsView[];
+  no_relations_more?: boolean;
 };
 
 /** What an import of a CSV document version makes, refuses and no longer states (M8 T8.5). */

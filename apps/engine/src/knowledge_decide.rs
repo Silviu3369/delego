@@ -34,8 +34,8 @@ use delego_protocol::{
     KnowledgeDecisionView, KnowledgeDocumentView, KnowledgeEntityBriefView,
     KnowledgeImportLineView, KnowledgeLook, KnowledgeMerge, KnowledgeMergeProposalRejected,
     KnowledgeMergeProposalView, KnowledgeMergeReject, KnowledgeMergeUndo, KnowledgeMerged,
-    KnowledgeReject, KnowledgeRelated, KnowledgeRelatedListing, KnowledgeRemovedView,
-    KnowledgeReviewListing, Message,
+    KnowledgeNoRelationsView, KnowledgeReject, KnowledgeRelated, KnowledgeRelatedListing,
+    KnowledgeRemovedView, KnowledgeReviewListing, Message,
 };
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
@@ -218,8 +218,18 @@ fn merge_proposal_view(record: &MergeProposalRecord) -> KnowledgeMergeProposalVi
     }
 }
 
+fn no_relations_view(record: &ledger::NoRelationsRecord) -> KnowledgeNoRelationsView {
+    KnowledgeNoRelationsView {
+        source_id: record.source_id.clone(),
+        run_id: record.run_id.clone(),
+        data_class: record.data_class.as_str().to_string(),
+        created_at_ms: record.created_at.unix_millis(),
+    }
+}
+
 /// `knowledge.review` (M8 T8.7): the proposals waiting for the person's yes, the decided
-/// relations whose document changed, and the merges runs proposed. Writes nothing.
+/// relations whose document changed, the merges runs proposed, and the documents a run said
+/// state no relation (M9 T9.12). Writes nothing.
 pub fn review(database: &Database, workspace: WorkspaceId) -> Result<Message, Refusal> {
     let reader = database.reader().map_err(internal)?;
     let proposals = ledger::knowledge_waiting(&reader, workspace, CLIENT_CEILING, LISTING_MAX)
@@ -230,9 +240,15 @@ pub fn review(database: &Database, workspace: WorkspaceId) -> Result<Message, Re
         .map_err(refusal)?;
     let (imports, imports_more) =
         crate::knowledge::imports_waiting(&reader, workspace, CLIENT_CEILING, LISTING_MAX)?;
+    let silent =
+        ledger::knowledge_without_relations(&reader, workspace, CLIENT_CEILING, LISTING_MAX)
+            .map_err(refusal)?;
     let mut named = Named::default();
     named.relations(&reader, workspace, &proposals.items)?;
     named.relations(&reader, workspace, &looks.items)?;
+    for said in &silent.items {
+        named.document(&reader, workspace, &said.source_id)?;
+    }
     for merge in &merges.items {
         named.entity(&reader, workspace, &merge.one_now)?;
         named.entity(&reader, workspace, &merge.other_now)?;
@@ -251,11 +267,14 @@ pub fn review(database: &Database, workspace: WorkspaceId) -> Result<Message, Re
         documents: named.documents,
         imports,
         imports_more,
+        no_relations: silent.items.iter().map(no_relations_view).collect(),
+        no_relations_more: silent.more,
     }))
 }
 
 /// `knowledge.related` (M8 T8.7; ADR-035, 13): the organization's relations resting on a
-/// document version, or those a run proposed as they stand now; at most 50.
+/// document version, or those a run proposed as they stand now, with the documents it said state
+/// no relation (M9 T9.12); at most 50 of each.
 pub fn related(
     database: &Database,
     workspace: WorkspaceId,
@@ -280,13 +299,32 @@ pub fn related(
         _ => return Err(invalid("name a document version or a run, not both")),
     }
     .map_err(refusal)?;
+    let silent = match &asked.run_id {
+        Some(run) => ledger::knowledge_none_found_by(
+            &reader,
+            workspace,
+            run,
+            CLIENT_CEILING,
+            ledger::RELATED_KNOWLEDGE_MAX,
+        )
+        .map_err(refusal)?,
+        None => ledger::Listed {
+            items: Vec::new(),
+            more: false,
+        },
+    };
     let mut named = Named::default();
     named.relations(&reader, workspace, &listed.items)?;
+    for said in &silent.items {
+        named.document(&reader, workspace, &said.source_id)?;
+    }
     Ok(Message::KnowledgeRelatedListing(KnowledgeRelatedListing {
         relations: listed.items.iter().map(relation_view).collect(),
         more: listed.more,
         entities: named.entities,
         documents: named.documents,
+        no_relations: silent.items.iter().map(no_relations_view).collect(),
+        no_relations_more: silent.more,
     }))
 }
 
@@ -1389,6 +1427,7 @@ mod tests {
                     other: named("SERVER", "HFX-DB01"),
                     sources: vec![passage("notes-v1", 2)],
                 }],
+                no_relations_in: Vec::new(),
             },
             SystemIds,
             NOW,

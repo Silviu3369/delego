@@ -21,7 +21,7 @@ use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge::{At, CONFIRM_BATCH_MAX, KnowledgeSource, RelationStatus, Tier, invalid};
 use crate::knowledge_read::{
-    EntityRelationRecord, entity_visible, read_relation, relation_visible, resolve,
+    EntityRelationRecord, VersionsShown, entity_visible, read_relation, relation_visible, resolve,
 };
 use crate::synced_files::{PersonDecision, RestingOn, see_removals};
 use delego_domain::{DataClass, EventId, Timestamp, WorkspaceId};
@@ -316,6 +316,126 @@ pub fn knowledge_merge_proposals(
         items.push(record);
     }
     Ok(Listed { items, more: false })
+}
+
+/// A run's word that a document version it read whole states no relation (M9 T9.12; migration
+/// 0041). A model said it: only that the run read the whole document was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoRelationsRecord {
+    pub source_id: String,
+    pub run_id: String,
+    pub data_class: DataClass,
+    pub created_at: Timestamp,
+}
+
+/// The documents of `workspace` that stayed without proposals: those a run said state no
+/// relation of the kinds of the schema enabled now, each with the run that said so last, a reader
+/// of `ceiling` may see, oldest first. Only a document's newest version, while it is not removed
+/// and while no relation or merge, whatever became of it, rests on that version.
+///
+/// Invariant: a relation, a merge or a newer version above `ceiling` changes nothing here, so the
+/// list tells a reader nothing of what it may not see (independent review of T9.12, finding 4).
+pub fn knowledge_without_relations(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    ceiling: DataClass,
+    limit: usize,
+) -> Result<Listed<NoRelationsRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT n.source_id, n.run_id, n.data_class, n.created_at
+         FROM no_relations_found n JOIN sources s ON s.id = n.source_id
+         JOIN knowledge_schemas k ON k.workspace_id = n.workspace_id
+           AND k.digest = n.schema_digest AND k.enabled = 1
+         WHERE n.workspace_id = ?1
+           AND NOT EXISTS (
+             SELECT 1 FROM sources later
+             WHERE later.workspace_id = s.workspace_id AND later.origin = s.origin
+               AND later.version > s.version
+               AND (CASE later.data_class WHEN 'PUBLIC' THEN 0 WHEN 'INTERNAL' THEN 1
+                      WHEN 'CONFIDENTIAL' THEN 2 ELSE 3 END) <= ?2)
+           AND NOT EXISTS (
+             SELECT 1 FROM document_removals gone
+             WHERE gone.workspace_id = s.workspace_id AND gone.origin = s.origin
+               AND gone.returned_at IS NULL)
+           AND NOT EXISTS (
+             SELECT 1 FROM entity_relation_sources rs
+             JOIN entity_relations r ON r.id = rs.relation_version
+             WHERE rs.source_id = n.source_id
+               AND (CASE r.data_class WHEN 'PUBLIC' THEN 0 WHEN 'INTERNAL' THEN 1
+                      WHEN 'CONFIDENTIAL' THEN 2 ELSE 3 END) <= ?2)
+           AND NOT EXISTS (
+             SELECT 1 FROM merge_proposal_sources ms
+             JOIN merge_proposals m ON m.id = ms.proposal_id
+             WHERE ms.source_id = n.source_id
+               AND (CASE m.data_class WHEN 'PUBLIC' THEN 0 WHEN 'INTERNAL' THEN 1
+                      WHEN 'CONFIDENTIAL' THEN 2 ELSE 3 END) <= ?2)
+         ORDER BY n.created_at, n.source_id, n.run_id",
+    )?;
+    let shown = VersionsShown::Within(ceiling).rank();
+    let rows = statement.query_map(params![workspace.to_string(), shown], no_relations_row)?;
+    let mut latest: Vec<NoRelationsRecord> = Vec::new();
+    for row in rows {
+        let Some(record) = no_relations_record(row?, ceiling) else {
+            continue;
+        };
+        latest.retain(|earlier| earlier.source_id != record.source_id);
+        latest.push(record);
+    }
+    let more = latest.len() > limit;
+    latest.truncate(limit);
+    Ok(Listed {
+        items: latest,
+        more,
+    })
+}
+
+/// The documents run `run` of `workspace` said state no relation, a reader of `ceiling` may see,
+/// each once, oldest first, whatever happened to them or to the schema since: what its "Related"
+/// says beside its proposals.
+pub fn knowledge_none_found_by(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    run: &str,
+    ceiling: DataClass,
+    limit: usize,
+) -> Result<Listed<NoRelationsRecord>, LedgerError> {
+    let mut statement = connection.prepare(
+        "SELECT source_id, run_id, data_class, MIN(created_at) AS first FROM no_relations_found
+         WHERE workspace_id = ?1 AND run_id = ?2
+         GROUP BY source_id, run_id, data_class ORDER BY first, source_id",
+    )?;
+    let rows = statement.query_map(params![workspace.to_string(), run], no_relations_row)?;
+    let mut items = Vec::new();
+    for row in rows {
+        items.extend(no_relations_record(row?, ceiling));
+    }
+    let more = items.len() > limit;
+    items.truncate(limit);
+    Ok(Listed { items, more })
+}
+
+/// A `no_relations_found` row, its class as stored.
+type NoRelationsRow = (String, String, String, i64);
+
+fn no_relations_row(
+    row: &delego_storage::rusqlite::Row<'_>,
+) -> Result<NoRelationsRow, delego_storage::rusqlite::Error> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+}
+
+/// The row as a record, when a reader of `ceiling` may see it; a class that does not read is
+/// above every ceiling.
+fn no_relations_record(
+    (source_id, run_id, class, created_at): NoRelationsRow,
+    ceiling: DataClass,
+) -> Option<NoRelationsRecord> {
+    let data_class = DataClass::parse(&class).filter(|class| *class <= ceiling)?;
+    Some(NoRelationsRecord {
+        source_id,
+        run_id,
+        data_class,
+        created_at: Timestamp::from_unix_millis(created_at),
+    })
 }
 
 /// A merge proposal's row: named fields, so no two columns can be swapped silently.

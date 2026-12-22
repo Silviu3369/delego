@@ -4,7 +4,8 @@
 //!   run's workspace, so that a model proposes only those.
 //! - `relation.propose` (R2, local): proposes entities, relations and merges, each on passages the
 //!   run's own read tools returned to it. Never knowledge by itself: a proposal is INFERRED, and
-//!   only the person confirms a relation or merges two entities.
+//!   only the person confirms a relation or merges two entities. It also names the documents the
+//!   run read whole that state no relation (M9 T9.12), which the person sees as not verified.
 //!
 //! The ledger checks every proposal (`delego_ledger::propose_knowledge`): this module only shapes
 //! the arguments. A call with one wrong proposal records nothing; the answer names each problem,
@@ -210,6 +211,7 @@ struct Proposals {
     entities: Vec<ProposedEntity>,
     relations: Vec<ProposedRelation>,
     merges: Vec<ProposedMerge>,
+    no_relations_in: Vec<String>,
 }
 
 /// The call's proposals, as the schema shaped them; any malformed item refuses the whole call.
@@ -239,10 +241,18 @@ fn proposals_of(arguments: &Value) -> Result<Proposals, String> {
             sources: passages_of(&item["sources"])?,
         });
     }
+    let mut no_relations_in = Vec::new();
+    for item in items(arguments, "no_relations_in") {
+        let source_id = item
+            .as_str()
+            .ok_or("`no_relations_in` lists documents by their `source_id`")?;
+        no_relations_in.push(source_id.to_string());
+    }
     Ok(Proposals {
         entities,
         relations,
         merges,
+        no_relations_in,
     })
 }
 
@@ -255,9 +265,11 @@ impl Tool for RelationPropose {
              entity, each resting on passages one of this task's own searches or reads returned \
              (`source_id` and `passage`, as they were returned). Every kind is one of the \
              enabled knowledge schema; a relation's two ends already exist or are proposed in \
-             the same call, by kind and name. Nothing becomes known until the person confirms \
-             it. When one proposal is wrong nothing of the call is recorded, and the answer \
-             names each problem by its place in the call.",
+             the same call, by kind and name. A document read from its start to its end that \
+             states no relation of these kinds, and no two names for one entity, is named by \
+             its `source_id` in `no_relations_in`. Nothing becomes known until the person \
+             confirms it. When one proposal is wrong nothing of the call is recorded, and the \
+             answer names each problem by its place in the call.",
             SideEffectClass::R2,
             None,
             json!({
@@ -306,6 +318,11 @@ impl Tool for RelationPropose {
                             "required": ["one", "other", "sources"],
                             "additionalProperties": false
                         }
+                    },
+                    "no_relations_in": {
+                        "type": "array",
+                        "maxItems": PROPOSALS_MAX,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 100}
                     }
                 },
                 "additionalProperties": false
@@ -332,6 +349,7 @@ impl Tool for RelationPropose {
                     entities: shaped.entities,
                     relations: shaped.relations,
                     merges: shaped.merges,
+                    no_relations_in: shaped.no_relations_in,
                 };
                 let now = builtins.clock.now();
                 let outcome = propose_knowledge(&builtins.database, proposal, SystemIds, now)
@@ -345,6 +363,7 @@ impl Tool for RelationPropose {
                     "entities": outcome.entities,
                     "relations": outcome.relations,
                     "merges": outcome.merges,
+                    "no_relations_in": outcome.no_relations_in,
                     "note": "proposed: nothing is known until the person confirms it",
                 }))
             },

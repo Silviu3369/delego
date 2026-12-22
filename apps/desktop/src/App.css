@@ -96,6 +96,12 @@ kbd { margin-left: auto; font: 11px var(--code); opacity: 0.7; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .dot-ok { background: var(--ok); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* A card closed until the person opens it (M9 T9.12). Its arrow is drawn, never read out. */
+details.card { gap: 0; }
+details.card > summary { cursor: pointer; }
+details.card > summary::before { content: ""; flex: none; border-left: 6px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+details.card[open] > summary::before { transform: rotate(90deg); }
+details.card > :not(summary) { margin: 10px 0 0; }
 .later-box { border: 1px dashed var(--line-2); border-radius: 12px; padding: 14px 16px; background: var(--layer); }
 .later-box ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .btn { display: inline-flex; align-items: center; gap: 7px; padding: 6px 13px; border-radius: 8px; font-weight: 600; border: 1px solid var(--line-2); background: var(--surface); white-space: nowrap; }

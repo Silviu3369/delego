@@ -57,10 +57,14 @@ pub enum Failure {
     /// M6 T6.9 (found live): a merge cites a passage or an address none of its inputs, read
     /// whole, cited. A merge keeps its inputs' findings, each with its input's citation.
     CitationNotInInputs,
-    /// M8 T8.6: no call of `relation.propose` was recorded: the run proposed nothing.
+    /// M8 T8.6: no call of `relation.propose` was recorded: the run neither proposed anything nor
+    /// said that a document it read states no relation (M9 T9.12).
     NoProposal,
     /// M8 T8.6: the run's last call of `relation.propose` was refused, and never corrected.
     ProposalRefused,
+    /// M9 T9.12 (independent review, finding 2): of a document its task or its plan item names,
+    /// the run proposed nothing and did not say that it states no relation.
+    DocumentLeftUnsaid,
     /// M8 T8.8: no JSON impact answer was written.
     NoImpactAnswer,
     /// M8 T8.8: the answer does not have the impact answer's shape
@@ -98,7 +102,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub const ALL: [Failure; 31] = [
+    pub const ALL: [Failure; 32] = [
         Failure::NoReport,
         Failure::NotJson,
         Failure::NotAReport,
@@ -117,6 +121,7 @@ impl Failure {
         Failure::CitationNotInInputs,
         Failure::NoProposal,
         Failure::ProposalRefused,
+        Failure::DocumentLeftUnsaid,
         Failure::NoImpactAnswer,
         Failure::NotAnImpactAnswer,
         Failure::ImpactNotRead,
@@ -152,6 +157,7 @@ impl Failure {
             Failure::CitationNotInInputs => "citation_not_in_inputs",
             Failure::NoProposal => "no_proposal",
             Failure::ProposalRefused => "proposal_refused",
+            Failure::DocumentLeftUnsaid => "document_left_unsaid",
             Failure::NoImpactAnswer => "no_impact_answer",
             Failure::NotAnImpactAnswer => "not_an_impact_answer",
             Failure::ImpactNotRead => "impact_not_read",
@@ -1010,16 +1016,22 @@ pub fn judge_merge(
 }
 
 /// The proposing skill (M8 T8.6; ADR-035, 6): entities, relations and merges proposed to the
-/// entity layer from documents the run read, judged by [`judge_proposals`]. It writes no output.
+/// entity layer from documents the run read, or the run's word that one states no relation (M9
+/// T9.12), judged by [`judge_proposals`]. It writes no output.
 pub const PROPOSE_SKILL: &str = "delego/propose-relations";
 
 /// Judges a proposing run (M8 T8.6) from its calls of `relation.propose`, in order, each
 /// recorded (`true`) or refused (`false`): at least one recorded, the last one recorded (a call
-/// refused and then corrected is fine), and no tool proposed outside the skill. Each proposal's
-/// own checks (its passages returned by the run's read tools, its kinds in the enabled schema,
-/// its ends) are the ledger's, which refuses a whole call when one of them fails.
+/// refused and then corrected is fine), and no tool proposed outside the skill; and from
+/// `unsaid`, the documents it was given by source id and said nothing of: none, so that no
+/// document a plan's sync names is left without a word (M9 T9.12, independent review, finding
+/// 2). Each proposal's own checks (its passages returned by the run's read tools, its kinds in
+/// the enabled schema, its ends) are the ledger's, which refuses a whole call when one of them
+/// fails. So is the check that a document said to state no relation was read whole: a call that
+/// only says so counts as recorded (Silviu, 22 Dec 2026).
 pub fn judge_proposals(
     calls: &[bool],
+    unsaid: &[String],
     proposed: &[String],
     skill_tools: &[String],
 ) -> BTreeSet<Failure> {
@@ -1032,6 +1044,9 @@ pub fn judge_proposals(
     }
     if calls.last() == Some(&false) {
         failures.insert(Failure::ProposalRefused);
+    }
+    if !unsaid.is_empty() {
+        failures.insert(Failure::DocumentLeftUnsaid);
     }
     failures
 }

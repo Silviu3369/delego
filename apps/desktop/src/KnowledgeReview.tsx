@@ -17,7 +17,7 @@ import {
   type PassageText,
 } from "./core";
 import { usePolled } from "./poll";
-import { Glyph, Pill } from "./ui";
+import { Glyph, Pill, UntrustedMark } from "./ui";
 import { describe, passageFrom, plural, removalWords, versionText } from "./words";
 
 // M8 T8.7 (ux.md §4.7; ADR-035, 2, 9, 10 and 12): Library → Knowledge's review. What runs
@@ -602,6 +602,43 @@ function MergeProposal({
   );
 }
 
+/** The documents a task's model said state no relation (M9 T9.12): apart from the proposals, closed
+ * until the person opens it, and never as known. */
+function SaidToStateNothing({ listing, onOpenRun }: { listing: KnowledgeReviewListing; onOpenRun: (runId: string) => void }) {
+  const said = listing.no_relations ?? [];
+  if (said.length === 0) {
+    return null;
+  }
+  // The style shows it in capitals, which Windows would read out as they are: its name says it.
+  const title = `Said to state no relation: ${listing.no_relations_more ? "more than " : ""}${plural(said.length, "document", "documents")}`;
+  return (
+    <details className="card" aria-label={title}>
+      <summary className="block-title" aria-label={title}>
+        {title}
+      </summary>
+      <p className="small muted">
+        Delego checked only that the task read the whole document. A document leaves this list once a relation or a merge rests on it, once it changes or is removed, or once you enable another schema.
+      </p>
+      <ul className="rows" aria-label="Documents said to state no relation">
+        {said.map((one) => {
+          const document = documentText(listing.documents.find((each) => each.source_id === one.source_id));
+          return (
+            <li key={one.source_id} className="row-item">
+              <span className="grow">
+                <UntrustedMark source="A task's model said so">{document}</UntrustedMark>
+              </span>
+              <button type="button" className="btn btn-quiet" aria-label={`Open the task that said so of ${document}`} onClick={() => onOpenRun(one.run_id)}>
+                Open the task
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {listing.no_relations_more && <p className="small">More than the 500 shown.</p>}
+    </details>
+  );
+}
+
 /** "Proposed, waiting for your yes" and "Needs a look". */
 export function ReviewCard({
   schema,
@@ -655,6 +692,7 @@ export function ReviewCard({
             {listing.merges_more && <p className="small">More wait than the 500 shown.</p>}
           </section>
         )}
+        {listing && <SaidToStateNothing listing={listing} onOpenRun={onOpenRun} />}
       </section>
       {listing && imports?.(listing, review.reload)}
       <section className="stack" aria-label="Needs a look">

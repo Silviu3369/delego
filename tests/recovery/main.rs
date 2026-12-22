@@ -1815,7 +1815,8 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     let before = pending_approvals(&dir);
     assert_eq!(before.len(), 1);
     drop(core);
-    // The database as M6's last build left it: migration 40 added two tables, empty here, and
+    // The database as M6's last build left it: migration 41 added one table (M9 T9.12), empty
+    // here, migration 40 two tables, empty here, and
     // recorded the newer versions earlier decisions saw, none here (M9 T9.8), migration 39
     // rebuilt the routines' two tables
     // (M9 T9.7), made again as migration 38 left them (empty here), migration 38 only added the
@@ -1828,10 +1829,24 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     // files).
     let known = delego_storage::MIGRATIONS.last().expect("one").version;
     assert_eq!(
-        known, 40,
-        "this test undoes migrations 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        known, 41,
+        "this test undoes migrations 41, 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     let connection = Connection::open(dir.join("delego.db")).expect("database");
+    // Migration 41 (M9 T9.12) added one table, empty until a run says a document states no
+    // relation.
+    let said: i64 = connection
+        .query_row("SELECT count(*) FROM no_relations_found", [], |row| {
+            row.get(0)
+        })
+        .expect("no_relations_found");
+    assert_eq!(said, 0, "nothing to carry back");
+    connection
+        .execute_batch(
+            "DROP TABLE no_relations_found;
+             DELETE FROM schema_migrations WHERE version = 41;",
+        )
+        .expect("migration 41 undone");
     // Migration 40 (M9 T9.8) added two tables and recorded what earlier decisions saw: the
     // test's Core decided nothing, so they and the looks are empty.
     for table in [

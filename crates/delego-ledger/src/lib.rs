@@ -79,11 +79,11 @@ pub use knowledge_read::{
     knowledge_relation_versions, knowledge_relations, knowledge_schemas,
 };
 pub use knowledge_review::{
-    Listed, MergeProposalRecord, RELATED_KNOWLEDGE_MAX, REVIEW_MAX, RelationLook,
-    knowledge_entities_confirmed_with, knowledge_merge_of, knowledge_merge_proposal,
-    knowledge_merge_proposals, knowledge_proposed_by, knowledge_relation_version,
-    knowledge_resting_on, knowledge_to_look_at, knowledge_waiting, look_at_relations,
-    reject_merge_proposal,
+    Listed, MergeProposalRecord, NoRelationsRecord, RELATED_KNOWLEDGE_MAX, REVIEW_MAX,
+    RelationLook, knowledge_entities_confirmed_with, knowledge_merge_of, knowledge_merge_proposal,
+    knowledge_merge_proposals, knowledge_none_found_by, knowledge_proposed_by,
+    knowledge_relation_version, knowledge_resting_on, knowledge_to_look_at, knowledge_waiting,
+    knowledge_without_relations, look_at_relations, reject_merge_proposal,
 };
 pub use knowledge_schema::{
     End, EntityKind, Impact, KNOWLEDGE_SCHEMA_MAX_BYTES, KnowledgeSchema, REFUSAL_MAX_CHARS,

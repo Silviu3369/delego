@@ -900,10 +900,15 @@ enum Rows {
 /// each passage a search listed (`passages`, each with its `source_id` and `passage`), and each
 /// range a read of one document gave (`source_id`, from `start` up to `next`, or to the
 /// document's end when there is no `next`).
+///
+/// Invariant: a read that returned no text returned no passage. It covers none, also of those
+/// stored after it; read from the start, it says only that the document held none then
+/// (independent review of T9.12, finding 1).
 #[derive(Default)]
 pub(crate) struct PassagesRead {
     listed: BTreeSet<(String, u64)>,
     ranges: Vec<(String, u64, Option<u64>)>,
+    empty: BTreeSet<String>,
 }
 
 impl PassagesRead {
@@ -919,9 +924,18 @@ impl PassagesRead {
         } else if let (Some(source), Some(start)) =
             (receipt["source_id"].as_str(), receipt["start"].as_u64())
         {
-            self.ranges
-                .push((source.to_string(), start, receipt["next"].as_u64()));
+            if receipt["text"] != "" {
+                self.ranges
+                    .push((source.to_string(), start, receipt["next"].as_u64()));
+            } else if start == 0 {
+                self.empty.insert(source.to_string());
+            }
         }
+    }
+
+    /// Whether a read of `source` from its start returned that it holds nothing.
+    pub(crate) fn found_empty(&self, source: &str) -> bool {
+        self.empty.contains(source)
     }
 
     pub(crate) fn covers(&self, source: &str, passage: u64) -> bool {

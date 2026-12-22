@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { call, isRejection, type KnowledgeRelatedListing, type RelatedItemView, type RelatedView, type RelationsListing } from "./core";
-import { relationText, tierWords } from "./KnowledgeReview";
+import { documentText, relationText, tierWords } from "./KnowledgeReview";
 import { Glyph } from "./ui";
 import { describe, versionText } from "./words";
 
@@ -24,6 +24,10 @@ export function knowledgeLine(listing: KnowledgeRelatedListing, index: number): 
   const now = relation.status === "CURRENT" ? tierWords(relation.tier) : relation.status.toLowerCase();
   return `${relationText(relation, listing.entities)} (${now})`;
 }
+
+/** M9 T9.12: the group a run's "Related" gains when its model said that a document states no
+ * relation: that model's word, not Delego's record of the document. */
+const NO_RELATIONS_TITLE = "Documents its model said state no relation";
 
 /** Said under the heading. */
 export const RELATED_NOTE = "As Delego's records state them: at most two steps away, never anything with secret data.";
@@ -206,6 +210,21 @@ export function RelatedCard({
             ))}
           </ul>
           {knowledge.more && <p className="small">More than the 50 shown: see them in Library → Knowledge.</p>}
+        </section>
+      )}
+      {(knowledge?.no_relations ?? []).length > 0 && (
+        <section aria-labelledby={`${titleId}-none`}>
+          <h4 id={`${titleId}-none`} className="small">
+            {NO_RELATIONS_TITLE}
+          </h4>
+          <ul className="rows" aria-label={NO_RELATIONS_TITLE}>
+            {(knowledge?.no_relations ?? []).map((said) => (
+              <li key={said.source_id} className="row-item">
+                {`${documentText(knowledge?.documents.find((each) => each.source_id === said.source_id))} (not verified)`}
+              </li>
+            ))}
+          </ul>
+          {knowledge?.no_relations_more && <p className="small">More than the 50 shown.</p>}
         </section>
       )}
       <div className="row">

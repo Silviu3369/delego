@@ -65,6 +65,8 @@ pub enum StoreError {
     Storage(StorageError),
     Path(PathError),
     TooLarge,
+    /// A document's file that is not UTF-8 text.
+    NotText,
     InvalidMediaType(String),
     /// A stored value is not what the schema promises.
     Corrupt(String),
@@ -77,6 +79,7 @@ impl fmt::Display for StoreError {
             StoreError::Storage(error) => write!(f, "{error}"),
             StoreError::Path(error) => write!(f, "path: {error}"),
             StoreError::TooLarge => write!(f, "larger than {MAX_CONTENT_BYTES} bytes"),
+            StoreError::NotText => write!(f, "the file is not UTF-8 text"),
             StoreError::InvalidMediaType(media) => write!(f, "media type `{media}`"),
             StoreError::Corrupt(what) => write!(f, "corrupt: {what}"),
         }
@@ -524,6 +527,10 @@ pub struct DocumentFile<'a> {
 }
 
 /// Reads a document and ingests it. No reparse point may be on the way to it.
+///
+/// Invariant: only UTF-8 text becomes a version of a document. Any other file is refused before
+/// anything of it is stored, so no version stands that nobody can read, in the place of one that
+/// could be (independent review of T9.12, finding 1).
 pub fn ingest_file(
     store: &ContentStore,
     database: &Database,
@@ -540,6 +547,9 @@ pub fn ingest_file(
         return Err(StoreError::TooLarge);
     }
     let bytes = std::fs::read(&full)?;
+    if std::str::from_utf8(&bytes).is_err() {
+        return Err(StoreError::NotText);
+    }
     let new = NewSource {
         workspace: file.workspace,
         origin: format!("file:{}", full.display()),

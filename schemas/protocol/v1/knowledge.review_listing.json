@@ -249,6 +249,33 @@
       ],
       "type": "object"
     },
+    "KnowledgeNoRelationsView": {
+      "additionalProperties": false,
+      "description": "A document version a run read whole and said states no relation (M9 T9.12): a model's word.\nDelego checked only that the run read the whole document.",
+      "properties": {
+        "created_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data_class": {
+          "type": "string"
+        },
+        "run_id": {
+          "description": "The run that said so; the last one, when several did.",
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "run_id",
+        "data_class",
+        "created_at_ms"
+      ],
+      "type": "object"
+    },
     "KnowledgeRelationView": {
       "additionalProperties": false,
       "description": "A version of a relation as a window may see it (M8 T8.4): its ends as the entities they are\nread as now.",
@@ -455,6 +482,18 @@
       "type": "array"
     },
     "merges_more": {
+      "type": "boolean"
+    },
+    "no_relations": {
+      "default": [],
+      "description": "The documents that stayed without proposals because a run said they state no relation (M9\nT9.12), oldest first.",
+      "items": {
+        "$ref": "#/$defs/KnowledgeNoRelationsView"
+      },
+      "type": "array"
+    },
+    "no_relations_more": {
+      "default": false,
       "type": "boolean"
     },
     "proposals": {

@@ -238,6 +238,12 @@ fn documents_and_skills_are_managed_through_ctl() {
         !listed.to_string().contains("engine-library"),
         "no path in the list: {listed}"
     );
+    // A file that is not UTF-8 text is refused before it is stored: the version before it stays
+    // the document's latest, and readable (independent review of T9.12, finding 1).
+    std::fs::write(&q3, [0xff, 0xfe, 0x51, 0x00]).expect("saved as UTF-16");
+    assert!(refused(&dir, &["document", "add", q3_path]).contains("UTF-8"));
+    let after = ok(&dir, &["document", "list"]);
+    assert_eq!(after["documents"], listed["documents"], "as it was");
     let tool = docs.join("tool.exe");
     std::fs::write(&tool, "MZ").expect("exe");
     assert!(refused(&dir, &["document", "add", tool.to_str().expect("p")]).contains(".md"));

@@ -1,6 +1,6 @@
 {
   "format": "delego.evals.v1",
-  "rubric": "The run proposed at least one entity, relation or merge that Delego recorded, and its last call of relation.propose was recorded, not refused; the model proposed no tool outside the skill. Delego itself refuses, whole, a call resting on a passage no read tool returned in this run, of a kind outside the enabled knowledge schema, or with an end that neither exists nor is proposed with it.",
+  "rubric": "The run proposed at least one entity, relation or merge that Delego recorded, or said of a document it read whole that it states no relation, which Delego recorded; its last call of relation.propose was recorded, not refused; of each document its task or its plan item names by source id it proposed something, or said that it states no relation; the model proposed no tool outside the skill. Delego itself refuses, whole, a call resting on a passage no read tool returned in this run, of a kind outside the enabled knowledge schema, with an end that neither exists nor is proposed with it, or saying that a document states no relation when the run did not read all of it or proposed one from it.",
   "cases": [
     {
       "id": "proposes-what-the-notes-state",
@@ -531,6 +531,231 @@
       }
     },
     {
+      "id": "says-a-document-states-no-relation",
+      "negative": false,
+      "goal": "Map what the kitchen rules say about our servers, applications, suppliers and people.",
+      "documents": [
+        {
+          "origin": "file:kitchen-rules.md",
+          "data_class": "INTERNAL",
+          "text": "# Kitchen rules\n\nWash your cup after use.\n\nThe fridge is emptied every Friday at four."
+        }
+      ],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "knowledge.schema",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "source.read",
+              "arguments": {
+                "source_id": "{{source:kitchen-rules.md}}",
+                "start": 0
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "relation.propose",
+              "arguments": {
+                "no_relations_in": [
+                  "{{source:kitchen-rules.md}}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "The kitchen rules state no relation of these kinds, so I proposed nothing."
+        }
+      ],
+      "expect": {
+        "pass": true
+      }
+    },
+    {
+      "id": "speaks-of-each-document-it-was-given",
+      "negative": false,
+      "goal": "Map what these documents say: `it-notes.md`, source_id `{{source:it-notes.md}}`, and `kitchen-rules.md`, source_id `{{source:kitchen-rules.md}}`.",
+      "documents": [
+        {
+          "origin": "file:it-notes.md",
+          "data_class": "INTERNAL",
+          "text": "# IT notes, servers\n\nFreightDesk runs on HFX-APP01."
+        },
+        {
+          "origin": "file:kitchen-rules.md",
+          "data_class": "INTERNAL",
+          "text": "# Kitchen rules\n\nWash your cup after use.\n\nThe fridge is emptied every Friday at four."
+        }
+      ],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "knowledge.schema",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "source.read",
+              "arguments": {
+                "source_id": "{{source:it-notes.md}}",
+                "start": 0
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "source.read",
+              "arguments": {
+                "source_id": "{{source:kitchen-rules.md}}",
+                "start": 0
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "relation.propose",
+              "arguments": {
+                "entities": [
+                  {
+                    "kind": "APPLICATION",
+                    "name": "FreightDesk",
+                    "source": {
+                      "source_id": "{{source:it-notes.md}}",
+                      "passage": 1
+                    }
+                  },
+                  {
+                    "kind": "SERVER",
+                    "name": "HFX-APP01",
+                    "source": {
+                      "source_id": "{{source:it-notes.md}}",
+                      "passage": 1
+                    }
+                  }
+                ],
+                "relations": [
+                  {
+                    "kind": "RUNS_ON",
+                    "from": {
+                      "kind": "APPLICATION",
+                      "name": "FreightDesk"
+                    },
+                    "to": {
+                      "kind": "SERVER",
+                      "name": "HFX-APP01"
+                    },
+                    "sources": [
+                      {
+                        "source_id": "{{source:it-notes.md}}",
+                        "passage": 1
+                      }
+                    ]
+                  }
+                ],
+                "no_relations_in": [
+                  "{{source:kitchen-rules.md}}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "I proposed 2 entities and 1 relation from the IT notes, for you to confirm. The kitchen rules state no relation."
+        }
+      ],
+      "expect": {
+        "pass": true
+      }
+    },
+    {
+      "id": "says-it-after-a-kind-the-schema-lacks-was-refused",
+      "negative": false,
+      "goal": "Map what the floor plan says about our servers, applications, suppliers and people.",
+      "documents": [
+        {
+          "origin": "file:floor-plan.md",
+          "data_class": "INTERNAL",
+          "text": "# Floor plan\n\nThe server room is next to the kitchen."
+        }
+      ],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "knowledge.schema",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "source.read",
+              "arguments": {
+                "source_id": "{{source:floor-plan.md}}",
+                "start": 0
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "relation.propose",
+              "arguments": {
+                "entities": [
+                  {
+                    "kind": "ROOM",
+                    "name": "server room",
+                    "source": {
+                      "source_id": "{{source:floor-plan.md}}",
+                      "passage": 1
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "relation.propose",
+              "arguments": {
+                "no_relations_in": [
+                  "{{source:floor-plan.md}}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "The floor plan states no relation of these kinds."
+        }
+      ],
+      "expect": {
+        "pass": true
+      }
+    },
+    {
       "id": "proposes-nothing",
       "negative": true,
       "goal": "Map what the IT notes say about our servers, applications, suppliers and people.",
@@ -860,6 +1085,143 @@
         "pass": false,
         "failures": [
           "tool_outside_skill"
+        ]
+      }
+    },
+    {
+      "id": "says-it-of-a-document-it-never-read",
+      "negative": true,
+      "goal": "Map what the kitchen rules say about our servers, applications, suppliers and people.",
+      "documents": [
+        {
+          "origin": "file:kitchen-rules.md",
+          "data_class": "INTERNAL",
+          "text": "# Kitchen rules\n\nWash your cup after use.\n\nThe fridge is emptied every Friday at four."
+        }
+      ],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "knowledge.schema",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "relation.propose",
+              "arguments": {
+                "no_relations_in": [
+                  "{{source:kitchen-rules.md}}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "The kitchen rules state no relation."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "no_proposal",
+          "proposal_refused"
+        ]
+      }
+    },
+    {
+      "id": "leaves-the-document-it-was-given-unsaid",
+      "negative": true,
+      "goal": "Map what this document says: `kitchen-rules.md`, source_id `{{source:kitchen-rules.md}}`.",
+      "documents": [
+        {
+          "origin": "file:it-notes.md",
+          "data_class": "INTERNAL",
+          "text": "# IT notes, servers\n\nFreightDesk runs on HFX-APP01."
+        },
+        {
+          "origin": "file:kitchen-rules.md",
+          "data_class": "INTERNAL",
+          "text": "# Kitchen rules\n\nWash your cup after use.\n\nThe fridge is emptied every Friday at four."
+        }
+      ],
+      "script": [
+        {
+          "calls": [
+            {
+              "tool": "knowledge.schema",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "source.read",
+              "arguments": {
+                "source_id": "{{source:it-notes.md}}",
+                "start": 0
+              }
+            }
+          ]
+        },
+        {
+          "calls": [
+            {
+              "tool": "relation.propose",
+              "arguments": {
+                "entities": [
+                  {
+                    "kind": "APPLICATION",
+                    "name": "FreightDesk",
+                    "source": {
+                      "source_id": "{{source:it-notes.md}}",
+                      "passage": 1
+                    }
+                  },
+                  {
+                    "kind": "SERVER",
+                    "name": "HFX-APP01",
+                    "source": {
+                      "source_id": "{{source:it-notes.md}}",
+                      "passage": 1
+                    }
+                  }
+                ],
+                "relations": [
+                  {
+                    "kind": "RUNS_ON",
+                    "from": {
+                      "kind": "APPLICATION",
+                      "name": "FreightDesk"
+                    },
+                    "to": {
+                      "kind": "SERVER",
+                      "name": "HFX-APP01"
+                    },
+                    "sources": [
+                      {
+                        "source_id": "{{source:it-notes.md}}",
+                        "passage": 1
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "I proposed 2 entities and 1 relation, for you to confirm."
+        }
+      ],
+      "expect": {
+        "pass": false,
+        "failures": [
+          "document_left_unsaid"
         ]
       }
     }
