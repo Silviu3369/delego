@@ -80,6 +80,7 @@ fn event() -> EventId {
     EventId::new(&mut SystemIds)
 }
 
+/// As whom a start is recorded: completed in the native confirmation.
 fn decider(client: Client) -> &'static str {
     match client {
         Client::Engine => "ctl (dev-approvals)",
@@ -1074,7 +1075,7 @@ pub fn stop(
         database,
         workspace,
         run,
-        decider(client),
+        decider_short(client),
         &reason,
         event(),
         now,
@@ -1086,6 +1087,7 @@ pub fn stop(
     }))
 }
 
+/// As whom a stop is recorded: it needs no native confirmation (M9 T9.10).
 fn decider_short(client: Client) -> &'static str {
     match client {
         Client::Engine => "ctl",

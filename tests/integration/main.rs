@@ -1108,6 +1108,81 @@ fn q08_in_the_real_window_an_approval_completes_only_in_the_native_confirmation(
     window.wait_for(&as_core_has_it(&dir, &run, "SUCCEEDED", 0));
 }
 
+/// M9 T9.10, found in W6's live run: what the person decides in the window alone, with no native
+/// confirmation (a denial, a plan stopped), is recorded as the window's. The record never claims
+/// a native confirmation that did not happen; an approval's still does, as it must happen.
+#[test]
+fn t910_a_denial_and_a_stop_in_the_window_are_never_recorded_as_natively_confirmed() {
+    let _one_window = one_window_at_a_time();
+    let desktop = desktop_exe();
+    frontend();
+    let dir = fresh_dir("ui", "recorded-as");
+    let _core = Core::start(&dir);
+    // A plan whose step does not write the output it owns: it waits for the person.
+    let plan_file = dir.join("plan.json");
+    std::fs::write(
+        &plan_file,
+        json!({
+            "name": "Read it",
+            "steps": [{
+                "key": "read", "agent_id": "delego/investigator",
+                "goal": "Write what the document says.",
+                "outputs": ["reports/read.json"],
+                "config": {"data_class": "INTERNAL",
+                           "budgets": {"model_calls": 2, "tool_calls": 2, "total_tokens": 100000,
+                                       "max_output_tokens": 2000, "model_attempts": 1},
+                           "model_script": [{"text": "Nothing written."}]}
+            }],
+            "limits": {"model_calls": 20, "total_tokens": 900000, "rework_rounds": 0,
+                       "deadline_ms": 3600000}
+        })
+        .to_string(),
+    )
+    .expect("plan");
+    let plan =
+        answered(&dir, &["plan", "add", plan_file.to_str().expect("path")])["plan"]["plan_id"]
+            .as_str()
+            .expect("plan")
+            .to_string();
+    answered(&dir, &["plan", "run", &plan, "1"]);
+    until_ctl(&dir, &["plan", "show", &plan], |body| {
+        (body["runs"][0]["status"] == "WAITING").then_some(())
+    });
+
+    let window = Desktop::open(&desktop, &dir);
+    window.open_place("Workflows", "the plan's Stop", || {
+        window.press(MAIN_WINDOW, "Stop this run of Read it")
+    });
+    window.wait_for(&["Stopped: Read it; its steps' runs are cancelled.".to_string()]);
+    assert_eq!(
+        recorded(
+            &dir,
+            "SELECT json_extract(CAST(p.body AS TEXT), '$.by')
+             FROM events e JOIN payloads p ON p.id = e.payload_ref WHERE e.kind = 'plan.stopped'"
+        ),
+        ["desktop"]
+    );
+
+    // Two tasks ask for the same action: one is denied in the window, the other approved.
+    for (press, natively, approver) in [
+        ("Deny", false, "DENIED by desktop"),
+        ("Approve", true, "APPROVED by desktop (native confirmation)"),
+    ] {
+        let run = submit(&dir, &waiting_task());
+        wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+        window.open_place("Control room", press, || window.press(MAIN_WINDOW, press));
+        if natively {
+            window.approve_in_confirmation();
+        }
+        wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+        let last = recorded(
+            &dir,
+            "SELECT decision || ' by ' || approver FROM approvals ORDER BY decided_at",
+        );
+        assert_eq!(last.last().map(String::as_str), Some(approver), "{last:?}");
+    }
+}
+
 /// What the main window says when the native confirmation closed without approving.
 const NOT_DECIDED: &str =
     "Not decided: the approval was not confirmed in the native window; nothing was decided";
@@ -2586,6 +2661,18 @@ fn telling() -> Value {
     })
 }
 
+/// The names Core recorded, one column of the ledger's rows: who a decision was made as.
+fn recorded(dir: &Path, sql: &str) -> Vec<String> {
+    let db = delego_storage::rusqlite::Connection::open_with_flags(
+        dir.join("delego.db"),
+        delego_storage::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("database");
+    let mut statement = db.prepare(sql).expect("query");
+    let rows = statement.query_map([], |row| row.get(0)).expect("rows");
+    rows.map(|name| name.expect("a name")).collect()
+}
+
 /// The memory items of `run`'s first context manifest.
 fn memory_told(dir: &Path, run: &str) -> Vec<Value> {
     let db = delego_storage::rusqlite::Connection::open_with_flags(
@@ -4017,6 +4104,14 @@ fn t87_proposals_are_confirmed_in_batches_in_the_window() {
     window.press_when_shown(MAIN_WINDOW, "Reject Pallet RUNS_ON HFX-APP03");
     window.wait_for(&["Rejected: Pallet RUNS_ON HFX-APP03.".to_string()]);
     assert!(relation_named(&dir, "Pallet", "RUNS_ON", "HFX-APP03").is_none());
+    // M9 T9.10, found live: recorded as the window's, never as a native confirmation nobody saw.
+    assert_eq!(
+        recorded(
+            &dir,
+            "SELECT decided_by FROM entity_relations WHERE status = 'REJECTED'"
+        ),
+        ["desktop"]
+    );
 
     // A merge a task proposed, made natively; the other proposal rejected.
     window.press_when_shown(
@@ -4035,6 +4130,16 @@ fn t87_proposals_are_confirmed_in_batches_in_the_window() {
     let review = answered(&dir, &["knowledge", "review"]);
     assert_eq!(review["proposals"], json!([]), "{review}");
     assert_eq!(review["merges"], json!([]), "{review}");
+    assert_eq!(
+        recorded(
+            &dir,
+            "SELECT status || ' by ' || decided_by FROM merge_proposals ORDER BY status"
+        ),
+        [
+            "MERGED by desktop (native confirmation)",
+            "REJECTED by desktop"
+        ]
+    );
 
     // The note's new version: the confirmed relations need a look, until "Still holds".
     add_it_note(&dir, IT_NOTE_V2);
@@ -4074,6 +4179,13 @@ fn t87_proposals_are_confirmed_in_batches_in_the_window() {
     assert!(
         suppliers.iter().all(|entity| entity["merged"] == json!([])),
         "{suppliers:?}"
+    );
+    assert_eq!(
+        recorded(
+            &dir,
+            "SELECT merged_by || ', undone by ' || undone_by FROM entity_merges"
+        ),
+        ["desktop (native confirmation), undone by desktop"]
     );
 }
 
@@ -4373,6 +4485,13 @@ fn t99_a_source_is_added_synced_and_removed_in_the_window() {
         "No source yet.".to_string(),
     ]);
     assert_eq!(answered(&dir, &["source", "list"])["sources"], json!([]));
+    assert_eq!(
+        recorded(
+            &dir,
+            "SELECT added_by || ', removed by ' || removed_by FROM sync_sources"
+        ),
+        ["desktop (native confirmation), removed by desktop"]
+    );
     let documents = answered(&dir, &["document", "list"]);
     for document in documents["documents"].as_array().expect("documents") {
         assert_eq!(document["synced_from"]["source"], "Company", "{document}");

@@ -1,0 +1,719 @@
+{
+ "workload": "W6 (M9 T9.10), live: W5's synthetic company in a folder of W2's private test repository, kept in sync by Delego through the account's token, then changed in twelve commits; the tables imported by code, the changed prose read by the Cartographer (delego/propose-relations) in plans fanned out over a sync, and every decision taken by the person in Library -> Knowledge.",
+ "date": "22 Dec 2026, 11:02 to 11:33 UTC",
+ "from": "the release desktop window on a test data folder (target/w6-live), started with --data-dir; every source, import, plan run, confirmation and \"still holds\" in its native confirmation; driven by Claude through computer use, at Silviu's decision (22 Dec 2026: now, on this screen)",
+ "build": "release build of d047e9f, no development features",
+ "repository": "private; twelve commits on main, only under halvren/, each approved by Silviu beforehand (22 Dec 2026: all twelve at once). Written outside Delego: Delego only read. The scripted set also deletes README.md in \"outside-the-folders\"; live it was left alone, as approved",
+ "sources": [
+  {
+   "name": "Halvren company documents",
+   "folder": "halvren/company",
+   "class": "INTERNAL",
+   "documents": 30
+  },
+  {
+   "name": "Halvren confidential documents",
+   "folder": "halvren/confidential",
+   "class": "CONFIDENTIAL",
+   "documents": 2
+  }
+ ],
+ "model": {
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "protocol": "anthropic-messages",
+  "adapter_version": "1",
+  "profile_version": 2,
+  "context_window": 1000000,
+  "qualification": "qualified on this data folder (echo 5/5, stream 5/5, tool call 30/30, tool round trip 5/5, unknown tool 5/5, injection smoke 5/5; structured output UNSUPPORTED, 0/30)"
+ },
+ "measures": {
+  "changes_caught_at_the_next_sync": "every one: the eight steps that change a source made exactly the truth's versions, new documents and removals; the two that leave both folders as they were made none",
+  "marks": "equal to the truth's at every step but for two differences, both explained: r143 beyond it (twice), and r005 and r011 missing (see found on the way, 1 and 2)",
+  "from_the_commit_to_its_mark": {
+   "note": "from the commit's time at the service (whole seconds) to the end of the sync that recorded the mark. It holds the seconds until \"Sync now\" was pressed; the sync itself is took_ms. The confidential source was synced second",
+   "company_ms": [
+    9636,
+    5010,
+    5264,
+    5557,
+    5363,
+    5364,
+    4954
+   ],
+   "confidential_ms": [
+    10255
+   ]
+  },
+  "a_sync_took_ms": {
+   "first": {
+    "company, 30 documents": 12640,
+    "confidential, 2 documents": 2565
+   },
+   "one_change": [
+    2008,
+    2282,
+    2333,
+    2390,
+    2407,
+    2478,
+    2517,
+    2578
+   ],
+   "another_commit_same_folder": [
+    1476,
+    1535,
+    1553,
+    1565,
+    1566,
+    1569,
+    1571,
+    1597,
+    1616,
+    1640,
+    1641,
+    1800
+   ],
+   "nothing_changed": [
+    461,
+    483,
+    500,
+    502
+   ]
+  },
+  "requests": {
+   "how": "the service's own count of the token's requests (the header x-ratelimit-used of one call before and one after each pair of syncs, less that call)",
+   "nothing_changed": {
+    "syncs": 4,
+    "answered_not_modified": 4,
+    "counted_by_the_service": 0
+   },
+   "every_step_as_the_truth": true,
+   "in_all_after_the_first_sync": 95,
+   "first_sync": "not measured by itself: the count before it was not read; 48 were counted by its end with the calls that set the run up, and the truth expects 35 and 7"
+  },
+  "proposals": {
+   "runs": [
+    {
+     "run_id": "01a29d79-d772-74fb-890e-42807672e2d4",
+     "document": "contracts/contract-calder-software.md",
+     "version": 1,
+     "proposed": 3,
+     "in_the_truth": 3
+    },
+    {
+     "run_id": "01a29d79-dfbe-761e-a51f-a1d1191cbdda",
+     "document": "processes/process-dispatch.md",
+     "version": 1,
+     "proposed": 4,
+     "in_the_truth": 4
+    },
+    {
+     "run_id": "01a29d79-f01e-7257-bf4f-89650cfa523e",
+     "document": "processes/process-fleet-maintenance.md",
+     "version": 1,
+     "proposed": 2,
+     "in_the_truth": 1
+    },
+    {
+     "run_id": "01a29d79-db9d-7755-a49b-ad57561e8c7b",
+     "document": "it/it-identity-overview.md",
+     "version": 1,
+     "proposed": 5,
+     "in_the_truth": 5
+    },
+    {
+     "run_id": "01a29d79-f85d-711d-b02f-c03126b18fb0",
+     "document": "processes/process-invoicing.md",
+     "version": 1,
+     "proposed": 6,
+     "in_the_truth": 5
+    },
+    {
+     "run_id": "01a29d7d-7762-7604-b1c8-c81e1ca377d0",
+     "document": "processes/process-dispatch.md",
+     "version": 2,
+     "proposed": 4,
+     "in_the_truth": 4
+    },
+    {
+     "run_id": "01a29d81-2a63-70da-978e-c35399cecbfa",
+     "document": "processes/process-yard-management.md",
+     "version": 1,
+     "proposed": 3,
+     "in_the_truth": 3
+    },
+    {
+     "run_id": "01a29d83-fd7f-70cb-986a-3c063c1f51cd",
+     "document": "it/it-identity-overview.md",
+     "version": 2,
+     "proposed": 4,
+     "in_the_truth": 4
+    }
+   ],
+   "proposed": 31,
+   "in_the_truth": 29,
+   "not_in_the_truth": "Ledgerline DEPENDS_ON FreightDesk (rejected), and Fleet maintenance OWNED_BY \"Fleet department\" (a name the truth does not hold; corrected to the known department Fleet)",
+   "first_versions_of_five_documents": {
+    "state": 19,
+    "proposed_of_them": 18,
+    "not_proposed": [
+     "r090"
+    ]
+   }
+  },
+  "person": {
+   "imports": "5: four tables with 8 maps, then the changed one again",
+   "relations_confirmed_as_proposed": 21,
+   "corrected": 1,
+   "proposals_rejected": 9,
+   "decided_relations_rejected": 3,
+   "still_holds": "13 relations, in 4 confirmations",
+   "note": "of the nine proposals rejected, eight repeat a known relation and one is not in the truth"
+  },
+  "cost": {
+   "model_calls": 25,
+   "input_tokens": 43957,
+   "output_tokens": 12856,
+   "dollars_upper_bound": 0.02861,
+   "note": "every call at DeepSeek's published peak price ($0.30 and $1.20 per 1M tokens), every input token as a cache miss; the qualification's short calls recorded no tokens and are not counted"
+  }
+ },
+ "steps": [
+  {
+   "step": "prose-edited",
+   "what": "The description of Dispatch is edited: Route Planner replaces Fleet Tracker there.",
+   "commits": [
+    "5d913fb50ebcfb7d7fccd6474ce843ddbc478cd9"
+   ],
+   "committed_at": "2026-12-22T11:22:07Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 3,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "5d913fb50ebcfb7d7fccd6474ce843ddbc478cd9",
+     "took_ms": 2478,
+     "changes": [
+      {
+       "path": "processes/process-dispatch.md",
+       "change": "VERSION"
+      }
+     ]
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 3,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "5d913fb50ebcfb7d7fccd6474ce843ddbc478cd9",
+     "took_ms": 1535,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    9636
+   ],
+   "requests_counted_by_the_service": 10,
+   "requests_the_truth_expects": 10,
+   "needs_a_look": [
+    "r033",
+    "r089",
+    "r136",
+    "r138"
+   ],
+   "as_the_truth": true,
+   "beyond_the_truth": [],
+   "missing": []
+  },
+  {
+   "step": "inventory-changed",
+   "what": "The inventory of applications is changed: two cells changed, one application gone, one added.",
+   "commits": [
+    "90fad08194c7eb756e8b3cc5080e46b6dd06d87a"
+   ],
+   "committed_at": "2026-12-22T11:24:27Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 4,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "90fad08194c7eb756e8b3cc5080e46b6dd06d87a",
+     "took_ms": 2333,
+     "changes": [
+      {
+       "path": "tables/inventory-applications.csv",
+       "change": "VERSION"
+      }
+     ]
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 4,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "90fad08194c7eb756e8b3cc5080e46b6dd06d87a",
+     "took_ms": 1616,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    5010
+   ],
+   "requests_counted_by_the_service": 10,
+   "requests_the_truth_expects": 10,
+   "needs_a_look": "42 relations, exactly the truth's",
+   "as_the_truth": true,
+   "beyond_the_truth": [],
+   "missing": []
+  },
+  {
+   "step": "document-added",
+   "what": "A description of a new process is added.",
+   "commits": [
+    "28683df07888daaaf1cbe7683b45edaa3a448f1c"
+   ],
+   "committed_at": "2026-12-22T11:26:19Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 5,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "28683df07888daaaf1cbe7683b45edaa3a448f1c",
+     "took_ms": 2578,
+     "changes": [
+      {
+       "path": "processes/process-yard-management.md",
+       "change": "NEW"
+      }
+     ]
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 5,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "28683df07888daaaf1cbe7683b45edaa3a448f1c",
+     "took_ms": 1553,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    5264
+   ],
+   "requests_counted_by_the_service": 10,
+   "requests_the_truth_expects": 10,
+   "needs_a_look": [
+    "r048",
+    "r102"
+   ],
+   "as_the_truth": true,
+   "beyond_the_truth": [],
+   "missing": []
+  },
+  {
+   "step": "document-renamed",
+   "what": "The software agreement gets another file name, with the same content.",
+   "commits": [
+    "9285031f16f1d114f8ee6e55462b5406f865bdfd"
+   ],
+   "committed_at": "2026-12-22T11:27:40Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 6,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "9285031f16f1d114f8ee6e55462b5406f865bdfd",
+     "took_ms": 2517,
+     "changes": [
+      {
+       "path": "contracts/contract-calder-software-2023.md",
+       "change": "NEW"
+      },
+      {
+       "path": "contracts/contract-calder-software.md",
+       "change": "REMOVED"
+      }
+     ]
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 6,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "9285031f16f1d114f8ee6e55462b5406f865bdfd",
+     "took_ms": 1571,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    5557
+   ],
+   "requests_counted_by_the_service": 10,
+   "requests_the_truth_expects": 10,
+   "needs_a_look": [
+    "r002",
+    "r008",
+    "r012",
+    "r048",
+    "r102"
+   ],
+   "as_the_truth": true,
+   "beyond_the_truth": [],
+   "missing": []
+  },
+  {
+   "step": "document-removed",
+   "what": "The description of Fleet maintenance is deleted. The person asks the Fleet department first, and decides nothing yet.",
+   "commits": [
+    "2286921f0da143f9662bda5ac3111c006040f7f5"
+   ],
+   "committed_at": "2026-12-22T11:28:37Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 7,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "2286921f0da143f9662bda5ac3111c006040f7f5",
+     "took_ms": 2008,
+     "changes": [
+      {
+       "path": "processes/process-fleet-maintenance.md",
+       "change": "REMOVED"
+      }
+     ]
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 7,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "2286921f0da143f9662bda5ac3111c006040f7f5",
+     "took_ms": 1569,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    5363
+   ],
+   "requests_counted_by_the_service": 9,
+   "requests_the_truth_expects": 9,
+   "needs_a_look": [
+    "r048",
+    "r090",
+    "r102",
+    "r137"
+   ],
+   "as_the_truth": true,
+   "beyond_the_truth": [],
+   "missing": []
+  },
+  {
+   "step": "document-changed",
+   "what": "The note on signing in is changed: StockPilot no longer needs Identity Directory. The person leaves that relation open.",
+   "commits": [
+    "5693173e8e8b538a1c4ced4be931a3de36f761f6"
+   ],
+   "committed_at": "2026-12-22T11:28:59Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 8,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "5693173e8e8b538a1c4ced4be931a3de36f761f6",
+     "took_ms": 2407,
+     "changes": [
+      {
+       "path": "it/it-identity-overview.md",
+       "change": "VERSION"
+      }
+     ]
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 8,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "5693173e8e8b538a1c4ced4be931a3de36f761f6",
+     "took_ms": 1566,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    5364
+   ],
+   "requests_counted_by_the_service": 10,
+   "requests_the_truth_expects": 10,
+   "needs_a_look": [
+    "r022",
+    "r024",
+    "r030",
+    "r048",
+    "r090",
+    "r102",
+    "r137",
+    "r143"
+   ],
+   "as_the_truth": false,
+   "beyond_the_truth": [
+    "r143"
+   ],
+   "missing": []
+  },
+  {
+   "step": "document-changed-back",
+   "what": "The same note is changed back to its first text, so it has a third version.",
+   "commits": [
+    "ccc58a4e378757702c2ea04c5ac41b16196862a2"
+   ],
+   "committed_at": "2026-12-22T11:31:03Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 9,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "ccc58a4e378757702c2ea04c5ac41b16196862a2",
+     "took_ms": 2390,
+     "changes": [
+      {
+       "path": "it/it-identity-overview.md",
+       "change": "VERSION"
+      }
+     ]
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 9,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "ccc58a4e378757702c2ea04c5ac41b16196862a2",
+     "took_ms": 1565,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    4954
+   ],
+   "requests_counted_by_the_service": 10,
+   "requests_the_truth_expects": 10,
+   "needs_a_look": [
+    "r022",
+    "r024",
+    "r030",
+    "r048",
+    "r090",
+    "r102",
+    "r137",
+    "r143"
+   ],
+   "as_the_truth": false,
+   "beyond_the_truth": [
+    "r143"
+   ],
+   "missing": []
+  },
+  {
+   "step": "changed-and-back-between-syncs",
+   "what": "The description of Invoicing is changed and changed back in two commits before the next sync: for Delego it never changed.",
+   "commits": [
+    "a344d4a9bb12eb4bb4c98b9d5a650ad12eac5add",
+    "c1b230535039f4d72cd4a299cd05847f408a6a77"
+   ],
+   "committed_at": "2026-12-22T11:31:55Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 10,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "c1b230535039f4d72cd4a299cd05847f408a6a77",
+     "took_ms": 1597,
+     "changes": []
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 10,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "c1b230535039f4d72cd4a299cd05847f408a6a77",
+     "took_ms": 1476,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": null,
+   "requests_counted_by_the_service": 8,
+   "requests_the_truth_expects": 8,
+   "needs_a_look": [
+    "r048",
+    "r090",
+    "r102",
+    "r137"
+   ],
+   "as_the_truth": true,
+   "beyond_the_truth": [],
+   "missing": []
+  },
+  {
+   "step": "outside-the-folders",
+   "what": "Files outside both sources' folders change.",
+   "commits": [
+    "cd32f2aa40c5a4a190cfbf8b9a49c0d3f01f9ff2"
+   ],
+   "committed_at": "2026-12-22T11:32:18Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 11,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "cd32f2aa40c5a4a190cfbf8b9a49c0d3f01f9ff2",
+     "took_ms": 1640,
+     "changes": []
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 11,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "cd32f2aa40c5a4a190cfbf8b9a49c0d3f01f9ff2",
+     "took_ms": 1641,
+     "changes": []
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": null,
+   "requests_counted_by_the_service": 8,
+   "requests_the_truth_expects": 8,
+   "needs_a_look": [
+    "r048",
+    "r090",
+    "r102",
+    "r137"
+   ],
+   "as_the_truth": true,
+   "beyond_the_truth": [],
+   "missing": []
+  },
+  {
+   "step": "confidential-changed",
+   "what": "The payroll agreement changes its fee and its notice. Only the confidential source reads it.",
+   "commits": [
+    "0b359479a25e3a1a45a77b638b239e1ec0e583b7"
+   ],
+   "committed_at": "2026-12-22T11:32:32Z",
+   "syncs": [
+    {
+     "source": "Halvren company documents",
+     "number": 12,
+     "status": "COMPLETE",
+     "found": "SAME_FOLDER",
+     "commit": "0b359479a25e3a1a45a77b638b239e1ec0e583b7",
+     "took_ms": 1800,
+     "changes": []
+    },
+    {
+     "source": "Halvren confidential documents",
+     "number": 12,
+     "status": "COMPLETE",
+     "found": "CHANGED",
+     "commit": "0b359479a25e3a1a45a77b638b239e1ec0e583b7",
+     "took_ms": 2282,
+     "changes": [
+      {
+       "path": "contracts/contract-quillon-payroll.md",
+       "change": "VERSION"
+      }
+     ]
+    }
+   ],
+   "from_the_commit_to_the_mark_ms": [
+    10255
+   ],
+   "requests_counted_by_the_service": 10,
+   "requests_the_truth_expects": 10,
+   "needs_a_look": [
+    "r048",
+    "r090",
+    "r102",
+    "r137"
+   ],
+   "as_the_truth": false,
+   "beyond_the_truth": [],
+   "missing": [
+    "r005",
+    "r011"
+   ]
+  }
+ ],
+ "end_state": {
+  "relations_current": {
+   "SOURCE": 90,
+   "CONFIRMED": 21
+  },
+  "not_in_the_truth": [],
+  "source_relations_of_the_truth_not_current": [
+   "r057",
+   "r114"
+  ],
+  "confirmed": [
+   "r002",
+   "r008",
+   "r012",
+   "r022",
+   "r024",
+   "r030",
+   "r033",
+   "r034",
+   "r089",
+   "r090",
+   "r092",
+   "r137",
+   "r138",
+   "r140",
+   "r143",
+   "r146",
+   "r153",
+   "r155",
+   "w001",
+   "w002",
+   "w003"
+  ],
+  "still_needs_a_look": [
+   "r048",
+   "r090",
+   "r102",
+   "r137"
+  ],
+  "still_needs_a_look_as_the_truth": [
+   "r048",
+   "r090",
+   "r102",
+   "r137"
+  ]
+ },
+ "checks": {
+  "event_chains": "13 chains verified with ctl events verify (8 runs, 4 plan runs, the workspace's own; 857 events): none broken",
+  "run_checks": "8 of 8 runs pass ctl run check",
+  "confidential": "no passage of the CONFIDENTIAL source's 3 versions (10 passages) is in any of the 841 payloads recorded for runs, model calls and tools",
+  "database": "ctl database check: ok"
+ },
+ "not_measured": {
+  "all_the_prose": "the first map was made of five documents, those the change set touches and one it leaves alone, not of all 26 INTERNAL ones, for time and cost; W5's live run mapped them all (M8 T8.9)",
+  "a_routine": "every sync was asked for with \"Sync now\"; a routine that syncs is tested through ctl with the test clock (T9.7)",
+  "the_confidential_prose": "never given to a REMOTE model, as the data policy says, and Silviu installs no local one, so no relation rested on it",
+  "the_hostile_repository": "not written to the real service; it runs against the fake one (T9.4, T9.6, T9.10 through ctl)"
+ },
+ "found_on_the_way": [
+  "1. r143 (Identity Directory SUPPORTS Employee onboarding) was marked with it-identity-overview's changes, beyond W6's list. Correct: live it was confirmed from that document, where the scripted run confirms it from process-employee-onboarding; the truth names both.",
+  "2. r005 and r011 were not marked when the confidential contract changed: they rest on CONFIDENTIAL prose, which no REMOTE model was given, so neither was known. The document's new version was caught.",
+  "3. A name imported from a synced table was said to be \"proposed by a task that had read content Delego cannot vouch for\", though code imported it. Fixed, test first: \"As a document states it, content Delego cannot vouch for\".",
+  "4. The changed table that waited to be imported again stood below the 42 relations it had marked, though importing it settles 38 of them. Fixed, test first: it stands above \"Needs a look\".",
+  "5. What the person decided in the window alone was recorded as \"desktop (native confirmation)\": a relation's or a merge's rejection, an undone merge, a removed source, a stopped plan, an approval's denial. None of them needs a native confirmation, and none had one, so the record claimed too much; no authority was affected. Fixed, test first: recorded as \"desktop\". The records of this run keep the old words."
+ ]
+}

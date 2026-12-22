@@ -1227,7 +1227,7 @@ impl CoreState {
             Message::SourceGet(get) => crate::sources::get(&self.syncing, get),
             Message::SourceSync(sync) => crate::sources::sync(&self.syncing, sync),
             Message::SourceRemove(remove) => {
-                crate::sources::remove(&self.syncing, remove, crate::memory::keeper(client))
+                crate::sources::remove(&self.syncing, remove, crate::memory::decider(client))
             }
             Message::KnowledgeDecisionPreview(preview) => {
                 crate::knowledge_decide::decision_preview(&self.database, self.workspace, preview)
@@ -1285,21 +1285,21 @@ impl CoreState {
                 &self.database,
                 self.workspace,
                 reject,
-                crate::memory::keeper(client),
+                crate::memory::decider(client),
                 self.now(),
             ),
             Message::KnowledgeMergeUndo(undo) => crate::knowledge_decide::merge_undo(
                 &self.database,
                 self.workspace,
                 undo,
-                crate::memory::keeper(client),
+                crate::memory::decider(client),
                 self.now(),
             ),
             Message::KnowledgeMergeReject(reject) => crate::knowledge_decide::merge_reject(
                 &self.database,
                 self.workspace,
                 reject,
-                crate::memory::keeper(client),
+                crate::memory::decider(client),
                 self.now(),
             ),
             // M5 T5.7: curated memory.
@@ -3358,7 +3358,10 @@ impl CoreState {
             Answer::Approve => ApprovalDecision::Approved,
             Answer::Deny => ApprovalDecision::Denied,
         };
+        // A denial needs no native confirmation, so it is recorded as the window's own unless
+        // one was shown; `may_decide` let no approval through without it (M9 T9.10).
         let approver = match client {
+            Client::Desktop if decide.confirmed_digest.is_none() => "desktop",
             Client::Desktop => "desktop (native confirmation)",
             Client::Engine => "ctl (dev-approvals)",
         };

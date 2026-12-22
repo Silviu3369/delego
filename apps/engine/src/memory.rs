@@ -90,7 +90,8 @@ pub fn list(
     }))
 }
 
-/// As whom a keep or a correction is recorded; Core's `widening` let it through first.
+/// As whom a decision completed in the native confirmation is recorded (a keep, a correction);
+/// Core's `widening` let it through first. What needs no confirmation is [`decider`]'s.
 pub(crate) fn keeper(client: Client) -> &'static str {
     match client {
         Client::Engine => "ctl (dev-approvals)",
@@ -191,7 +192,9 @@ pub fn check_correct(
     check_marks(&record, &correct.newer_versions, &correct.removals)
 }
 
-fn decider(client: Client) -> &'static str {
+/// As whom a decision that needs no native confirmation is recorded (a rejection, an undo, a
+/// removal). The record never claims a confirmation that did not happen (M9 T9.10, found live).
+pub(crate) fn decider(client: Client) -> &'static str {
     match client {
         Client::Engine => "ctl",
         Client::Desktop => "desktop",

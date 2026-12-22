@@ -204,6 +204,9 @@ describe("the review's words", () => {
     expect(entityKinds(SCHEMA)).toEqual(["APPLICATION", "SERVER", "SUPPLIER"]);
     expect(statementWords({ tier: "CONFIRMED", tainted: true })).toBe("Confirmed by you; proposed by a task that had read content Delego cannot vouch for");
     expect(statementWords({ tier: "SOURCE", tainted: false })).toBe("As a document states it");
+    // M9 T9.10, found live: a table synced from a repository is imported by code. Its names are
+    // marked, and no task is said to have proposed them.
+    expect(statementWords({ tier: "SOURCE", tainted: true })).toBe("As a document states it, content Delego cannot vouch for");
   });
 });
 

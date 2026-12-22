@@ -45,14 +45,21 @@ export function tierWords(tier: string): string {
 }
 
 /** How a name's statement came, in words: the run that read untrusted content is the proposer's,
- * also once the person confirmed the name. */
+ * also once the person confirmed the name. A SOURCE name is code's, from a table: no task
+ * proposed it, and the table itself is the content Delego cannot vouch for (M9 T9.10). */
 export function statementWords(statement: { tier: string; tainted: boolean }): string {
+  const words = tierWords(statement.tier);
   if (!statement.tainted) {
-    return tierWords(statement.tier);
+    return words;
   }
-  return statement.tier === "INFERRED"
-    ? `${tierWords(statement.tier)}, which had read content Delego cannot vouch for`
-    : `${tierWords(statement.tier)}; proposed by a task that had read content Delego cannot vouch for`;
+  switch (statement.tier) {
+    case "SOURCE":
+      return `${words}, content Delego cannot vouch for`;
+    case "INFERRED":
+      return `${words}, which had read content Delego cannot vouch for`;
+    default:
+      return `${words}; proposed by a task that had read content Delego cannot vouch for`;
+  }
 }
 
 /** An entity by the name Core gave it; one Core did not name is one this window may not see. */
@@ -603,7 +610,8 @@ export function ReviewCard({
 }: {
   schema: KnowledgeSchemaView | undefined;
   onOpenRun: (runId: string) => void;
-  /** M9 T9.8: the tables waiting to be imported again, drawn by Library → Knowledge. */
+  /** M9 T9.8: the tables waiting to be imported again, drawn by Library → Knowledge. Above
+   * "Needs a look": importing one settles what its rows still state (M9 T9.10). */
   imports?: (listing: KnowledgeReviewListing, reload: () => void) => ReactNode;
 }) {
   const review = usePolled<KnowledgeReviewListing>("knowledge_review");
@@ -648,6 +656,7 @@ export function ReviewCard({
           </section>
         )}
       </section>
+      {listing && imports?.(listing, review.reload)}
       <section className="stack" aria-label="Needs a look">
         <h3 className="block-title">Needs a look</h3>
         <p className="small muted">
@@ -671,7 +680,6 @@ export function ReviewCard({
           ))}
         {listing?.to_look_at_more && <p className="small">More need a look than the 500 shown.</p>}
       </section>
-      {listing && imports?.(listing, review.reload)}
       {outcome && (
         <p className="small" role="status">
           {outcome}

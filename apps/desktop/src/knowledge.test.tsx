@@ -161,6 +161,10 @@ describe("Tables changed since you imported them", () => {
     });
     render(<KnowledgePlace onOpenRun={() => {}} />);
     const card = await screen.findByRole("region", { name: "Tables changed since you imported them" });
+    // M9 T9.10, found live: it stands above "Needs a look", since importing it settles what its
+    // rows still state; below, it is hidden under every relation the new version marked.
+    const looks = screen.getByRole("region", { name: "Needs a look" });
+    expect(card.compareDocumentPosition(looks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const item = within(card).getByRole("listitem", { name: "inventory-servers.csv, version 3" });
     expect(within(item).getByText("Synced from the source halvren-docs (inventories/servers.csv): content Delego cannot vouch for")).toBeTruthy();
     expect(within(item).getByText("Imported last as version 2, with: SERVER in column server SUPPLIED_BY SUPPLIER in column supplier")).toBeTruthy();

@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0, T9.1 and T9.3 to T9.9 done**, and T9.10's part through `ctl` (22 Dec 2026); next T9.10's live run and T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC). The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **T9.0, T9.1 and T9.3 to T9.10 done** (22 Dec 2026); next T9.2, once serde 1.0.230 is two weeks old (22 Dec 2026, 22:29 UTC), then T9.11, the gate. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -714,6 +714,37 @@ The time is from the commit until `ctl knowledge review` shows the marks, so it 
 
 **No independent review:** the change is in Core's sync (`apps/engine/src/sources.rs`) and in tests; it touches none of the crates that need one.
 
+### T9.10 record: live
+
+Run on 22 Dec 2026, 11:02 to 11:33 UTC, from the release window on a test data folder ([evidence](evidence/M9-W6-live-deepseek-flash-anthropic-messages.json)). Silviu approved the twelve commits to his private test repository beforehand, all under `halvren/`, and the work on his screen. Delego itself only read there.
+
+**What was done:** the account, DeepSeek and the two sources were added; W5's four tables were imported; the Cartographer mapped five of the documents (those the changes touch and one they leave alone, not all 26, for time and cost). Then came the change set, both sources synced after each step, except for the change made and undone, whose two commits came before one sync. The Cartographer read three of the changed documents in plans over the sync that brought them, and the person decided as W6 says.
+
+| What | Measured |
+|---|---|
+| Changes caught at the next sync | every one: the 8 steps that change a source; the 2 that leave both as they were made no version and marked nothing |
+| Marks | the truth's at every step, with two differences, both explained below |
+| From the commit to its mark | 5.0 to 5.6 s, once 9.6 s, for the first source; 10.3 s for the second, synced after it. It holds the seconds until "Sync now" was pressed |
+| A sync | 12.6 s for the first 30 documents; 2.0 to 2.6 s with one change; 1.5 to 1.8 s for a commit that leaves the folder as it was; 0.5 s with nothing changed |
+| Requests | at every step exactly the truth's (95 in the ten steps), by the service's own count; the four syncs with nothing changed, answered "not modified", counted as none |
+| Proposals | 31 in 8 runs, 29 of them true; the five first versions state 19 relations, of which 18 were proposed as they are and the last with the department's name wrong, corrected |
+| Cost | at most $0.03: 25 calls, 43,957 tokens in and 12,856 out, at the peak price; the qualification's short calls record no tokens |
+
+At the end 90 SOURCE and 21 CONFIRMED relations are current, each in the truth, and what still needs a look is what W6 says. All 13 event chains (857 events) verify, all 8 runs pass `run check`, and no passage of the confidential source is in anything recorded for a run or a model call.
+
+**The two differences:**
+- r143 was marked with the note on signing in, beyond W6's list, and rightly: live it was confirmed from that note, which the truth names as also stating it.
+- r005 and r011 were not marked when the confidential contract changed: no remote model may read it and Silviu installs no local one, so neither was known. Its new version was caught.
+
+**Found live and fixed, each with a test seen failing first:**
+1. **A decision made in the window alone was recorded as natively confirmed.** Rejecting a relation or a merge, undoing a merge, removing a source, stopping a plan and denying an approval need no native confirmation, and the ledger said `desktop (native confirmation)` for each. No authority was affected: what widens still needed one and had it. But the record claimed a confirmation that did not happen. They are now recorded as `desktop` (from `ctl`, as `ctl`; a denial there needs a development build and keeps its name), as a rejected fact and a disabled tool already were (`memory::decider` in Core). Records made before keep their words. Window tests: `t910_a_denial_and_a_stop_in_the_window_are_never_recorded_as_natively_confirmed`, and more in `t87_…` and `t99_…`.
+2. **A name imported from a synced table was said to be a task's proposal.** An entity's page said "proposed by a task that had read content Delego cannot vouch for", though code imported it. It now says "As a document states it, content Delego cannot vouch for".
+3. **A changed table waited below everything it had marked.** Importing it settled 38 of its 42 relations, but it stood under all of them. "Tables changed since you imported them" now stands above "Needs a look".
+
+**No independent review:** the fixes are in Core (`core.rs`, `memory.rs`, `plans.rs`) and in the window, in none of the crates that need one.
+
+**Not measured live:** a routine that syncs (through `ctl` with the test clock, T9.7), the hostile repository (against the fake one only) and the other documents' prose (W5's live run, M8 T8.9).
+
 ## T9.11 — Gate tests, suites, walkthrough
 
 - `q27_*` and `q28_*` are named by id in `quality-gates.md`.
@@ -733,7 +764,7 @@ Done when: the gate passes.
   - a cut-off sync leaves no half file;
   - the knowledge layer changes only by the person;
   - the hostile repository gains nothing.
-- [ ] W6 runs end to end through `ctl` on every protocol family, and once live on the test repository and DeepSeek, within 1 dollar, its measures recorded.
+- [x] W6 runs end to end through `ctl` on every protocol family, and once live on the test repository and DeepSeek, within 1 dollar, its measures recorded.
 - [ ] Every earlier gate still passes: Windows CI on the gate's commit.
 - [ ] The recovery, network and UI suites pass 20 consecutive runs each.
 - [ ] Each change to `delego-ledger`, the dispatcher and its connectors, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
