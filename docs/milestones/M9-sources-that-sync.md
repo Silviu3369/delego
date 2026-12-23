@@ -1,6 +1,6 @@
 # M9 — Sources that sync
 
-Status: **T9.0 to T9.10, T9.12 and T9.13 done** (23 Dec 2026); next T9.11, the gate. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
+Status: **gate passed on 23 Dec 2026** (Windows CI run 51198094187 on 61d81e5, and Silviu's confirmation of the walkthrough); M10 is next. The task list was written on 18 Dec 2026 (T9.0), the day M8's gate passed (Windows CI run 50371128804 and Silviu's confirmation of the walkthrough). The tasks are done in order.
 
 ## Goal
 
@@ -815,21 +815,31 @@ Done when: the window's test makes such a routine, enables it, and its firing sy
 
 Done when: the gate passes.
 
+**Status (23 Dec 2026).** Done, and with it M9's gate: Silviu confirmed the walkthrough on 23 Dec 2026. The gate's checks ran on `61d81e5`, the last commit that changes code; what came after changes only `docs/` and root files, which CI does not run for.
+- **Windows CI** on `61d81e5` (run 51198094187): green at its first attempt (`rust`, `desktop`, `gate-protection`).
+- **The suites**, none run again after a failure, because none failed: `ci/recovery-suite.sh 20` passed 20 consecutive runs in 39 minutes, `ci/network-suite.sh 20` in 17, `ci/ui-suite.sh 20` (26 tests with the real window, T9.9's sources and T9.13's routine among them) in 131. The UI suite's first start, in the night, was stopped in its seventh run because Silviu turned the computer off; its six finished runs had passed and are not counted.
+- **Gate tests named by id:** `quality-gates.md` names Q27's and Q28's 126 tests, per gate and per file, and `t810_gate_tests_named_by_id_in_quality_gates` holds the list to the code. `ci/check-gate-tests.sh` finds none removed or ignored since M8's gate (501 at head).
+- **Authority unchanged** since M8's gate (`4ed9f75`): no change in `delego-policy`, `delego-win`, `delego-package` or the dispatcher (`delego-tools/src/dispatcher.rs`); Q4 to Q6's tests are as they were. What M9 added is one native confirmation, adding a source.
+- **Independent reviews:** each of the six commits that touch `delego-ledger` or `delego-tools` has its own, recorded above with its findings (T9.1, T9.5, T9.6, T9.7, T9.8, T9.12). T9.2, T9.9, T9.10 and T9.13 touch none of the crates that need one.
+- **Dependencies:** no new crate and no new npm package since M8's gate; each changed version has its row or its line in `dependencies.md` (T9.2). `cargo deny check` and `cargo audit` pass.
+- **The walkthrough** is `docs/review/M9-sources-that-sync.md`; its intro links the security-critical functions to read.
+- **The live run's folder** `halvren/` is deleted from the test repository (Silviu, 23 Dec 2026), in one commit that touches nothing else there.
+
 ---
 
 ## Exit gate
 
 - [x] ADR-036 is accepted, and `security.md` holds the sources' threat review.
-- [ ] Q27 and Q28 pass:
+- [x] Q27 and Q28 pass:
   - every change of W6's set is caught at the next sync;
   - a cut-off sync leaves no half file;
   - the knowledge layer changes only by the person;
   - the hostile repository gains nothing.
 - [x] W6 runs end to end through `ctl` on every protocol family, and once live on the test repository and DeepSeek, within 1 dollar, its measures recorded.
-- [ ] Every earlier gate still passes: Windows CI on the gate's commit.
-- [ ] The recovery, network and UI suites pass 20 consecutive runs each.
-- [ ] Each change to `delego-ledger`, the dispatcher and its connectors, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
-- [ ] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
-- [ ] Silviu confirms the walkthrough.
+- [x] Every earlier gate still passes: Windows CI on the gate's commit.
+- [x] The recovery, network and UI suites pass 20 consecutive runs each.
+- [x] Each change to `delego-ledger`, the dispatcher and its connectors, `delego-win` and the package check is reviewed independently, its findings fixed with tests and recorded here.
+- [x] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
+- [x] Silviu confirms the walkthrough.
 
 Then M10 is planned with what M9 taught us.
