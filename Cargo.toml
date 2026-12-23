@@ -46,9 +46,11 @@ clap = { version = "4.6.7", features = ["derive"] }
 # moved to 1.0 at M7's milestone update (T7.1, docs/dependencies.md).
 jiff = { version = "=1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 proptest = "1.12.0"
-# Update packages (M7 T7.7): Ed25519 signatures. Already in the graph as rustls's crypto provider;
-# an exact pin, so a change of the code that checks packages is a deliberate one.
-ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }
+# Delego's cryptography library (M10 T10.1, in ring's place): TLS through rustls, the Ed25519
+# signatures of update packages (M7 T7.7) and git's blob ids. Exact pins of the Rust crate and of
+# the C library inside it, so a change of the code that checks packages is a deliberate one.
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["alloc", "aws-lc-sys", "prebuilt-nasm"] }
+aws-lc-sys = { version = "=0.47.0", default-features = false }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 schemars = { version = "1.2.3", features = ["uuid1"] }
 serde = { version = "1.0.229", features = ["derive"] }

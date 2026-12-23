@@ -591,7 +591,7 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 
 **Consequences.**
 - **Ledger.** Migration 0038: `sync_sources`, `sync_accounts` with what an account waits for, `syncs` with what each changed, the blob id and the removals of a synced document, and the removals a decision covers. Every change is an event on the workspace stream.
-- **Connector.** A read side in the module that names the service, with its fake repository extended (built at T9.6). `delego-tools` gains `ring` as a direct dependency (`dependencies.md`).
+- **Connector.** A read side in the module that names the service, with its fake repository extended (built at T9.6). `delego-tools` gains `ring` as a direct dependency (aws-lc-rs since M10 T10.1; `dependencies.md`).
 - **Core, protocol, desktop.** `source add | list | show | sync | remove` in `ctl`, Connections → Sources, and a routine version that syncs.
 - **Gates.** Q27 (sync and freshness) and Q28 (containment); the gate's workload is W6.
 - **Unchanged tests.** The policy tests, Q4 to Q6, and Q25 and Q26 still pass unchanged.

@@ -1,0 +1,8 @@
+# aws-lc-sys looks for an AWS-LC installed on the computer and links it when it finds one. Delego
+# is always built from the source its own Cargo.lock names, whatever the computer has (M10 T10.1).
+# The name with the target is read first, so it is the one that decides; the short one is for any
+# other target. With either, a build told to use a system library stops. ci/crypto-build.sh checks
+# what was linked.
+[env]
+AWS_LC_SYS_USE_SYSTEM_x86_64_pc_windows_msvc = { value = "0", force = true }
+AWS_LC_SYS_USE_SYSTEM = { value = "0", force = true }

@@ -60,6 +60,8 @@ allow-workspace = false
 # crates.io (checked 1 Nov 2026) and are banned in every version. The architecture test (Q20)
 # also rejects any crate whose name contains a vendor name, for SDKs not listed here.
 deny = [
+    # One cryptography library (M10 T10.1): aws-lc-rs took ring's place everywhere.
+    { crate = "ring", reason = "aws-lc-rs is Delego's cryptography library (M10 T10.1)" },
     # Single-vendor SDKs and vendor wire types
     { crate = "openai", reason = "vendor SDK (ADR-027)" },
     { crate = "openai-api-rs", reason = "vendor SDK (ADR-027)" },

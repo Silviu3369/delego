@@ -185,6 +185,7 @@ cargo test -p delego-package                     # the update package check (M7 
 cargo test -p delego-engine --features dev-approvals,dev-fakes --test package   # ctl package check with the test key (M7 T7.7)
 cargo test -p delego-engine --features dev-approvals,dev-fakes,failpoints --test update   # updates from a file (M7 T7.8, gate Q16's part): refusals reach the window, the path up to the installer's start, a restart on a newer build
 # The release key (M7 T7.7): cargo run -p delego-signer --release -- key show prints its public half; key generate made it once and never replaces it
+bash ci/test-crypto-build.sh && bash ci/crypto-build.sh   # M10 T10.1: how the build's cryptography library was made (its package's NASM objects, or this computer's NASM); refuses another library, and settings of the compiler Delego does not make; `build --release -p delego-engine` in ci/package.sh
 cargo deny check
 cargo audit
 bash ci/test-check-gate-tests.sh

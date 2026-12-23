@@ -102,6 +102,12 @@ script="target/release/nsis/x64/installer.nsi"
 [ -f "$script" ] || fail "no installer script at $script"
 
 echo "== checks"
+# M10 T10.1: the cryptography library comes from the source Cargo.lock names, and how its assembly
+# was built is said here.
+if ! bash ci/crypto-build.sh build --release -p delego-engine; then
+  rm -f "$installer"
+  fail "the cryptography library was not built as it must be; the installer was removed"
+fi
 [ "${#release_key}" = "64" ] && [ "${#test_key}" = "64" ] || fail "the package keys could not be read from $package_source"
 [ "$(printf '%s\n' "$test_seeds" | grep -c '')" = "2" ] || fail "the test key's two seeds could not be read from $package_source"
 while IFS= read -r seed; do

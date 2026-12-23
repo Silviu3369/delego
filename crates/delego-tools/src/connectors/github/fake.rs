@@ -167,7 +167,7 @@ impl Drop for FakeRepository {
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, bytes)
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, bytes)
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))

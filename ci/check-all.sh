@@ -30,6 +30,8 @@ step npm --prefix apps/desktop run build
 # M6 T6.10: the fast tests of the frontend's rendering rules (jsdom; no window).
 step npm --prefix apps/desktop test
 step cargo test --workspace
+step bash ci/test-crypto-build.sh
+step bash ci/crypto-build.sh
 # The development build of the engine (dev-approvals, dev-fakes, failpoints): clippy, the
 # end-to-end test through ctl and the recovery gates with real processes (tests/recovery).
 # Cargo skips those tests without these features.

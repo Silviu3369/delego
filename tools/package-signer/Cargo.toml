@@ -15,7 +15,7 @@ path = "src/main.rs"
 clap.workspace = true
 delego-package = { path = "../../crates/delego-package" }
 delego-win = { path = "../../crates/delego-win" }
-ring.workspace = true
+aws-lc-rs.workspace = true
 serde_json.workspace = true
 
 [lints]

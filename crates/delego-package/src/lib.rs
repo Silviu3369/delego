@@ -20,7 +20,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -628,7 +628,7 @@ pub mod test_key {
     use std::io;
     use std::path::Path;
 
-    use ring::signature::Ed25519KeyPair;
+    use aws_lc_rs::signature::Ed25519KeyPair;
 
     use super::{PublicKey, Version};
 
@@ -1046,6 +1046,102 @@ mod tests {
         assert_eq!(test_key::public_key().to_hex(), test_key::PUBLIC_KEY_HEX);
         assert_ne!(test_key::public_key(), PublicKey::release());
         assert_ne!(test_key::PUBLIC_KEY_HEX, RELEASE_PUBLIC_KEY_HEX);
+    }
+
+    /// A manifest's bytes and their signature by the test key, made with ring 0.17.14 before
+    /// aws-lc-rs took its place (M10 T10.1). Ed25519 signs without chance, so the same key and
+    /// bytes give the same signature in every library.
+    const SIGNED_BEFORE: &[u8] = br#"{"format":1,"product":"Delego","version":"0.7.1"}"#;
+    const SIGNATURE_BEFORE_HEX: &str = "b65b40c4f890086eca7f86e7ff020dfe3d5a2c930fc0fb0e6a964680c6a395dc05e99e5341a0b10dd64fc97ac70eff2b8ebc3954319f7799bac4cde0c37b890f";
+
+    fn signature_before() -> [u8; SIGNATURE_BYTES] {
+        decode_hex::<SIGNATURE_BYTES>(SIGNATURE_BEFORE_HEX).expect("hex")
+    }
+
+    /// Packages signed before the library changed must still install.
+    #[test]
+    fn t101_a_signature_made_before_the_library_changed_is_accepted_and_made_again() {
+        let signature = signature_before();
+        verify_signature(&test_key::public_key(), SIGNED_BEFORE, &signature).expect("accepted");
+        assert_eq!(
+            sign_manifest(&test_key::key_pair(), SIGNED_BEFORE),
+            signature
+        );
+        assert_eq!(
+            verify_signature(&PublicKey::release(), SIGNED_BEFORE, &signature),
+            Err(Refusal::BadSignature)
+        );
+    }
+
+    /// Delego 0.7.1's own package (M7 T7.14): its manifest and its signature by the release key,
+    /// made while ring was the library. Installed copies' updates rest on this key.
+    #[test]
+    fn t101_the_release_keys_signature_of_0_7_1_is_accepted() {
+        const MANIFEST: &[u8] =
+            br#"{"format":1,"product":"Delego","version":"0.7.1","installer_bytes":14235929,"installer_sha256":"21eed0af7f584d6a83c8ed679d777578ad72d0eb96e171e19c65e8cd1060be65"}"#;
+        const SIGNATURE: &str = "fb2107c771962d0471f0660090f6f7df97a07236e87e9494b07cc12ec3ac461f7311be3030b55d37a1af0df179b00fba75e191cf7d5a46e933a47be07a547c08";
+        let signature = decode_hex::<SIGNATURE_BYTES>(SIGNATURE).expect("hex");
+        verify_signature(&PublicKey::release(), MANIFEST, &signature).expect("accepted");
+        let mut changed = MANIFEST.to_vec();
+        changed[20] ^= 0x01;
+        assert_eq!(
+            verify_signature(&PublicKey::release(), &changed, &signature),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify_signature(&test_key::public_key(), MANIFEST, &signature),
+            Err(Refusal::BadSignature)
+        );
+    }
+
+    /// RFC 8032, 7.1, tests 1 and 2: seed, public key, message, signature.
+    #[test]
+    fn t101_the_library_signs_and_verifies_as_rfc_8032_says() {
+        for (seed, public, message, signature) in [
+            (
+                "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                &b""[..],
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+            ),
+            (
+                "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                &b"\x72"[..],
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+            ),
+        ] {
+            let seed = decode_hex::<32>(seed).expect("seed");
+            let key_pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("key");
+            assert_eq!(PublicKey::of(&key_pair).to_hex(), public);
+            let signed = key_pair.sign(message);
+            assert_eq!(to_hex(signed.as_ref()), signature);
+            UnparsedPublicKey::new(&ED25519, PublicKey::of(&key_pair).0)
+                .verify(message, signed.as_ref())
+                .expect("verifies");
+        }
+    }
+
+    /// Adding the group's order to a signature's second half gives other bytes that satisfy the
+    /// same equation. RFC 8032 (5.1.7) refuses them: one package has one signature.
+    #[test]
+    fn t101_a_signature_moved_by_the_groups_order_is_refused() {
+        const ORDER: [u8; 32] = [
+            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
+            0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+        ];
+        let mut moved = signature_before();
+        let mut carry = 0u16;
+        for (byte, order) in moved[32..].iter_mut().zip(ORDER) {
+            let sum = u16::from(*byte) + u16::from(order) + carry;
+            *byte = sum.to_le_bytes()[0];
+            carry = sum >> 8;
+        }
+        assert_eq!(carry, 0, "still 32 bytes");
+        assert_eq!(
+            verify_signature(&test_key::public_key(), SIGNED_BEFORE, &moved),
+            Err(Refusal::BadSignature)
+        );
     }
 
     #[test]

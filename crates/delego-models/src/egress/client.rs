@@ -225,12 +225,12 @@ fn map_error(error: reqwest::Error, phase: &'static str) -> EgressError {
 
 static CRYPTO: Once = Once::new();
 
-/// rustls needs a process-wide crypto provider before a client is built: ring, which needs no
-/// assembler to build on Windows (T2.0).
+/// rustls needs a process-wide crypto provider before a client is built: aws-lc-rs, whose first
+/// choice for a connection's key is post-quantum (M10 T10.1; `ring` until then).
 fn install_crypto_provider() {
     CRYPTO.call_once(|| {
         // Err means another provider is already installed; that one is then used.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

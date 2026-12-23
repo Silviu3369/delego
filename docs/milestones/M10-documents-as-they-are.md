@@ -90,6 +90,41 @@ What must hold, each tested first:
 
 Done when: the tests pass, `cargo deny check` and `cargo audit` pass, and this task's independent review is recorded.
 
+### T10.1 record
+
+**Versions,** each at least two weeks old by crates.io's own date: aws-lc-rs 1.19.0 and aws-lc-sys 0.47.0 (28 Oct 2026), rustls 0.23.48 (3 Dec 2026), and three build tools of aws-lc-sys. Not taken: aws-lc-rs 1.20.0, aws-lc-sys 0.48.0, rustls 0.23.49 and jobserver 0.1.36, all newer.
+
+**What holds, and how it is known:**
+- **Packages signed before the change are accepted.** Delego 0.7.1's manifest and signature, made at M7 with the release key and `ring`, are a test now. So is a signature by the test key, made with `ring` just before the change: aws-lc-rs accepts it and makes the same one again (OpenSSL verified it too). Both real packages, 0.7.0 and 0.7.1, passed the whole check. RFC 8032's first two tests hold, and a signature moved by the group's order is refused.
+- **The release key was only read:** `key show` gives the same public half as at M7.
+- **Connections use a post-quantum key exchange where the server knows it.** The test failed with `ring`, which offers none. X25519MLKEM768 is offered first and used, with the three classical groups behind it. The platform still judges every certificate.
+- **The build uses the package's 26 NASM objects here,** in debug and in release, and `ci/crypto-build.sh` says so.
+- **`ring` is in no build,** and `deny.toml` bans it. `Cargo.lock` still names it, for an option of rustls-webpki that nothing turns on (`ring?/alloc`).
+
+**Found on the way:** aws-lc-sys links an AWS-LC it finds installed on the computer. `.cargo/config.toml` forbids it.
+
+**Broken on purpose:** 36 rules, one at a time, each caught: 8 of the change (the signature never checked, its context left out, no post-quantum group, no classical group, a blob id without git's header, a system library allowed, a changed object, `ring` back in a build) and 28 of the build check as it is after the review.
+
+**Independent review** (23 Dec 2026, by an agent that did not write the change and did not have my context, following `docs/review/security-review.md`, on a copy). Nothing critical; the package check, the signer, TLS and the blob ids were found sound. It ran both libraries side by side on keys of small order, every one-bit change of a signature and of a key, wrong lengths, and 500 random keys and messages: aws-lc-rs accepted nothing `ring` refused. Six findings, all real and fixed:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | An AWS-LC of the computer could be linked through a variable with the target in its name, and the build check then said all was well, because an earlier build's objects were still there | The configuration forces that name too. The check now judges the build by what cargo says it linked and by the build's own record, and refuses a build that never got the setting |
+| 2 | minor | Whether NASM had made the assembly was judged by today's PATH | By the build's own record |
+| 3 | minor | Objects changed where cargo unpacked the crate passed, though `security.md` said they would not | Compared with the downloaded crate, after its checksum is checked against `Cargo.lock`; `security.md` says what stays uncovered |
+| 4 | minor | The exact pin did not cover aws-lc-sys, which holds the Ed25519 code | Pinned exactly too |
+| 5 | minor | `cargo fmt` failed on two lines | Formatted |
+| 6 | minor | No test had a signature by the release key, and the build check had no self-test | The 0.7.1 test, and `ci/test-crypto-build.sh`, a self-test on made-up builds |
+
+**The same reviewer read the fixes** on a new copy. Findings 2 to 6 are closed, and finding 1 as it was reported. Two more, both fixed:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 7 | important | Settings of the compiler still changed the library with nothing said: `RUSTFLAGS` could link another one, `CL` and `CFLAGS` could compile it otherwise | The check refuses every setting the build read that Delego does not make, and `CL`, `LINK` and `rustflags` before it starts, also in cargo's own files. `security.md` names the limit: who controls the build computer controls what it builds |
+| 8 | minor | Three rules of the check had no case in its self-test | They have |
+
+**A third, short reading** of the build check alone: 7 and 8 are closed. Four more, all minor and in that check, all fixed: `env` and `include` in cargo's files outside the repository (refused); cargo's home and the folders above looked for by Git Bash's paths and not by Windows' (now by Windows'); a developer's console refused while the code said it was allowed, and headers taken from `INCLUDE` unseen (one rule for both: only an ordinary console, and `INCLUDE`, `LIB` and `NASMENV` refused). The self-test has 39 cases. The author checked these last four himself, with the self-test and with rules broken on purpose.
+
 ## T10.2 — Dependencies at the milestone's start
 
 As at M9's (T9.2):

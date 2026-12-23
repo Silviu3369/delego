@@ -106,7 +106,7 @@ pub fn is_git_id(id: &str) -> bool {
 /// that the bytes are those a listing named, and no more: SHA-1 does not resist a deliberate
 /// collision, and Delego's own record of a version stays its SHA-256 (ADR-036, 6).
 pub fn git_blob_id(bytes: &[u8]) -> String {
-    let mut context = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY);
     context.update(format!("blob {}\0", bytes.len()).as_bytes());
     context.update(bytes);
     context

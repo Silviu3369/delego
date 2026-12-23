@@ -8,7 +8,10 @@ publish.workspace = true
 # Delego's update packages (ADR-030, M7 T7.7): the signed manifest and the check Core runs
 # before anything is installed. Reviewed independently like the security-critical crates.
 [dependencies]
-ring.workspace = true
+aws-lc-rs.workspace = true
+# Not named in the code: aws-lc-rs's own requirement would let `cargo update` change the C code that
+# checks a package's signature. The exact pin makes that a deliberate change (M10 T10.1, review).
+aws-lc-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

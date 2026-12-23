@@ -1,7 +1,7 @@
 //! Delego's release key and package signer (M7 T7.7, ADR-030). The developer runs it; it is never
 //! part of Delego.
 //!
-//! - `key generate` makes Delego's release key, an Ed25519 key from ring's system random source,
+//! - `key generate` makes Delego's release key, an Ed25519 key from aws-lc-rs's random generator,
 //!   and stores its 32-byte seed in Windows Credential Manager as `delego/signing/release`, on
 //!   this computer only. It never replaces a stored key. It prints the public half only, which
 //!   goes into the source as `RELEASE_PUBLIC_KEY_HEX` (`crates/delego-package`).
@@ -12,16 +12,16 @@
 //!
 //! The private key never leaves Credential Manager except into this process's memory: it is
 //! never printed, logged, written to a file or given on a command line, and the copies this
-//! program holds are overwritten before they are dropped (best effort: ring's key pair keeps its
-//! own copy until the process ends, seconds later).
+//! program holds are overwritten before they are dropped (best effort: the library's key pair keeps
+//! its own copy until the process ends, seconds later).
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::Ed25519KeyPair;
 use clap::{Parser, Subcommand};
 use delego_package::{
     Accepted, PublicKey, Version, build_package, check_package, decode_hex_32, to_hex,
 };
 use delego_win::credentials::{CONFIRMATION, WindowsVault, read_credential, write_confirmed};
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::Ed25519KeyPair;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -115,7 +115,7 @@ fn generate(target: &str) -> Result<PublicKey, String> {
     let mut seed = Wiped(vec![0u8; 32]);
     SystemRandom::new()
         .fill(&mut seed.0)
-        .map_err(|_| "Windows gave no random bytes".to_string())?;
+        .map_err(|_| "the random generator gave no bytes".to_string())?;
     let made = Ed25519KeyPair::from_seed_unchecked(&seed.0)
         .map_err(|error| format!("the new key: {error}"))?;
     let text = Wiped(to_hex(&seed.0).into_bytes());

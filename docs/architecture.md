@@ -1214,7 +1214,7 @@ Failpoints are compiled only in test builds (a `failpoints` cargo feature that r
 | Tracing | tracing + tracing-subscriber | Decided |
 | Supply chain | Cargo.lock committed, cargo-deny, cargo-audit, npm lockfile | Decided |
 | Installer | NSIS through Tauri's bundler, per user, Tauri's template with one change (§5.1) | Decided (M7 T7.6) |
-| Update packages | One file, a manifest signed with Ed25519 (ring), checked against the key compiled in (§5.1) | Decided (ADR-030, M7 T7.7) |
+| Update packages | One file, a manifest signed with Ed25519 (aws-lc-rs; `ring` until M10 T10.1), checked against the key compiled in (§5.1) | Decided (ADR-030, M7 T7.7) |
 
 Every dependency is listed in `docs/dependencies.md` with purpose, licence, security relevance and update policy before it is added.
 

@@ -88,6 +88,13 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+      # M10 T10.1: which way the cryptography library's assembly was built, on this runner.
+      - name: How the cryptography library was built
+        shell: bash
+        run: |
+          bash ci/test-crypto-build.sh
+          bash ci/crypto-build.sh
+
       - name: development engine build (dev-approvals, dev-fakes, failpoints)
         # bash: stops at the first failing command (set -eo pipefail); PowerShell would report
         # only the last command's exit code.
