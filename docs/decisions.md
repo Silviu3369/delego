@@ -547,8 +547,8 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 
    Everything after the first request is read from the commit it named, so a branch that moves during a sync is caught by the next one. Of the commit Delego keeps its id, not its message or author. An id an answer gives is put in an address only when it is 40 lowercase hexadecimal digits.
 4. **A listing that is not whole changes nothing.** A tree marked `truncated`, or one above the source's limits, ends the sync before any file is read or marked. An absence counts as a removal only in a whole listing.
-   - The limits: 10,000 entries in the folder, its folders counted too, 1,000 files kept, 1 MiB a file (as in the inbox), 64 MiB in all.
-5. **What is kept.** A regular file with a `.md`, `.txt`, `.csv` or `.json` name, within the size limit, UTF-8, whose path passes the path rules (`delego-storage::paths`) and holds no invisible character and no backslash. The path rules read a backslash as `/`, so such a name would stand for a path the repository does not have (Silviu).
+   - The limits: 10,000 entries in the folder, its folders counted too, 1,000 files kept, 1 MiB a file (as in the inbox), 64 MiB in all. ADR-037 (11) raises the last two once Delego reads PDF, Word and Excel files (M10 T10.7).
+5. **What is kept** (ADR-037 adds `.pdf`, `.docx` and `.xlsx`, M10 T10.7). A regular file with a `.md`, `.txt`, `.csv` or `.json` name, within the size limit, UTF-8, whose path passes the path rules (`delego-storage::paths`) and holds no invisible character and no backslash. The path rules read a backslash as `/`, so such a name would stand for a path the repository does not have (Silviu).
    - Skipped, and said with the reason: a link, a submodule, a file too large, text that is not UTF-8, a refused name, and both of two paths that differ only in case. Files of other types are only counted.
    - A file that was kept and now would be skipped counts as removed, with that reason. An old version is never left looking current.
    - No name from the repository ever becomes a path on this computer: content is stored by its SHA-256, as every document's is.
@@ -597,3 +597,83 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 - **Unchanged tests.** The policy tests, Q4 to Q6, and Q25 and Q26 still pass unchanged.
 
 **History.** 18 Dec 2026, Silviu decided at T9.0, each as recommended: the source is one folder of a repository on the service W2 uses; it syncs on demand and by a routine; a change marks and the person decides; its content is untrusted; one data class per source, chosen by the person. 20 Dec 2026, at T9.3, each as recommended: Core syncs, outside the dispatcher, and can only read (2); a source may use an account whose token may write (12); a renamed file is a removed document and a new one, with a hint (7); removing a source keeps its documents as removed (13). He accepted the ADR the same day, before any code of a source. The same day, with T9.4, he decided two points W6's hostile repository raised, each as recommended: a name with a backslash is refused (5), and a size other than the listing's stops the sync (6). The same day, with T9.5, he decided two more, each as recommended: sources of one repository never overlap (1), and a proposal made on a version already replaced needs a look (8, ADR-035 (10)). The same day, with T9.6, he decided three more, each as recommended: a time the service names is waited for one day at most, `x-ratelimit-reset` counts only when no request is left, and a refused token or a limit holds for every source of the account (11). 21 Dec 2026, with T9.7, he decided, as recommended: a source's branch is `main` unless the person names another, and the native confirmation always shows it (1). The same day, with T9.8, he decided, each as recommended: a document keeps the maps of its last confirmed import, and an import with other maps replaces them; the saved maps' preview is made for any newer version of a CSV, synced or added by hand; a plan fans the Cartographer out over the documents of a sync the person names when it starts, listed in the native confirmation (8). Written with them: a decision records the newer versions its confirmation showed, as it records removals, so nothing compares times for a proposal or a decided relation (ADR-035, 10); a proposal resting on a passage of a synced document is tainted (8). Written with it, as the detail of (10) and (12): a connector says whether a source may sync a folder of its account's destination (`ConnectorInfo.syncs_folders`). A routine version that syncs a source names no agent, goal or task, retries nothing and reads no inbox. Its firing begins the sync in the same transaction. It is an overlap while any sync of the source runs, and refused while the source waits. Once the source or its account is removed, the firing is refused and holds the routine. After T9.7's independent review: "the first sync" of (11) is any sync before one has seen the folder, by completing or by keeping a file of it, so that a first sync cut off never leaves its documents looking current (5); and removing an account ends its sources' running syncs in the same transaction, as removing a source does (12, 13).
+
+## ADR-037 — Reading files a stranger may have made
+
+**Status.** Accepted (Silviu, 23 Dec 2026, M10 T10.3; from his decisions of the same day, M10 T10.0 and T10.3), before any code of the reader.
+**Problem.** Delego reads four text formats. The documents people have are PDF, Word and Excel files. Such a file is a program's input: reading it means running a parser on bytes a stranger may have chosen. Parsers of these formats have had faults for as long as they have existed, and Core, where Delego would run one most easily, holds the database, the keys and the person's rights. A second danger is quieter. A parser that cannot read a part often says nothing, so a report rests on half a document that looks whole. And such a file can hold text the person never sees, written for a model.
+**Decision.**
+1. **The formats:** PDF, `.docx` and `.xlsx`. The name chooses the reader and the content must agree with it. Everything else is refused with a reason (8). The four text formats keep their way, with no reader.
+2. **The reader is a program of its own,** `delego-reader.exe`, installed beside the engine and of the same version.
+   - It holds the parsers and nothing else of Delego: no database, no network code, no keys. The engine and the desktop hold no parser of these formats. A test of their dependency trees checks it.
+   - One process reads one file and ends. Nothing of one reading reaches the next.
+   - Core and the worker only store an original's bytes, hash them and hand them over. They never look inside.
+3. **Containment.** The reader runs with all of these, each tried on this Windows on 23 Dec 2026 (`sources.md`):
+
+   | Layer | What it stops |
+   | --- | --- |
+   | An AppContainer with no capability, of the less privileged kind | The person's files and Delego's, writing anywhere, the registry, Credential Manager, Delego's pipes, another process's memory; Windows' sockets do not even start |
+   | The container is new for each reading, with a random name; its folder is removed before the reader starts and its profile deleted after it | Leaving something for the next reading, and two readers reaching each other. In the trial a container used twice could read what the first reading had left in its folder |
+   | A job, joined as the process is made: one process, 512 MiB of memory, 30 s of processor time, killed when its last handle closes | Starting a program, taking the computer's memory or processor, outliving Delego |
+   | Windows' process mitigations: no window system calls (win32k), no memory both written and run, only Microsoft's libraries, none from another computer, no extension points | A large part of what an attack on the kernel or a second stage needs |
+   | Only two inherited handles, its input and its output; an environment of two fixed values; no console; Windows' own folder as its working folder | A secret, a path or a handle that comes along by accident |
+
+   - **All or nothing.** If any layer cannot be made, the reader is not started and the document is refused as "Delego could not close the reader in". There is no setting to read without it.
+   - **What stays open.** The reader can read Windows' own files, which hold nothing of the person's. It can use a processor for 30 s. A fault in Windows' kernel is outside what Delego protects against (`security.md` §1).
+   - A container left behind by a computer that stopped is deleted when Core starts.
+4. **Who starts it.** Core, for a document the person adds, a sync and "Read again"; the worker, for the inbox. Both go through one function, the only one that can start the reader, in `delego-win`. A test checks that nothing else names the program.
+5. **In and out.** The bytes and the format go in on its input. One answer comes back on its output, within 60 s and 16 MiB, and then the process is ended whatever it does.
+   - **No path, name or address** goes in: the reader knows the format and the bytes.
+   - **The answer is untrusted** as the file is. It is checked before anything is kept: its shape, with no unknown field; its sizes; text that is UTF-8 with no control character but line breaks and tabs; places that follow one another and cover the text exactly; counts within their limits.
+   - **A refusal is a code from a closed list,** with a page, a sheet or a cell. Delego writes the sentence. No text of the file or of the reader ever stands in a message as if Delego said it.
+   - An answer that does not pass, or none, is a refusal: "the reader failed on this file".
+   - **Limit.** A file that takes the reader over can make it answer anything, also that nothing was hidden. It gains no more than its author could have written in a plain text file.
+6. **What a reading holds: the text a person sees,** in the file's order, each part with its place.
+   - **A PDF.** The visible text of each page, in the order the file draws it, with a line for each line and a gap in a line as a tab. A word cut at the end of a line is joined; a hyphen the file marks as optional goes, any other stays. Ligatures become letters. A filled form field and a note written on the page are text. Place: the page, counted from 1.
+   - **A Word file.** Paragraphs, table cells, headers, footers, footnotes and text boxes; text added by a tracked change, as Word shows it. Place: the paragraph's number with the heading it stands under, since a Word file does not know its pages.
+   - **An Excel file.** Each visible sheet as a table, one line a row. Place: the sheet and the row. A cell gives **the value the file keeps** (Silviu): a number in its shortest exact form with a point, a date as `2026-12-23`, with its time when it has one, a formula's last saved result. Delego computes nothing. A merged cell's value stands in its first cell.
+   - Nothing is followed or run: no link, outside reference, embedded file, macro, script or field.
+7. **What the file hides is left out, and said** (Silviu).
+   - **Left out:** hidden sheets, rows and columns; text marked hidden or drawn invisible, outside the page or in a layer that is off; comments; text a tracked change deleted; document properties; attachments and embedded files.
+   - **Said with the document,** by kind and count: "2 hidden sheets and 3 comments not read". Also what a person sees and Delego does not read: pictures, and the numbers Word gives to list items by itself.
+   - **Read, and marked:** text that is only hard to see, white or tiny. White text is often a title on a dark ground, and Delego does not judge what is behind it.
+   - A page that is only a picture does not refuse the file. It is named: "page 5 is a picture, not read".
+8. **A reading is whole or there is none** (Silviu). A file is refused, with its reason and place, when it:
+   - is not what its name says, or is damaged or cut short;
+   - needs a password;
+   - holds macros;
+   - is scanned: no page of the PDF has visible text;
+   - has text that cannot be read: a font that cannot be loaded or does not say its letters;
+   - has a formula with no saved result;
+   - is above a limit (11).
+
+   The PDF library says nothing when it repairs a file or drops a part. So the reader checks a PDF's end and its table of objects itself, refuses when the library reports a font it could not load, and counts letters without text. **Limit:** a fault inside a page's own instructions can still end that page early with nothing to show it. T10.6 measures it and the document's page says what was read.
+9. **What is kept.** The original, by its SHA-256 as every content; the reading, as content of its own; and with them the reader's version and what was left out. A document's version is its original together with its reading: passages, search and citations rest on the reading, and the place leads back to the original. Backup, restore, retention and the run bundle hold both.
+   - **A newer reader changes nothing already read** (Silviu). A citation shows the words it rested on. "Read again" makes a new version of the document when the reading differs, and what rests on the old one needs a look (ADR-035, 10).
+   - The same bytes with the same reader's version are not read twice.
+10. **Always untrusted** (Silviu, T10.0). A document read this way taints as the inbox's and a source's do, also when the person added it. What is imported or proposed from it is tainted.
+11. **Limits.**
+    - 16 MiB a file, by every way in. The text formats keep 1 MiB in the inbox and in a source.
+    - A source may keep 256 MiB in all, in place of the 64 MiB of ADR-036 (4), since these files are larger.
+    - Of an Office file: 2,000 parts, 256 MiB unpacked in all, counted while it is unpacked and never believed from what the archive says; 256 levels of nesting; a document type declaration is refused.
+    - 2,000 pages, 200 sheets, 200,000 rows, 8 MiB of text. An import keeps its own limits (ADR-035).
+    - Core reads one file at a time. Each run reads one at a time.
+12. **The parsers.**
+    - **PDF:** `hayro-interpret` 0.10, pinned exactly, with its standard fonts (BSD licence). It gives each letter with its place, its colour and whether it is drawn. It forbids `unsafe` in its own code; some of the 52 crates it brings do not, and it decodes pictures Delego has no use for. The containment is what makes that acceptable. Without the standard fonts it silently dropped all text in a font the file does not hold.
+    - **Word and Excel:** a small reader of our own over `quick-xml` and `miniz_oxide`, which Delego's tree already has and which forbid `unsafe`. It unpacks an archive's known parts in memory and never writes one. It takes only what (6) names and refuses an unknown compression.
+    - **Not chosen.** `pdf-extract` (an unmaintained dependency, RUSTSEC-2026-0192). `lopdf` (its text comes without its place on the page). PDFium (a C++ program built by others). `calamine` (three advisories for memory and crashes on hostile files, and it does not say which rows and columns are hidden). `zip` (eight advisories in October 2026, most in features Delego would not use). Word itself, or Windows' own readers (they need the person's rights, and Word may not be there).
+    - The readers are fuzzed, as the stream parsers are.
+13. **Unchanged.** The policy, approvals, grants, data classes and localities. The tiers of ADR-035 and the only ways into each. A sheet's import has a CSV's preview, native confirmation and refusals. No tool, connector or destination is added.
+14. **Local tool servers (ADR-028).** This containment shows the AppContainer works for a program of ours that needs nothing. A tool server needs files, network and libraries of its own, so ADR-028 stays open.
+15. **Outside this ADR.** Reading pictures (OCR), `.pptx`, `.doc`, `.xls`, `.xlsm`, showing the original inside Delego, and writing any of these formats.
+
+**Consequences.**
+- **`delego-win`:** starting a contained process, with `unsafe` for the attribute list, the container and the job. Independent review, as for the reader (T10.5, T10.6).
+- **A new program** in the installer, the update package and the clean-machine run, about 5 MB.
+- **Ledger:** a migration for the reading, its reader's version, each passage's place and what was left out (T10.7).
+- **`dependencies.md`:** `hayro-interpret` and what it brings, at T10.6.
+- **ADR-036** (4) and (5): a source also keeps `.pdf`, `.docx` and `.xlsx` files, with the limits of (11); a file the reader refuses is skipped with its reason, as one that is not UTF-8 is.
+- **Gates** Q29 (document reading) and Q30 (reader containment); the workload is W7.
+- **Cost, measured:** about 10 ms to start the reader, 11 ms for a container of its own, 10 ms to read a page or two.
+
+**History.** 23 Dec 2026, at T10.0, Silviu decided, each as recommended: the three formats, a separate process with no network and no files, a sheet imported as a table, and such a file always untrusted. The same day, at T10.3, each as recommended: hidden text is left out and said (7); a file read only in part is refused (8); a cell gives the value the file keeps (6); a document already read stays as it was until the person reads it again (9). He accepted the ADR the same day, with what it settles beyond those: pictures and Word's own list numbers are not read but named (7), a page that is only a picture does not refuse a PDF (7), and the limits of 16 MiB a file and 256 MiB a source (11).

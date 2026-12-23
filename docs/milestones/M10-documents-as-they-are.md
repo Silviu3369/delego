@@ -1,6 +1,6 @@
 # M10 — Documents as they are: PDF, Word and Excel
 
-Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1.
+Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.2 is still done before any code of the reader.
 
 ## Goal
 
@@ -154,6 +154,18 @@ Accepted by Silviu before any of the reader's code. It decides, with facts read 
 - **Checking what the reader returns,** which is untrusted as the file is.
 
 Done when: Silviu accepts ADR-037, and `security.md` holds the threat review.
+
+**Status (23 Dec 2026).** Done. Silviu accepted ADR-037. `security.md` has nine new threats in §14, and §1 and §3 name these files; `sources.md` has what was read and measured.
+
+**Tried before deciding,** with small programs outside the repository, on synthetic files, with nothing installed. The containers they made are deleted.
+- **The containment holds.** Every try from inside was refused with all layers on, and the same tries worked with none. Each layer closes something the one before leaves open: the plain AppContainer still opened a listening socket, part of the registry and the clipboard.
+- **What starting it needs** was found by trying: a profile that exists, `LOCALAPPDATA` in its environment, and no console.
+- **A container used twice let the second process read what the first had left.** So each reading gets its own.
+- **The PDF library reads Edge's and Word's pages exactly,** but says nothing when it loses text: with a font the file does not hold, in a file cut in half, and on a page nested too deep. So the reader checks for itself, and a reading that is not whole is refused.
+
+**Not tried yet:** the containment on CI's Windows (T10.5), Word and Excel files (T10.6), and starting the reader from the worker, which already runs in a job (T10.5).
+
+**Silviu decided,** each as recommended: hidden text is left out and said; a file read only in part is refused; a cell gives the value the file keeps; a document already read stays until he reads it again.
 
 ## T10.4 — W7: W5 as it would really look
 
