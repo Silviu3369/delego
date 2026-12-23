@@ -135,6 +135,11 @@ As decided (Silviu, 6 Dec 2026, M6 T6.9) and built:
 - Synced content is untrusted, as the inbox's is; a hostile repository (names, links, sizes, a moving head, a document telling the model to act) gains nothing.
 - Through `ctl` on the fake server, exact against W6's truth; live once on W2's test repository, with the Cartographer proposing again on the changed documents on DeepSeek, within 1 dollar; the time from a change to its mark measured and recorded.
 
+**W7 — Documents as they are.** M10's gate workload (Silviu, 23 Dec 2026; `milestones/M10-documents-as-they-are.md`): "W5 as it would really look". W5's documents as PDF, Word and Excel files made by the programs people use, with files to refuse and hostile ones beside them.
+- Each file is read exactly, with the page, paragraph or row each passage stands on, or refused with its reason. The same documents give the same knowledge as W5's text files, the Excel sheets imported by code as the CSV files are.
+- The file is opened in a process of its own, without network and without the person's files; what it returns is untrusted, as the file is, also when the person added it. A hostile file gains nothing.
+- Through `ctl`, exact against W7's truth; live once on DeepSeek within 1 dollar; then a folder of Silviu's choice, read on his computer with no model, of which only counts and reasons are recorded.
+
 ---
 
 ## 2. Constraints
@@ -1231,7 +1236,8 @@ Each milestone ends with a gate. A milestone does not start until the previous g
 | **M7 Daily-use hardening** | Installer, signing, backup and restore, migrations, updates (ADR-030), retention, diagnostics, run bundle export, bounded relationship view | Q15, Q16 and Q21 (bundle) pass on a clean Windows machine |
 | **M8 Organizational knowledge, step one** | The first capability of expansion by evidence (Silviu, 11 Dec 2026; `ideas.md` I-15's step 1): entities and relations in three tiers (SOURCE imported by code, INFERRED proposed by a model, CONFIRMED by the person), knowledge schemas, `relation.propose`, `graph.neighbours`, an impact skill checked by code; one person, still local | ADR-035 accepted; W5 runs end to end through `ctl` on every protocol family and once live; Q25 and Q26 pass |
 | **M9 Sources that sync** | The second capability of expansion by evidence (Silviu, 18 Dec 2026), completing `ideas.md` I-15's step 1: a read connector that keeps one folder of a repository in sync, on demand and by a routine; synced documents untrusted, one data class per source; a change marks the relations it touches and the person decides (ADR-036) | ADR-036 accepted; W6 runs end to end through `ctl` on every protocol family and once live; Q27 and Q28 pass |
-| **M10+ Expansion by evidence** | Sandbox, code execution, more connectors, remote workers, richer graph, cross-platform, I-15's later steps | One capability at a time, each with a use case, threat review, contract tests and a gate |
+| **M10 Documents as they are** | The third capability of expansion by evidence (Silviu, 23 Dec 2026): PDF, Word and Excel files read as documents, each opened in a contained process; the text with its page, paragraph or row; an Excel sheet imported as a CSV is; such files always untrusted (ADR-037); `aws-lc-rs` in place of `ring`; at its end Delego is installed for Silviu's daily use | ADR-037 accepted; W7 runs end to end through `ctl` on every protocol family and once live; Q29 and Q30 pass |
+| **M11+ Expansion by evidence** | Sandbox, code execution, more connectors, remote workers, richer graph, cross-platform, I-15's later steps | One capability at a time, each with a use case, threat review, contract tests and a gate |
 
 Detailed task lists exist only for the current and next milestone. Later milestones are planned when the earlier gate passes, using what was learned.
 

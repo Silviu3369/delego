@@ -1593,10 +1593,10 @@ pub fn check_pinned_actions(files: &[SourceFile]) -> Vec<Violation> {
 pub const QUALITY_GATES: &str = "docs/quality-gates.md";
 
 /// The gates whose tests `docs/quality-gates.md` names by id (M8 T8.10: Q25 and Q26; M9 T9.0:
-/// Q27 and Q28, from their first test). A test of
+/// Q27 and Q28; M10 T10.0: Q29 and Q30, each from its first test). A test of
 /// these gates that the document does not name could be dropped from the gate unseen, and a name
 /// the document keeps for a test that no longer exists would claim a check that is not made.
-pub const GATES_NAMED_BY_ID: &[&str] = &["q25", "q26", "q27", "q28"];
+pub const GATES_NAMED_BY_ID: &[&str] = &["q25", "q26", "q27", "q28", "q29", "q30"];
 
 /// Whether `name` is a test name of one of `gates`: `qNN_` and letters, digits and `_` only.
 fn gate_test_name(name: &str, gates: &[&str]) -> bool {

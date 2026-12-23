@@ -33,6 +33,14 @@ Read from each provider's current documentation. Rows here replace the 31 Oct ro
 | aws-lc-sys 0.47.0 licence: ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) (all on the allow-list); on Windows x86-64 it needs a C compiler and **NASM**, with prebuilt NASM objects only as an opt-in fallback | crates.io · [aws-lc-rs — Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html) | T2.2 (provider choice) |
 | ring 0.17.14, Apache-2.0 AND ISC | crates.io | T2.2 (provider choice) |
 
+## The TLS provider, read again for M10 (23 Dec 2026, T10.0)
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| rustls 0.23.48 (3 Dec 2026) deprecates `rustls::crypto::ring::default_provider()`, "because *ring* does not support post-quantum algorithms"; its aws-lc-rs provider prefers `X25519MLKEM768`. 0.23.49 (11 Dec 2026) also deprecates the constructors that use the process-default provider (`ClientConfig::builder()` among them) | Release notes [v/0.23.48](https://github.com/rustls/rustls/releases/tag/v%2F0.23.48) · [v/0.23.49](https://github.com/rustls/rustls/releases/tag/v%2F0.23.49) | M10 T10.1 |
+| aws-lc-rs on Windows x86-64 needs a C compiler and NASM, or its package's prebuilt NASM objects (feature `prebuilt-nasm` or `AWS_LC_SYS_PREBUILT_NASM=1`). Where a NASM is found it is always used, whatever the feature says. The project's CI rebuilds the objects from source for each pull request and compares them | [Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html) · [README](https://github.com/aws/aws-lc-rs/blob/main/aws-lc-rs/README.md) · `use_prebuilt_nasm` in aws-lc-sys 0.48.0's `builder/main.rs`; the published crate holds 26 such objects | M10 T10.1 |
+| aws-lc-rs has what Delego uses of `ring`: `digest::SHA1_FOR_LEGACY_USE_ONLY`, `signature::ED25519`, `Ed25519KeyPair` | [`digest`](https://github.com/aws/aws-lc-rs/blob/main/aws-lc-rs/src/digest.rs) · [`signature`](https://github.com/aws/aws-lc-rs/blob/main/aws-lc-rs/src/signature.rs) | M10 T10.1 |
+
 ## Model providers and local runtimes (checked 31 Oct 2026)
 
 | Topic | Source | Used for |

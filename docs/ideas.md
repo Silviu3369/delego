@@ -23,7 +23,7 @@ Proposals that are **not** part of the architecture. Nothing here is implemented
 | I-13 | The shared state of one piece of work, known to each of its agents | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams |
 | I-14 | Agents that work together without overlapping: who does what, how they talk, what they share | Accepted 21 Nov 2026 (Silviu) into M6 Agent teams; its phases A to D are M6's tasks |
 | I-15 | Organizational knowledge: a governed intelligence layer for a team or a company | Step 1 accepted 11 Dec 2026 (Silviu, M8 T8.0) as M8 (`milestones/M8-organizational-knowledge.md`): W5 and ADR-035 for an entity layer; its read connector taken into M9 (Silviu, 18 Dec 2026, `milestones/M9-sources-that-sync.md`). Steps 2 and 3 stay ideas; decide them with what M8 and M9 measured |
-| I-16 | A notification clicked in the Windows notification centre opens Delego at its item | Decided 11 Dec 2026 (Silviu, M8 T8.0): stays an idea until he installs Delego for his daily use; decide then |
+| I-16 | A notification clicked in the Windows notification centre opens Delego at its item | Decided 11 Dec 2026 (Silviu, M8 T8.0): stays an idea until he installs Delego for his daily use, which is M10 T10.13 (Silviu, 23 Dec 2026); decide then |
 
 ---
 
@@ -288,4 +288,4 @@ Found in M7 T7.15's manual part on Silviu's computer (11 Dec 2026). Delego's not
 - **Requirements** (each checkable by a test): a click on a Delego notification in the notification centre brings the window of the data folder it came from forward at its item, whether that desktop runs or not; a click never starts Delego on another data folder (above all the default one); the activation's arguments are Delego's own (the item's kind and id, the data folder's identity), never text a model wrote, and are checked like any other input; an item that no longer waits opens its page and says so; the uninstaller removes the registration.
 - **Cost.** COM server code in `delego-win` (unsafe, reviewed by an independent reviewer), the installer's shortcut property and registry entries, and a desktop start that hands the activation to the running instance of that data folder (the single-instance link of T7.12).
 - **Until then.** The tray icon's count says what waits; clicking it opens Delego (`ux.md`).
-- **Decided 11 Dec 2026** (Silviu, M8 T8.0): not built in M8. It is decided again when Silviu installs Delego for his daily use.
+- **Decided 11 Dec 2026** (Silviu, M8 T8.0): not built in M8. It is decided again when Silviu installs Delego for his daily use, at M10's end (T10.13).

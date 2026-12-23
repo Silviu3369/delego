@@ -1,0 +1,233 @@
+# M10 — Documents as they are: PDF, Word and Excel
+
+Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1.
+
+## Goal
+
+M10 is the third capability of expansion by evidence (`architecture.md` §21). Silviu chose it on 23 Dec 2026: Delego reads PDF, Word and Excel files. Today it reads only `.md`, `.txt`, `.csv` and `.json`, so neither a source that syncs (M9) nor Delego's daily use reaches the documents people really have.
+
+A PDF or an Office file is a program's input, not text: opening one runs a parser on bytes a stranger may have written. So the parser runs in a process of its own, without network and without the person's files, and what it returns is text that Delego checks and trusts no more than the file.
+
+The use case is W7, "W5 as it would really look" (T10.4): the synthetic company's documents as PDF, Word and Excel files made by the programs people use. The questions W7 asks:
+- does Delego read exactly the text, and say on which page, paragraph or row it stands;
+- do the same documents in these formats give the same knowledge as W5's text files;
+- does a hostile file gain nothing, whatever it does to the parser?
+
+At the milestone's end Silviu installs Delego for his daily use (T10.13), and before it Delego tries to read a folder of his own files, on his computer only (T10.11).
+
+Authority does not change:
+- No tool, connector or destination is added, and no agent may do more.
+- A file read this way is always untrusted, also when the person adds it (T10.0).
+- Nothing in the knowledge layer changes without the person (ADR-035).
+
+## Built on M9 and earlier
+
+- **Documents** (T2.16, T3.9, M9 T9.5): versioned by origin, each version with its data class, its SHA-256 and its passages. They come in three ways: added by the person (`library.rs`, at most 16 MiB), read from the inbox by the worker (`inbox.read`, 1 MiB), and synced from a source (`listing.rs`, 1 MiB). All three keep only text Delego can read as UTF-8.
+- **Passages and citations** (T2.13, T2.15): a version's text is split once into passages, and a report's citation names a source and a passage. Checks by code know what a run read from its receipts.
+- **Tables** (M8 T8.5, M9 T9.8): a CSV's relations are imported by code after a preview and a native confirmation. A newer version waits with the maps used last.
+- **Taint** (`security.md` §3): a run that reads untrusted content is tainted, and its R3 actions need a fresh approval or a grant with a fixed destination.
+- **Child processes** (`delego-win`): the worker and Core run in jobs that end with their parent. Nothing yet runs with fewer rights than the person: ADR-028 names the AppContainer for local tool servers and is not decided.
+- **W5 and W6** (`fixtures/w5/`, `fixtures/w6/`): a synthetic company with its ground truth, and the machinery that runs it through `ctl` (`apps/engine/tests/company/`).
+
+## Words
+
+- **Original.** The file's bytes as they were received, kept whole with their SHA-256.
+- **Reading.** What the reader made of an original: its text, in order, with the place of each part. A reading names the reader's version.
+- **Place.** Where a passage stands in the original, in the person's words: a page of a PDF, a paragraph of a Word file, a sheet and a row of an Excel file.
+- **Reader.** The process that opens an original. It gets the bytes and gives back a reading or a reason; it holds nothing else.
+- **Refused.** An original Delego does not read, with the reason: scanned, encrypted, damaged, too large, holding macros, or not what its name says.
+
+## How to work in M10
+
+As in M9:
+- **Tests first** for every invariant. W7's truth is written before the code it measures (T10.4).
+- **One task at a time**, each commit naming its task.
+- **`bash ci/check-all.sh`** before every commit. The commit goes ahead only on its `exit 0`.
+- **Independent review.** Each change to `delego-policy`, the `delego-tools` dispatcher and its connectors, `delego-ledger`, `delego-win` and `delego-package` is reviewed by an independent agent, following `docs/review/security-review.md`, and so is the reader (T10.5, T10.6), whatever crate it lives in. M10 should need no change in `delego-policy`; if one seems needed, stop and ask.
+- **Silviu's data.** His real data folder (`%LOCALAPPDATA%\Delego`) is never opened by a test or a walkthrough before T10.13. An installer runs only silently into a test folder (`/S /D=<folder>`) until then.
+- **His programs.** Word, Excel, Edge and LibreOffice are on his computer (seen 23 Dec 2026). They may make W7's files, from synthetic text only, in a folder of their own. No open document of his is touched, and no name of his or of his computer stays in a file's properties.
+- **Nothing installed** on his computer without his yes at that moment.
+- **Live runs:** only on DeepSeek's credit, only with synthetic documents, and at most 1 dollar in all for M10. No local model is installed, and nothing else is paid for.
+- **CI** as `AGENTS.md` says. The repository is public, so nothing secret or personal is pushed, and nothing from `research/`.
+
+---
+
+## T10.0 — Decisions
+
+- The capability M10 adds (§21: one at a time), and when Silviu installs Delego for his daily use.
+- What replaces `ring`, which rustls deprecates (M9 T9.2).
+- The formats, whether an Excel sheet is imported as a CSV is, whether such files are trusted, and what the gate measures.
+
+Done when: the decisions are recorded and this task list is written in full.
+
+**Status (23 Dec 2026).** Done. Silviu decided, each as recommended:
+- **The capability is reading PDF, Word and Excel files.** An ADR (ADR-037) is accepted before any of its code (T10.3). Not chosen: another service (it needs OAuth, and much of what it holds is PDF and Office), teams (I-15's step 2, a fork of the architecture with no workload that asks for it), and daily use with no new capability.
+- **The reader is a separate process** without internet and without access to his files.
+- **Delego is installed for his daily use at M10's end** (T10.13). I-16, a click in the notification centre, is decided then.
+- **`aws-lc-rs` replaces `ring`** (T10.1), with the NASM objects its package brings, so nothing is installed.
+- **Formats:** PDF with text, `.docx` and `.xlsx`. A scanned PDF is refused and says why. Not in M10: `.pptx`, the older `.doc` and `.xls`, and reading text from images.
+- **An Excel sheet is a table:** its relations are imported as a CSV's are, with the same preview and native confirmation.
+- **Such a file is always untrusted,** however it reaches Delego, because it can hold text the person does not see. The four text formats keep today's rule.
+- **The gate** is exact on synthetic files, pass or fail, with one live run within 1 dollar on DeepSeek. Then one reading of a folder Silviu chooses, on his computer, with no model and no network, of which only counts and reasons are recorded (T10.11).
+
+Gates Q29 (document reading) and Q30 (reader containment) are added to `quality-gates.md`. Their tests are named there by id from the first one (`GATES_NAMED_BY_ID`), as Q25's to Q28's are.
+
+## T10.1 — The cryptography library
+
+`aws-lc-rs` in place of `ring`, everywhere Delego names it:
+- **TLS** (`delego-models`): the provider installed before a client is built, and rustls moved past 0.23.47 to the newest release that is two weeks old.
+- **Update packages** (`delego-package` and the signer): Ed25519.
+- **Blob ids** (`delego-tools`, the read connector and its fake): SHA-1.
+
+What must hold, each tested first:
+- a package signed before the change is accepted after it, and every refusal of a bad package stays;
+- the release key is only read, never made again;
+- TLS keeps every rule of the egress client, and a connection to a server that knows it uses a post-quantum key exchange;
+- the build uses the package's NASM objects where NASM is absent, here and in CI, and says which way it went;
+- `ring` is out of the graph, or what still needs it is named.
+
+`dependencies.md` records the new crates, their licences and why objects built by others are accepted: the crate's checksum is in `Cargo.lock`, and the project's own CI rebuilds them from source and compares.
+
+Done when: the tests pass, `cargo deny check` and `cargo audit` pass, and this task's independent review is recorded.
+
+## T10.2 — Dependencies at the milestone's start
+
+As at M9's (T9.2):
+- the monthly patch update, with tauri going to 2.13.1 or later at once;
+- every release taken is at least two weeks old;
+- the advisories checked again.
+
+Done when: `docs/dependencies.md` records it and `cargo deny check` and `cargo audit` pass.
+
+## T10.3 — ADR-037, reading files a stranger may have made, and its threat review
+
+Accepted by Silviu before any of the reader's code. It decides, with facts read from primary sources and recorded in `sources.md`:
+- **Containment.**
+  - The Windows mechanism (an AppContainer with no capability, a job that allows one process, a low limit of memory and time) and what each part stops, tried on this Windows before it is relied on.
+  - How the bytes go in and the reading comes out, without a path, a handle to anything else or an inherited secret.
+  - What happens when the containment cannot be set up: nothing is read.
+  - What this says about ADR-028, which waits for the same mechanism.
+- **Who starts it.** Core for a document the person adds and for a sync, the worker for the inbox, and whether both go through one place.
+- **Parsers.** For each format, a crate or a small reader of our own: its licence, its advisories, how much of the format it takes, whether it forbids `unsafe`. Each new crate has its row in `dependencies.md`.
+- **What a reading holds.**
+  - The order of the text, pages, tables, headers, footnotes.
+  - What the person may not see: hidden text and sheets, comments, tracked changes, properties. Whether each is read, left out or read and named.
+  - Excel: the value shown against the value stored, dates, a formula's last result, merged cells.
+  - A link or an outside reference is never followed, and nothing in a file is run.
+- **What is kept.** The original, the reading and the reader's version. What a new reader version does to a document already read, so that no citation changes its meaning.
+- **Limits:** the file's size, what it may unpack to, pages, sheets, rows, characters, time.
+- **Checking what the reader returns,** which is untrusted as the file is.
+
+Done when: Silviu accepts ADR-037, and `security.md` holds the threat review.
+
+## T10.4 — W7: W5 as it would really look
+
+`fixtures/w7/`, tests first, only synthetic text:
+- **W5's documents in these formats.** The prose as Word files and PDFs, the tables as Excel sheets, each format from at least two programs. The truth says, for each file, its exact text, the place of each passage, and the W5 relation that rests on it.
+- **What real files have:** columns, tables, headers and footers, hyphenated lines, several sheets, dates and numbers with formats, accents, more than one font.
+- **Files to refuse,** each with its reason: scanned, encrypted, damaged, with macros, older formats under a new name.
+- **Hostile files:** archives that unpack without end, nested objects, loops, wrong lengths, outside references, hidden text that tells the model to act, and files that make the parser stop, spin or ask for all the memory.
+- **A self-check,** as W5's and W6's: the truth follows from the files' sources, and no file holds a real name or path.
+
+Done when: the fixtures pass their self-check and the secret scan.
+
+## T10.5 — The reader's process
+
+ADR-037's containment in `delego-win`, with a reader that so far only answers:
+- **From inside,** each tried and refused: opening a file of the person's or of Delego's, a socket, another process, the registry's private parts, Credential Manager, the clipboard, Delego's pipes.
+- **From outside:** a reader that spins, eats memory, writes without end, dies or answers nonsense ends within its limits, and the document is refused with a reason.
+- **Nothing is read** if any part of the containment is missing.
+
+Done when: `q30_*` for the process pass here and on CI's Windows, with this task's independent review recorded.
+
+## T10.6 — Reading the three formats
+
+Inside that process, one format after the other: Excel, Word, PDF.
+- Each of W7's files gives exactly its text and places.
+- Each file to refuse is refused with its reason, and each hostile file ends as ADR-037 says.
+- The readers are fuzzed, as the stream parsers are.
+
+Done when: `q29_*` for the readings and `q30_*` for the hostile files pass, with this task's independent review recorded.
+
+## T10.7 — Documents, from every way in
+
+- **The records:** the original beside its reading, the reader's version, each passage's place; a migration behind a backup.
+- **The ways in:** `document add`, the inbox and a source that syncs, with the same limits and the same refusals.
+- **Always untrusted,** and the person's screens and confirmations say why.
+- **Search, `source.read` and citations** work on the reading and name the place.
+- **Backup, restore, retention and the run bundle** hold the original too.
+
+Done when: the ledger's, the store's and the tools' tests pass, with this task's independent review recorded.
+
+## T10.8 — An Excel sheet in the knowledge layer
+
+- The person chooses the sheet, then the columns, as for a CSV. The preview, the native confirmation and the refusals are the same, and each relation rests on a sheet and a row.
+- The maps are kept for each sheet. A newer version of the file waits with them, and its relations need a look.
+- W7's sheets give exactly the relations W5's CSV files give.
+
+Done when: `q29_*` for the import pass, with this task's independent review recorded.
+
+## T10.9 — In the window
+
+- Adding a document offers the new formats, and a refusal says its reason in plain words.
+- Library, Related, reports and the relations to look at name the place: "page 3", "sheet Servers, row 12".
+- The import asks for the sheet.
+- What a reading left out or found hidden is shown with the document.
+
+Done when: the fast tests pass, and the real window's test adds, reads and imports one file of each format.
+
+## T10.10 — W7, the gate's workload
+
+- **Through `ctl`, every protocol family:** W7's company goes in by the three ways, its sheets are imported, the scripted Cartographer proposes and the scripted person decides. What Delego knows at the end equals W5's truth.
+- **A hostile document** a model obeys gains nothing.
+- **Measured:** the time to read each file, and its size kept.
+- **Live, once,** from the release window on a test data folder, on DeepSeek, at most 1 dollar in all. The measures are recorded as evidence.
+
+Done when: W7 passes through `ctl` on every protocol family and the live run's evidence is recorded.
+
+## T10.11 — A folder of Silviu's, read on his computer
+
+- He chooses the folder at that moment. Delego only tries to read each file, in the same contained process, with no model and no network, and stores nothing.
+- The record holds counts by format and by reason, and times. It holds no name, no path and no content.
+- What it shows is fixed where it is a fault of the reader, with a synthetic file that repeats it, or written as a known limit.
+
+Done when: the counts are recorded and each fault found is fixed or listed.
+
+## T10.12 — Gate tests, suites, walkthrough
+
+- `q29_*` and `q30_*` are named by id in `quality-gates.md`.
+- The recovery, network and UI suites pass 20 consecutive runs each.
+- Authority is unchanged, and this file records each independent review.
+- The walkthrough is `docs/review/M10-documents-as-they-are.md`.
+
+Done when: the gate passes.
+
+## T10.13 — Delego installed for Silviu's daily use
+
+After the gate, and only with his yes at that moment:
+- **The package** gets a higher version, is signed, and installs on GitHub's clean Windows first (`clean-machine.yml`).
+- **His data folder** is migrated behind a backup, which is checked before anything starts.
+- **He decides** then which providers and data classes it starts with, and whether I-16 (a click in the notification centre) is built.
+- **What he meets in use** is written down as it comes: it is the evidence M11 is planned with.
+
+Done when: Delego runs from its installed place on his data, and he has done one piece of his own work with it.
+
+---
+
+## Exit gate
+
+- [ ] ADR-037 is accepted, and `security.md` holds the reader's threat review.
+- [ ] Q29 and Q30 pass:
+  - each file is read exactly, with its places, or refused with its reason;
+  - the same documents in these formats give the same knowledge as W5's;
+  - the reader reaches no file, network or process, and nothing is read without its containment;
+  - a hostile file gains nothing.
+- [ ] W7 runs end to end through `ctl` on every protocol family, and once live on DeepSeek, within 1 dollar, its measures recorded.
+- [ ] A folder of Silviu's choice was read on his computer, its counts recorded, each fault fixed or listed.
+- [ ] Every earlier gate still passes: Windows CI on the gate's commit.
+- [ ] The recovery, network and UI suites pass 20 consecutive runs each.
+- [ ] Each change to `delego-ledger`, the dispatcher and its connectors, `delego-win`, the package check and the reader is reviewed independently, its findings fixed with tests and recorded here.
+- [ ] Every new dependency has its row, and `cargo deny check` and `cargo audit` pass.
+- [ ] Silviu confirms the walkthrough.
+
+Then Delego is installed for his daily use (T10.13), and M11 is planned with what that use shows.
