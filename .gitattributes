@@ -5,3 +5,7 @@
 *.png binary
 *.ico binary
 *.icns binary
+# M10 T10.4: W7's documents, byte for byte. A PDF can look like text.
+*.pdf binary
+*.docx binary
+*.xlsx binary

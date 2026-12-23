@@ -20,6 +20,9 @@ tokio.workspace = true
 delego-retrieval = { path = "../delego-retrieval" }
 # M9 T9.4: W6's self-check holds hostile names against the path rules documents pass.
 delego-storage = { path = "../delego-storage" }
+# M10 T10.4: W7's self-check unpacks its files and checks their SHA-256.
+miniz_oxide.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

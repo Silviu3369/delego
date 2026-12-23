@@ -1,6 +1,6 @@
 # M10 — Documents as they are: PDF, Word and Excel
 
-Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.2 is still done before any code of the reader.
+Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.4's fixtures came before it too, the same day. T10.2 is still done before any code of the reader.
 
 ## Goal
 
@@ -45,7 +45,7 @@ As in M9:
 - **`bash ci/check-all.sh`** before every commit. The commit goes ahead only on its `exit 0`.
 - **Independent review.** Each change to `delego-policy`, the `delego-tools` dispatcher and its connectors, `delego-ledger`, `delego-win` and `delego-package` is reviewed by an independent agent, following `docs/review/security-review.md`, and so is the reader (T10.5, T10.6), whatever crate it lives in. M10 should need no change in `delego-policy`; if one seems needed, stop and ask.
 - **Silviu's data.** His real data folder (`%LOCALAPPDATA%\Delego`) is never opened by a test or a walkthrough before T10.13. An installer runs only silently into a test folder (`/S /D=<folder>`) until then.
-- **His programs.** Word, Excel, Edge and LibreOffice are on his computer (seen 23 Dec 2026). They may make W7's files, from synthetic text only, in a folder of their own. No open document of his is touched, and no name of his or of his computer stays in a file's properties.
+- **His programs.** Word, Excel and Edge are on his computer (seen 23 Dec 2026). LibreOffice is not, as this list first said: with his yes it was unpacked into a temporary folder for T10.4, not installed, and deleted after. They may make W7's files, from synthetic text only, in a folder of their own. No open document of his is touched, and no name of his or of his computer stays in a file's properties.
 - **Nothing installed** on his computer without his yes at that moment.
 - **Live runs:** only on DeepSeek's credit, only with synthetic documents, and at most 1 dollar in all for M10. No local model is installed, and nothing else is paid for.
 - **CI** as `AGENTS.md` says. The repository is public, so nothing secret or personal is pushed, and nothing from `research/`.
@@ -177,6 +177,20 @@ Done when: Silviu accepts ADR-037, and `security.md` holds the threat review.
 - **A self-check,** as W5's and W6's: the truth follows from the files' sources, and no file holds a real name or path.
 
 Done when: the fixtures pass their self-check and the secret scan.
+
+**Status (23 Dec 2026).** Done, before T10.2, since it holds no code of the reader.
+- **The company's files:** 33 to read (16 Word, 13 PDF, 4 Excel) and 7 to refuse, 1.1 MB, by Word, Excel, LibreOffice 26.8.4 and Edge. They hold every passage and row of W5, so every relation of W5 rests on a part of them. `fixtures/w7/README.md` says what a reading is; T10.6 must give exactly that.
+- **The files no program writes:** 55, built by code at each run and never stored, so the public repository holds no bomb. 14 are odd but whole, 16 misnamed, damaged, with macros or with no saved result, 25 hostile. Each says how it must end. Some may be read or refused, but then the reading is whole.
+- **The self-check:** 15 tests (`w7_fixtures.rs`), which compute the truth again from the files' source and W5. Fifteen changes made on purpose, one at a time, were each caught.
+- **Checked against the files themselves** when they were made: a probe of the Word and Excel files, and two PDF readers, all without a line of Delego's code.
+- **miniz_oxide** is now a direct dependency, of this test only. It was in the graph already, and ADR-037 chooses it for the reader.
+
+**What making them showed,** for T10.6:
+- **Cut words.** No program marks in a PDF which hyphens only cut a line. ADR-037 (6) would have joined almost every one wrongly; Silviu changed it.
+- **Styles hide too.** LibreOffice hides text, and colours it white, through a style, not on the text itself.
+- **Drawing order is not reading order.** Edge draws a page's footer first, Word its header and footer, LibreOffice its header.
+- **The PDF library's silences,** tried on the built files: it drops what follows arrays nested too deep, reads a file cut in half, and gives letters for a font that does not say them.
+- **Paragraphs in a PDF** can be told only from the distance between lines. More than 1.75 times the smaller letter size fits all 13 files; T10.6 decides the rule.
 
 ## T10.5 — The reader's process
 

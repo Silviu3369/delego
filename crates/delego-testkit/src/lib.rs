@@ -5,12 +5,15 @@
 //! - The fake tools ([`FakeRead`], [`FakeWriteIdempotent`], [`FakeWriteNonIdempotent`],
 //!   [`FakeSlow`]) and the [`EffectLog`], re-exported from `delego-tools` (feature `dev-fakes`).
 //! - [`MemoryCredentials`] stands in for the credential store and records what was resolved.
+//! - [`w7`] builds the documents no program writes: odd, damaged and hostile PDF, Word and Excel
+//!   files, each with how a reading of it must end (M10 T10.4).
 //! - [`failpoint_spec`] builds the `DELEGO_FAILPOINTS` value for a child process.
 
 mod credentials;
 mod model;
 pub mod scripts;
 mod sealer;
+pub mod w7;
 
 pub use credentials::MemoryCredentials;
 pub use delego_observability::failpoint::ENV as FAILPOINTS_ENV;

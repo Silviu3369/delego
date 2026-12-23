@@ -45,6 +45,8 @@ clap = { version = "4.6.7", features = ["derive"] }
 # Routines (M5 T5.9): IANA time zones from the bundled database, no system calls. An exact pin,
 # moved to 1.0 at M7's milestone update (T7.1, docs/dependencies.md).
 jiff = { version = "=1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# Unpacking (M10 T10.4): W7's self-check looks inside its files. Already in the graph through png.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 proptest = "1.12.0"
 # Delego's cryptography library (M10 T10.1, in ring's place): TLS through rustls, the Ed25519
 # signatures of update packages (M7 T7.7) and git's blob ids. Exact pins of the Rust crate and of
