@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/desktop/src-tauri",
     "apps/engine",
+    "apps/reader",
     "crates/delego-domain",
     "crates/delego-protocol",
     "crates/delego-client",

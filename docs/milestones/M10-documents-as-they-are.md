@@ -1,6 +1,6 @@
 # M10 — Documents as they are: PDF, Word and Excel
 
-Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.4's fixtures came before it too, the same day. T10.2 is still done before any code of the reader.
+Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.4's fixtures came before it too, the same day. So does T10.5, the reader's process (Silviu, 23 Dec 2026): it needs no parser and nothing of tauri, so it need not wait. T10.2 is done as soon as it can be, and before T10.6, which brings the parsers; T10.5's tests then run again on the updated packages.
 
 ## Goal
 
@@ -201,12 +201,78 @@ ADR-037's containment in `delego-win`, with a reader that so far only answers:
 
 Done when: `q30_*` for the process pass here and on CI's Windows, with this task's independent review recorded.
 
+### T10.5 record
+
+**What was built:**
+- **The containment** (`delego-win`, `contained`): a new AppContainer for each file, its folder and its two keys in the registry removed; the process made suspended, with a token that may write nowhere and has no privilege, in its job and with its mitigations; each layer looked at from outside; only then does the program run. What it takes is measured about every 2 ms. One function starts the reader (`delego_win::reader::read_document`), and only its module names the program.
+- **The words of both sides** (`delego_domain::reading`): a format and the bytes in, one answer out. `check` takes an answer whole or not at all, and says what is wrong in Delego's own words.
+- **The reader** (`apps/reader`): it refuses a file whose first bytes are not its format's, and gives no answer for any other until T10.6.
+- **Core** deletes at its start the containers a Delego that was ended left behind.
+
+**How it is known.** A program that means harm (`crates/delego-win/examples/reader_tries.rs`) runs in the reader's place:
+- **From inside,** 19 tries. All work when the same program is started as any program is, and none works in the containment: a file of Delego's read or changed, its folder listed or written, the person's folder, writing beside the program, another program, a socket out and one listening, Delego's pipe, Delego's process, Credential Manager, the registry read (three places) and written (two ways), windows and the clipboard, memory both written and run.
+- **Nothing comes along:** no argument, no path or name of the person's, two values in the environment, and no other handle, though the program is told its number.
+- **Nothing stays:** fourteen tries to leave something in the container's own folder and keys, and in a key Windows leaves open to every container, all fail. A file and a folder the test opens to everyone and to every container are read and not written.
+- **A layer missing:** each of 16 left out in turn, and the program never ran. Windows gives two more (addresses at random, a wrong handle ends the program) to every AppContainer by itself; they are looked at too.
+- **Its limits:** a reader that spins, itself or in Windows, shares memory, holds a thousand things open, reserves regions of addresses without end, makes Windows hold more than 1 GiB for it, sleeps, answers a letter at a time or by half, names a length no answer has, writes without end, takes all the memory, nests without end, aborts, panics, says nothing or never reads its input ends as a refusal with a reason.
+- **Inside Core's job,** where the worker lives, it works the same.
+
+**Broken on purpose:** 11 rules before the review, 24 after its first reading, 33 after its second and one after its third, one at a time, each caught.
+
+**Measured:** 24 ms for a reading that only answers, all of it included, and 83 ms for one that gives the longest answer (medians of 40). A plain reader holds 60 things open and may hold 1,000. Two looks at what it takes are 1.6 ms apart, and one look takes about 40 µs.
+
+**Independent review** (23 Dec 2026, by an agent that did not write the change and did not have my context, following `docs/review/security-review.md`, on a copy). It wrote hostile programs of its own. It found no way to the person's files, the network (also below Windows' sockets), another process or Core's pipe, no run with a layer missing, and no fault in the `unsafe` code.
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | The container's own key in the registry could be written from inside by its full name. Filled with keys, it would hold Windows for minutes to hours when the container is deleted, and with it whoever asked for the document, and Core at its start. The test tried another way in and passed for the wrong reason | The key is removed before the start and looked for from outside, as the folder is; the test tries its full name, and sees the same call work outside. Core cleans up beside its start |
+| 2 | important | Memory shared through a section is not counted by the job: 768 MiB under a limit of 64 | Delego counts it itself, every few milliseconds. Found while fixing it: what Windows keeps for things held open is counted nowhere, so a reader may hold 1,000 |
+| 3 | minor | The look from outside did not see the inherited handles, nor the job's own limits | It does |
+| 4 | minor | The thread that writes the file could outlive the reader when another process had inherited the pipe | It is ended with the reading |
+| 5 | minor | A sheet's name could hold characters nobody sees, or that turn the text around | Not taken |
+| 6 | minor | A sheet inside every limit could be too long for an answer | The text stands outside the JSON, where a tab takes one byte; the worst sheet there can be fits, and the reader says a file is too large when its answer would be |
+| 7 | minor | The list of containers holds every user's | Only this user's are looked at |
+| 8 | minor | The engine's test could meet a process id given again | It holds the id |
+| 9 | minor | An answer made of empty sheet names cost Core about 300 MiB for a moment | The list ends at the 201st name |
+| 10 | minor | The reader can read Program Files too, not only Windows' own files | ADR-037 says so (Silviu, 23 Dec 2026) |
+| 11 | minor | The reader could raise its own priority, and Windows' time for it was not counted | Its priority is held, and all its time is counted |
+
+**Its second reading** (24 Dec 2026, the same reviewer on the fixed code) found nine of these eleven closed or decided, and the first two closed only in part (its findings 1 and 4):
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | The container has a second key, under `Mappings\<its SID>\Children`, also open from inside: 20,000 keys made in 1.3 s take 44 s to delete, and one named after another container takes that one off Windows' list | Removed before the start and looked for from outside, as the first is |
+| 2 | important | Windows leaves a few folders and keys open to every container. One reading wrote a file there that the next one read, and 64 MiB in 17 ms, counted by no limit | The program's token may write nowhere, a new layer of ADR-037 (Silviu, 24 Dec 2026). The test opens a file and a folder to everyone and to every container, and sees them read and not written |
+| 3 | important | A program that reserves many regions of addresses cannot be cleared away: 1,000,000 kept a processor busy for more than 20 minutes after it was ended | A limit on what Windows keeps to describe a reader. The reviewer proposed 1 MiB; the tests showed that an honest answer waiting in the pipe counts too, so it is 2 MiB, and what reaches it is cleared away in 1.1 s. Nothing is taken from a reader that is not gone within 5 s |
+| 4 | important | A section of 1 TiB, only reserved, leaves Windows holding 2 GiB that no count of the program's shows | Delego watches how much Windows holds for the whole computer and ends a reader while that grows by more than 1 GiB. Limit: another document read at that moment may be refused with it (`security.md`, T10.7) |
+| 5 | minor | Two looks were 15 ms apart, not 2 | 1.6 ms, measured |
+| 6 | minor | "Data", "Data " and "Data" with a no-break space passed as three sheets; an honest name with a sign for its colour ("✔️ Done") is refused as nonsense | Names are told apart as a person sees them. What the reader does with such names is T10.6's |
+| 7 | minor | What counts a reader's memory needs Windows 11 22H2 with the update of September 2023 | README and `sources.md` say so; on an older one nothing is read |
+
+**Its third reading** (24 Dec 2026) held all seven for closed. It tried files, keys, named objects, directories of objects, Windows' own notifications and event tracing, and DNS, and found nothing the token can write to. Named objects of other programs and Windows' service ports were not tried. It found:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | An honest answer of more than 2 MiB was refused. Windows keeps one write whole, however little the pipe was made to hold, so an answer given at once went past the new limit on what Windows keeps for the reader | The answer is given in writes of 64 KiB, by one function both the reader and the tests use; the longest answer there may be, 16 MiB, comes out whole, three readers at once |
+| 2 | minor | A parser that writes a temporary file cannot work in the containment | T10.6 says so |
+| 3 | minor | The look at the token's privileges counts them and does not name the one that stays | Kept: Windows removes them all but one, and the test that leaves the layer out is caught |
+| 4 | minor | Two readers, both taken over, can pass each other small signals: a file held open, and the time a file was last read | A limit, in `security.md` |
+| 5 | minor | A section may be 120,000 GiB. Describing one of 256 GiB took 6.7 ms in one call; a much larger one might take much of the computer's memory before a look can end the reader. Not tried, since it could harm the computer | A limit, in `security.md` |
+
+It then read the fix of the first and held it for closed.
+
+Found by running the tests three times at once: two Delegos that start at one moment could each report an error for a container the other was deleting. What is refused is looked for again.
+
+**Not here:** no installed Delego has the reader yet. It goes in the installer with the task in which Core first asks it for a document (T10.7).
+
 ## T10.6 — Reading the three formats
 
 Inside that process, one format after the other: Excel, Word, PDF.
 - Each of W7's files gives exactly its text and places.
 - Each file to refuse is refused with its reason, and each hostile file ends as ADR-037 says.
 - The readers are fuzzed, as the stream parsers are.
+- **In memory only** (T10.5's third reading): the reader can write no file, so no parser that puts a part of its work in a temporary file is of use here.
+- **A sheet's name as a person sees it** (T10.5's second reading): characters nobody sees are taken out of it, and blanks at its ends. Two visible sheets whose names then look the same refuse the file with a reason that says so.
 
 Done when: `q29_*` for the readings and `q30_*` for the hostile files pass, with this task's independent review recorded.
 
@@ -217,6 +283,8 @@ Done when: `q29_*` for the readings and `q30_*` for the hostile files pass, with
 - **Always untrusted,** and the person's screens and confirmations say why.
 - **Search, `source.read` and citations** work on the reading and name the place.
 - **Backup, restore, retention and the run bundle** hold the original too.
+- **The reader where Delego is:** `delego-reader.exe` in the installer, the update package and the clean-machine run (`ci/package.sh` and its checks, `ci/package-install-test.ps1`, `tauri.package.conf.json`, README), from the task in which Core first starts it; until then no installed Delego needs it (T10.5).
+- **How many at once:** a reading may take 512 MiB and 60 s, so Core and the worker bound how many run together, and neither waits for one on its own thread. A reading ended because Windows held much more for the whole computer may have been another one's fault: it is tried once more, alone (T10.5).
 
 Done when: the ledger's, the store's and the tools' tests pass, with this task's independent review recorded.
 

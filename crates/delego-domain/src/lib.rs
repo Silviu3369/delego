@@ -11,6 +11,7 @@ pub mod chain;
 mod classes;
 mod ids;
 pub mod outputs;
+pub mod reading;
 mod status;
 mod taint;
 pub mod text;

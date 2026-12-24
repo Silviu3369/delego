@@ -810,6 +810,7 @@ name = "delego-domain"
 version = "0.7.1"
 dependencies = [
  "proptest",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "uuid",
@@ -938,6 +939,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "delego-reader"
+version = "0.7.1"
+dependencies = [
+ "delego-domain",
+ "delego-win",
+]
+
+[[package]]
 name = "delego-retrieval"
 version = "0.7.1"
 dependencies = [
@@ -1045,6 +1054,7 @@ dependencies = [
 name = "delego-win"
 version = "0.7.1"
 dependencies = [
+ "delego-domain",
  "tokio",
  "windows",
  "windows-sys 0.61.2",

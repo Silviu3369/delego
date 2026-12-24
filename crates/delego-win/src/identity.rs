@@ -37,11 +37,11 @@ pub(crate) unsafe fn wide_to_string(text: PWSTR) -> String {
 
 /// The SID as text (`S-1-5-21-…`).
 #[allow(unsafe_code)]
-fn sid_to_string(sid: PSID) -> io::Result<String> {
+pub(crate) fn sid_to_string(sid: PSID) -> io::Result<String> {
     let mut text: PWSTR = null_mut();
     // SAFETY: every caller passes a valid SID that outlives the call: one inside a live
-    // TOKEN_USER or TOKEN_OWNER buffer, or one LocalAlloc'ed by ConvertStringSidToSidW and not
-    // freed yet; `text` is a valid out pointer that receives a LocalAlloc'ed string.
+    // TOKEN_USER or TOKEN_OWNER buffer, or one LocalAlloc'ed by ConvertStringSidToSidW or made
+    // by CreateAppContainerProfile and not freed yet; `text` is a valid out pointer that receives a LocalAlloc'ed string.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }

@@ -197,7 +197,42 @@ pub const DEPENDENCY_MATRIX: &[(&str, Allowed)] = &[
         "delego-desktop",
         Allowed::Only(&["delego-client", "delego-protocol", "delego-win"]),
     ),
+    // The reader of PDF, Word and Excel files (M10 T10.5, ADR-037): only what it and Delego say
+    // to each other. Its own tests start it as Delego does: see `READERS_TEST_DEPENDENCY`.
+    (READER, Allowed::Only(&["delego-domain"])),
     ("delego-architecture-tests", Allowed::Only(&[])),
+];
+
+/// The program that opens files a stranger may have made (ADR-037).
+pub const READER: &str = "delego-reader";
+
+/// The one more crate the reader may have, as a dev-dependency only: its tests run it in its
+/// containment. A test of the reader's tree sees that no build of it holds the crate.
+pub const READERS_TEST_DEPENDENCY: &str = "delego-win";
+
+/// The only source that may name the reader's program (ADR-037, 4): its one function closes the
+/// reader in or does not start it.
+pub const READER_STARTED_IN: &str = "crates/delego-win/src/reader.rs";
+
+/// External crates the reader's build never holds, beyond the network clients: databases, keys,
+/// cryptography, and what waits on sockets and pipes (ADR-037, 2).
+pub const NEVER_IN_THE_READER: &[&str] = &[
+    "rusqlite",
+    "libsqlite3-sys",
+    "aws-lc-rs",
+    "aws-lc-sys",
+    "ring",
+    "rustls",
+    "tokio",
+    "mio",
+    "clap",
+    "tracing",
+];
+
+/// Parts of the names of crates that read PDF, Word or Excel files, or the archive the last two
+/// are. No such crate is in the engine or the desktop (ADR-037, 2).
+pub const DOCUMENT_PARSERS: &[&str] = &[
+    "pdf", "hayro", "docx", "xlsx", "ooxml", "calamine", "office", "zip",
 ];
 
 /// The only crates allowed to use the network (outbound requests or listening sockets).
@@ -418,6 +453,12 @@ pub fn check_dependency_matrix(members: &[Member]) -> Vec<Violation> {
                 }
                 continue;
             }
+            if member.name == READER
+                && dep.name == READERS_TEST_DEPENDENCY
+                && dep.kind == DepKind::Dev
+            {
+                continue;
+            }
             let permitted = match allowed {
                 Allowed::Any => true,
                 Allowed::Only(list) => list.contains(&dep.name.as_str()),
@@ -526,6 +567,62 @@ pub fn check_release_tree(binary: &str, tree_lines: &[String]) -> Vec<Violation>
         }
     }
     violations.into_iter().collect()
+}
+
+/// The name of the package a line of `cargo tree --prefix none` stands for.
+fn package_of(tree_line: &str) -> &str {
+    tree_line.split([' ', '|']).next().unwrap_or("")
+}
+
+/// The reader's build holds its parsers and `delego-domain`, and nothing else of Delego, no
+/// database, no network code and no keys (ADR-037, 2).
+pub fn check_reader_tree(tree_lines: &[String]) -> Vec<Violation> {
+    let names: BTreeSet<&str> = tree_lines.iter().map(|line| package_of(line)).collect();
+    names
+        .into_iter()
+        .filter(|name| {
+            let of_delego =
+                name.starts_with("delego-") && ![READER, "delego-domain"].contains(name);
+            of_delego || NETWORK_CLIENT_CRATES.contains(name) || NEVER_IN_THE_READER.contains(name)
+        })
+        .map(|name| format!("{READER}: its build contains {name}"))
+        .collect()
+}
+
+/// A build that is not the reader's holds neither the reader nor a parser of its formats
+/// (ADR-037, 2).
+pub fn check_no_document_parser(binary: &str, tree_lines: &[String]) -> Vec<Violation> {
+    let names: BTreeSet<&str> = tree_lines.iter().map(|line| package_of(line)).collect();
+    names
+        .into_iter()
+        .filter(|name| *name == READER || DOCUMENT_PARSERS.iter().any(|part| name.contains(part)))
+        .map(|name| format!("{binary}: its build contains {name}; only {READER} reads documents"))
+        .collect()
+}
+
+/// Nothing but [`READER_STARTED_IN`] names the reader's program, so nothing else starts it
+/// (ADR-037, 4). The reader's own folder and these tests may; the containment's tests too, which
+/// start a program that means harm in its place.
+pub fn check_reader_started_in_one_place(files: &[SourceFile]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for file in files {
+        if file.path == READER_STARTED_IN
+            || file.path.starts_with("apps/reader/")
+            || file.path.starts_with("tests/architecture/")
+        {
+            continue;
+        }
+        for (index, line) in file.content.lines().enumerate() {
+            if line.contains("delego-reader") || line.contains("delego_reader") {
+                violations.push(format!(
+                    "{}:{}: names the reader's program; only {READER_STARTED_IN} may (ADR-037)",
+                    file.path,
+                    index + 1
+                ));
+            }
+        }
+    }
+    violations
 }
 
 /// True for attribute lines such as `#[allow(unsafe_code)]`, `#![allow(dead_code, unsafe_code)]`,
@@ -1849,6 +1946,89 @@ disallowed-methods = [
                 .any(|m| m.contains("delego-policy: may not depend on delego-storage")),
             "{v:?}"
         );
+    }
+
+    /// The reader's one more crate is for its tests alone, and for no other member.
+    #[test]
+    fn q30_rule_the_reader_has_the_containment_only_in_its_tests() {
+        let edge = |member: &str, kind| {
+            let member = Member {
+                name: member.into(),
+                deps: vec![Dep {
+                    name: READERS_TEST_DEPENDENCY.into(),
+                    kind,
+                }],
+            };
+            let win = Member {
+                name: READERS_TEST_DEPENDENCY.into(),
+                deps: vec![],
+            };
+            check_dependency_matrix(&[member, win])
+        };
+        assert_eq!(edge(READER, DepKind::Dev), Vec::<String>::new());
+        assert_eq!(edge(READER, DepKind::Normal).len(), 1);
+        assert_eq!(edge(READER, DepKind::Build).len(), 1);
+        assert_eq!(edge("delego-policy", DepKind::Dev).len(), 1);
+    }
+
+    #[test]
+    fn q30_rule_the_reader_holds_nothing_else_of_delego() {
+        let tree = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|n| format!("{n} v1.0.0|std")).collect()
+        };
+        let clean = tree(&[READER, "delego-domain", "serde_json", "hayro-interpret"]);
+        assert_eq!(check_reader_tree(&clean), Vec::<String>::new());
+        for name in [
+            "delego-win",
+            "delego-storage",
+            "rusqlite",
+            "reqwest",
+            "tokio",
+        ] {
+            let v = check_reader_tree(&tree(&[READER, "delego-domain", name]));
+            assert_eq!(v, vec![format!("delego-reader: its build contains {name}")]);
+        }
+    }
+
+    #[test]
+    fn q30_rule_no_other_program_holds_a_parser_of_documents() {
+        let tree = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|n| format!("{n} v1.0.0|std")).collect()
+        };
+        // What the desktop has through Tauri reads no document by itself.
+        let clean = tree(&["delego-desktop", "miniz_oxide", "flate2", "quick-xml"]);
+        assert!(check_no_document_parser("delego-desktop", &clean).is_empty());
+        for name in [
+            READER,
+            "hayro-syntax",
+            "lopdf",
+            "calamine",
+            "zip",
+            "docx-rs",
+        ] {
+            let v = check_no_document_parser("delego-engine", &tree(&["delego-engine", name]));
+            assert_eq!(v.len(), 1, "{name}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn q30_rule_the_readers_program_is_named_in_one_place() {
+        let names = "let program = folder.join(\"delego-reader.exe\");";
+        for path in [
+            READER_STARTED_IN,
+            "apps/reader/tests/contained.rs",
+            "tests/architecture/src/lib.rs",
+        ] {
+            assert!(check_reader_started_in_one_place(&[rust(path, names)]).is_empty());
+        }
+        for path in [
+            "apps/engine/src/core.rs",
+            "crates/delego-win/src/contained/start.rs",
+            "apps/desktop/src-tauri/src/main.rs",
+        ] {
+            let v = check_reader_started_in_one_place(&[rust(path, names)]);
+            assert_eq!(v.len(), 1, "{path}: {v:?}");
+        }
     }
 
     #[test]

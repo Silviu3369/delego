@@ -58,6 +58,7 @@ pub const KNOWN_MESSAGES: &[&str] = &[
     "a plan run's notes were not deleted now",
     "a proposed change to a plan was not settled",
     "a provider's key was not deleted",
+    "a reader's container was not deleted",
     "a routine's sync could not start",
     "a run's content was not deleted now",
     "a run's proof was written but could not be recorded; it is removed",

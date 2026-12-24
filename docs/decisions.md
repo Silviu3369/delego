@@ -600,7 +600,7 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
 
 ## ADR-037 — Reading files a stranger may have made
 
-**Status.** Accepted (Silviu, 23 Dec 2026, M10 T10.3; from his decisions of the same day, M10 T10.0 and T10.3), before any code of the reader.
+**Status.** Accepted (Silviu, 23 Dec 2026, M10 T10.3; from his decisions of the same day, M10 T10.0 and T10.3), before any code of the reader. Corrected (Silviu, 23 Dec 2026, M10 T10.5, after its independent review): item 3 names the container's key in the registry, what a job does not count and that the reader can read `Program Files`. No limit changed. Extended (Silviu, 24 Dec 2026, M10 T10.5, after the review's second reading): one more layer in item 3, a token that may write nowhere; the container has two keys, not one; two limits on what Windows keeps for the reader.
 **Problem.** Delego reads four text formats. The documents people have are PDF, Word and Excel files. Such a file is a program's input: reading it means running a parser on bytes a stranger may have chosen. Parsers of these formats have had faults for as long as they have existed, and Core, where Delego would run one most easily, holds the database, the keys and the person's rights. A second danger is quieter. A parser that cannot read a part often says nothing, so a report rests on half a document that looks whole. And such a file can hold text the person never sees, written for a model.
 **Decision.**
 1. **The formats:** PDF, `.docx` and `.xlsx`. The name chooses the reader and the content must agree with it. Everything else is refused with a reason (8). The four text formats keep their way, with no reader.
@@ -608,18 +608,20 @@ MPL-2.0 is a file-level copyleft: using unmodified MPL files in a differently li
    - It holds the parsers and nothing else of Delego: no database, no network code, no keys. The engine and the desktop hold no parser of these formats. A test of their dependency trees checks it.
    - One process reads one file and ends. Nothing of one reading reaches the next.
    - Core and the worker only store an original's bytes, hash them and hand them over. They never look inside.
-3. **Containment.** The reader runs with all of these, each tried on this Windows on 23 Dec 2026 (`sources.md`):
+3. **Containment.** The reader runs with all of these, each tried on this Windows on 23 and 24 Dec 2026 (`sources.md`):
 
    | Layer | What it stops |
    | --- | --- |
-   | An AppContainer with no capability, of the less privileged kind | The person's files and Delego's, writing anywhere, the registry, Credential Manager, Delego's pipes, another process's memory; Windows' sockets do not even start |
-   | The container is new for each reading, with a random name; its folder is removed before the reader starts and its profile deleted after it | Leaving something for the next reading, and two readers reaching each other. In the trial a container used twice could read what the first reading had left in its folder |
-   | A job, joined as the process is made: one process, 512 MiB of memory, 30 s of processor time, killed when its last handle closes | Starting a program, taking the computer's memory or processor, outliving Delego |
+   | An AppContainer with no capability, of the less privileged kind | The person's files and Delego's, their registry, Credential Manager, Delego's pipes, another process's memory; Windows' sockets do not even start |
+   | A token that may write nowhere, with no privilege but the one to pass through folders | Writing where Windows, or another program, leaves a folder or a key open to every container: leaving something there for the next reading, or filling the disk |
+   | The container is new for each reading, with a random name; its folder and its two keys in the registry are removed before the reader starts and its profile deleted after it | Leaving something for the next reading, and two readers reaching each other. In the trial a container used twice could read what the first reading had left in its folder |
+   | A job, joined as the process is made: one process, 512 MiB of memory, 30 s of processor time, an ordinary priority, killed when its last handle closes | Starting a program, taking the computer's memory or processor, outliving Delego |
    | Windows' process mitigations: no window system calls (win32k), no memory both written and run, only Microsoft's libraries, none from another computer, no extension points | A large part of what an attack on the kernel or a second stage needs |
    | Only two inherited handles, its input and its output; an environment of two fixed values; no console; Windows' own folder as its working folder | A secret, a path or a handle that comes along by accident |
 
    - **All or nothing.** If any layer cannot be made, the reader is not started and the document is refused as "Delego could not close the reader in". There is no setting to read without it.
-   - **What stays open.** The reader can read Windows' own files, which hold nothing of the person's. It can use a processor for 30 s. A fault in Windows' kernel is outside what Delego protects against (`security.md` §1).
+   - **What a job does not count.** Memory that is shared, Windows' own time for a program and what Windows keeps for the things it holds open are not in a job's limits. Delego measures them itself about every 2 ms, and ends a reader that is above a limit, holds more than 1,000 things open or makes Windows keep more than 2 MiB to describe it. Some of what Windows keeps for a program is counted as nobody's; so a reader is also ended when Windows holds 1 GiB more for the whole computer than before it started.
+   - **What stays open.** The reader can read the files every program may read: Windows' own and those of the installed programs (`Program Files`), none of the person's. It can use a processor for 30 s, and for a moment, between two measurements, more memory than its limit. It could delete a file in a folder that lets every container delete what is in it; Delego makes no such folder. A document read at the moment a hostile one makes Windows hold that much memory may be refused with it, and can be added again. A fault in Windows' kernel is outside what Delego protects against (`security.md` §1).
    - A container left behind by a computer that stopped is deleted when Core starts.
 4. **Who starts it.** Core, for a document the person adds, a sync and "Read again"; the worker, for the inbox. Both go through one function, the only one that can start the reader, in `delego-win`. A test checks that nothing else names the program.
 5. **In and out.** The bytes and the format go in on its input. One answer comes back on its output, within 60 s and 16 MiB, and then the process is ended whatever it does.

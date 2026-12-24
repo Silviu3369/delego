@@ -323,6 +323,14 @@ Since M5 T5.5 (external audit F5) the whole call's budget is the pinned model's 
 
 The registry holds versioned records; registration implies neither trust nor permission. Retrieval and the artifact store are described in §13 and §11.
 
+### 5.9 Reader (`delego-reader`, `apps/reader`)
+
+Reads one PDF, Word or Excel file and ends (ADR-037). It holds the parsers of these formats, and nothing else of Delego holds one. As built so far (M10 T10.5) it knows no format yet: the parsers come with T10.6, and Core first asks it for a document with T10.7.
+
+- **One function starts it,** `delego_win::reader::read_document`. It makes a new AppContainer with no capability, removes its folder and its two keys in the registry, makes the process with a token that may write nowhere, in a job and with Windows' mitigations, suspended, and looks at each of these from outside. Only when all are there does the program run its first instruction; otherwise the document is refused as "Delego could not close the reader in".
+- **What they say to each other** is in `delego_domain::reading`: a format and the bytes go in, one answer comes back with its length before it. `check` takes the answer whole or not at all, and there is no other way to a `Reading`.
+- **It ends with its answer,** or at 30 s of processor time, 512 MiB of memory, 1,000 things held open, 2 MiB of Windows' own memory to describe it or 60 s by the clock. Its container is deleted after it; Core deletes at its start one that a computer that stopped left behind.
+
 ---
 
 ## 6. Repository and crate layout
@@ -339,7 +347,8 @@ delego/
 │   ├── desktop/
 │   │   ├── src/               # React + TypeScript
 │   │   └── src-tauri/         # Tauri 2 shell (Rust)
-│   └── engine/                # delego-engine binary: core | worker | ctl
+│   ├── engine/                # delego-engine binary: core | worker | ctl
+│   └── reader/                # delego-reader binary: reads one PDF, Word or Excel file, closed in (M10, ADR-037)
 ├── crates/
 │   ├── delego-domain/         # ids, entities, statuses, errors — no I/O
 │   ├── delego-protocol/       # IPC messages, framing, schema versions
@@ -387,7 +396,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-storage` | domain | SQLite and managed files; stores decisions, never makes them |
 | `delego-ledger` | domain, policy, storage | operation lifecycle, fences, receipts, event chain |
 | `delego-secrets` | domain, win | credential references; never SQLite, never models |
-| `delego-win` | domain | the only crate with `unsafe` |
+| `delego-win` | domain | the only crate with `unsafe`; its `reader` module is the only code that starts `delego-reader`, and always closes it in (M10 T10.5, ADR-037) |
 | `delego-client` | protocol, win | the pipe client of `ctl`, the worker and the desktop shell: the server check, the frames (Core uses them too), the shell's link to Core (T3.1) |
 | `delego-observability` | domain | tracing and redaction; no remote export |
 | `delego-package` | — | update packages (M7 T7.7): the signed manifest and the check of a package; reviewed independently like the security-critical crates |
@@ -405,6 +414,7 @@ Workspace crates a crate may depend on; anything not listed is forbidden. Extern
 | `delego-testkit` | any | **only** in `[dev-dependencies]`, never a normal or build dependency |
 | `delego-architecture-tests` (`tests/architecture`) | — | enforces this table; mirrors it in `DEPENDENCY_MATRIX` (change both together) |
 | `apps/engine` | every crate above except testkit | roles `core`, `worker`, `ctl` |
+| `apps/reader` | domain; win in its own tests only | opens files a stranger may have made (M10 T10.5, ADR-037): holds the parsers of PDF, Word and Excel files and nothing else of Delego; no other program holds such a parser |
 | `apps/desktop/src-tauri` | client, protocol, win | client for the link to Core; win for the native windows of M3; no storage, policy, models, tools, secrets, runtime |
 
 Test-support code never reaches a release build. `delego-testkit` appears only as a dev-dependency. Failpoint call sites, `ctl approval decide`, and the fake tools and scripted model a development worker can run exist only behind the `failpoints`, `dev-approvals` and `dev-fakes` features. The architecture test resolves the release feature set and fails if any of these features or the testkit is in it. (`dev-fakes`: decided by Silviu on 1 Nov 2026, T1.9, so the T1.8 happy path can be driven entirely through `ctl`.)

@@ -34,7 +34,7 @@ Rust (Tokio) · Tauri 2 + React/TypeScript · SQLite (WAL) · Windows named pipe
 
 ## Build
 
-Windows 11 x64 only (ADR-004). The same commands, kept current, are in `AGENTS.md` under "Commands".
+Windows 11 x64 only (ADR-004); reading PDF, Word and Excel files needs 22H2 with the update of September 2023, or later (`docs/sources.md`). The same commands, kept current, are in `AGENTS.md` under "Commands".
 
 ### Prerequisites
 

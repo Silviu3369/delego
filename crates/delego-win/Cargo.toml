@@ -7,14 +7,29 @@ publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tokio = { workspace = true, features = ["net"] }
+# What the reader of PDF, Word and Excel files is asked and answers (M10 T10.5): checked here, so
+# nothing of this crate's callers ever sees an answer nobody checked.
+delego-domain = { path = "../delego-domain" }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    # The reader's containers left behind (M10 T10.5): the list of this user's AppContainers.
+    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
+    # The reader's AppContainer (M10 T10.5).
+    "Win32_Security_Isolation",
+    "Win32_System_Com",
+    # Ends the write to a reader that is gone (M10 T10.5).
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
+    # What a reader has taken (M10 T10.5).
+    "Win32_System_ProcessStatus",
+    # A container's own key, removed before the reader starts (M10 T10.5).
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 # The Common Item Dialog (COM) for choosing files and folders (T3.7; accepted at T3.0). Only the
@@ -32,17 +47,16 @@ windows = { version = "0.62.2", optional = true, features = [
 dialogs = [
     "windows-sys/Win32_UI_Controls",
     "windows-sys/Win32_UI_WindowsAndMessaging",
-    # The credential prompt (T3.8): its info struct holds a banner bitmap handle (Gdi), and its
-    # output buffer is freed with CoTaskMemFree (Com).
+    # The credential prompt (T3.8): its info struct holds a banner bitmap handle (Gdi). Its
+    # output buffer is freed with CoTaskMemFree, as a container's folder name is (Com, above).
     "windows-sys/Win32_Graphics_Gdi",
-    "windows-sys/Win32_System_Com",
     "dep:windows",
 ]
 # The desktop shell's life beside its window (M7 T7.12): Windows notifications (WinRT, through
-# `windows`), the person's Run key for starting with Windows, and one desktop per data folder.
+# `windows`), the person's Run key for starting with Windows (Registry, above), and one desktop per
+# data folder.
 # Only the desktop enables it.
 tray = [
-    "windows-sys/Win32_System_Registry",
     "dep:windows",
     "windows/Foundation",
     "windows/Data_Xml_Dom",
@@ -51,6 +65,15 @@ tray = [
 
 [target.'cfg(windows)'.dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "rt", "macros"] }
+# What examples/reader_tries.rs tries from inside the reader's containment (M10 T10.5).
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_System_Registry",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+] }
 
 # Not `[lints] workspace = true`: Cargo rejects overriding inherited lints, and an inherited
 # `forbid` cannot be relaxed by an inner `#[allow]`. This crate uses `deny` and puts

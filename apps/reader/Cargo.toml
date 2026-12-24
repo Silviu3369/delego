@@ -1,0 +1,20 @@
+[package]
+name = "delego-reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Reads one PDF, Word or Excel file (M10 T10.5, ADR-037): a program of its own, installed beside
+# the engine, which starts it closed in by `delego-win`. It holds the parsers of these formats
+# (T10.6) and nothing else of Delego: no database, no network code, no keys.
+[dependencies]
+# What it is asked and answers, checked by Delego with the same types.
+delego-domain = { path = "../../crates/delego-domain" }
+
+[dev-dependencies]
+# Its tests start it as Delego does, in its containment.
+delego-win = { path = "../../crates/delego-win" }
+
+[lints]
+workspace = true

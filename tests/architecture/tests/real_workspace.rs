@@ -20,7 +20,13 @@ fn another_checkout(dir: &Path) -> bool {
 
 /// The binaries whose release builds must not contain test code.
 /// `delego-bundle` builds `delego-verify`, installed beside them (M7 T7.10).
-const RELEASE_BINARIES: &[&str] = &["delego-engine", "delego-desktop", "delego-bundle"];
+/// `delego-reader` reads PDF, Word and Excel files (M10 T10.5).
+const RELEASE_BINARIES: &[&str] = &[
+    "delego-engine",
+    "delego-desktop",
+    "delego-bundle",
+    arch::READER,
+];
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
@@ -290,30 +296,74 @@ fn q07_workspace_clippy_socket_ban() {
     );
 }
 
+/// What a release build of `binary` is made of: a line `package version|features` for each crate.
+fn release_tree(binary: &str) -> Vec<String> {
+    let tree = run_cargo(&[
+        "tree",
+        "--locked",
+        "-p",
+        binary,
+        "-e",
+        "normal,build",
+        "--prefix",
+        "none",
+        "-f",
+        "{p}|{f}",
+        "--target",
+        TARGET,
+    ]);
+    let lines: Vec<String> = tree.lines().map(str::to_string).collect();
+    assert!(
+        lines.first().is_some_and(|l| l.starts_with(binary)),
+        "unexpected cargo tree output for {binary}: {tree}"
+    );
+    lines
+}
+
 #[test]
 fn q07_workspace_release_builds_have_no_test_code() {
     for binary in RELEASE_BINARIES {
-        let tree = run_cargo(&[
-            "tree",
-            "--locked",
-            "-p",
-            binary,
-            "-e",
-            "normal,build",
-            "--prefix",
-            "none",
-            "-f",
-            "{p}|{f}",
-            "--target",
-            TARGET,
-        ]);
-        let lines: Vec<String> = tree.lines().map(str::to_string).collect();
-        assert!(
-            lines.first().is_some_and(|l| l.starts_with(binary)),
-            "unexpected cargo tree output for {binary}: {tree}"
+        assert_clean(
+            "release tree",
+            arch::check_release_tree(binary, &release_tree(binary)),
         );
-        assert_clean("release tree", arch::check_release_tree(binary, &lines));
     }
+}
+
+/// ADR-037, 2: a fault in a parser reaches a program that holds nothing of Delego's, and no
+/// parser is where the database and the keys are.
+#[test]
+fn q30_workspace_the_reader_holds_nothing_and_nothing_else_holds_a_parser() {
+    for binary in RELEASE_BINARIES {
+        let tree = release_tree(binary);
+        assert_clean(
+            "the reader's build",
+            if *binary == arch::READER {
+                arch::check_reader_tree(&tree)
+            } else {
+                arch::check_no_document_parser(binary, &tree)
+            },
+        );
+    }
+}
+
+/// ADR-037, 4: the one function that starts the reader always closes it in.
+#[test]
+fn q30_workspace_one_place_starts_the_reader() {
+    let files = rust_files();
+    let starts = files
+        .iter()
+        .find(|file| file.path == arch::READER_STARTED_IN)
+        .expect("the reader's module");
+    assert_eq!(
+        starts.content.matches("delego-reader").count(),
+        1,
+        "its name stands in one constant"
+    );
+    assert_clean(
+        "the reader's program",
+        arch::check_reader_started_in_one_place(&files),
+    );
 }
 
 #[test]

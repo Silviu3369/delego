@@ -307,6 +307,14 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     // M9 T9.7 (ADR-036, 2): a sync this data folder's Core left running is closed as
     // interrupted before any sync can begin; what it wrote is whole and stays.
     crate::sources::close_interrupted(&database);
+    // M10 T10.5 (ADR-037, 3): a container whose reader's Delego was ended with the computer, or
+    // before it could delete it. It holds nothing, so Core starts whether or not it can be deleted,
+    // and does not wait for Windows to do it.
+    std::thread::spawn(|| match delego_win::reader::remove_left_containers() {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "containers of readers that ended are deleted"),
+        Err(error) => tracing::warn!(%error, "a reader's container was not deleted"),
+    });
     let content_store = delego_protocol::ContentStoreState {
         checked_at_ms: clock.now().unix_millis(),
         damaged: crate::diagnostics::damaged_files(&found),

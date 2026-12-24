@@ -9,7 +9,8 @@ The security-critical crates decide what an agent may do and keep the record of 
 - the `delego-tools` dispatcher: every external effect passes through it;
 - `delego-ledger`: the durable record, the state machines and the event chain;
 - `delego-win`: all `unsafe` code, the native confirmation, credentials and the named pipe;
-- `delego-package`: which update packages a build accepts, and so what code is installed (ADR-030, M7 T7.7).
+- `delego-package`: which update packages a build accepts, and so what code is installed (ADR-030, M7 T7.7);
+- the reader of PDF, Word and Excel files (ADR-037, M10): `apps/reader`, and the check of what it answers in `delego_domain::reading`.
 
 An error there widens authority or loses the record. The tool that wrote a change has the same blind spots when it checks its own work. So each change is reviewed by a reviewer that did not write it.
 

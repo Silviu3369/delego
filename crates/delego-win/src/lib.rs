@@ -1,10 +1,13 @@
-//! Windows APIs: named-pipe security, process identity, job objects, waiting for a process. The only crate allowed
+//! Windows APIs: named-pipe security, process identity, job objects, waiting for a process, the
+//! containment of the reader of PDF, Word and Excel files. The only crate allowed
 //! `unsafe` (architecture.md §6).
 //!
 //! Every `unsafe` block is as small as the call it wraps and says, in a `// SAFETY:` comment,
 //! why the pointers and handles it passes are valid. Handles are owned by `OwnedHandle` as soon
 //! as they exist, so every path closes them.
 
+#[cfg(windows)]
+mod contained;
 #[cfg(windows)]
 pub mod credentials;
 #[cfg(all(windows, feature = "dialogs"))]
@@ -25,6 +28,8 @@ mod pipe;
 mod process;
 #[cfg(all(windows, feature = "dialogs"))]
 pub mod prompt;
+#[cfg(windows)]
+pub mod reader;
 #[cfg(all(windows, feature = "tray"))]
 pub mod startup;
 #[cfg(all(windows, feature = "tray"))]
