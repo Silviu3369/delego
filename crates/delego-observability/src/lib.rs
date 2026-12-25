@@ -10,6 +10,7 @@ pub mod failpoint;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 /// Logging could not be started.
 #[derive(Debug)]
@@ -47,7 +48,14 @@ impl fmt::Display for LogError {
 
 impl std::error::Error for LogError {}
 
-/// Starts process-wide JSON logging (one object per line, level INFO and above) to
+/// Whether a line comes from Delego's own code. A library's line may hold what it was given: the
+/// MCP library writes whole messages of a tool server, which are that server's own text.
+fn is_our_own(line: &tracing::Metadata<'_>) -> bool {
+    line.target().starts_with("delego")
+}
+
+/// Starts process-wide JSON logging (one object per line, level INFO and above, of Delego's own
+/// code only) to
 /// `<dir>/<name>-YYYY-MM-DD.log`, one file per UTC day, appending. Returns the path of today's
 /// log file.
 ///
@@ -76,7 +84,7 @@ pub fn init_file_logging(dir: &Path, name: &str) -> Result<PathBuf, LogError> {
         .json()
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
-        .with_writer(file)
+        .with_writer(file.with_filter(is_our_own))
         .try_init()
         .map_err(|error| LogError::AlreadyInitialised(error.to_string()))?;
     Ok(path)

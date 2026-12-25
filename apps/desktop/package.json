@@ -12,19 +12,19 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.12.5",
-    "lucide-react": "1.89.0",
+    "@tauri-apps/api": "2.13.0",
+    "lucide-react": "1.90.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.6",
+    "@tauri-apps/cli": "2.13.1",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
-    "jsdom": "31.0.1",
+    "jsdom": "31.2.0",
     "typescript": "6.0.3",
     "vite": "8.4.2",
     "vitest": "5.1.2"

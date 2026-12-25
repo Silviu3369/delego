@@ -285,7 +285,7 @@ Development:
 
 | Crate | Licence | Pulled in by |
 | --- | --- | --- |
-| `cssparser` 0.37.0, `cssparser-macros` 0.7.1, `dtoa-short` 0.3.5, `selectors` 0.38.0 | MPL-2.0 | `dom_query` ← `tauri-utils` ← `tauri`, `tauri-build`, `tauri-codegen` (Servo's CSS parser, used by Tauri to process HTML) |
+| `cssparser` 0.38.0, `cssparser-macros` 0.7.1, `dtoa-short` 0.3.5, `selectors` 0.41.0 (0.37.0 and 0.38.0 until M10 T10.2; the newer versions accepted by Silviu, 25 Dec 2026) | MPL-2.0 | `dom_query` ← `tauri-utils` ← `tauri`, `tauri-build`, `tauri-codegen` (Servo's CSS parser, used by Tauri to process HTML) |
 | `option-ext` 0.2.0 | MPL-2.0 | `dirs-sys` ← `dirs` ← Tauri |
 | `libfuzzer-sys` 0.4.13 | (MIT OR Apache-2.0) AND NCSA | `fuzz/` only, outside the product workspace (not seen by `cargo deny`) |
 

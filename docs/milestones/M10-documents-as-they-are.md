@@ -1,6 +1,6 @@
 # M10 — Documents as they are: PDF, Word and Excel
 
-Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.4's fixtures came before it too, the same day. So does T10.5, the reader's process (Silviu, 23 Dec 2026): it needs no parser and nothing of tauri, so it need not wait. T10.2 is done as soon as it can be. Silviu moved it once more on 24 Dec 2026: T10.6 begins with Excel and Word, which need only libraries Delego's tree already has; T10.2 comes before T10.6's PDF part, which brings the PDF library. Every test then runs again on the updated packages.
+Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which was to wait for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.4's fixtures came before it too, the same day. So does T10.5, the reader's process (Silviu, 23 Dec 2026): it needs no parser and nothing of tauri, so it need not wait. T10.2 is done as soon as it can be. Silviu moved it once more on 24 Dec 2026: T10.6 begins with Excel and Word, which need only libraries Delego's tree already has; T10.2 comes before T10.6's PDF part, which brings the PDF library. Every test then runs again on the updated packages. On 25 Dec 2026 he moved it a last time: T10.2 is done right after T10.6's first part, a day and a half before tauri 2.13.1 is two weeks old. The exception is for Tauri's own crates and CLI only.
 
 ## Goal
 
@@ -133,6 +133,13 @@ As at M9's (T9.2):
 - the advisories checked again.
 
 Done when: `docs/dependencies.md` records it and `cargo deny check` and `cargo audit` pass.
+
+**Status (25 Dec 2026).** Done, right after T10.6's first part.
+- `docs/dependencies.md` ("M10's milestone update") has every version, its date, what was held and why. Tauri's own crates and CLI are the one exception to the two weeks. Two crates need their licence exception for a newer version (ADR-029). Both were decided by Silviu on 25 Dec 2026.
+- Tauri's NSIS template was taken again, with Delego's one change; `ci/package.sh` fits the new CLI and refuses another NSIS on the computer's `PATH`.
+- **Found on the way:** the MCP library logged a tool server's messages and instructions whole, so they reached Delego's local log files, against `security.md` §13. Its newer version leaves the messages out. Delego's logs now keep only the lines of Delego's own code. The test (`what_a_tool_server_says_beside_its_answers_is_not_logged`) failed before.
+- **Tauri's build now puts the application's manifest into the tests too.** Delego's own copy for them was the second one, which does not link, and is gone.
+- Every test passed on the new packages. The whole installer was built, installed on Silviu's computer into a test folder with his yes, started on a test data folder and uninstalled (`ci/package-install-test.ps1`).
 
 ## T10.3 — ADR-037, reading files a stranger may have made, and its threat review
 

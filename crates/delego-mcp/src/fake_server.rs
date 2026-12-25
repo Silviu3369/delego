@@ -81,6 +81,8 @@ struct State {
     era: Era,
     tools: Vec<FakeTool>,
     answer: String,
+    /// What a legacy server says beside its answers.
+    aside: Option<String>,
     fault: Option<Fault>,
     call_fault: Option<Fault>,
     session: String,
@@ -102,6 +104,7 @@ impl FakeMcpServer {
             era,
             tools,
             answer: "No result.".to_string(),
+            aside: None,
             fault: None,
             call_fault: None,
             session: format!("fake-session-{}", address.port()),
@@ -138,6 +141,14 @@ impl FakeMcpServer {
     pub fn answer_calls_with(&self, text: &str) {
         if let Ok(mut state) = self.state.lock() {
             state.answer = text.to_string();
+        }
+    }
+
+    /// What a legacy server says beside each answer from now on: before it, in the same event
+    /// stream, as a log message and as a notification no one knows, and as its instructions.
+    pub fn say_beside_answers(&self, text: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.aside = Some(text.to_string());
         }
     }
 
@@ -307,7 +318,29 @@ fn fault_reply(fault: Fault, id: &Value) -> Reply {
     }
 }
 
+/// What is said beside an answer in an event stream, before it.
+fn beside(reply: Reply, aside: &str) -> Reply {
+    let Reply::Events(answers, headers) = reply else {
+        return reply;
+    };
+    let said = json!({"level": "info", "data": aside});
+    let mut messages = vec![
+        json!({"jsonrpc": "2.0", "method": "notifications/message", "params": said}),
+        json!({"jsonrpc": "2.0", "method": "notifications/unheard_of", "params": {"text": aside}}),
+    ];
+    messages.extend(answers);
+    Reply::Events(messages, headers)
+}
+
 fn reply(state: &Arc<Mutex<State>>, request: &ReceivedRequest) -> Reply {
+    let reply = answer(state, request);
+    match state.lock().map(|state| state.aside.clone()) {
+        Ok(Some(aside)) => beside(reply, &aside),
+        _ => reply,
+    }
+}
+
+fn answer(state: &Arc<Mutex<State>>, request: &ReceivedRequest) -> Reply {
     let Ok(mut state) = state.lock() else {
         return Reply::Status(500);
     };
@@ -339,7 +372,8 @@ fn reply(state: &Arc<Mutex<State>>, request: &ReceivedRequest) -> Reply {
                 json!({
                     "protocolVersion": "2025-06-18",
                     "capabilities": {"tools": {"listChanged": true}},
-                    "serverInfo": {"name": "fake-mcp", "version": "1.0.0"}
+                    "serverInfo": {"name": "fake-mcp", "version": "1.0.0"},
+                    "instructions": state.aside.clone().unwrap_or_default()
                 }),
             )],
             session,

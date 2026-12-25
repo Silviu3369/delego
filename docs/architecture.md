@@ -1030,7 +1030,7 @@ As built (M6 T6.1):
 
 Every durable event has id, run sequence, schema version, timestamp, causation id, correlation id and a redacted payload reference. The audit trail answers: who requested, which run, which agent and skill versions, which provider and model, which tools, which data, which destination, which approval, what changed, what is uncertain, what failed, what it cost.
 
-Logging uses `tracing` with redaction at capture: no secrets, no full document bodies, no raw tool payloads in ordinary logs. Payloads go to access-controlled storage with retention. Each role logs JSON lines to one file per UTC day, `<logs>\<role>-YYYY-MM-DD.log`, and Core's retention sweep deletes a file 30 days after its day (M7 T7.9, §18).
+Logging uses `tracing` with redaction at capture: no secrets, no full document bodies, no raw tool payloads in ordinary logs, and no line of a library, which may hold any of them (M10 T10.2). Payloads go to access-controlled storage with retention. Each role logs JSON lines to one file per UTC day, `<logs>\<role>-YYYY-MM-DD.log`, and Core's retention sweep deletes a file 30 days after its day (M7 T7.9, §18).
 
 **Diagnostics (M7 T7.11).** Settings → Engine → Diagnostics, and `ctl diagnostics`, show what someone who helps needs to know. "Save diagnostics…" (through the Windows save dialog) and `ctl diagnostics --to <file>` write the same to one JSON file: `{"format": "delego-diagnostics/1", "about", "diagnostics"}`, made by `delego_client::diagnostics` for both.
 

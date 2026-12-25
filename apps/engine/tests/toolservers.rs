@@ -415,6 +415,49 @@ fn an_approved_tool_server_tool_runs_through_the_dispatcher() {
     );
 }
 
+/// What a tool server says beside its answers is its own text, which may hold anything it was
+/// given: no log keeps it.
+#[test]
+fn what_a_tool_server_says_beside_its_answers_is_not_logged() {
+    let server = fake_server(Era::Legacy, vec![search()]);
+    let marker = "aside-4711 the caller's own words";
+    server.say_beside_answers(marker);
+    let dir = fresh_dir("engine-toolservers", "beside");
+    let _core = Core::start(&dir);
+    let added = ok(&dir, &["toolserver", "add", "docs", &server.url()])["server"].clone();
+    let server_id = added["server_id"].as_str().expect("id").to_string();
+    let digest = tool(&added, "docs_search")["digest"]
+        .as_str()
+        .expect("digest")
+        .to_string();
+    let review = ["toolserver", "review", &server_id, "docs_search", "approve"];
+    ok(
+        &dir,
+        &[&review[..], &["--class", "R1", "--digest", &digest]].concat(),
+    );
+    let run = submit(
+        &dir,
+        &search_task("mcp.docs.docs_search", "INTERNAL", json!({})),
+    );
+    wait_for_run(&dir, &run, |body| body["status"] == "WAITING");
+    let approval = approval_of(&dir, &run);
+    let id = approval["approval_id"].as_str().expect("id");
+    ok(&dir, &["approval", "decide", id, "approve"]);
+    wait_for_run(&dir, &run, |body| body["status"] == "SUCCEEDED");
+
+    let logs: Vec<String> = std::fs::read_dir(dir.join("logs"))
+        .expect("logs")
+        .map(|entry| std::fs::read_to_string(entry.expect("entry").path()).expect("log"))
+        .collect();
+    let lines: Vec<&str> = logs.iter().flat_map(|log| log.lines()).collect();
+    assert!(!lines.is_empty(), "nothing was logged");
+    let told: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.contains("aside-4711"))
+        .collect();
+    assert!(told.is_empty(), "{told:#?}");
+}
+
 /// The approval a run waits for.
 fn approval_of(dir: &Path, run: &str) -> Value {
     ok(dir, &["approval", "list"])["approvals"]

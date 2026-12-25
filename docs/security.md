@@ -314,7 +314,7 @@ The installer (M7 T7.6) is built from pinned parts:
 
 ## 13. Logging and redaction
 
-Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings and error classes, not document bodies, prompts, tool payloads or tokens. Payloads, where needed for audit, go to access-controlled storage with retention. Remote trace export is off and would be opt-in.
+Redact at capture, not afterwards. Ordinary logs contain ids, statuses, timings and error classes, not document bodies, prompts, tool payloads or tokens. They keep only the lines Delego's own code writes (M10 T10.2): a library's line may hold what the library was given, as the MCP library's hold a tool server's messages. Payloads, where needed for audit, go to access-controlled storage with retention. Remote trace export is off and would be opt-in.
 
 Diagnostics (M7 T7.11, `architecture.md` §15) hold facts and error kinds only: versions, the database's schema and size, the stored files found damaged (by the start of their hash), backups, retention, and how many warnings and errors of each kind were logged in the last 7 days. Never a log line, a key, a token, a document, a payload, a model's text or a folder's path. Of a log line only its level, time and target are read, and Delego's own message when it is on a fixed list. An architecture test keeps that list equal to the messages of Delego's `warn!` and `error!` calls, and requires each to be fixed words; a library's message is counted by the library's name only. Test: `apps/engine/tests/diagnostics.rs`. A test token, a CONFIDENTIAL document and a model answer are in the data folder, and their words are planted in log lines. The file holds none of them, nor the data folder's path.
 

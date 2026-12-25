@@ -22,14 +22,17 @@ cd "$(dirname "$0")/.."
 target_triple="x86_64-pc-windows-msvc"
 tools="target/.tauri"
 
-# The NSIS that Tauri's bundler (@tauri-apps/cli 2.12.6) uses, and the SHA-256 of each download
+# The NSIS that Tauri's bundler (@tauri-apps/cli 2.13.1) uses, and the SHA-256 of each download
 # (docs/dependencies.md, "Build tools of the installer"). A new CLI may want other files: then
 # its bundler downloads them itself, and this script stops below, since the files differ.
 nsis_url="https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip"
 nsis_sha256="ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8"
-utils_url="https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll"
-utils_sha256="5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709"
-utils_path="$tools/NSIS/Plugins/x86-unicode/additional/nsis_tauri_utils.dll"
+nsis_folder="$tools/NSIS-3.13"
+utils_url="https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.6.1/nsis_tauri_utils.zip"
+utils_zip_sha256="83aede92017ac290a7f2bd606b01950cab2c0e88093d5f2dc9d2ae83bd94db96"
+utils_sha256="fc918620b9b0cf5166bf2d341e961c60a10b27161f668225e6bff41e5371a8b9"
+utils_folder="$tools/NSIS-plugins/nsis_tauri_utils-0.6.1"
+utils_path="$utils_folder/Plugins/x86-unicode/nsis_tauri_utils.dll"
 
 # Strings only test-support code puts in an executable: failpoints, the fake tools and models,
 # the development clock and sealer, the testkit (checked on a development build, M7 T7.6); the
@@ -77,16 +80,21 @@ cargo build --release --locked -p delego-bundle --bin delego-verify
 cp target/release/delego-verify.exe "apps/desktop/src-tauri/binaries/delego-verify-$target_triple.exe"
 
 echo "== NSIS for the bundler ($tools)"
-if [ -f "$tools/NSIS/makensis.exe" ] && [ -f "$utils_path" ]; then
-  echo "already there; Tauri checks its SHA-1s"
+# Since 2.13.0 the bundler takes the makensis that NSIS_PATH or PATH names before its own, and
+# checks nothing of it. Only the NSIS recorded above makes Delego's installer.
+if [ -n "${NSIS_PATH:-}" ] || command -v makensis > /dev/null; then
+  fail "another NSIS is on this computer's PATH or in NSIS_PATH, and the bundler would use it"
+fi
+if [ -f "$nsis_folder/makensis.exe" ] && [ -f "$utils_path" ]; then
+  echo "already there; Tauri checks NSIS.exe and the plugin"
 else
-  rm -rf "$tools/NSIS" "$tools/nsis-3.13" "$tools/downloads"
-  mkdir -p "$tools/downloads"
+  rm -rf "$nsis_folder" "$tools/nsis-3.13" "$utils_folder" "$tools/downloads"
+  mkdir -p "$tools/downloads" "$utils_folder"
   fetch "$nsis_url" "$tools/downloads/nsis-3.13.zip" "$nsis_sha256"
-  unzip -q "$tools/downloads/nsis-3.13.zip" -d "$tools"
-  mv "$tools/nsis-3.13" "$tools/NSIS"
-  mkdir -p "$(dirname "$utils_path")"
-  fetch "$utils_url" "$utils_path" "$utils_sha256"
+  unzip -q "$tools/downloads/nsis-3.13.zip" -d "$tools/downloads"
+  mv "$tools/downloads/nsis-3.13" "$nsis_folder"
+  fetch "$utils_url" "$tools/downloads/nsis_tauri_utils.zip" "$utils_zip_sha256"
+  unzip -q "$tools/downloads/nsis_tauri_utils.zip" -d "$utils_folder"
   rm -rf "$tools/downloads"
 fi
 [ "$(sha256_of "$utils_path")" = "$utils_sha256" ] || fail "$utils_path is not the file recorded"
