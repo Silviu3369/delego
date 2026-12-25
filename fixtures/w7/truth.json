@@ -11,7 +11,7 @@
       {"paragraph": 7, "heading": "Shifts", "text": "Morning\t06:00\t14:00"},
       {"paragraph": 8, "heading": "Shifts", "text": "Afternoon\t14:00\t22:00"},
       {"header": 1, "text": "Halvren Freight, Kaiserstraße 12, Köln · Strada Șoimului 4, Iași"},
-      {"footer": 1, "text": "Page 1 of 1"}
+      {"footer": 1, "marks": ["COMPUTED"], "text": "Page 1 of 1"}
     ]},
     {"file": "process-dispatch.v2.docx", "made_by": "Word", "sha256": "b8caa4fe554e1ff49e834ff057060ccf374b74e4a6a86095cd23ddae453bc74c", "left_out": [{"kind": "DELETED_TEXT", "count": 1}], "parts": [
       {"paragraph": 1, "w5": {"document": "process-dispatch", "version": 2, "passage": 0}, "text": "Dispatch"},
@@ -23,7 +23,7 @@
       {"paragraph": 7, "heading": "Shifts", "text": "Morning\t06:00\t14:00"},
       {"paragraph": 8, "heading": "Shifts", "text": "Afternoon\t14:00\t22:00"},
       {"header": 1, "text": "Halvren Freight, Kaiserstraße 12, Köln · Strada Șoimului 4, Iași"},
-      {"footer": 1, "text": "Page 1 of 1"}
+      {"footer": 1, "marks": ["COMPUTED"], "text": "Page 1 of 1"}
     ]},
     {"file": "process-invoicing.docx", "made_by": "Word", "sha256": "65a56c4e4086cd721eedc260c6f326323524be680144e733a82853537b4a75f2", "left_out": [], "parts": [
       {"paragraph": 1, "w5": {"document": "process-invoicing", "version": 1, "passage": 0}, "text": "Invoicing"},
@@ -93,7 +93,7 @@
       {"paragraph": 6, "heading": "Opening hours", "text": "Monday to Friday\t07:30\t19:00"},
       {"paragraph": 7, "heading": "Opening hours", "text": "Saturday\t08:00\t12:00"},
       {"header": 1, "text": "Halvren Freight, Kaiserstraße 12, Köln · Strada Șoimului 4, Iași"},
-      {"footer": 1, "text": "Page 1 of 1"}
+      {"footer": 1, "marks": ["COMPUTED"], "text": "Page 1 of 1"}
     ]},
     {"file": "process-employee-onboarding.docx", "made_by": "LibreOffice", "sha256": "5a793aa052a4b407774000b54d6bc29b9b6c03d8cf0885c23ad5e4d788af1fc2", "left_out": [{"kind": "LIST_NUMBER", "count": 3}], "parts": [
       {"paragraph": 1, "w5": {"document": "process-employee-onboarding", "version": 1, "passage": 0}, "text": "Employee onboarding"},
@@ -252,7 +252,7 @@
       {"sheet": "Costs", "row": 3, "text": "Month\tPower\tRent\tTotal\tShare\tPaid\tMeter read"},
       {"sheet": "Costs", "row": 4, "text": "January\t812.4\t1500\t2312.4\t0.5\t2026-02-01\t2026-01-31 17:45"},
       {"sheet": "Costs", "row": 5, "text": "February\t812.4\t1500\t2312.4\t0.5\t2026-03-01\tnot yet"},
-      {"sheet": "Costs", "row": 6, "text": "All\t1624.8\t3000\t4624.8\tboth months\tTRUE\t#DIV/0!"}
+      {"sheet": "Costs", "row": 6, "marks": ["COMPUTED"], "text": "All\t1624.8\t3000\t4624.8\tboth months\tTRUE\t#DIV/0!"}
     ]},
     {"file": "people.xlsx", "made_by": "Excel", "sha256": "adab176098cab48e8c832684a0043bfb88d2887f3834d3a63d89878b31b8cda4", "left_out": [{"kind": "HIDDEN_SHEET", "count": 1}], "parts": [
       {"sheet": "Org chart", "row": 1, "marks": ["WHITE"], "w5": {"document": "org-chart", "version": 1, "row": 1}, "text": "person\tdepartment\ttitle\tjoined"},

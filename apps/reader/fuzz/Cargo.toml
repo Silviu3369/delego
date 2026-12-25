@@ -1,0 +1,30 @@
+# The fuzz target of the reader's Word and Excel parts (M10 T10.6). Standalone, as `fuzz/` at the
+# root is: not a member of the product workspace, never shipped, not checked by cargo deny
+# (libfuzzer-sys carries NCSA; see docs/dependencies.md). It stands here because only the reader's
+# own folder may name the reader (ADR-037).
+# Run with a nightly toolchain, in apps/reader:
+#   cargo run --example fuzz_seeds            (once: W7's files, as the target takes them)
+#   cargo +nightly-2026-11-01 fuzz run office -- -max_total_time=300
+[package]
+name = "delego-reader-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+delego-domain = { path = "../../../crates/delego-domain" }
+delego-reader = { path = ".." }
+
+[[bin]]
+name = "office"
+path = "fuzz_targets/office.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace root, so the product workspace never picks it up.
+[workspace]

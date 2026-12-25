@@ -109,7 +109,7 @@ mod tests {
         let reading = checked(
             Format::Pdf,
             &answer(
-                r#"{"reading":{"parts":[[4,{"page":2},[]]],"sheets":[],"picture_pages":[],"left_out":[]}}"#,
+                r#"{"reading":{"parts":[[4,{"page":2},""]],"sheets":[],"picture_pages":[],"left_out":[]}}"#,
                 "Page",
             ),
         )

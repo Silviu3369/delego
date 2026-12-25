@@ -18,7 +18,7 @@ pub const MAX_TEXT: usize = 8 << 20;
 
 /// The reasons a file is refused for (ADR-037, 8). The last is the reader stopped by its limits of
 /// time or memory, or gone.
-pub const REASONS: [&str; 9] = [
+pub const REASONS: [&str; 10] = [
     "NOT_ITS_FORMAT",
     "DAMAGED",
     "PASSWORD",
@@ -26,6 +26,7 @@ pub const REASONS: [&str; 9] = [
     "SCANNED",
     "UNREADABLE_TEXT",
     "NO_SAVED_RESULT",
+    "SAME_SHEET_NAMES",
     "TOO_LARGE",
     "READER_FAILED",
 ];
@@ -138,6 +139,15 @@ pub fn crc32(data: &[u8]) -> u32 {
             }
         })
     })
+}
+
+/// An archive of these parts, by name, none of them packed.
+pub fn archive(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let entries: Vec<Entry> = parts
+        .iter()
+        .map(|(name, data)| stored(name, data))
+        .collect();
+    zip(&entries)
 }
 
 fn zip(entries: &[Entry]) -> Vec<u8> {
@@ -576,6 +586,16 @@ fn misnamed_and_damaged() -> Vec<Case> {
                 )],
             )),
             Ends::Refused(macros_only),
+        ),
+        case(
+            "same-names.xlsx",
+            "Two sheets whose names a person cannot tell apart.",
+            zip(&xlsx_with(
+                &["Stock", "Stock\u{A0}"].map(|name| (name.to_string(), String::new())),
+                &[],
+                Vec::new(),
+            )),
+            Ends::Refused(&["SAME_SHEET_NAMES"]),
         ),
         case(
             "no-result.xlsx",

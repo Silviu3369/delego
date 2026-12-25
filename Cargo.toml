@@ -49,6 +49,7 @@ jiff = { version = "=1.1.0", default-features = false, features = ["std", "tzdb-
 # Unpacking (M10 T10.4): W7's self-check looks inside its files. Already in the graph through png.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 proptest = "1.12.0"
+quick-xml = { version = "0.42.0", default-features = false }
 # Delego's cryptography library (M10 T10.1, in ring's place): TLS through rustls, the Ed25519
 # signatures of update packages (M7 T7.7) and git's blob ids. Exact pins of the Rust crate and of
 # the C library inside it, so a change of the code that checks packages is a deliberate one.

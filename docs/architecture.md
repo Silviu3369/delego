@@ -325,7 +325,7 @@ The registry holds versioned records; registration implies neither trust nor per
 
 ### 5.9 Reader (`delego-reader`, `apps/reader`)
 
-Reads one PDF, Word or Excel file and ends (ADR-037). It holds the parsers of these formats, and nothing else of Delego holds one. As built so far (M10 T10.5) it knows no format yet: the parsers come with T10.6, and Core first asks it for a document with T10.7.
+Reads one PDF, Word or Excel file and ends (ADR-037). It holds the parsers of these formats, and nothing else of Delego holds one. As built so far (M10 T10.6) it reads Word and Excel files; PDFs come next, and Core first asks it for a document with T10.7.
 
 - **One function starts it,** `delego_win::reader::read_document`. It makes a new AppContainer with no capability, removes its folder and its two keys in the registry, makes the process with a token that may write nowhere, in a job and with Windows' mitigations, suspended, and looks at each of these from outside. Only when all are there does the program run its first instruction; otherwise the document is refused as "Delego could not close the reader in".
 - **What they say to each other** is in `delego_domain::reading`: a format and the bytes go in, one answer comes back with its length before it. `check` takes the answer whole or not at all, and there is no other way to a `Reading`.
@@ -1191,7 +1191,7 @@ Not covered: the text of a coordinator's issues and moves (M6) is kept; they are
 | Recovery | Kill at every boundary in §8.5 using failpoints | `tests/recovery/` |
 | Fault injection | Lost responses, duplicate ticks, timeouts, lease expiry, database busy, corrupted output, MCP crash, Core crash | `tests/recovery/` |
 | Security | Injection, forged ids, approval replay, changed proposals, foreign pipe client, impersonated pipe server, path traversal, malicious skill, malicious MCP metadata, oversized responses, data-policy violations | `tests/security/` |
-| Fuzz | IPC decoding, SSE parsing, manifests, tool arguments | `fuzz/` (cargo-fuzz) |
+| Fuzz | IPC decoding, SSE parsing, manifests, tool arguments; Word and Excel files (M10 T10.6) | `fuzz/` and `apps/reader/fuzz/` (cargo-fuzz) |
 | Architecture | Crate dependency graph, `unsafe` confinement, network confinement, vendor confinement (Q20), release feature set free of test code | `tests/architecture/` |
 | Gate protection | A gate test (`q\d\d_*` in `tests/recovery/`, `tests/security/`, `tests/contract/`, `tests/architecture/`) disappears or gains `#[ignore]` | CI job, tool-neutral |
 

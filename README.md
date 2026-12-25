@@ -46,7 +46,7 @@ Windows 11 x64 only (ADR-004); reading PDF, Word and Excel files needs 22H2 with
 | Node.js | 24.20.0 | Desktop app only; CI uses the same version |
 | WebView2 Runtime | 156 | Part of Windows 11 |
 | cargo-deny, cargo-audit | 0.20.2, 0.22.2 | Supply-chain checks; same versions as CI |
-| nightly Rust + cargo-fuzz | — | Optional, only to run `fuzz/` |
+| nightly Rust + cargo-fuzz | — | Optional, only to run the fuzz targets (`fuzz/`, `apps/reader/fuzz/`) |
 
 Install the supply-chain tools once:
 

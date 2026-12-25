@@ -11,10 +11,17 @@ publish.workspace = true
 [dependencies]
 # What it is asked and answers, checked by Delego with the same types.
 delego-domain = { path = "../../crates/delego-domain" }
+# Word and Excel files are archives of XML parts: what unpacks a part, and what reads its XML. Both
+# forbid `unsafe`. How an archive lists its parts, and what the parts mean, is code of our own.
+miniz_oxide.workspace = true
+quick-xml.workspace = true
 
 [dev-dependencies]
+# W7's files, and what a reading of each must give (M10 T10.4).
+delego-testkit = { path = "../../crates/delego-testkit" }
 # Its tests start it as Delego does, in its containment.
 delego-win = { path = "../../crates/delego-win" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -5,12 +5,13 @@
 //! person's, no socket and no other program, and Delego checks whatever it says. So it needs no
 //! caution of its own beyond an honest answer; a fault here ends this process and nothing more.
 //!
-//! It knows no format yet (T10.6): it answers for a file whose first bytes are not its format's,
-//! and gives no answer for any other, which Delego says as "the reader failed on this file".
+//! It knows Word and Excel files; what they hold is read in the library beside this program. For a
+//! PDF it gives no answer yet, which Delego says as "the reader failed on this file".
 
 use delego_domain::reading::{
     Format, Refusal, Why, answer_frame, give_answer, request_format, said,
 };
+use delego_reader::read;
 use std::io::Read;
 use std::process::ExitCode;
 
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
 /// One file in, one answer out. `None` when there is no answer to give.
 fn read_one() -> Option<()> {
     let (format, file) = request(&mut std::io::stdin().lock())?;
-    let frame = framed(&answer(format, &file)?)?;
+    let frame = framed(&read(format, &file)?)?;
     give_answer(&mut std::io::stdout().lock(), &frame).ok()
 }
 
@@ -47,18 +48,6 @@ fn request(input: &mut impl Read) -> Option<(Format, Vec<u8>)> {
     let mut file = vec![0u8; length];
     input.read_exact(&mut file).ok()?;
     Some((format, file))
-}
-
-fn answer(format: Format, file: &[u8]) -> Option<said::Answer> {
-    let first: &[u8] = match format {
-        Format::Pdf => b"%PDF-",
-        // A Word or Excel file is an archive of its parts.
-        Format::Word | Format::Excel => b"PK",
-    };
-    (!file.starts_with(first)).then_some(said::Answer::Refused(Refusal {
-        why: Why::NotItsFormat,
-        at: None,
-    }))
 }
 
 #[cfg(test)]
@@ -101,18 +90,5 @@ mod tests {
             at: None,
         });
         assert_eq!(framed(&long), answer_frame(&too_large.to_bytes()));
-    }
-
-    #[test]
-    fn a_file_that_does_not_begin_as_its_format_is_not_its_format() {
-        let refused = Some(said::Answer::Refused(Refusal {
-            why: Why::NotItsFormat,
-            at: None,
-        }));
-        assert_eq!(answer(Format::Pdf, b"PK\x03\x04"), refused);
-        assert_eq!(answer(Format::Word, b"\xD0\xCF\x11\xE0"), refused);
-        assert_eq!(answer(Format::Excel, b""), refused);
-        assert_eq!(answer(Format::Pdf, b"%PDF-1.7"), None);
-        assert_eq!(answer(Format::Excel, b"PK\x03\x04"), None);
     }
 }

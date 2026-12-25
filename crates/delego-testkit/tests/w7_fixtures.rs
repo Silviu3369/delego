@@ -312,9 +312,14 @@ fn w7_word_files_give_what_they_were_made_of() {
             expected.push(json!({ "footnote": i + 1, "text": note }));
         }
         for place in ["header", "footer"] {
-            if let Some(text) = document[place].as_str() {
-                let text = text.replace("{PAGE}", "1").replace("{PAGES}", "1");
-                expected.push(json!({ place: 1, "text": text }));
+            if let Some(said) = document[place].as_str() {
+                let text = said.replace("{PAGE}", "1").replace("{PAGES}", "1");
+                let mut part = json!({ place: 1, "text": text });
+                // Word works a page's number out again.
+                if text != said {
+                    part["marks"] = json!(["COMPUTED"]);
+                }
+                expected.push(part);
             }
         }
         assert_eq!(list_of(&files[&file], "parts"), &expected, "{file}");
@@ -440,6 +445,12 @@ fn cell_text(cell: &Value) -> String {
     }
 }
 
+/// Whether a cell keeps words its formula gave: no number, and no error.
+fn gives_words(cell: &Value) -> bool {
+    let result = cell["result"].as_str().unwrap_or("0");
+    result.parse::<f64>().is_err() && !result.starts_with('#')
+}
+
 #[test]
 fn w7_excel_files_give_what_they_were_made_of() {
     let (source, truth) = (w7_json("source.json"), w7_json("truth.json"));
@@ -494,6 +505,12 @@ fn w7_excel_files_give_what_they_were_made_of() {
             if let Some(hidden) = sheet["hidden_rows"].as_array() {
                 leave("HIDDEN_ROW", hidden.len());
             }
+            let computed: Vec<bool> = sheet["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|row| row.as_array().expect("a row").iter().any(gives_words))
+                .collect();
             let before = &sheet["hidden_row_before"];
             let mut number = first;
             for (i, mut row) in rows.into_iter().enumerate() {
@@ -511,6 +528,9 @@ fn w7_excel_files_give_what_they_were_made_of() {
                 let mut part = json!({ "sheet": name, "row": number, "text": text });
                 if i == 0 && sheet["white_header"] == true {
                     part["marks"] = json!(["WHITE"]);
+                }
+                if computed.get(i) == Some(&true) {
+                    part["marks"] = json!(["COMPUTED"]);
                 }
                 if let Some((_, document, version)) = &table {
                     part["w5"] = json!({ "document": document, "version": version, "row": i + 1 });

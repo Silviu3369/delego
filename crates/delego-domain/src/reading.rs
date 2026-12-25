@@ -27,10 +27,10 @@ pub const MAX_PAGES: u32 = 2_000;
 pub const MAX_SHEETS: u32 = 200;
 pub const MAX_ROWS: u32 = 200_000;
 /// The last row and column of any sheet: what the format itself can number.
-const LAST_ROW: u32 = 1_048_576;
-const LAST_COLUMN: u32 = 16_384;
+pub const LAST_ROW: u32 = 1_048_576;
+pub const LAST_COLUMN: u32 = 16_384;
 /// The longest name of a sheet, in characters. Excel's own limit is 31; other programs go past it.
-const MAX_SHEET_NAME: usize = 255;
+pub const MAX_SHEET_NAME: usize = 255;
 
 /// The formats the reader knows. The four text formats have no reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,13 +118,29 @@ pub enum Place {
     Row(u32, u32),
 }
 
-/// Text that is read, and hard to see. One letter each in an answer, since every row may be marked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// Text that is read, and that a person may not see as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mark {
-    #[serde(rename = "W")]
     White,
-    #[serde(rename = "T")]
     Tiny,
+    /// Less than half of it is out of sight, and more than a word.
+    Partly,
+    /// It holds words a formula once gave. The program that shows the file computes them again.
+    Computed,
+}
+
+impl Mark {
+    const ALL: [Mark; 4] = [Mark::White, Mark::Tiny, Mark::Partly, Mark::Computed];
+
+    /// How an answer says it. Every row may have all of them, and must still fit.
+    fn letter(self) -> char {
+        match self {
+            Mark::White => 'W',
+            Mark::Tiny => 'T',
+            Mark::Partly => 'P',
+            Mark::Computed => 'C',
+        }
+    }
 }
 
 /// What a file holds and its reading does not.
@@ -138,9 +154,11 @@ pub enum LeftOut {
     Comment,
     DeletedText,
     EmbeddedFile,
-    /// A person sees these two; Delego does not read them.
+    /// A person sees these three; Delego does not read them.
     Picture,
     ListNumber,
+    /// What the format of a cell writes beside its value, as `NOT` before every word.
+    FormatWords,
 }
 
 /// Why a file is not read (ADR-037, 8). Delego writes the sentence for each.
@@ -154,6 +172,8 @@ pub enum Why {
     Scanned,
     UnreadableText,
     NoSavedResult,
+    /// Two sheets whose names a person cannot tell apart: a citation would name both.
+    SameSheetNames,
     TooLarge,
     /// Only Delego says these two. The reader was stopped by its limits, ended, or answered
     /// something that is no answer.
@@ -186,7 +206,7 @@ pub struct Refusal {
 pub mod said {
     use super::{LeftOut, MAX_SHEETS, Mark, Place, Refusal};
     use serde::de::{Deserializer, Error, SeqAccess, Visitor};
-    use serde::{Deserialize, Serialize};
+    use serde::{Deserialize, Serialize, Serializer};
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -251,9 +271,25 @@ pub mod said {
     }
 
     /// How many bytes of the text the part takes, where it stands, and how it is marked. A list
-    /// and not an object, so 200,000 rows and 8 MiB of text fit in one answer.
+    /// and not an object, and a letter for each mark, so 200,000 rows and 8 MiB of text fit in one
+    /// answer.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Part(pub u32, pub Place, pub Vec<Mark>);
+    pub struct Part(
+        pub u32,
+        pub Place,
+        #[serde(serialize_with = "to_letters", deserialize_with = "of_letters")] pub Vec<Mark>,
+    );
+
+    fn to_letters<S: Serializer>(marks: &[Mark], words: S) -> Result<S::Ok, S::Error> {
+        words.collect_str(&marks.iter().map(|mark| mark.letter()).collect::<String>())
+    }
+
+    fn of_letters<'de, D: Deserializer<'de>>(words: D) -> Result<Vec<Mark>, D::Error> {
+        let letters = String::deserialize(words)?;
+        let mark = |letter| Mark::ALL.into_iter().find(|mark| mark.letter() == letter);
+        let marks = letters.chars().map(mark).collect::<Option<_>>();
+        marks.ok_or_else(|| D::Error::custom("no such mark"))
+    }
 }
 
 // ------------------------------------------------------------------------- the check

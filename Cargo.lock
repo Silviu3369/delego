@@ -943,7 +943,11 @@ name = "delego-reader"
 version = "0.7.1"
 dependencies = [
  "delego-domain",
+ "delego-testkit",
  "delego-win",
+ "miniz_oxide 0.9.1",
+ "quick-xml",
+ "serde_json",
 ]
 
 [[package]]

@@ -34,8 +34,8 @@ fn pdf() -> Value {
     json!({ "reading": {
         "text": "Contract\nPage 1First\tSecond",
         "parts": [
-            [15, { "page": 1 }, []],
-            [12, { "page": 3 }, ["W", "T"]],
+            [15, { "page": 1 }, ""],
+            [12, { "page": 3 }, "WT"],
         ],
         "sheets": [],
         "picture_pages": [2],
@@ -47,11 +47,11 @@ fn word() -> Value {
     json!({ "reading": {
         "text": "TitleTextNoteHeadFoot",
         "parts": [
-            [5, { "paragraph": [1, null] }, []],
-            [4, { "paragraph": [2, 1] }, []],
-            [4, { "footnote": 1 }, []],
-            [4, { "header": 1 }, []],
-            [4, { "footer": 1 }, []],
+            [5, { "paragraph": [1, null] }, ""],
+            [4, { "paragraph": [2, 1] }, ""],
+            [4, { "footnote": 1 }, ""],
+            [4, { "header": 1 }, ""],
+            [4, { "footer": 1 }, ""],
         ],
         "sheets": [],
         "picture_pages": [],
@@ -63,9 +63,9 @@ fn excel() -> Value {
     json!({ "reading": {
         "text": "a\tbc\tdșț",
         "parts": [
-            [3, { "row": [1, 1] }, []],
-            [3, { "row": [1, 7] }, []],
-            [4, { "row": [2, 1] }, []],
+            [3, { "row": [1, 1] }, ""],
+            [3, { "row": [1, 7] }, ""],
+            [4, { "row": [2, 1] }, ""],
         ],
         "sheets": ["Servers", "Notițe"],
         "picture_pages": [],
@@ -219,7 +219,13 @@ fn q30_an_answer_with_one_thing_wrong_is_no_answer() {
             "a mark twice",
             "a part has a mark twice",
             Format::Pdf,
-            with(pdf(), "/parts/1/2", json!(["W", "W"])),
+            with(pdf(), "/parts/1/2", json!("WW")),
+        ),
+        (
+            "a mark nobody knows",
+            SHAPE,
+            Format::Pdf,
+            with(pdf(), "/parts/1/2", json!("WX")),
         ),
         // Its characters.
         (
@@ -264,7 +270,7 @@ fn q30_an_answer_with_one_thing_wrong_is_no_answer() {
             with(
                 pdf(),
                 "/parts",
-                json!([[27, { "page": 1 }, []], [0, { "page": 1 }, []]]),
+                json!([[27, { "page": 1 }, ""], [0, { "page": 1 }, ""]]),
             ),
         ),
         (
@@ -274,7 +280,7 @@ fn q30_an_answer_with_one_thing_wrong_is_no_answer() {
             with(
                 excel(),
                 "/parts",
-                json!([[9, { "row": [1, 1] }, []], [1, { "row": [1, 2] }, []]]),
+                json!([[9, { "row": [1, 1] }, ""], [1, { "row": [1, 2] }, ""]]),
             ),
         ),
         // Its places follow one another, and are of its format.
@@ -670,7 +676,11 @@ fn q30_the_most_a_sheet_may_hold_fits_in_one_answer() {
         .map(|n| {
             let number = 1_048_576 - (MAX_ROWS - 1) + n;
             let place = Place::Row(MAX_SHEETS, number);
-            said::Part(row as u32, place, vec![Mark::White, Mark::Tiny])
+            said::Part(
+                row as u32,
+                place,
+                vec![Mark::White, Mark::Tiny, Mark::Partly, Mark::Computed],
+            )
         })
         .collect();
     let left = MAX_TEXT - row * MAX_ROWS as usize;
@@ -685,6 +695,7 @@ fn q30_the_most_a_sheet_may_hold_fits_in_one_answer() {
         LeftOut::EmbeddedFile,
         LeftOut::Picture,
         LeftOut::ListNumber,
+        LeftOut::FormatWords,
     ];
     let answer = said::Answer::Reading(said::Reading {
         text: "\t".repeat(MAX_TEXT),

@@ -161,7 +161,7 @@ cargo test -p delego-engine --features dev-approvals,dev-fakes --test w6   # W6 
 cargo test -p delego-testkit --test w6_fixtures  # W6, W5 kept fresh (M9 T9.4): what each sync reads, makes and marks follows from the change and from W5's truth; the hostile repository's files and answers end as ADR-036 says
 cargo test -p delego-testkit --test w7_fixtures  # W7, W5 as PDF, Word and Excel files (M10 T10.4): what a reading of each must give follows from its source and from W5; every relation rests on a part; no name, path or key inside a file; the odd, damaged and hostile files built by code are what they say
 cargo test -p delego-win contained              # the reader's containment (M10 T10.5, gate Q30's part): a program that means harm (examples/reader_tries.rs, built with these tests; after a change of it build it first when naming only --lib) reaches nothing, brings nothing along, leaves nothing; no layer missing; ended by its limits
-cargo test -p delego-reader                     # the reader itself, started as Delego starts it (M10 T10.5)
+cargo test -p delego-reader                     # the reader (M10 T10.5, T10.6, gates Q29 and Q30): W7's Word and Excel files exactly as their truth, what each format hides, hostile and broken files, and the reader started as Delego starts it
 cargo test -p delego-domain --test reading      # what the reader answers is checked whole or not taken (M10 T10.5)
 cargo test -p delego-engine --test reader       # Core deletes a container a reading left behind when it starts (M10 T10.5)
 cargo test -p delego-ledger --test sync_sources   # sources that sync, in the ledger (M9 T9.5, gates Q27 and Q28's part): a sync recorded before it reads, one at a time, the last state only from a complete one, each file whole or absent, removals and returns, hostile names, no overlap, rate limits and accounts waited for; a routine's version that syncs, its firing beginning the sync with it, an account removed ending its syncs (M9 T9.7)
@@ -205,6 +205,8 @@ node tools/fixture-recorder/selftest.mjs         # recorder self-test against a 
 cargo run -p delego-models --example live_check -- <family> <base-url> <model> <credential> [stream-usage]
 DELEGO_BLESS_SCHEMAS=1 cargo test -p delego-protocol --test schemas   # only after changing a message type
 cargo +nightly-2026-11-01 fuzz run sse_parser -- -max_total_time=120   # in fuzz/ (also frame_decoder); optional, needs that nightly and cargo-fuzz 0.13.2.
+#   In apps/reader (M10 T10.6): cargo run --example fuzz_seeds once (W7's files, as the target takes them), then
+#   cargo +nightly-2026-11-01 fuzz run office -- -max_total_time=120 -max_len=150000   (the reader of Word and Excel files)
 #   On Windows the ASan runtime must be on PATH, e.g. <VS BuildTools>\VC\Tools\MSVC\<version>\bin\Hostx64\x64 (clang_rt.asan_dynamic-x86_64.dll);
 #   `--sanitizer none` does not link with MSVC (unresolved __sancov_pcs).
 # desktop, run in apps/desktop (Node 24.20.0, as in CI):

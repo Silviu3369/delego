@@ -1,6 +1,6 @@
 # M10 — Documents as they are: PDF, Word and Excel
 
-Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.4's fixtures came before it too, the same day. So does T10.5, the reader's process (Silviu, 23 Dec 2026): it needs no parser and nothing of tauri, so it need not wait. T10.2 is done as soon as it can be, and before T10.6, which brings the parsers; T10.5's tests then run again on the updated packages.
+Status: **task list written on 23 Dec 2026** (T10.0), the day M9's gate passed (Windows CI run 51198094187 and Silviu's confirmation of the walkthrough). The tasks are done in order, from T10.1, with one change (Silviu, 23 Dec 2026): T10.3's decision came before T10.2, which waits for tauri 2.13.1 to be two weeks old (26 Dec 2026, 22:29 UTC). T10.4's fixtures came before it too, the same day. So does T10.5, the reader's process (Silviu, 23 Dec 2026): it needs no parser and nothing of tauri, so it need not wait. T10.2 is done as soon as it can be. Silviu moved it once more on 24 Dec 2026: T10.6 begins with Excel and Word, which need only libraries Delego's tree already has; T10.2 comes before T10.6's PDF part, which brings the PDF library. Every test then runs again on the updated packages.
 
 ## Goal
 
@@ -263,6 +263,8 @@ It then read the fix of the first and held it for closed.
 
 Found by running the tests three times at once: two Delegos that start at one moment could each report an error for a container the other was deleting. What is refused is looked for again.
 
+**Status (24 Dec 2026).** Done: commit 327860b, Windows CI run 51473187373 green.
+
 **Not here:** no installed Delego has the reader yet. It goes in the installer with the task in which Core first asks it for a document (T10.7).
 
 ## T10.6 — Reading the three formats
@@ -275,6 +277,242 @@ Inside that process, one format after the other: Excel, Word, PDF.
 - **A sheet's name as a person sees it** (T10.5's second reading): characters nobody sees are taken out of it, and blanks at its ends. Two visible sheets whose names then look the same refuse the file with a reason that says so.
 
 Done when: `q29_*` for the readings and `q30_*` for the hostile files pass, with this task's independent review recorded.
+
+### T10.6 record: Excel and Word
+
+**What was built** (`apps/reader`): the reader reads `.xlsx` and `.docx`, with code of our own over `quick-xml` and `miniz_oxide`, both already in Delego's tree. PDFs come after T10.2.
+- **The archive** is opened strictly: its list and what stands before each part must agree, no part twice, also under a name that differs only in case; nothing stands before, between or after the parts; each is unpacked in memory only and counted while it is, with its sum checked.
+- **What a person sees** was not taken from the format's description but asked of Word 16 and Excel 16, on synthetic files (`docs/sources.md`). A page's layout is not made again: Delego takes a letter to be half as wide as it is high.
+- **Where Delego cannot know what a person sees, it refuses the file** with the place: a rule of an Excel sheet that may hide a value, a font that draws signs under letters' names, a form only a later Office knows, a text box whose text goes on in another.
+- **A sheet's name** is read as a person sees it, and two that then look the same refuse the file with a reason of their own.
+
+**How it is known:**
+- W7's 20 Word and Excel files give exactly their text, places, marks and counts. Its 5 to refuse are refused with their reasons, and its 32 odd, damaged and hostile ones, built by code, end as they must.
+- 163 tests on small files say what each format shows and hides. Each hidden text is a `CANARY` word that may stand in no reading.
+- **Broken at random:** the files' bytes and their parts, the same each time. No panic, and no answer Delego would not take.
+- **Fuzzed**, with no crash: 20 minutes in three processes before the review (about 170,000 files), 15 minutes in four (75,834 files) after its second reading's findings were closed, 4 minutes (8,369 files) after the third's, 10 minutes in three (35,805 files before the seventh's findings and 33,428 after them), and 4 minutes in three (22,199 files) after the ninth's.
+- **Compared with Word** on 3,899 paragraphs laid out at random and 233 at an edge, each in a colour of its own. Of the 3,200 with about half or more in sight Delego reads 98.2%. Of the 700 with less it leaves out 645, marks 9 and reads 46, most of them with a third or more in sight.
+- **Compared with Excel** on 361 small workbooks, 281 of them about the vocabularies: each cell's text is the one Excel shows, or the same value as Delego writes it (`2026-12-23` for 46379, `5` for `5.00`), or left out where Excel names it and nobody can reach it (behind a frozen pane, in a row under a point high), or the file is refused where Delego cannot know. 155 more were made to ask about one thing each: letters shrunk to fit, windows that are hidden, what a cell names, and errors.
+- **Rules broken on purpose:** 580 chosen at random after the review, one at a time; 37 did not compile. The tests noticed 413 and not 130, and tests were written for those that matter. 46 are still unnoticed, each looked at: a value that is replaced before it is used, a comparison at a boundary that comes out the same, an estimate that stays within its tolerance, or a limit far above any test. After the third reading's fixes, 55 more in the files that changed: 40 of the 50 that compiled were noticed, four have a test since, and six are of those same kinds. After the fixes of the fourth and the fifth reading and of what followed, 285 more: 216 of the 266 that compiled were noticed, counting five that never ended. Of the 50 that were not, 24 have a test since, six stood in code written anew with tests, and 20 are of those same kinds. After the sixth's, 121 more in the lines that changed: 102 of the 119 that compiled were noticed; of the 17 that were not, 14 have a test since, two stood in code taken out, and one comes out the same. The 23 in what was written after that were all noticed. After the seventh's, 147 more in the lines that changed: 131 of the 138 that compiled were noticed; of the seven that were not, five have a test since and two stood in code taken out. After the eighth's, 48 more: 44 of the 47 that compiled were noticed; two of the others have a test since, and one changed nothing and is gone. After the ninth's, 90: 82 of the 85 that compiled were noticed, two of the others have a test since, and one changed nothing and is gone. After the tenth's, all 15.
+- **Heavy files** made to cost the most (a million paragraphs, 100,000 rules of a sheet over the same cells, tables in tables, 250 MB unpacked from 200 kB): 81 files, each ends within 10.4 s and 340 MB, read or refused, four at once on this computer. The reader has 30 s and 512 MB.
+
+**Found while checking the fixes**, each with a test now:
+- A table's row longer than about two pages was taken to be below its page, and left out. Word was asked what goes on to the next page and what does not.
+- A text box anchored in a frame was counted from the page's margin, and so could be left out while in sight, or read while off the page. It is counted from the frame, as in Word.
+- 100,000 rules over the same 20,000 cells took 17 to 33 of the reader's 30 seconds. How often rules are looked at has a limit of its own. A second case stayed under that limit and took 38 s: 900 rules over 160,000 cells, each of which made the value's text only to see whether it was empty. It takes 3 s.
+- Letters are 12 points high in a Word file that says nothing of them, and 10 in one that begins to; its paragraphs have 8 points after them or none. Delego had one pair for both. Word was asked with 123 files.
+- What Delego does not read may push what it does out of sight: an equation, a list's number, letters over others, a shape text goes around. Each has a height now, measured in 300 files.
+- Columns, gutters, mirrored margins and pages whose lines go down were not followed, nor which paragraphs share a frame when they say it in other words (488 more sections and frames).
+- A cell of an Excel file said to be an error was read whatever words stood there ("CANARY"). Excel opens such a file only to repair it, so it is damaged; so is one whose cell names metadata the file does not hold.
+- A marked row took so much of an answer that the largest sheet Delego allows would no longer have fitted. A mark is one letter now.
+- Between two paragraphs Word may make the gap itself (`beforeAutospacing`), and it closes a gap only between two of one style. Delego took the first for none and closed the second always, so text pushed out of a row was read. Both are as in Word now, and in a frame the larger of two gaps counts, not their sum.
+
+**Independent review** (24 Dec 2026, an agent that did not write the code, `docs/review/security-review.md`). It found nothing critical and made 27 other findings; three of them ("important if so") only Word or Excel could settle. In its words, shortened:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | Sections in forms Word does not show were counted, so a header or a page's size could be another section's | The sections are counted as Word sees them |
+| 2 | important | Text in elements Word does not know was read as a box's | Only what Word draws is looked into |
+| 3 | important | A list's indent, a table's style and a row's exceptions could put text off the page or hide it | Followed, each as Word answered |
+| 4 | important | A list's level may show whole words ("Not approved:"), and nothing said they were not read | Counted with the numbers not read |
+| 5 | important | Fields with no saved result, whose words Word makes, were dropped and not said | Each kind of field was asked of Word. A button's words are read from its code; a number, an equation or bars Word makes itself are counted as not read; what Word never shows is left out and counted |
+| 6 | important | An Excel sheet's rules (conditional formats) may hide or whiten a value | A rule that needs no computing is followed; one that does and may hide the value refuses the file at its cell |
+| 7 | important | Letters of a symbol font in an Excel cell were read as letters | They are the signs they draw, or the file is refused |
+| 8 | important | Rows and cells in forms a later Office wrote vanished without a word | The form Excel shows is read; one it does not know refuses the file |
+| 9 | important | Styles or shared texts the file names and does not hold were taken for none | Damaged, as for Excel; names are found however they are written |
+| 10 | important | Letters filled with nothing by a gradient; a theme's symbol font; the size and the font of Hebrew, Arabic and Chinese letters | Followed |
+| 11 | important | Places counted from the right, the bottom or the inner and outer margins | Followed, also words of place |
+| 12 | important | Any name on a text box switched off the look at what does not fit it | Only when another box takes the rest, and then what does not fit is not taken for seen |
+| 13 | important | The list of forms Word knows was not whole | 173 were asked of Word and of Excel |
+| 14 | important | Headers no page shows, and notes measured by the first section's paper | Pages are counted as far as the file says, and each is measured by its own section |
+| 15 | important | White letters said another way: a theme's colour and its tint, a gradient, Excel's numbered colours, a number's format | All are known |
+| 16 | important | Rows and columns too small to read, what stands before a frozen pane, zeros a sheet hides | Marked `TINY`, or left out |
+| 17 | important if so | A formula's saved result may differ from what Excel shows | A limit, with the fixtures (ADR-037, 6: the last saved result) |
+| 18 | important if so | Whether a note whose number is hidden shows | It does in Word: reading it is right |
+| 19 | important if so | Fourteen more ways to put text out of sight | Asked of Word one by one, and followed |
+| 20 | minor | Small files that took much time or memory | Bounded; each is now read, or refused with its reason, within 5.2 s |
+| 21 | minor | What was said of foreign bytes in the archive was not all checked | Checked now, and tested |
+| 22 | minor | Two relationships with one id | Damaged |
+| 23 | minor | Two sheets' names that look the same with accents written in two ways | Told apart as a person does. Look-alike letters of two alphabets stay a limit |
+| 24 | minor | A relationship's kind was judged by its last word | By its whole name |
+| 25 | minor | Letters built as a flag of any place were taken for one | Only the three flags there are |
+| 26 | minor | An error that stands for something newer was taken for a picture | A picture, the error itself, or the file is refused |
+| 27 | minor | Limits not written down | `fixtures/w7/README.md` |
+
+**Second reading** (24 Dec 2026, the same reviewer, of the fixes). 24 of the 27 are closed. It took 17, 20 and 21 for not or not wholly closed, found nothing critical, and made these findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| A | important | A field whose number or date Word makes anew could keep a message in its saved words | Word works these out again. Only a number or a date in digits is read (marked since the third reading); other words there are counted as hidden |
+| B | important | Up to half of a paragraph could be out of sight with nothing said | Marked `PARTLY` when it is more than about a word |
+| C | important | Text under a folded title was read | Left out and counted, with the notes named there |
+| D | important | Equations, numbers, ruby, `EQ` fields and shapes pushed text out of a row with nothing said | Each has its height |
+| E | important | Tables placed from the right or the middle, or wider than the page | Placed as Word places them; a table grows to the paper's edge and no further |
+| F | important | A shape's own room for text, and one turned by a quarter | Followed for the shapes whose room the file says; one whose room is a formula is left out and counted |
+| G | important | Frames were compared by how they are written | By their values, attribute by attribute |
+| H | important | Letters turned against their way read as other words than a person sees | The file is refused |
+| I | important | Letters Excel makes smaller to fit their cell | Marked `TINY` when that is what they become |
+| J | important | Columns, gutters, mirrored margins, pages whose lines go down | Followed |
+| K | important | An Excel format may add words ("NOT ") that nothing said were not read | Counted as `FORMAT_WORDS` |
+| L | important | The words a formula gave may be others than Excel shows | Marked `COMPUTED` (finding 17) |
+| 1 | minor | Bytes between the parts of an archive (finding 21) | Refused |
+| 2 | minor | Small files that took up to 22 s (finding 20) | Bounded: what is read ahead has a limit of its own, and a header's part is read once |
+| 3 | minor | `w:sym` and `SYMBOL` did not look a font up in the file's table | They do |
+| 4 | minor | A title in a text box became the title of what follows the box | It is that box's only |
+| 5 | minor | Merged cells were never `TINY` | They have the room of their columns together |
+| 6 | minor | A workbook whose windows are hidden was read | Its sheets count as hidden |
+| 7 | minor | Two of Word's own marks for a date and a page were dropped and not said | Counted as Word's own |
+| 8 | minor | An error with more behind it and no metadata was read | Damaged, as for Excel |
+| 9 | minor | Three sentences in the documents were wrong or unfinished | Corrected |
+
+**Third reading** (24 Dec 2026, the same reviewer, of those fixes, the depth of the code and both programs again). Findings A to L are closed but for A, B, D, F, H, I and K, which it took further. Nothing critical; 12 important and 6 minor findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | 207 elements in one another overflowed the reader's stack, below the limit of 256. The process ended and the file was refused, but not by a rule | The reader works on a thread with a stack of its own, large enough for the limit; each kind of element is tested at 256 and past it |
+| 2 | important | A page's number of any seven digits, or a long row of digits as a date, was read with no mark | Read only when as short as a page's number or a date may be, and marked `COMPUTED` |
+| 3 | important | Fields without words, wide equations, pictures and rules in a line were taken for one line, or for none | Each has the height Word gives it, line by line |
+| 4 | important | Text at the middle or the foot of a box or a cell was looked for at its top | Followed, as far as Word follows it |
+| 5 | important | `PARTLY` looked only at what is cut off below | Also above |
+| 6 | important | A header placed above the paper was read | Left out |
+| 7 | important | An ellipse, a triangle and other outlines leave less room than their shape has | 128 outlines and their settings were measured in Word; text past that room is left out |
+| 8 | important | A shape turned by less than a quarter, and one in a mirrored group, were looked for in the wrong place | Followed by the exact angle, through groups, in both forms |
+| 9 | important | Words may be seen in another order than the file has them ("Alice pays Bob" for "Bob pays Alice") | Such a file is refused, as Word and Excel were asked line by line |
+| 10 | important | An Excel format of one sign only (`-`) shows no number, and nothing said so | Left out and counted; signs before a number are counted as a format's words |
+| 11 | important if so | A frozen pane larger than the window | What no window reaches is left out, for panes larger than any window |
+| 12 | important if so | Letters fitted into a cell (`tcFitText`) might be tiny | They are not: Word was asked twice |
+| 1 | minor | A frame's words of 16 MB, 100,000 times, took 30 s | A word longer than any Word knows is damage |
+| 2 | minor | A vocabulary's name of 4 MB, 50,000 times, took 30 s | The names in force at one place may hold 64 KiB |
+| 3 | minor | Cells of an array formula before its own were not marked; what the marks say of `TRUE` was not written down | Marked; written down |
+| 4 | minor | Six rules without a test | Tested |
+| 5 | minor | Two harmless things are refused | Left so, and named among the limits |
+| 6 | minor | The notes named one of the reasons for `UNREADABLE_TEXT` only | All are named |
+
+It also named eleven things only Word or Excel could settle. Ten were asked. What it led to: two lists of properties in one element refuse the file, a frame in a cell holds all of the cell, and the gap between cells takes room of an exact row. The eleventh, what a pivot table that refreshes itself would show, is a limit.
+
+**Fourth reading** (25 Dec 2026, the same reviewer, of those fixes). Nothing critical; 5 important and 5 minor findings. Word was asked with about 300 more files and Excel with about 230 more workbooks:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | Words seen in another order were let through in a file mostly in Hebrew or Arabic, and nothing said so | The exception is gone: only the line itself counts |
+| 2 | important | A note's or a page's number, a soft hyphen or a picture between words turned them unseen; so did one word made of parts, as `22` and `33` seen as `3322` | Each is known, as Word answered |
+| 3 | important | A frozen pane was believed whatever window it was for, and its rows were counted as if all were of one height | Each window counts for itself and a hidden one for nothing; a view for no window is damage, as for Excel. What is out of reach follows from the heights and widths |
+| 4 | important | An Excel format with a point of its own (`0"."00`) shows another number than the file keeps, and nothing said so | Counted as a format's words |
+| 5 | important if so | The number of a list with many words might take more than one line | It does not: Word was asked with up to 200 words |
+| 1 | minor | Many parts of digits in one line took a time that grew with their square | One digit at each side is looked at |
+| 2 | minor | Long names of elements were copied for each table | They count towards the 64 KiB that names in force may hold |
+| 3 | minor | No test had two array formulas beside each other | Tested |
+| 4 | minor | Numbers in a cell from right to left are read as the file keeps them | A limit, written down |
+| 5 | minor | `fixtures/w7/README.md` said more was refused than is | Corrected |
+
+It led to two corrections of what had been measured before: zeros are hidden window by window, and the usual height of a sheet's rows does not count when one of them says its own.
+
+**Fifth reading** (25 Dec 2026, the same reviewer, of those fixes). Nothing critical; 2 important findings, 2 that depended on what Word does, and 5 minor ones. Word was asked with 1,704 more lines and Excel with 147 more cells:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | The order of words was judged by the paragraph or the cell, not by the line: Hebrew after a line break let a turned line through, and two numbers on lines of their own refused a harmless file | Each line is judged by itself, as both programs lay it out; a cell that does not wrap its lines, by how they stand side by side |
+| 2 | important | With two windows of a workbook, what lies between them was read with nothing said | What each window reaches is kept apart |
+| 3 | important if so | An English line with a Hebrew word and a note after it is refused | It is so: Word shows the words after the note in another order, and also those after a picture or a field of its own there. Now such a line is refused with every such thing, and also before the first word; a sign or an equation there turns nothing and is read |
+| 4 | important if so | With a plain blank between a `w:rtl` word and a note, the line is read | Right as it is: Word turns nothing there. Tested |
+| 1 | minor | Ink between words did not count as a picture | It does |
+| 2 | minor | A `w:rtl` sign refused a file whose words nothing turns | It does not; `docs/sources.md` says what does |
+| 3 | minor | Signs that look like a point (`"․"0`) were not counted | 11 more are |
+| 4 | minor | Two rules had no test | Both have |
+| 5 | minor | `fixtures/w7/README.md` did not say that the fixed rows of a frozen pane may be past a small screen too | It does |
+
+Asking Word about those rules without a test found two more things, both refused now, with tests:
+- **A number of which only a part goes from right to left.** `22.` in a `w:rtl` run before `33` reads `22.33` and is seen as `.2233`; `1,250` can be made to be seen as another sum in the same way. The reader now puts such a line together as Word shows it, and refuses the file when its numbers are others.
+- **One word made of parts with a way of their own** (`w:dir`), which a number between them turns.
+
+**Sixth reading** (25 Dec 2026, the same reviewer, of those fixes). Nothing critical; 3 important findings, one that depended on what Word does, and minor ones. All of them are about Hebrew or Arabic beside Latin words, or about signs that turn a line:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | A line of numbers alone was judged by the letters of the other lines: `22 33` turned, beside a line in Hebrew, was let through | Every line counts by itself. A test had asserted the old answer, which had been guessed and never asked of Word; it is corrected |
+| 2 | important | `Bob`, a Hebrew word and `pays Alice` in one `w:rtl` run, or after U+202B, are seen as `pays Alice`, the word and `Bob`, and were read in the file's order | Refused; the words of a line are compared as they are seen, not only its numbers |
+| 3 | important | Signs of Hebrew and Arabic that are no letters (`״`, `؟`) turn what stands beside them, and counted for nothing | They count as the letters do |
+| 4 | important if so | A blank at the end of a `w:rtl` part goes to its other end: `no ` before `table` is seen as ` notable` | It is so, and refused |
+| | minor | A carriage return, U+0085 and U+2029 part a cell's line without beginning a new one; two rules had no test; the sentence here on how many lines were compared was too wide | Known, tested and corrected |
+
+Word and Excel were then asked about 1,124 lines and 601 cells more of this kind, and about lines nobody had thought of: 1,800 lines and 1,800 cells made at random out of words, numbers, Hebrew and Arabic letters, their digits and signs, marks that show nothing, stops, tabs and breaks. They found more ways to turn a line, among them:
+- **Numbers after a Hebrew or Arabic word** in an ordinary line go along with it: `22 33 kg` after such a word is seen as `33 22`, the word and `kg`. This is the plainest of all, and no reading had found it.
+- **A number after U+202B with a word after it**, and in Excel one that touches a Hebrew letter, U+200F or U+202B after it, go to another place.
+
+All are refused, with tests. The last third of those made at random, 600 lines and 600 cells asked after the rules were done, found none. One rule caught a cell only by chance, which showed when a part of it that no test needed was taken out; Excel was asked about that by itself, and the rule now says what Excel does.
+
+Compared again at the end, by the places Word and Excel give. Of 4,810 lines the reader lets one through that Word shows in another order and that is not half or more in Hebrew or Arabic: a table that stands from right to left, a limit written down. Of 2,109 cells, made of the signs known by then, it lets none through. 63 lines and 10 cells of Hebrew or Arabic for a half or more are let through as well, the other limit written down. The price is that 584 of the 2,924 newest lines and 208 of the cells are refused though their words and numbers stand as in the file; nearly all hold several marks and scripts at once. None of this touches a line with no Hebrew or Arabic, none of those signs and no part said to go from right to left.
+
+**Seventh reading** (25 Dec 2026, the same reviewer, of those fixes). Nothing critical. Where a finding depended on what Word or Excel does, both were asked, and it was so each time:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | Several U+202B in one line change the places of Latin words, with no Hebrew or Arabic there: `Alice pays Bob` seen as `Bob pays Alice`, and numbers after U+202C go along | **The rule is made simpler and stricter:** a line of Latin words with U+202B anywhere in it refuses the file, in Word and in Excel. Five finer rules are gone |
+| 2 | important | A sign that shows nothing, between `-` and its number, hid the `-` from the rule | A sign is looked for through what shows nothing; and in a line of Latin words U+200F or U+061C before a number refuses the file |
+| 3 | important | `-5` last after U+202B is seen as `5-` | Refused, as the first |
+| 4 | important | What a Hebrew letter or U+200F touches is seen beside the number after it: `5.`, U+200F, a blank and `22` as `5.22` | Refused |
+| 5 | important | U+200F inside a number turned its parts in a line that is mostly Hebrew; Excel had no such rule at all | One rule for both, in every line. U+200E does it too in Word, which only the asking showed |
+| 6 | important | `ʹ`, U+0345 and their like ended what goes along with a Hebrew word; and a Hebrew letter with eleven points on it counted as twelve letters, so that a Latin line passed for a Hebrew one | Only letters known to go to the right end it, by a list; only letters count |
+| 7 | important | `>` is drawn as `<` where it goes from right to left, and the PDF's text does not show it | Looked at as pictures; refused unless it stands between two Latin letters |
+| 8 | asked | Two numbers in Arabic digits beside Latin words | Word turns them, Excel does not; refused in both |
+| | minor | Three sentences were too wide: here, in `fixtures/w7/README.md` and in `docs/sources.md` | Corrected |
+
+One word, or one number, with no sign at either end is read whatever stands around it: it has nothing to change places with.
+
+**How it was asked.** Word was asked about 94 lines and Excel about 76 cells, one question each. Then 2,600 lines and 2,600 cells were made at random out of more signs than before (points on letters, `ʹ`, letters of other scripts, currency and comparison signs, U+061C), and only those the reader reads were kept, since a line it refuses tells nothing: Word was asked about 400 of them and Excel about 400. Word shows each in the file's order, but for two that are half in Hebrew. Excel turned one, a number with `ʹ` before it in a cell from right to left; that is refused now. 80 lines and 80 cells more with a `>`, kept in the same way, were looked at as pictures: one cell showed `<`, also with `ʹ` beside it, and is refused now.
+
+Compared again at the end, with the sets of the sixth reading: of 3,418 lines and 2,744 cells the reader lets none through that is seen in another order and is not half or more in Hebrew or Arabic. The price went up: 757 of those lines and 431 of the cells are refused though their words and numbers stand as in the file. 40,000 lines without any such letter or sign, with numbers, points, signs and letters of a dozen alphabets, are all read, in Word, in a Word paragraph from right to left, and in Excel.
+
+**Eighth reading** (25 Dec 2026, the same reviewer, of those fixes). Nothing critical, and nothing in ordinary lines of Word or in ordinary cells: 60,000 lines at random against Unicode's own rules, 60,000 ordinary lines and 60,000 ordinary cells, 200,000 lines for panics. What it found stands in lines that go from right to left. Word was asked about 98 lines and Excel about 64 cells, all looked at as pictures:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | A sign at the end of a line that goes from right to left is seen at its other end, also where the number has letters on it: `Total 500-` as `-Total 500` | So in both. Where such a line holds a number, a sign that says more before its first word or after its last one refuses the file. It is one rule now, and takes in findings 4 and 5 |
+| 2 | important | An Arabic digit parts Latin words there also when it touches one | So in both, but in Excel not for one right after a word. Such a number counts as a word by itself. So does an Arabic decimal point that stands alone |
+| 3 | important | An Arabic digit that touches `5`, with a Hebrew word after it, goes away from the `5` in an ordinary line | So in Word, not in Excel; refused in both |
+| 4 | minor | `½`, `ˆ` and `ʹ` beside a number go to its other side | So in both. They count as signs, not as parts of a word (see the ninth reading) |
+| 5 | minor | `- 5`, with a blank between | So in both; refused with the first |
+| 6 | minor | Some signs that point as `>` does were not in the list | Those that Unicode counts as comparing or as heavy marks of that form are. Quotation marks (`«`, `‹`) and brackets (`〈`) are not: they stand in pairs, and seen from the other side they still quote |
+| 7 | asked | A `w:rtl` sign that shows nothing between a Hebrew word and `-22` | Word shows the line as the file has it, so it is read |
+| | minor | A sentence here was too wide, and one in `docs/sources.md` ran into the next | Corrected |
+
+Then 2,600 lines and 2,600 cells more were made at random, and both programs asked about 400 each of those the reader reads. None is seen in another order, but for ten that are half in Hebrew or Arabic. Compared again after the ninth reading: of 3,818 lines and 3,144 cells none is let through but such ones, 792 lines and 479 cells are refused needlessly, and the 40,000 ordinary lines are all read.
+
+**Ninth reading** (25 Dec 2026, the same reviewer, of those fixes). Nothing in ordinary text: 60,000 lines and 60,000 cells more, with fractions, circled letters and accents of their own, are all read. Word was asked about 132 lines and Excel about 88 cells for it, as pictures:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | The eighth reading's fix 4 went too far: `½` and `①` were no longer counted as numbers, so `½ ¼` after U+200F was read though it is seen as `¼ ½`; and `⒈` and `ⓐ`, which go to the right, were taken for signs | So in both. `½` and `①` are numbers by themselves that go as signs do; `⒈` is a digit; letters in a circle or in brackets are letters |
+| 2 | minor | An accent that is a character of its own (`e` and U+0301) counted as a sign at the end, so `Room 5 Café` was refused in a cell that goes from right to left | Such accents go with what they stand on |
+| 3 | important | A sign after the number that goes along with a Hebrew word stays behind: the word and `500-` are seen as `500`, the word and `-`. Older than these fixes | So in both; refused, also after an Arabic digit |
+
+Chosen examples had missed something three times, so a lasting test took their place beside them: `order/laid_out.rs` lays 60,000 random lines out by Unicode's own rules (UAX #9) and fails on one that is read though its words and numbers are seen otherwise. It found more kinds, all closed: a sign before a currency sign or a bracket (`-€22` after a Hebrew word is seen as `€22-`), one after a percent sign, U+200E right after the number that goes along, and what touches a Hebrew word that stands after an Arabic digit. Once it ran over nine million lines.
+
+**Tenth reading** (25 Dec 2026, the same reviewer, of those fixes and of that test). It laid 40,000 lines out by its own hand in the same order as the test does, and 780,000 random lines and 120,000 ordinary ones went through the reader. Word was asked about 54 lines and Excel about 36 cells for it, as pictures:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | A point after a number that goes along moves before it: `5.` between two gershayim is seen as `.5` | So in both; refused, also after a percent sign or an Arabic digit. The lasting test now looks at points too, and ran over nine million lines again |
+| 2 | important | U+202B and U+202C round a part of one word: a blank before `not`, and `able` after it, are seen as `not able` and were read as `notable` | So in both; refused |
+| 3 | question | Whether words round a bracket change places in a cell that goes from right to left | They do not, in either program; a test holds it |
+
+Limits it named: a comma alone between U+202B and U+202C before a number is seen after it, and a point at the end of one word that begins with a digit (`5kg.`) is seen before it in a cell that goes from right to left.
+
+**Eleventh reading** (25 Dec 2026, the same reviewer, short, of the tenth's fixes). On 12 million random lines nothing refused before is read now, and no ordinary line from the left is refused. One gap was left, minor: a point after such a number was let through when an Arabic separator stood by itself after a blank; closed with the line it proposed and a test. It also named a cost, now in `fixtures/w7/README.md`: an address in Hebrew or Arabic with a number and a comma, inside an English sentence, refuses the file, since a reader of English sees the comma before the number.
+
+**Decided by Silviu** (24 Dec 2026, each as recommended), in ADR-037 (6, 7, 8) and ADR-029:
+- Text of which only a part is in sight, and words an Excel formula gave, are read and marked; the words an Excel format adds are counted as not read.
+- Where Delego cannot know what a person sees without doing Word's or Excel's work, it refuses the file with its reason and place.
+- `libfuzzer-sys` is accepted for `apps/reader/fuzz/` too. It never ships.
+- 25 Dec 2026, as recommended: a page's number and a date in digits that a Word field gave are read and marked too.
+
+**Limits** (more in `fixtures/w7/README.md`):
+- Where text stands and how much of it is in sight is an estimate, and so are how many pages a section has and how high an equation, an `EQ` field or a shape is. A paragraph partly cut is read whole and marked, or left out whole.
+- Text covered by something else or in the colour of its ground is read. Where a turned text stands is worked out from the shape's angle.
+- How far down its page a box stands is not known when it is counted from a paragraph, or anchored in a cell or a frame. Then it is read, also when it is off the page.
+- In a text box that goes on in another, what may not fit refuses the file.
+
+**Status (25 Dec 2026).** Excel and Word are done. The PDF part comes after T10.2.
 
 ## T10.7 — Documents, from every way in
 
