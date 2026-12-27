@@ -157,7 +157,7 @@ fn sheet(word: &str) -> String {
 }
 
 fn read(file: &[u8]) -> Result<String, Why> {
-    match delego_reader::read(Format::Excel, file).expect("an answer") {
+    match delego_reader::read(Format::Excel, file) {
         said::Answer::Reading(reading) => Ok(reading.text),
         said::Answer::Refused(Refusal { why, .. }) => Err(why),
     }

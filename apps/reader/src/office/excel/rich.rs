@@ -2,6 +2,7 @@
 
 use super::styles::{Font, Palette};
 use crate::office::xml::{Space, Xml};
+use crate::raised::{Height, write_numbers};
 use crate::seen::Looks;
 use crate::symbols;
 use crate::{Read, refused};
@@ -34,47 +35,29 @@ pub struct Rich {
 impl Rich {
     /// A text with no looks of its own.
     pub fn plain(words: &str) -> Read<Rich> {
-        let mut rich = Rich::default();
-        rich.add(words, Font::default())?;
-        Ok(rich)
+        let mut runs = Runs::default();
+        runs.add(words, Font::default())?;
+        Ok(runs.rich())
     }
 
     /// Reads the element the reader stands in: a shared text, or one that stands in its cell. How
     /// a word is said, which Japanese files keep beside it, is not part of the text.
     pub fn read(xml: &mut Xml, palette: &Palette) -> Read<Rich> {
-        let mut rich = Rich::default();
+        let mut runs = Runs::default();
         while let Some(part) = xml.child()? {
             if part.is(Space::Sheet, "t") {
-                rich.add(&xml.words()?, Font::default())?;
+                runs.add(&xml.words()?, Font::default())?;
             } else if part.is(Space::Sheet, "r") {
-                rich.read_run(xml, palette)?;
+                runs.read(xml, palette)?;
             } else {
                 xml.skip()?;
             }
         }
-        Ok(rich)
+        Ok(runs.rich())
     }
 
-    fn read_run(&mut self, xml: &mut Xml, palette: &Palette) -> Read<()> {
-        let mut font = Font::default();
-        while let Some(part) = xml.child()? {
-            if part.is(Space::Sheet, "rPr") {
-                font = Font::read(xml, palette)?;
-            } else if part.is(Space::Sheet, "t") {
-                self.add(&xml.words()?, font)?;
-            } else {
-                xml.skip()?;
-            }
-        }
-        Ok(())
-    }
-
-    fn add(&mut self, words: &str, font: Font) -> Read<()> {
+    fn add(&mut self, words: String, font: Font) {
         self.long += words.len();
-        if self.long > MAX_TEXT {
-            return Err(refused(Why::TooLarge));
-        }
-        let words = unescaped(words);
         if !words.trim().is_empty() {
             self.own = self.own.with(font.looks(Looks::default()));
             self.takes_colour |= font.white.is_none();
@@ -92,7 +75,6 @@ impl Rich {
                 is_of_the_cell,
             }),
         }
-        Ok(())
     }
 
     pub fn looks(&self, of_the_cell: Looks) -> Looks {
@@ -124,6 +106,66 @@ impl Rich {
                     .runs
                     .iter()
                     .any(|run| run.text.chars().any(shows_only_there)))
+    }
+}
+
+/// The runs of a text as the file has them, each with its looks.
+#[derive(Default)]
+struct Runs {
+    runs: Vec<(String, Font)>,
+    long: usize,
+}
+
+impl Runs {
+    fn read(&mut self, xml: &mut Xml, palette: &Palette) -> Read<()> {
+        let mut font = Font::default();
+        while let Some(part) = xml.child()? {
+            if part.is(Space::Sheet, "rPr") {
+                font = Font::read(xml, palette)?;
+            } else if part.is(Space::Sheet, "t") {
+                self.add(&xml.words()?, font)?;
+            } else {
+                xml.skip()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, words: &str, font: Font) -> Read<()> {
+        self.long += words.len();
+        if self.long > MAX_TEXT {
+            return Err(refused(Why::TooLarge));
+        }
+        self.runs.push((unescaped(words), font));
+        Ok(())
+    }
+
+    fn rich(mut self) -> Rich {
+        self.write_numbers();
+        let mut rich = Rich::default();
+        for (words, font) in self.runs {
+            rich.add(words, font);
+        }
+        rich
+    }
+
+    /// Writes the numbers above and below the line as such. A number may stand in several runs.
+    fn write_numbers(&mut self) {
+        if self
+            .runs
+            .iter()
+            .all(|(_, font)| font.height == Height::Level)
+        {
+            return;
+        }
+        let runs = self.runs.iter();
+        let letters = runs.flat_map(|(words, font)| words.chars().map(|c| (c, font.height)));
+        let mut letters: Vec<(char, Height)> = letters.collect();
+        write_numbers(&mut letters);
+        let mut letters = letters.into_iter().map(|(letter, _)| letter);
+        for (words, _) in &mut self.runs {
+            *words = letters.by_ref().take(words.chars().count()).collect();
+        }
     }
 }
 

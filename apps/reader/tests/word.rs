@@ -109,7 +109,7 @@ impl Doc {
 }
 
 fn read(file: &[u8]) -> Got {
-    let said = delego_reader::read(Format::Word, file).expect("an answer");
+    let said = delego_reader::read(Format::Word, file);
     let reading = match check(Format::Word, &said.to_bytes()) {
         Ok(Answer::Reading(reading)) => reading,
         Ok(Answer::Refused(refusal)) => return Err(refusal),
@@ -608,6 +608,66 @@ fn q29_letters_squeezed_into_a_width_are_marked() {
     assert_eq!(
         marks,
         [true, true, false, false, true, false, true, false, false]
+    );
+}
+
+/// A raised number is another number: ten to the sixth is no hundred and six.
+#[test]
+fn q29_a_raised_or_lowered_number_beside_another_is_said_to_be_one() {
+    let align = |way: &str| format!(r#"<w:vertAlign w:val="{way}"/>"#);
+    let (up, down) = (align("superscript"), align("subscript"));
+    let line = |runs: &[(&str, &str)]| {
+        let runs = runs.iter().map(|(look, text)| run(look, text));
+        para("", &runs.collect::<String>())
+    };
+    let styles = style(
+        "character",
+        "Up",
+        r#"<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>"#,
+    );
+    let body = [
+        line(&[("", "10"), (&up, "6"), ("", " EUR")]),
+        line(&[("", "5·10"), (&up, "-"), (&up, "3")]),
+        line(&[("", "10"), (&down, "2")]),
+        line(&[("", "m"), (&up, "2"), ("", "5")]),
+        line(&[("", "10"), (r#"<w:rStyle w:val="Up"/>"#, "7")]),
+        line(&[("", "10"), (r#"<w:position w:val="8"/>"#, "8")]),
+        line(&[("", "10\u{200B}"), (&up, "9")]),
+        // Beside letters, or with a blank between them, it is read as it always is.
+        line(&[("", "25 m"), (&up, "2")]),
+        line(&[("", "10"), (&up, "th")]),
+        line(&[("", "10"), (&up, " 6")]),
+        // On the line, or hardly off it.
+        line(&[("", "10"), (&(up.clone() + &align("baseline")), "6")]),
+        line(&[
+            ("", "10"),
+            (
+                r#"<w:rStyle w:val="Up"/><w:vertAlign w:val="baseline"/>"#,
+                "6",
+            ),
+        ]),
+        line(&[("", "10"), (r#"<w:position w:val="2"/>"#, "6")]),
+    ]
+    .concat();
+    let got = doc(body).styles(&styles).read().expect("read");
+    let texts: Vec<_> = got.parts.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "10⁶ EUR",
+            "5·10⁻³",
+            "10₂",
+            "m²5",
+            "10⁷",
+            "10⁸",
+            "10⁹",
+            "25 m2",
+            "10th",
+            "10 6",
+            "106",
+            "106",
+            "106",
+        ]
     );
 }
 
@@ -8717,7 +8777,7 @@ fn q30_every_element_may_stand_as_deep_as_the_limit() {
         let file = doc(nested(count)).archive();
         let deepest = small.spawn(move || delego_reader::read(Format::Word, &file));
         let deepest = deepest.expect("a thread").join().expect("no panic");
-        let is_read = matches!(deepest, Some(said::Answer::Reading(_)));
+        let is_read = matches!(deepest, said::Answer::Reading(_));
         assert!(is_read, "{open} {count} times: {deepest:?}");
         assert_refused(&doc(nested(count + 1)), Why::TooLarge);
     }

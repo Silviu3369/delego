@@ -11,22 +11,23 @@ mod colour;
 mod gathered;
 mod office;
 mod order;
+mod pdf;
+mod raised;
 mod seen;
 mod symbols;
 
 use delego_domain::reading::{At, Format, Refusal, Why, said};
 
-/// Reads a file. `None` while the reader does not know its format (a PDF, T10.6's last part).
-pub fn read(format: Format, file: &[u8]) -> Option<said::Answer> {
-    let read = match format {
-        Format::Pdf if file.starts_with(b"%PDF-") => return None,
-        Format::Pdf => Err(refused(Why::NotItsFormat)),
-        Format::Word | Format::Excel => with_room(|| office::read(format, file)),
-    };
-    Some(match read {
+/// Reads a file.
+pub fn read(format: Format, file: &[u8]) -> said::Answer {
+    let read = with_room(|| match format {
+        Format::Pdf => pdf::read(file),
+        Format::Word | Format::Excel => office::read(format, file),
+    });
+    match read {
         Ok(reading) => said::Answer::Reading(reading),
         Err(refusal) => said::Answer::Refused(refusal),
-    })
+    }
 }
 
 /// How much room the functions that call one another have, in bytes. An element in another is read
@@ -66,13 +67,13 @@ mod tests {
 
     #[test]
     fn a_file_that_does_not_begin_as_its_format_is_not_its_format() {
-        let not_its_format = Some(said::Answer::Refused(refused(Why::NotItsFormat)));
+        let not_its_format = said::Answer::Refused(refused(Why::NotItsFormat));
         assert_eq!(read(Format::Pdf, b"PK\x03\x04"), not_its_format);
         assert_eq!(read(Format::Word, b"\xD0\xCF\x11\xE0"), not_its_format);
         assert_eq!(read(Format::Word, b"%PDF-1.7"), not_its_format);
         assert_eq!(read(Format::Excel, b""), not_its_format);
-        assert_eq!(read(Format::Pdf, b"%PDF-1.7"), None);
-        let damaged = Some(said::Answer::Refused(refused(Why::Damaged)));
+        let damaged = said::Answer::Refused(refused(Why::Damaged));
+        assert_eq!(read(Format::Pdf, b"%PDF-1.7"), damaged);
         assert_eq!(read(Format::Excel, b"PK\x03\x04"), damaged);
     }
 }

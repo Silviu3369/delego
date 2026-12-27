@@ -134,7 +134,7 @@ As at M9's (T9.2):
 
 Done when: `docs/dependencies.md` records it and `cargo deny check` and `cargo audit` pass.
 
-**Status (25 Dec 2026).** Done, right after T10.6's first part.
+**Status (25 Dec 2026).** Done, right after T10.6's first part: commit 0c0f690, Windows CI run 51838410576 green.
 - `docs/dependencies.md` ("M10's milestone update") has every version, its date, what was held and why. Tauri's own crates and CLI are the one exception to the two weeks. Two crates need their licence exception for a newer version (ADR-029). Both were decided by Silviu on 25 Dec 2026.
 - Tauri's NSIS template was taken again, with Delego's one change; `ci/package.sh` fits the new CLI and refuses another NSIS on the computer's `PATH`.
 - **Found on the way:** the MCP library logged a tool server's messages and instructions whole, so they reached Delego's local log files, against `security.md` §13. Its newer version leaves the messages out. Delego's logs now keep only the lines of Delego's own code. The test (`what_a_tool_server_says_beside_its_answers_is_not_logged`) failed before.
@@ -301,7 +301,7 @@ Done when: `q29_*` for the readings and `q30_*` for the hostile files pass, with
 - **Compared with Word** on 3,899 paragraphs laid out at random and 233 at an edge, each in a colour of its own. Of the 3,200 with about half or more in sight Delego reads 98.2%. Of the 700 with less it leaves out 645, marks 9 and reads 46, most of them with a third or more in sight.
 - **Compared with Excel** on 361 small workbooks, 281 of them about the vocabularies: each cell's text is the one Excel shows, or the same value as Delego writes it (`2026-12-23` for 46379, `5` for `5.00`), or left out where Excel names it and nobody can reach it (behind a frozen pane, in a row under a point high), or the file is refused where Delego cannot know. 155 more were made to ask about one thing each: letters shrunk to fit, windows that are hidden, what a cell names, and errors.
 - **Rules broken on purpose:** 580 chosen at random after the review, one at a time; 37 did not compile. The tests noticed 413 and not 130, and tests were written for those that matter. 46 are still unnoticed, each looked at: a value that is replaced before it is used, a comparison at a boundary that comes out the same, an estimate that stays within its tolerance, or a limit far above any test. After the third reading's fixes, 55 more in the files that changed: 40 of the 50 that compiled were noticed, four have a test since, and six are of those same kinds. After the fixes of the fourth and the fifth reading and of what followed, 285 more: 216 of the 266 that compiled were noticed, counting five that never ended. Of the 50 that were not, 24 have a test since, six stood in code written anew with tests, and 20 are of those same kinds. After the sixth's, 121 more in the lines that changed: 102 of the 119 that compiled were noticed; of the 17 that were not, 14 have a test since, two stood in code taken out, and one comes out the same. The 23 in what was written after that were all noticed. After the seventh's, 147 more in the lines that changed: 131 of the 138 that compiled were noticed; of the seven that were not, five have a test since and two stood in code taken out. After the eighth's, 48 more: 44 of the 47 that compiled were noticed; two of the others have a test since, and one changed nothing and is gone. After the ninth's, 90: 82 of the 85 that compiled were noticed, two of the others have a test since, and one changed nothing and is gone. After the tenth's, all 15.
-- **Heavy files** made to cost the most (a million paragraphs, 100,000 rules of a sheet over the same cells, tables in tables, 250 MB unpacked from 200 kB): 81 files, each ends within 10.4 s and 340 MB, read or refused, four at once on this computer. The reader has 30 s and 512 MB.
+- **Heavy files** made to cost the most (a million paragraphs, 100,000 rules of a sheet over the same cells, tables in tables, 250 MB unpacked from 200 kB): 81 files, each ends within 12 s and 340 MB, read or refused, four at once on this computer. The reader has 30 s and 512 MB.
 
 **Found while checking the fixes**, each with a test now:
 - A table's row longer than about two pages was taken to be below its page, and left out. Word was asked what goes on to the next page and what does not.
@@ -519,7 +519,376 @@ Limits it named: a comma alone between U+202B and U+202C before a number is seen
 - How far down its page a box stands is not known when it is counted from a paragraph, or anchored in a cell or a frame. Then it is read, also when it is off the page.
 - In a text box that goes on in another, what may not fit refuses the file.
 
-**Status (25 Dec 2026).** Excel and Word are done. The PDF part comes after T10.2.
+**Status (25 Dec 2026).** Excel and Word are done: commit 54886fc, Windows CI run 51830541185 green. The PDF part comes after T10.2.
+
+### T10.6 record: PDF
+
+**What was built** (`apps/reader/src/pdf`): the reader reads PDFs with `hayro-interpret` 0.10, pinned exactly, with its standard fonts. It and the 29 packages it brings are in `docs/dependencies.md`, each at least two weeks old and inside the licence allow-list.
+- **Read twice.** Delego's own code goes through the file's objects and each page's instructions, repairs nothing and lists the texts the page must show. The library draws the page. Only when it draws exactly those texts are they read; otherwise the file is refused. So the library cannot pass over in silence what it does not understand.
+- **What is in sight** is worked out from what the library draws: a letter is looked at where it has ink, in nine places that are always the same and in 23 that come from chance at each reading, each in an equal part of its ink. What is drawn after it (pictures, shapes, lines, other letters) hides them together. Where the two say opposite things, or where programs draw differently and that could decide it, the file is refused.
+- **Words, lines and parts** are put together from where the letters stand, as a PDF has none of them.
+- **Where Delego cannot know what a person sees, it refuses the file** with the page: a script that runs as the file opens, a gradient over letters, a field without a drawing, letters on one another.
+- **Numbers above and below their line** are written as such beside another digit (`10⁶`, `10₂`), in Word and Excel files too: read as plain digits, ten to the sixth was a hundred and six in all three.
+
+**How it is known:**
+- W7's 13 PDFs give exactly their text, places, marks and counts; its PDFs to refuse are refused with their reasons, and its odd, damaged and hostile ones, built by code, end as they must.
+- Five tables with several lines in a cell, printed by Edge, Word and Excel (`fixtures/w7/tables`, added after the sixth reading), give each cell in one piece.
+- 163 tests on small files say what a PDF shows and hides (`tests/pdf.rs`, `tests/pdf_seen.rs`), and what must be refused because programs stop drawing there (`tests/pdf_whole.rs`).
+- A page with colours that go over into one another, printed by Edge (`fixtures/w7/colours`, added after the thirteenth reading), gives its 14 lines without a mark.
+- **Against Windows' own drawing:** random pages of letters, shapes, lines, pictures, veils and turned things, drawn by Windows and read by Delego. Of 3,200 pages seven differed, each with a letter about half in sight, where how much counts is an estimate (ADR-037, 7). After the second reading 3,900 more, now with groups, repeated veils, colours that darken and fine dashes: what they showed is below, and in the last 1,900 three differed, again about half in sight.
+- **Against Edge and Windows at once:** about 2,500 small pages, each with one thing in it that may be right or wrong, asked of both and of the reader (after the twelfth and thirteenth readings), and 51 real colour profiles.
+- **Against Edge:** 83 pages, each with things web pages do (invoices with dotted leaders, cards with shadows, forms, highlighted text, columns), and every pair of 79 signs in 272 installed font families, upright, bold and leaning. Two faults came out of the pairs, below. What is left is in decorative fonts, and named in `fixtures/w7/README.md`.
+- **Against Word and Excel:** seven files they exported, with boxes to tick, tables, text boxes, turned words, charts and a watermark: none refused, and what a person sees is read. `####` in a narrow Excel column is read as `####`.
+- **Against Xpdf's `pdftotext`:** four manuals installed on the computer, 647,000 words. What differs is how a cut word and a row of dots are written. None of them is in the repository.
+- **The same each time:** the places a letter is looked at come from chance, so 950 files were read five times each, and 214 of them, with shadows, lines and veils, forty times more. Each file gave one answer. Of the version that the fourth reading saw, 5 of 74 did not.
+- **Heavy files:** 97 small PDFs that unpack or repeat to much. Each is read, or refused with its reason, with at most 348 MB of memory; the slowest, 2,000 pages that each draw forms, takes 26 to 27 seconds alone. When its time is up a file is refused, never read in part. The reader may take 30 seconds and 512 MB. Measured again after the last fixes, for one of them had made three million kept states cost 1,071 MB; how many may be kept has a limit now.
+- **Fuzzed:** the target `pdf` for 15 minutes in three processes each on the code after the fourth reading's fixes (21,000 files made from W7's), after the twenty-third's and the twenty-fourth's (26,800 and 29,900) and on the finished code (25,800): no crash, no hang, no answer that breaks its own rules. The target `office` for 10 minutes in two, for what changed there.
+- **Broken on purpose:** 245 rules changed one at a time, 175 before the third reading and 70 of those that the fourth reading's fixes changed. The tests noticed 132, 30 did not build, and 83 passed unnoticed. Most of these only move the exact edge of a comparison; for each that changes what is read or refused there is a test now. After later readings about 1,290 more, of the rules that each fix had changed: 851 noticed, 127 did not build, 8 ran too long, and 300 passed unnoticed, again mostly the exact edge of a comparison. Tests were added for those that change what is read.
+
+**What the measuring found**, each fixed with a test:
+- Fonts for code (Cascadia, Fira, JetBrains) draw `!=` or `||` as an empty shape and one shape over both rooms. The empty one was lost, or took the name of another sign. It is taken for seen where its neighbour's shape goes over its room, and which sign it is the file says beside it (`/ActualText`).
+- One font (Gabriola) has the same shape for `ft` and `st`. There too the file's word is heard, for as many letters as the shape has.
+- In fonts that lean, and wherever a program sets signs closer together, one letter's shape stands partly over the next one's. Two letters are on one another only when neither ends before the other one's middle.
+- **One white veil over a line was counted twice** for letters on a border of the grid they are looked up in: nine tenths white over "Do NOT approve it." gave "o app ove t.". A thing drawn over a letter now counts once for each point. This came with the third fix below, and Windows' own drawing showed it.
+- **Dark text on a ground darkened by a colour that multiplies** was counted as hidden, though a person can still read it. Now a letter is out of sight when hardly any of its difference from the ground is left, in sight when three tenths are, and between the two the file is refused.
+
+**Independent review** (25 Dec 2026, an agent that did not write the code, `docs/review/security-review.md`). Verdict: not ready. It made 19 findings on small files it wrote and compared with Edge; in its words, shortened:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | A full stop, `_` or `…` set close to the letter beside it is dropped in silence: "Dose 7.5 mg" is read "Dose 75 mg", also from ordinary web pages printed by Edge. A comma there refuses the file | Letters are compared by their shapes, not by their rooms. Checked on every pair of 79 signs in 272 fonts |
+| 2 | critical | A drawn font (Type3) is never asked whether its shapes show anything: a "NOT" drawn as a blank is lost, and a letter that draws nothing is read | Its shapes are asked like any other font's. A blank that draws something refuses the file |
+| 3 | critical | The number of pages the file says (`/Count`) is ignored, so pages nobody sees are read, and later pages are cited under a wrong number | Refused unless every list counts right |
+| 4 | critical | Letters never cover anything: a large ■ over a line hides it from a person only | They cover by their shapes |
+| 5 | critical | Notes and fields without a drawing of their own, which programs draw themselves, are passed over: words below them are read, and a button's caption is lost | Where such a drawing may touch letters, or show words, the file is refused |
+| 6 | critical | A gradient is taken to cover all it is given room for | Letters under one, or filled with one, refuse the file |
+| 7 | critical | A state kept inside a text (`q` between `BT` and `ET`) moves words in Edge otherwise than in the library | Refused, as the format does not allow it |
+| 8 | critical | A photograph between instructions ends at the first ` EI ` in it, so words can be hidden in its data | Its end is found from its own parts. One in a fax's way is refused |
+| 9 | important | Wide lines that hide text are taken for harmless: one dash, or a line drawn wide in one direction | Lines hide by the shape they really have |
+| 10 | important | Covers never add up: two veils, or many thin lines, hide a line that is read | What comes through is multiplied; below a tenth a point is out of sight |
+| 11 | important | What runs as the file opens is never looked at, and may change or hide what is seen | Refused, unless all it does is to print, to say something, or to go somewhere |
+| 12 | important | A letter list that contradicts a standard font's own encoding is believed | Refused; one code gives at most 8 letters |
+| 13 | important | `10⁶` is read as "106" | Written as raised or lowered beside another digit; in Word and Excel files too, where nobody had looked |
+| 14 | minor | Small files that double with each step run past 30 seconds | Steps, forms and functions are counted; each ends, read or refused |
+| 15 | minor | Codes without a letter are given no room, though Edge gives them one: "10 00" is read "1000" | They keep what is beside them apart |
+| 16 | minor | A layer switched off that the file does not list is shown by Edge | Refused |
+| 17 | minor | Fractions set one above the other refuse the file, and nothing says so | Named in `fixtures/w7/README.md` |
+| 18 | minor | Eight rules have no test | `tests/pdf_seen.rs` |
+| 19 | minor | One long function and one field with three meanings, which led to the second finding | Taken apart |
+
+**Tests of mine that had it wrong**, changed because a finding showed what a person sees: a font outside the file whose list contradicts its encoding was read, and is refused; a "photograph" of bytes that are none was passed over, and is damaged; two cases of dashed lines moved to where the dashes really are.
+
+**The second reading** (26 Dec 2026, the same reviewer, on the fixes). Verdict: not ready. The 19 were closed, but for what the fixes themselves had made or left, 11 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | The points of amounts drawn apart from their digits are taken for a line to write on, and dropped: "Dose 7.5 mg" is "Dose 75 mg" again | Points are such a line only where three stand evenly in a row, and only one that a letter really stands on gives way |
+| 2 | critical | Letters that draw nothing are read when a line's shape goes over their room | One such sign, or up to four, count only as parts of a sign drawn beside them, inside its room |
+| 3 | critical | A group that takes away what is below it (`/K`) hides letters that are read | The file is refused |
+| 4 | critical | A script that only writes a format is allowed on lists too, whose looks programs draw anew | Allowed on text fields only |
+| 5 | important | One thing drawn in several pieces, or a group, is counted several times, so words in sight are lost | A group is laid once; two pieces of one thing over a point are a doubt, and refuse where it matters |
+| 6 | important | Fine dashes, and colours that multiply, never add up | Added up; where nobody can know, refused |
+| 7 | important | A letter as faint as white is not marked | Marked as white |
+| 8 | important | A note without a drawing is looked for only at its `/Rect`, not where it says it draws | At all places it names, with its border |
+| 9 | important | The nine points are known, so a small file can cover just the other parts of a letter | Nine more, strewn by the file's own bytes (not enough: see the third reading) |
+| 10 | minor | Words of a font that leans are joined ("of just" is "ofjust") | Only signs, never letters, are kept with their neighbour across a gap |
+| 11 | minor | A tick drawn a little below its box is lost | A tick is on its box by its room; where it is not clear, refused |
+
+**The third reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. Seven of the 11 were closed; four were closed for the files given and open for others of their kind. 9 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | Points of amounts are still dropped, where points nobody sees stand beside them, or where a number's own points are set closer: "Version 1.1.1.1" is "Version 1111" | Only points in sight make a line to write on; one between two letters gives way only beside a letter that stands on another. A number of two or more digits on such dots refuses the file |
+| 2 | critical | One line of fine dashes that goes back over itself fills its own gaps, and the words below it are read | Each stretch of such a line counts by itself; where two cross a letter, the file is refused |
+| 3 | critical | Letters that draw nothing are read beside each short line, four for one | Only signs, as wide as the one drawn; anything else refuses the file, but for more of the same letter (`www`) |
+| 4 | critical | The strewn points can be aimed at: a program tries numbers in a file until they fall right | They come from chance at each reading, and are spread evenly, so that ordinary covers never make the two disagree: 30,000 lines and boxes, none did |
+| 5 | critical | Thin signs drawn twice, for a shadow or to make them bold, are read as two: "Totall 1..250,,00" | A copy is known by the letters around it, which stand as far from theirs. One that nothing tells refuses the file |
+| 6 | important | In a group that darkens, what is drawn last covers what the group drew before; it was multiplied, so words in sight were lost | Laid over it as a person sees it |
+| 7 | important | Lines without width are a dot wide on a screen, and many of them hide a line that is read | They hide as much there; where only that hides a letter, the file is refused |
+| 8 | important | Words struck out, with hyphens, sometimes refuse the file | Follows from the evenly spread points |
+| 9 | minor | Two numbers in cells without room beside them are one; many hardly dark colours add up to black by rounding | The first is a limit, named in `fixtures/w7/README.md`; the second is counted finely enough |
+
+**The fourth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. Of the 9, five were closed; four were open for others of their kind. 11 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | A shadow that stands a little further off doubles thin letters: "Biillll IIIIII:: 11..250,,00" | A copy is known by its own shape and by the letters around it, however far the shadow stands. 126 pages with shadows, printed by Edge, read exactly |
+| 2 | critical | What nobody knows about a point counted only for the nine fixed ones, so a cover that is in doubt on the others left the letter read | It counts for all: a letter is seen, or not seen, only when no doubt can change it |
+| 3 | critical | A letter was looked at all over its box, so a cover that hides only its ink (bars over the strokes of `II`) left it read | It is looked at where it has ink, in parts of equal ink. What has its own colour is held against its whole room, where it hides it by filling the gaps |
+| 4 | critical | Programs fill whole dots of a screen for what is thinner than one: pictures, cuts and boxes without width hide a line that is read | They hide as much there as a line without width; where only that hides a letter, the file is refused |
+| 5 | critical | A real letter is dropped as a copy because of letters far away on its line | Only neighbours tell a copy |
+| 6 | critical | A real point beside `$`, `B` or `v` is taken for a dot of a line to write on: "$.15" is "$15" | A point beside a digit is never dropped: it stays, or the file is refused |
+| 7 | important | Coarse dashes hide text a person sees, where the line is thin | A dash hides where it is, whatever the line's width |
+| 8 | important | Words typed on a line of dots are refused | Read; a dot that is written on is not asked about |
+| 9 | important | Many cuts as far from one another as the points get through by chance | The points are strewn inside parts of equal ink, no two readings alike, and cuts thinner than a dot are in doubt |
+| 10 | minor | Text set close in narrow fonts is refused | Read, as long as each letter goes on by most of its own width |
+| 11 | minor | A test took every `-` away before it compared | It compares whole lines, with every hyphen, and struck text keeps them |
+
+While fixing these I found one more: two white pieces, each over half of a letter that is drawn as a shape, took it away unseen. White pieces are added up now.
+
+**The fifth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. Of the 11, seven were closed, also for others of their kind. 9 findings, of which only the eighth came with the fixes:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | A letter of which a small part is covered is read as whole, though it looks like another one: a white box on each 8 of "Pay 8800 EUR" shows "Pay 3300 EUR" | Read, and marked `PARTLY`: Delego knows that a part is out of sight, not what a person takes the rest for. A line through or below the text takes nothing away |
+| 2 | critical | A point in sight between two letters is dropped where the letters beside it lie on points too: "acmer.eu" is "acmereu" | The file is refused, unless three dots of the same row stand free beside the word; text on such a row is marked `PARTLY` |
+| 3 | critical | Thin boxes inside a drawn letter (Type3) hide more on a screen than the reader thinks | They may hide as much as thin boxes do elsewhere: where only that hides a letter, the file is refused |
+| 4 | critical | The same letters drawn again in the colour of their ground hide the first ones, and count as a harmless copy | A map of the page says which colour stands where. Letters in the colour of their ground are marked `WHITE`, and are no copy of others |
+| 5 | critical | A dark ground made of thin lines, of letters or of light layers is not noticed, so a black line hides a yellow minus and "-5" is still read | The same map: a line is seen itself only where it stands out from what is below it. Where nothing is known of the ground, it hides |
+| 6 | critical | Two real letters become one because of a doubled neighbour that nobody sees: "Class II" is "Class Im" | Only neighbours that a person sees tell a copy |
+| 7 | critical | Some shadows still change a text: "..." is "....", "to Hl. 1l" is "to Hl..1l" | One wide letter that surely stands twice tells the step for all around it. A word of narrow letters only, with a shadow beside it, refuses the file |
+| 8 | important | Ordinary pages with words in code are refused, as the ground of one line comes close to the underscores of the line above | Where the doubt comes only from the edge of one box, the text is read and marked. Of 72 such pages 9 are refused, where 21 were; of 64 with a highlighted paragraph 5, where 27 were |
+| 9 | minor | Text with a blurred shadow is marked `PARTLY` | It is not any more: a letter's own faint copies take nothing of it away |
+
+The reviewer adds that with two limits written down (a font of the file may draw other letters than it names, and text in the colour of its ground is read) no agent should rely on this reader alone for a stranger's file. Delego does not: whatever stands in such a file is untrusted (ADR-037, 10).
+
+While measuring these fixes I found three more: text filled and lined in one colour was marked white, for it stood on itself (seen in a real manual); a hyphen or `=` struck by a line no longer than itself was lost; and a small file could make the library keep 880 MB of a surface of triangles, which has a limit now.
+
+**The sixth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. The nine were closed or, for two, much better. 6 findings; the first two are about ordinary tables, and were there since the first version:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | In a table whose cells have several lines, the lines of neighbouring cells are mixed into one another: 103 of 216 cells of a plain web table, all of them where the text is justified | What is drawn beside a line is read with it only when it goes on from the letter before; otherwise it is a line of its own. Each cell is in one piece, for three programs |
+| 2 | critical | Numbers of neighbouring cells without room between them become one: "Bolts 7 500 30" is "Bolts750030" | A drawn line between two cells is a tab, also one of dots or dashes, and so is a gap between two numbers that were written apart |
+| 3 | important | A file of W7 is marked `PARTLY` at some readings and not at others, so a test fails 5 times of 40 | What a letter lacks by a hair at its edge does not mark it. W7's PDFs, 40 readings each: always the same answer |
+| 4 | critical | A thin line through letters excuses what something else covers there | Not where the other thing hides more than half of what is there |
+| 5 | minor | A page of many windows takes 32 seconds of processor time to be refused | What each window costs is counted: 5.5 seconds |
+| 6 | minor | Three sentences in the README are not exact | Corrected |
+
+What no reading of this kind can close, in the reviewer's words: a font whose shapes are others than its names say, words drawn as shapes, and text in the colour of a picture or a gradient behind it. So the README and `docs/security.md` say it plainly: Delego finds text hidden in the usual ways; it cannot prove that a PDF made to deceive looks the way it is read; before a decision rests on a stranger's PDF, look at the page itself.
+
+While fixing these I found more, each fixed with a test:
+- a page as large as a country ended the reader without a reason (the fuzzing found it);
+- small files whose one drawing, one line, one window or one letter has very many corners took from 1 to 7.7 GB. The containment ended them safely, but without a reason a person could read. Each has a limit now, and refuses with the page, or is read;
+- the first form of the second fix parted words that are written over upright lines ("P\tay\t880\t0"). A line parts only what was written apart.
+
+One test of mine changed with these: an upright line drawn over the point of "7.5" may now also be read as a tab beside the point. The digits stay apart, and the mark is still asked for.
+
+**The seventh reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. The six were closed or, for the second, better. 6 findings, all about numbers and words in tables and all fixed:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | Numbers of neighbouring cells without lines still become one where a program draws each digit by itself, at sizes that are no whole number of dots: 108 of about 340 pairs | A digit is of another number when it stands further from the one before than the nearest digits of its row do, whatever text they are in. 0 of 340 |
+| 2 | important | A raised number a little apart from its number is cut from it: "19 99" for `19⁹⁹` | Digits at two heights are never two numbers |
+| 3 | important | An upright line parts a number that is set wide over it, also a line that nobody sees | A line parts only what is also further apart than what stands beside it, and only a line that changes the page |
+| 4 | important | `10⁶` on many web pages is drawn after its sentence, and was read far from it | A small number right after a letter, over no other, joins its line |
+| 5 | minor | Cells without lines and hardly any room are still mixed at times | 2 of about 3,500; named in `fixtures/w7/README.md` |
+| 6 | minor | README sentences; `Bolts7`; two files that take 650 to 730 MB | Corrected; `Bolts 7`; refused with 300 MB |
+
+Afterwards 56 more pages, made by Word and Excel with seven fonts in four sizes: of 280 rows of numbers four were read joined, all in the one table whose cells touch, as they look; every paragraph was read as written but for three whose letters are set 1.5 points apart, which are read with blanks between them (named in the README).
+
+**The eighth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: "not ready, but close". 6 findings, again about numbers, all fixed:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | Many fonts set two `1` nearer to one another than other digits, so `4711`, `2011` or `FP11` set a little wide fall apart | Counted as wide as other digits, and how wide a number is set is also told by the rest of its line. Tried with five lines of numbers at seven sizes and spacings in 272 fonts: seven of these still part some numbers, in lines of nothing but numbers set wide (named in the README) |
+| 2 | critical | Of a raised number that is drawn later only the first digits are taken: `7² kg` for `7²·⁵ kg` | All of it is, with its point or stroke |
+| 3 | critical | Another raised sign earlier in the line, as in `1st` or a source's number, takes the next power away from its number | A raised number is looked for beside its number first |
+| 4 | important | A large word with two small lines beside it, as in the head of an invoice, refuses the file | The two small lines are read after the word. Of 300 such heads, made at random and printed by Edge, 20 were refused before and 2 are now |
+| 5 | minor | The second line of a caption is pulled to a large number beside it | Not when it is as small as that |
+| 6 | minor | Two sentences missing in the README | Written |
+
+**The ninth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. The six were closed, but two of the new rules changed numbers that the reader had read right before. 5 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | A number in a row below a heading is moved into the heading, where it comes to stand right below a letter's end: "Paid 500" over "sent 941 EUR" is "Paid 500₉₄₁ EUR" | A row goes on in itself. Signs taken for a raised number are given back where the text goes on below other letters |
+| 2 | critical | Beside a row of ticks or marks two numbers become one ("12 250"): how wide such a line is set was taken from the gaps between its cells | That may count by no more than fonts really move digits. Of 1,075 pairs in tables of ticks 185 were joined; none is now |
+| 3 | important | Two small lines beside a large word still refuse the file when large text follows | Read. Of 120 pages with such groups 62 were refused before the eighth reading's fixes, and 8 are now |
+| 4 | minor | In very tight cells the blank between a number and a word is lost more often | As before |
+| 5 | minor | A fraction without its line is not always refused: `Dose 25` with a small 10 over a 5 is "25¹50" | Two signs of one size, one above the other, refuse the file. A fraction set as a formula may still be read in two parts; named in the README |
+
+**The tenth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. The five were closed. 3 findings, one of them in every version so far:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | A raised number leaves its word for the end of another row that stands about as high as it: `Rent 19⁵⁰` beside a cell of two lines that ends in `EUR 12⁹⁹` is `Rent 19⁵⁰`, `99` and `EUR 12`. After an index and a power side by side every later raised number of the line is lost (new with the last fixes) | Only letters of about one size are a row. In the reviewer's 60 pages of five such numbers each, 2 stand wrong, and 164 did |
+| 2 | critical | A letter of which the font says that it is a control sign is read as a blank, with nothing said of it: `Do not pay` as `Do      pay` (in every version so far) | A shape that is seen and of which its font says a blank or a control sign refuses the file. About 26,000 signs were tried as what a font may say: none makes a drawn letter vanish any more |
+| 3 | minor | The README says less than what is read of fractions of words, and of a number or a sign above a small word | Said |
+
+Behind finding 2 stood an ordinary case. Some fonts draw a capital and its accent as two signs, and the file names only the letter: `Îmi` in Cambria printed by Edge was read as `I mi`, and a Word document with such a word was refused whole. Both are read now.
+
+**The eleventh reading** (26 Dec 2026, the same reviewer). It was also asked to look beyond the last fixes for every way in which something seen could be missing without a word. Verdict: not ready. The three of the tenth were closed. 6 findings, all but one in every version so far:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | The words of a note with the mark "invisible" are read, though Edge does not show them | Programs differ in which notes they show so. One that has a drawing refuses the file |
+| 2 | critical | A letter that the library does not find in a font of an unusual build, or cannot draw, is read as a blank, with nothing said of it. Other programs draw it | A sign of which nothing says what it is refuses the file, also when nothing seems to be drawn for it; and so does one that the font does not have where a list calls it a blank |
+| 3 | critical | A list that says of a letter a blank and an unseen sign hides it (what was left of the tenth reading's finding 2) | Such a text is no letter, and refuses the file as a blank does |
+| 4 | critical | Fields that a program draws by itself and that the reader passed over: a list to choose from, a choice without its word, an empty drawing, a file that asks for new drawings | They refuse the file |
+| 5 | critical, rare | `10⁷` is read as `107` in 12 of 720 cells of a table at line height 1: Edge writes one size as two numbers that differ in the seventh digit, and the line moved up to the "larger" word | A letter counts as larger from a thousandth on |
+| 6 | minor | An accent that its font does not name may be a whole word two lines away; one rule for rows of numbers | Bounded to how large and how far off accents are; the reviewer's rule. In the 64 pages of five raised numbers each, 0 stand wrong now and none is refused |
+
+While these were compared, one more came up: a word beside a cell of a table was parted after its first letter (`Y`, `ard`) where the next letter stands far under it. It is one word now.
+
+**The twelfth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. The six were closed. 3 findings, all in every version so far:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | After an instruction that a program cannot carry out (`/C cs` with a colour space that is none) Edge and Windows stop drawing the page, and the reader reads on: "Do not", which everybody sees, becomes "Do not pay 500 EUR" | Nothing is taken any more but what the format describes: every instruction's numbers, colour spaces, functions, colour profiles, states, masks, patterns, shadings, small pictures and what a page and a form say of themselves (`whole.rs`, `spaces.rs`, `functions.rs`, `program.rs`, `profiles.rs`). A page of anything else is refused |
+| 2 | critical | A note's drawing that no program shows is read: drawings for its states where its kind has one, a field that does not say its kind, a box to tick with one drawing | They refuse the file. So do the other cases in which only one of the programs draws a note |
+| 3 | critical by the rule, small | The name of a push button that a program writes itself, where the file asks for that and the button's own drawing shows no letters | Refused |
+
+For the first finding Edge, Windows and the reader were asked at once what about 2,000 small pages show, each with one thing in it that may be right or wrong. No page is left that is read and that one of the two does not show. The two do not stop at the same faults: whole numbers written with a point stop Windows, a second `Q` too many stops Edge. While these were compared one more fault came up. The PDF library does not know that a page may say what it means by plain grey (`DefaultGray`), nor does it take an odd colour profile as programs do, so black could be white with no mark. Both refuse the file, and the 51 colour profiles found in this computer's pictures are read in black and white as both programs show them.
+
+**The thirteenth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready. The twelfth's three were closed on their own files. 11 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical | The form of a mask was not looked at: without a frame, or with a matrix that is none, both programs stop there | A mask's form must have what the programs want of it |
+| 2 | critical | A function of several parts whose first part has no room (a bound at the start of what it takes): both programs show white, the reader said black | Every part that a colour touches is gone through. Where they differ, nobody knows the colour, and the file is refused |
+| 3 | critical | A part for later formats inside another one (`BX BX`) stops Windows | Refused |
+| 4 | critical | The small programs that mix a colour: numbers that Edge or Windows cannot keep stop them, and right at a bound one shows black and another white, for some keep a number in four bytes and others in eight | Each number is now a span of all that any program could have for it. A colour whose span is wide is no colour anyone knows, and refuses the file |
+| 5 | critical | A colour profile much darker than real ones makes a light ground black in Edge, under black words | Profiles are held between two bounds, set by the real ones. Greys and lights that a page measures itself too |
+| 6 | important, new with the last fixes | 19 of 65 ordinary web pages printed by Edge were refused: those with see-through, repeating or round colours that go over into one another | Both answers of each comparison are followed. All but one are read again (a round one that repeats around a point beside its middle), and such a page is a fixture now (`fixtures/w7/colours/`) |
+| 7 | minor | Letters and drawings larger than a program can reckon with stop Edge | Refused |
+| 8 | minor | A tile that repeats a hundred thousand times over a page is still not drawn in Edge after seven seconds | Kept: it comes later, and no page of that kind says otherwise |
+| 9 | minor | 1,500 notes that share 100,000 drawings take the reader half a minute | Counted as instructions are |
+| 10, 11 | minor | A comment in the code; a tile that names nothing it uses was refused | Corrected; read |
+
+What the programs make of numbers was measured first: about 400 small pages with one sum each, dark when it is as the format says. So was how they go from one colour of a table to the next.
+
+Found while checking these fixes, each with a test now:
+- Edge stops at twelve small enlargements in a row, whose product is too large for it, and at a filled rectangle that reaches farther than about two thousand million points of the screen. All enlargements are followed together now, and what is filled may reach a hundred million points from where the page begins.
+- The PDF library has 256 steps for each number of a colour, so at a bound of exactly one half it mixes another colour than both programs. The span of a colour holds its nearest step too.
+- A colour profile whose table is cut off at its end was read.
+
+**The fourteenth reading** (26 Dec 2026, the same reviewer, on those fixes). Verdict: not ready, for one reason. The thirteenth's findings were closed, and nothing was read wrong. 5 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important, new with the last fixes | An ordinary tint of a spot colour refuses the whole file when the colour comes from a table of many places, as printers' programs write it: 95 of 99 whole percents with 255 or 256 places | Between two places of a table a value goes evenly from one to the other, so the least and the most stand at the places themselves. They are worked out exactly now, and all 99 are read |
+| 2 | minor, older | Letters in the colour of a wide line, right beyond its flat end, are read and marked as white | A line with flat ends is ground as far as it goes and no farther |
+| 3 | minor | A colour wheel that a program works out from angles is refused | Kept: rare |
+| 4 | minor | A grey measured with a `Gamma` of 3 or more is refused | Kept: real ones are read |
+| 5 | minor | Something harmless and enormous off the page is refused | Kept |
+
+Found while checking the first: two colours of which programs show one and the PDF library mixes another could differ by a tenth and still count as the same, so a grey that hardly anyone sees was read without a mark. They may differ by three hundredths now. About 700 tints of tables with one to four inks are read all the same.
+
+**The fifteenth reading** (26 Dec 2026, the same reviewer, on those fixes only). Verdict: not ready, for one small reason. The tables and the narrower span are right: 324 random tables were held against Edge, Windows and a value worked out apart, none wrong, and about 1,900 ordinary tints gave one refusal. 2 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important, new with the last fix | Where a page is skewed, the flat end of a line leans over, and the ground ended square: red words on that red line, which nobody sees, lost their mark | The ground of a line is its real outline now, with its ends and corners, as for what covers letters |
+| 2 | minor, older | The ground of a line was held to be too large at its corners, or where a page is stretched one way only, and wiped out that of a box beside it | The same outline |
+
+**The sixteenth reading** (26 Dec 2026, the same reviewer, on that fix). Verdict: not ready. 3 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical, older | The PDF library makes one outline of a wide line. Where the line is wider than its path is long or round, the two sides of that outline pass each other and leave a hole that no program shows: a word below such a line was read, and nothing said so | A line is made of pieces now (`wide.rs`): a box for each straight part, what stands out at each corner, and its ends. What is in any of them is in the line |
+| 2 | important, new with the last fix | The same hole in the ground: red words on such a red line lost their mark | The same pieces |
+| 3 | important, older | A dot, which is a line without length, that Edge draws and Windows does not, or the other way round | What only some programs draw is held apart. A word that only it could hide refuses the file |
+
+What the two programs fill was measured first: 210 random wide lines, 243 kinds of lines without length, points named twice, and then 900 random wide lines and small curves over a word. For lines with corners both fill exactly what the format says, however short they are. They differ at the inner side of a curve that is tighter than half its line's width, at the outer side of one much tighter, and beyond the ends of a box without height.
+
+**The seventeenth reading** (26 Dec 2026, the same reviewer, on that fix). Verdict: not ready. 5 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical, older | The PDF library hands a path of four lines on as the box around it when each is nearly level or upright, and measures that by the path's own numbers. On a page drawn a thousand times larger that is several points: a slanted shape that passes below a word covered it, and the word was dropped as hidden | Each path is followed beside the library (`boxes.rs`). One that it takes for a box and that is more than a quarter of a point off on the page refuses the file |
+| 2 | critical, older | A frame that comes back to its beginning without being closed was drawn as closed. Edge leaves that corner open, and Windows closes it | Where a line comes back to its beginning without being closed, that corner and its ends are in doubt |
+| 3 | critical by the letter, made for it | Very small curves that run to and fro, in a wide line with round corners | The outer side of a tight curve is in doubt whatever the corners are |
+| 4 | important, older | A sharp corner whose point is named twice: Windows cuts its tip, Edge does not | What is within the cut is there, and the tip is in doubt |
+| 5 | important, new with the last fix | A line of 48,000 wide curves took 1,968 MB, and 21 KB of curves 23 seconds | The parts of a line have a limit, and their corners are counted as work: both files are refused within a second |
+
+While that was fixed, 27 pages asked Edge and Windows what they do with other instructions inside a path. One more fault came out: a form drawn between a path's points and its painting. Both programs keep the path, and the library loses it. Such a file is refused.
+
+**The eighteenth reading** (27 Dec 2026, the same reviewer, on that fix). Verdict: not ready. 5 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical, older | A slanted shape still passed for a box in four ways: in the drawing of a note, which is made as large as its place; in a letter far longer than the page; in a letter's drawing that was a mask or a pattern first; and after a curve without a beginning | How far off a box may be is noted while the file is walked through (`boxes.rs`), and judged where the library draws it, by how large it is there. What is drawn before a path begins counts for nothing |
+| 2 | critical, older | The library draws nothing for a pattern whose drawings stand less than 1/256 apart by its own numbers, however large that is on the page. Words below it were read without a sign | A step that small refuses the file. The other places where the library takes a small number for nothing were looked up and tried: letters below such a gradient or mesh are refused already |
+| 3 | critical by the letter, older | Dashes around a box begin at another corner in Edge than in the library: a word was read where Edge hides it, and dropped where Edge shows it | Nobody says from which corner they go, so all of the line is in doubt. The same held for thin ones over a sign, found while this was fixed |
+| 4 | important, new with the last fix | A full page with one line of a pen around it, or a chart line through it, was refused as too large | Each letter is asked only about the pieces of a line that are near it. Such a page takes less than a tenth of a second |
+| 5 | minor, new with the last fix | A shape in small numbers refused the file also where no letter is near | It refuses only where it reaches a letter |
+
+One older test failed by chance about once in some hundred runs: its sign stood right where half of it is in sight. The example was moved from that edge. Then all tests of the reader ran 400 times each, and none failed.
+
+**The nineteenth reading** (27 Dec 2026, the same reviewer, on that fix). Verdict: not ready. 5 findings, all in files made to deceive:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical, older | A slanted shape still passed for a box in a letter drawn in the colour of the text: there the library does not say that it takes something for a box | Each path in a letter's drawing is looked up among the paths that the library takes for a box |
+| 2 | critical, older | A shape so small that the library takes it for a box may stand on its corner, or be a needle. A wide line around it goes elsewhere than around a box | How far its sides lean is noted too, and the line around one that leans much is not guessed at |
+| 3 | critical, new with the last fix | A pattern whose step is just above 1/256 is just that in the library, which keeps the number in half as many bytes, and draws nothing | Steps and sizes of patterns are compared as the library keeps them |
+| 4 | critical by the letter, new with the last fix | Words in the colour of a doubtful shape below them were read without a mark | What stands on a shape that programs do not draw alike is not read, until something that is known lies over that shape |
+| 5 | critical, older | A font without names of its own takes those of the page. Its letters were looked at once, though each page's names may stand for something else | Which names a drawing took is kept, and where others stand under them the file is refused |
+
+Two smaller things came out of trying these in Edge and Windows. A point that a sharp corner sends out very far is left out by Edge where the shape is a closed needle. Windows leaves out a line whose middle is outside of the page, once the page is drawn larger. Neither is guessed at any more. And each box is now known by its own numbers, so one that is askew no longer makes the others of the file doubtful.
+
+**The twentieth reading** (27 Dec 2026, the same reviewer, on that fix). Verdict: not ready. 3 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical, older | A letter that is a drawing begins with what the page has where it stands: its colour, how clear it is, how wide lines are. It was looked at once, so a letter first drawn clear or thin, and then solid or wide over words, hid them without a sign | What each drawing takes from the page is kept (`around.rs`), and it is looked at once for each such state. Where Edge and Windows begin lines differently the file is refused |
+| 2 | critical by the letter, new with the last fix | Of a closed needle with two very sharp corners Edge leaves out the whole line, not only the points | All of such a line is in doubt |
+| 3 | rare, new with the last fix | Words on something that not every program draws alike were refused also where they stand out from both: the percent on a slice of a pie, a label on a wavy line, a cell with a corner a hair off | It is kept which two colours may be there, and only a letter in one of them refuses the file |
+
+Trying the first one in Edge and Windows showed more, all older: text drawn with a clearness of its own on a page that is clear was counted as hidden, though a person sees it; a letter that does not say its kind first is drawn by Edge and not by Windows; a picture in a letter that says it is only a shape is drawn by both and not by the library. The first is read now, and the other two refuse the file.
+
+**The twenty-first reading** (27 Dec 2026, the same reviewer, on that fix). Verdict: not ready. 6 findings, the first four in letters that are drawings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical by the letter | A drawn letter in several colours, or with a picture or lines, was read without the mark "white" where all of it has the colour of its ground | What the lightest and the darkest of a letter's colours are is kept, and it is marked where both are its ground's |
+| 2 | critical, new with the last fix | Where the page fills with a pattern Edge stops at a drawn letter with lines, and Windows shows nothing of a page that fills with a gradient. The text after it was read | A drawn letter that shows something is not read there |
+| 3 | critical, older | A line in a drawn letter hides more than was taken into account: with sharp corners, with the page's round ones, or where the font's matrix turns it | The room of such a line is worked out as that of any other line |
+| 4 | critical, older | Edge cuts a letter that says it is only a shape to the box it names, and Windows does not | Such a letter is not read when it reaches out of its box by more than a hundredth |
+| 5 | minor | A letter looked at once for each colour of the page took its time each time without being counted | The work is counted, and the file is refused as too large |
+| 6 | minor | Two comments and a sentence of the README no longer said what the code does | Put right |
+
+Trying these in Edge and Windows showed two more, both older: a font that names two letters for one code (Edge takes the last, Windows the first), and a font whose matrix moves its letters, which the library leaves out. Both refuse the file. Breaking rules on purpose showed one that came with these fixes: a picture in a drawn letter whose mask is finer than the picture could count as drawing nothing, and the words below it were read. Each dot of the mask is asked now.
+
+**The twenty-second reading** (27 Dec 2026, the same reviewer, on that fix). Verdict: not ready. 11 findings, nearly all in fonts whose letters are drawings, of files made to deceive. From here on fewer such fonts are accepted, in place of following what each program does with them:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | critical, older | Drawn letters in a text that is drawn unseen, or as lines: each program shows others of them | They are read only in a text that is filled; a shape in an unseen text is hidden, all else is refused |
+| 2 | critical, older | After a state that a form takes back and never kept, Edge shows nothing more of the form | The file is refused when something follows it |
+| 3 | critical, older | A page that says it draws in a pattern and never in which ends there in Edge | The file is refused when something is drawn so |
+| 4 | critical, new with the last fix | How far a font may move its letters was measured by the font's size and not the letter's | No move is accepted |
+| 5 | critical, new with the last fix | How far a shape may reach out of its box went by its larger side, which a far point makes larger | Each side by itself: a twentieth of a point on the page, and at most a quarter of the side |
+| 6 | critical, new with the last fix | A letter of two colours on a ground of the same two was not marked, nor one drawn through a faint mask, and a black one with a faint shadow was | Up to 16 colours of a letter are told apart, each as clear as it is |
+| 7 | critical, older | Letters far smaller than their font says were not marked as tiny, and ones of a usual size in a font of one point were | It goes by the letter's shape on the page |
+| 8 | critical, older | For a name without a drawing Edge draws the font's `.notdef` | The file is refused where the font has one |
+| 9 | important, new with the last fix | Letters of a printer's dots may reach a tenth of a dot out of their box, so a full stop could refuse the file | Closed with 5 |
+| 10 | critical, older | A font's matrix that is missing, all noughts, or begins with nought is replaced by programs, each with its own | The file is refused |
+| 11 | minor | Three sentences of the README | Put right |
+
+Trying the seventh showed what matters more than all of them, for honest programs write such files: in a font of drawn letters whose size says nothing, as the converters of older LaTeX papers write them, each gap between two words was read as a tab. The size is now taken from the letters themselves there.
+
+**The twenty-third reading** (27 Dec 2026, the same reviewer, on that fix). Verdict: not ready, but close. 3 findings, all new with the last fix. From this reading on each finding is sorted: a file that an honest program writes, a break of the containment or of a limit, or only a file made to deceive.
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important, an honest file | An emoji or another drawn letter in a line that an office program makes bold with a line around its letters refused the file, though Edge and Windows draw it as any other | It is read as if it were only filled, as both draw it (30 pairs of pages) |
+| 2 | important, an honest file in rare cases | One very high or wide sign made a whole font count as larger than it is, so all its words and numbers ran together | A font is as large as its largest sign that is not far larger than the one in the middle; a point, a dash and a brace count by their width |
+| 3 | minor, an honest file | The Arabic and the Persian nought and the Arabic stretching sign were marked as tiny in usual sizes | They, and three such Greek and Armenian signs, are left out of that rule |
+
+**The twenty-fourth reading** (27 Dec 2026, the same reviewer, on that fix). Verdict: not ready, because of the first finding only; the three of the reading before are closed, and nothing breaks the containment or a limit. 2 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important, an honest file | Narrow letters (`i`, `l`, `1`, `[`) in a font of their own were taken for large braces, so the mark of a note left its number: `500i and 300ii` was read as `500 and 300`, `i`, `ii` | Only a sign that hangs below its line counts as a brace. 618 lines of 103 words in three fonts give what a font of a right size gives, but for a few raised commas and points, as before |
+| 2 | minor, a file made to deceive | A font of drawings whose list of widths holds no numbers was read again, though Edge then shows other letters | It is refused, and so is one without such a list |
+
+**The twenty-fifth reading** (27 Dec 2026, the same reviewer, on that small fix). Verdict: not ready for one small thing, which needs no further reading once it is in with a test and the reviewer's own trials show it cured. Both are so. 2 findings:
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important, an honest file in rare cases | The narrow letters still left their place where the font and its line are both turned over, as an old way of printing TeX does | Which side of a letter hangs below its line depends on both now. The reviewer tried the change in a copy first; `r3`, `r4` and `r6` of their trials give what they said |
+| 2 | minor | The new check of the widths went through a list of any length once for each font: 14.8 seconds for 1,000 fonts that share one of a million | A list of more than 256 is refused, since a font of drawings has no more codes. This line the reviewer proposed, and did not read again |
+
+**Limits** (more in `fixtures/w7/README.md`):
+- A PDF says apart what shape a letter has and which letter it is. In a font the file brings along nothing tells one from the other, so such a file may show one word and give another.
+- How much of a letter is in sight is worked out from points on it, so where about half of it is, a person may judge otherwise.
+- Edge and Windows were asked what a person sees. Acrobat is not on this computer.
+- Refused though nothing is wrong: Hindi, Thai and other writing whose signs stand on their letters; Hebrew or Arabic in one line with Latin letters; letters filled with a gradient; stacked fractions. The list is in `fixtures/w7/README.md`.
+- ADR-037 (Consequences of 8) names a limit that this reader closes: a fault inside a page's own instructions no longer ends the page unseen, the file is refused. The sentence in the ADR waits for Silviu's yes, since an accepted decision is his to change.
+
+**Status (27 Dec 2026).** The reader reads all three formats, so T10.6 is done once its commit is green on Windows CI; the commit and the run are named here with the next change of documents.
 
 ## T10.7 — Documents, from every way in
 

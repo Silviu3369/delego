@@ -147,7 +147,7 @@ struct Table {
 type Got = Result<Table, Refusal>;
 
 fn read(file: &[u8]) -> Got {
-    let said = delego_reader::read(Format::Excel, file).expect("an answer");
+    let said = delego_reader::read(Format::Excel, file);
     let reading = match check(Format::Excel, &said.to_bytes()) {
         Ok(Answer::Reading(reading)) => reading,
         Ok(Answer::Refused(refusal)) => return Err(refusal),
@@ -1622,6 +1622,38 @@ fn q29_letters_of_a_symbol_font_in_a_cell_are_the_signs_they_draw() {
     ] {
         let at = Some(At::Cell(1, 1, 1));
         assert_eq!(why(read(cell.clone())), (Why::UnreadableText, at), "{cell}");
+    }
+}
+
+/// A raised number is another number: ten to the sixth is no hundred and six.
+#[test]
+fn q29_a_raised_or_lowered_number_in_a_cell_is_said_to_be_one() {
+    let runs = |runs: &[(&str, &str)]| {
+        let run = |(way, text): &(&str, &str)| {
+            let look = match *way {
+                "" => String::new(),
+                way => format!(r#"<rPr><vertAlign val="{way}"/></rPr>"#),
+            };
+            format!(r#"<r>{look}<t xml:space="preserve">{text}</t></r>"#)
+        };
+        runs.iter().map(run).collect::<String>()
+    };
+    let (up, down) = ("superscript", "subscript");
+    let cases = [
+        (runs(&[("", "10"), (up, "6"), ("", " EUR")]), "10⁶ EUR"),
+        (runs(&[("", "10"), (down, "2")]), "10₂"),
+        (runs(&[("", "25 m"), (up, "2")]), "25 m2"),
+        (runs(&[("", "10"), ("baseline", "6")]), "106"),
+        // A cell that is raised as a whole says one number.
+        (runs(&[(up, "10"), (up, "6")]), "106"),
+    ];
+    for (holds, text) in &cases {
+        let cell = format!(r#"<c t="inlineStr"><is>{holds}</is></c>"#);
+        let own = book(&data(&[row(1, "", &[cell])])).read();
+        assert_eq!(rows(&own), [(1, *text)], "{holds}");
+        let mut shared = book(&data(&[row(1, "", &[r#"<c t="s"><v>0</v></c>"#.into()])]));
+        shared.strings = format!("<si>{holds}</si>");
+        assert_eq!(rows(&shared.read()), [(1, *text)], "{holds}");
     }
 }
 

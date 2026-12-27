@@ -8,6 +8,11 @@ use delego_domain::text::{is_blank, is_invisible};
 
 /// Letters lower than this many points are marked as tiny (ADR-037, 7).
 pub const TINY: f64 = 4.0;
+/// The same for the longer side of a letter's own shape. A font may have letters far smaller than
+/// it says, and one that is less than four points large has an `a` of about this.
+pub const TINY_SHAPE: f64 = 1.5;
+/// And for the shorter one: no letter is as thin as this that anybody reads.
+pub const THIN_SHAPE: f64 = 0.1;
 
 /// What is hard to see about some letters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -6,6 +6,7 @@ use crate::colour::Colour;
 use crate::office::names::Program;
 use crate::office::theme::{Script, Theme};
 use crate::office::xml::{Element, Space, Xml};
+use crate::raised::Height;
 use crate::seen::{Looks, TINY};
 use crate::symbols;
 use crate::{Read, refused};
@@ -237,6 +238,7 @@ pub struct Font {
     pub white: Option<bool>,
     pub tiny: Option<bool>,
     pub signs: Option<symbols::Font>,
+    pub height: Height,
 }
 
 impl Font {
@@ -248,6 +250,13 @@ impl Font {
             match part.named() {
                 (Space::Sheet, "color") => {
                     font.white = Some(palette.colour(xml, &part)?.is_white());
+                }
+                (Space::Sheet, "vertAlign") => {
+                    font.height = match xml.value(&part, "val")?.as_deref() {
+                        Some("superscript") => Height::Raised,
+                        Some("subscript") => Height::Lowered,
+                        _ => Height::Level,
+                    };
                 }
                 (Space::Sheet, "sz") => {
                     let points: Option<f64> = xml.number(&part, "val")?;

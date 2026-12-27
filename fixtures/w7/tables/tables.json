@@ -1,0 +1,21 @@
+{
+  "files": [
+    { "file": "tables-edge.pdf", "made_by": "Edge", "sha256": "90713fd56d77d0c49a2a9c3ef7909be3baf463ed5c3f04fb23148a50c8260f33" },
+    { "file": "tables-excel.pdf", "made_by": "Excel", "sha256": "250da766d3263571a082b2acc72ba4056374f5f32ff992eaeef857c6e4247e4d" },
+    { "file": "tables-word.pdf", "made_by": "Word", "sha256": "813b109175110b0492241433c54da39d896cbfc990b4258716f6bdc906616036" }
+  ],
+  "tables": [
+    { "name": "lines, usual room", "lines": true, "room": 4, "justified": false },
+    { "name": "lines, hardly any room", "lines": true, "room": 0.75, "justified": false },
+    { "name": "lines, justified", "lines": true, "room": 2, "justified": true },
+    { "name": "no lines", "lines": false, "room": 1.5, "justified": false },
+    { "name": "lines, no room", "lines": true, "room": 0, "justified": false }
+  ],
+  "rows": [
+    ["Item", "Qty", "Price", "Terms"],
+    ["Bolts made of zinc, in boxes of fifty, for the belts of hall two", "7", "500", "Buyer pays the deposit of 1.200 EUR before the goods leave the harbour"],
+    ["Nuts", "12", "250", "Seller may not ask for more than 7.500 EUR until the audit is finished"],
+    ["Grease for the chains and bearings that stand in the open", "3", "1050", "No return"],
+    ["Filters", "40", "18", "Paid within 30 days after delivery, not after the invoice"]
+  ]
+}

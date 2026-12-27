@@ -13,11 +13,13 @@ use crate::gathered::{Gathered, one_of};
 use crate::office::names::Program;
 use crate::office::xml::{Element, Next, Space, Xml};
 use crate::order::{Order, from_the_right, is_a_point, read_from_left};
+use crate::raised::{Height, write_numbers};
 use crate::seen::{Looks, TINY, Way, ends_leftward, seen, shows_nothing};
 use crate::symbols::is_private;
 use crate::{Read, refused};
 use delego_domain::reading::{LeftOut, MAX_ROWS, MAX_TEXT, Why};
 use delego_domain::text::{is_blank, is_invisible};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -127,6 +129,8 @@ pub struct Line {
     /// the text, as the number of a note.
     leftward: Vec<Range<usize>>,
     goes_leftward: bool,
+    /// The parts of its text that stand above or below it.
+    moved: Vec<(Range<usize>, Height)>,
     /// Where something from left to right stood last that is not in the text: such a part does not
     /// go on past it.
     apart: Option<usize>,
@@ -145,6 +149,24 @@ fn with_its_numbers<'t>(text: &'t str, part: &Range<usize>) -> &'t str {
     let from = part.start - size(text[..part.start].chars().next_back());
     let to = part.end + size(text[part.end..].chars().next());
     &text[from..to]
+}
+
+/// A text whose numbers above and below the line are written as such.
+fn with_numbers<'t>(text: &'t str, parts: &[(Range<usize>, Height)]) -> Cow<'t, str> {
+    if parts.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut letters = Vec::new();
+    let mut add = |part: &str, height| letters.extend(part.chars().map(|c| (c, height)));
+    let mut at = 0;
+    for (part, height) in parts {
+        add(&text[at..part.start], Height::Level);
+        add(&text[part.clone()], *height);
+        at = part.end;
+    }
+    add(&text[at..], Height::Level);
+    write_numbers(&mut letters);
+    letters.into_iter().map(|(letter, _)| letter).collect()
 }
 
 /// Some letters of a paragraph that have one look.
@@ -744,6 +766,9 @@ impl<'s, 'a> Story<'s, 'a> {
         self.keep(text.len())?;
         let from = line.text.len();
         line.text.push_str(text);
+        if face.height != Height::Level {
+            line.moved.push((from..line.text.len(), face.height));
+        }
         line.goes_leftward |= self.goes_leftward;
         if face.goes_leftward && !text.is_empty() {
             let goes_on = |last: &&mut Range<usize>| last.end == from && line.apart != Some(from);
@@ -811,7 +836,7 @@ impl<'s, 'a> Story<'s, 'a> {
             line.lay.add_number(&line.own, sizes);
         }
         line.lay.pushes = std::mem::take(&mut line.pushes);
-        let seen = seen(&line.text)?;
+        let seen = seen(&with_numbers(&line.text, &line.moved))?;
         let text = seen.text.trim_matches('\n');
         let shows = !shows_nothing(text);
         let low = Looks {

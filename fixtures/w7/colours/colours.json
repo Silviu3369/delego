@@ -1,0 +1,21 @@
+{
+  "files": [
+    { "file": "colours-edge.pdf", "made_by": "Edge", "sha256": "59d18ca6771f0f4ac4d8d07b46447003c014d8dd6945c131d7c19c504e583c85" }
+  ],
+  "lines": [
+    "Rent: 1,250 EUR",
+    "Wages: 14,300 EUR",
+    "Power: 410 EUR",
+    "Water: 95 EUR",
+    "Paper: 12 EUR",
+    "Post: 31 EUR",
+    "Travel: 640 EUR",
+    "Books: 88 EUR",
+    "Repairs: 205 EUR",
+    "Training: 990 EUR",
+    "Coffee: 47 EUR",
+    "Phones: 132 EUR",
+    "Cleaning: 300 EUR",
+    "Insurance: 720 EUR"
+  ]
+}

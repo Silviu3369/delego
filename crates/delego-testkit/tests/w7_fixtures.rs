@@ -33,6 +33,17 @@ fn by_file(value: &Value, key: &str) -> BTreeMap<String, Value> {
     files
 }
 
+/// What is said of the files of a folder, by name.
+fn listed(folder: &str) -> BTreeMap<String, Value> {
+    match folder {
+        "tables" | "colours" => {
+            let bytes = w7::w7_file(folder, &format!("{folder}.json"));
+            by_file(&serde_json::from_slice(&bytes).expect("a list"), "files")
+        }
+        _ => by_file(&w7_json("truth.json"), folder),
+    }
+}
+
 fn format_of(file: &str) -> &str {
     file.rsplit('.').next().expect("a name with a format")
 }
@@ -41,12 +52,12 @@ fn format_of(file: &str) -> &str {
 
 #[test]
 fn w7_every_file_is_the_one_the_truth_was_made_for() {
-    let truth = w7_json("truth.json");
-    for (folder, key) in [("files", "files"), ("refused", "refused")] {
-        let listed = by_file(&truth, key);
+    for folder in ["files", "refused", "tables", "colours"] {
+        let listed = listed(folder);
         let there: BTreeSet<String> = std::fs::read_dir(w7::w7_dir().join(folder))
             .expect("the folder")
             .map(|entry| entry.expect("an entry").file_name().into_string().unwrap())
+            .filter(|file| *file != format!("{folder}.json"))
             .collect();
         assert_eq!(there, listed.keys().cloned().collect(), "{folder}/");
         for (file, about) in &listed {
@@ -811,9 +822,8 @@ fn w7_no_file_holds_a_name_or_a_path() {
     for name in ["USERNAME", "COMPUTERNAME"] {
         words.extend(std::env::var(name).ok().filter(|name| name.len() > 4));
     }
-    let truth = w7_json("truth.json");
-    for folder in ["files", "refused"] {
-        for file in by_file(&truth, folder).keys() {
+    for folder in ["files", "refused", "tables", "colours"] {
+        for file in listed(folder).keys() {
             let bytes = w7::w7_file(folder, file);
             for (place, part) in inside(&bytes) {
                 let text = searchable(&part);

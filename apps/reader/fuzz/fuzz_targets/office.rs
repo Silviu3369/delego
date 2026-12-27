@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
         });
         archive(&parts.collect::<Vec<_>>())
     };
-    let said = delego_reader::read(format, &file).expect("a format the reader knows");
+    let said = delego_reader::read(format, &file);
     if let Err(nonsense) = check(format, &said.to_bytes()) {
         panic!("Delego does not take it: {}", nonsense.0);
     }

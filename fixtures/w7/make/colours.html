@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Colours</title>
+<!-- Boxes whose colours go over into one another in every way a page of the web has, each beside a
+     line of text. A browser that prints them writes a small program for each (M10 T10.6). -->
+<style>
+@page { size: A4; margin: 15mm }
+* { print-color-adjust: exact }
+body { font: 11pt Arial }
+p { display: flex; align-items: center; gap: 8mm; margin: 0 0 3mm }
+i { width: 40mm; height: 14mm }
+</style>
+<body>
+<p><i style="background: linear-gradient(90deg, #36c, #9cf)"></i>Rent: 1,250 EUR</p>
+<p><i style="background: linear-gradient(90deg, #36c, transparent)"></i>Wages: 14,300 EUR</p>
+<p><i style="background: linear-gradient(90deg, #36c 0 60%, #9cf 60% 80%, #fff 80%)"></i>Power: 410 EUR</p>
+<p><i style="background: repeating-linear-gradient(45deg, #36c 0 3mm, #9cf 3mm 6mm)"></i>Water: 95 EUR</p>
+<p><i style="background: repeating-linear-gradient(45deg, #36c, transparent 5mm)"></i>Paper: 12 EUR</p>
+<p><i style="background: radial-gradient(#36c, #9cf)"></i>Post: 31 EUR</p>
+<p><i style="background: radial-gradient(ellipse at 20% 30%, #36c, transparent 70%)"></i>Travel: 640 EUR</p>
+<p><i style="background: repeating-radial-gradient(#36c 0 2mm, #9cf 2mm 4mm)"></i>Books: 88 EUR</p>
+<p><i style="background: conic-gradient(#36c 0 40%, #9cf 0 75%, #fc6 0)"></i>Repairs: 205 EUR</p>
+<p><i style="background: conic-gradient(from 90deg at 30% 60%, #36c, #9cf, #36c)"></i>Training: 990 EUR</p>
+<p><i style="background: repeating-conic-gradient(#36c 0 10%, #9cf 0 20%)"></i>Coffee: 47 EUR</p>
+<p><i style="background: #36c; mask-image: linear-gradient(90deg, #000, transparent)"></i>Phones: 132 EUR</p>
+<p><i style="background: linear-gradient(90deg, rgb(51 102 204 / .4), rgb(153 204 255 / .4))"></i>Cleaning: 300 EUR</p>
+<p><svg style="width: 40mm; height: 14mm" viewBox="0 0 40 14"><defs>
+<linearGradient id="a" x1="0" x2=".3" spreadMethod="reflect"><stop offset="0" stop-color="#36c"/><stop offset="1" stop-color="#9cf"/></linearGradient>
+<radialGradient id="b" r=".2" spreadMethod="repeat"><stop offset="0" stop-color="#36c"/><stop offset="1" stop-color="#9cf" stop-opacity=".5"/></radialGradient>
+</defs><rect width="19" height="14" fill="url(#a)"/><rect x="21" width="19" height="14" fill="url(#b)"/></svg>Insurance: 720 EUR</p>
+</body>
+</html>

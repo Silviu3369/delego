@@ -5,8 +5,7 @@
 //! person's, no socket and no other program, and Delego checks whatever it says. So it needs no
 //! caution of its own beyond an honest answer; a fault here ends this process and nothing more.
 //!
-//! It knows Word and Excel files; what they hold is read in the library beside this program. For a
-//! PDF it gives no answer yet, which Delego says as "the reader failed on this file".
+//! What the files hold is read in the library beside this program.
 
 use delego_domain::reading::{
     Format, Refusal, Why, answer_frame, give_answer, request_format, said,
@@ -25,7 +24,7 @@ fn main() -> ExitCode {
 /// One file in, one answer out. `None` when there is no answer to give.
 fn read_one() -> Option<()> {
     let (format, file) = request(&mut std::io::stdin().lock())?;
-    let frame = framed(&read(format, &file)?)?;
+    let frame = framed(&read(format, &file))?;
     give_answer(&mut std::io::stdout().lock(), &frame).ok()
 }
 

@@ -58,14 +58,13 @@ pub enum Font {
 
 impl Font {
     pub fn named(name: &str) -> Font {
-        match name.trim().to_ascii_lowercase().as_str() {
+        // A PDF names a font without its blanks.
+        match name.replace(' ', "").to_ascii_lowercase().as_str() {
             "symbol" | "symbolmt" => Font::Symbol,
             "wingdings" => Font::Wingdings,
-            "wingdings 2" => Font::Wingdings2,
-            "wingdings 3" | "webdings" | "marlett" | "zapf dingbats" | "zapfdingbats"
-            | "itc zapf dingbats" | "mt extra" | "monotype sorts" | "bookshelf symbol 7" => {
-                Font::Unknown
-            }
+            "wingdings2" => Font::Wingdings2,
+            "wingdings3" | "webdings" | "marlett" | "zapfdingbats" | "itczapfdingbats"
+            | "mtextra" | "monotypesorts" | "bookshelfsymbol7" => Font::Unknown,
             _ => Font::Plain,
         }
     }

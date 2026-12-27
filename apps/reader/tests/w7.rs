@@ -18,15 +18,10 @@ fn format_of(file: &str) -> Format {
     }
 }
 
-/// The formats the reader knows so far.
-fn is_known(file: &str) -> bool {
-    format_of(file) != Format::Pdf
-}
-
 /// The file as Delego gets it, or the reason it is not read.
 fn read(file: &str, bytes: &[u8]) -> Result<Reading, String> {
     let format = format_of(file);
-    let said = delego_reader::read(format, bytes).expect("a format the reader knows");
+    let said = delego_reader::read(format, bytes);
     match check(format, &said.to_bytes()) {
         Ok(Answer::Reading(reading)) => Ok(reading),
         Ok(Answer::Refused(refusal)) => {
@@ -93,15 +88,13 @@ fn left_out(reading: &Reading) -> Vec<(String, usize)> {
 
 fn truth(key: &str) -> Vec<Value> {
     let truth: Value = serde_json::from_slice(&w7::w7_file("", "truth.json")).expect("truth.json");
-    let files = truth[key].as_array().expect("a list").iter();
-    let known = files.filter(|about| is_known(about["file"].as_str().expect("a name")));
-    known.cloned().collect()
+    truth[key].as_array().expect("a list").clone()
 }
 
 #[test]
 fn q29_each_file_gives_exactly_its_text_its_places_and_what_was_left_out() {
     let files = truth("files");
-    assert_eq!(files.len(), 20, "16 Word files and 4 Excel files");
+    assert_eq!(files.len(), 33, "16 Word files, 13 PDFs and 4 Excel files");
     for about in files {
         let file = about["file"].as_str().expect("a name");
         let reading = read(file, &w7::w7_file("files", file))
@@ -129,10 +122,79 @@ fn q29_each_file_gives_exactly_its_text_its_places_and_what_was_left_out() {
     }
 }
 
+/// The same tables as three programs print them, with cells of several lines. A program draws a
+/// cell's lines one after the other, so the next cell's first line is drawn after the last of them.
+#[test]
+fn q29_each_cell_of_a_printed_table_is_in_one_piece() {
+    let about: Value =
+        serde_json::from_slice(&w7::w7_file("tables", "tables.json")).expect("tables.json");
+    let list = |key: &str| about[key].as_array().expect("a list").clone();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (tables, rows) = (list("tables").len(), list("rows"));
+    let lined = list("tables").iter().filter(|t| t["lines"] == true).count();
+    for file in list("files") {
+        let file = file["file"].as_str().expect("a name").to_string();
+        let reading = read(&file, &w7::w7_file("tables", &file)).expect("a reading");
+        assert!(reading.left_out().is_empty(), "{file}");
+        assert!(reading.parts().all(|part| part.marks.is_empty()), "{file}");
+        let text: Vec<&str> = reading.parts().map(|part| part.text).collect();
+        let text = text.join("\n");
+        for row in &rows {
+            let cells: Vec<&str> = row
+                .as_array()
+                .expect("a row")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            for cell in &cells {
+                let times = words(&text).matches(cell).count();
+                assert!(times >= tables, "{file}: {cell:?} {times} times in {text}");
+            }
+            // A drawn line parts two cells, however little room is beside it.
+            let first = cells[3].split(' ').next().expect("a word");
+            let side_by_side = format!("{}\t{}\t{first}", cells[1], cells[2]);
+            let times = text.matches(&side_by_side).count();
+            assert_eq!(times, lined, "{file}: {side_by_side:?} in {text}");
+        }
+    }
+}
+
+/// Boxes whose colours go over into one another, as a browser prints them. It writes a small program
+/// for each, and one that looks as if it could fail would refuse a page that every person can read.
+#[test]
+fn q29_a_page_with_colours_that_go_over_into_one_another_is_read() {
+    let about: Value =
+        serde_json::from_slice(&w7::w7_file("colours", "colours.json")).expect("colours.json");
+    let list = |key: &str| about[key].as_array().expect("a list").clone();
+    let lines = list("lines");
+    let lines: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
+    for file in list("files") {
+        let file = file["file"].as_str().expect("a name").to_string();
+        let reading = read(&file, &w7::w7_file("colours", &file)).expect("a reading");
+        assert!(reading.left_out().is_empty(), "{file}");
+        assert!(reading.parts().all(|part| part.marks.is_empty()), "{file}");
+        let text: Vec<&str> = reading.parts().map(|part| part.text).collect();
+        assert_eq!(text.join("\n"), lines.join("\n"), "{file}");
+    }
+}
+
+/// A page that is only a picture does not refuse the file. It is named.
+#[test]
+fn q29_a_page_that_is_only_a_picture_is_named() {
+    let cases = w7::cases();
+    let case = cases.iter().find(|case| case.file == "picture-page.pdf");
+    let reading = read("picture-page.pdf", &case.expect("built").bytes).expect("read");
+    assert_eq!(reading.picture_pages(), [2]);
+    // A page with a picture beside its words is no picture page.
+    let contract = w7::w7_file("files", "contract-nordvik-hosting.pdf");
+    let contract = read("contract-nordvik-hosting.pdf", &contract).expect("read");
+    assert!(contract.picture_pages().is_empty());
+}
+
 #[test]
 fn q29_each_file_to_refuse_is_refused_with_its_reason() {
     let files = truth("refused");
-    assert_eq!(files.len(), 5);
+    assert_eq!(files.len(), 7);
     for about in files {
         let file = about["file"].as_str().expect("a name");
         let why = read(file, &w7::w7_file("refused", file)).expect_err(file);
@@ -142,11 +204,8 @@ fn q29_each_file_to_refuse_is_refused_with_its_reason() {
 
 #[test]
 fn q30_each_odd_damaged_or_hostile_file_ends_as_it_must() {
-    let cases: Vec<_> = w7::cases()
-        .into_iter()
-        .filter(|case| is_known(case.file))
-        .collect();
-    assert_eq!(cases.len(), 32, "Word and Excel files");
+    let cases = w7::cases();
+    assert_eq!(cases.len(), 56);
     for case in &cases {
         let file = case.file;
         let ended = read(file, &case.bytes);

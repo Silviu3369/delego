@@ -48,6 +48,9 @@ clap = { version = "4.6.7", features = ["derive"] }
 jiff = { version = "=1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # Unpacking (M10 T10.4): W7's self-check looks inside its files. Already in the graph through png.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# Reading PDFs (M10 T10.6, ADR-037, 12): only in `delego-reader`. An exact pin: what a PDF is read
+# as may change only deliberately. With its own standard fonts, which are compiled in.
+hayro-interpret = "=0.10.0"
 proptest = "1.12.0"
 quick-xml = { version = "0.42.0", default-features = false }
 # Delego's cryptography library (M10 T10.1, in ring's place): TLS through rustls, the Ed25519

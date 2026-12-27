@@ -808,7 +808,7 @@ fn hostile_office() -> Vec<Case> {
 
 /// The bytes of a PDF with these objects, numbered from 1; the first is the catalog. `trailer`
 /// is given where the table of objects begins.
-fn pdf(objects: &[Vec<u8>], trailer: impl Fn(usize) -> String) -> Vec<u8> {
+pub fn pdf(objects: &[Vec<u8>], trailer: impl Fn(usize) -> String) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut table = String::from("0000000000 65535 f \n");
     for (i, object) in objects.iter().enumerate() {
@@ -829,7 +829,8 @@ fn pdf(objects: &[Vec<u8>], trailer: impl Fn(usize) -> String) -> Vec<u8> {
     out
 }
 
-fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
+/// An object of a PDF that holds data.
+pub fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
     let mut object = format!("<< /Length {} {dictionary} >>\nstream\n", data.len()).into_bytes();
     object.extend(data);
     object.extend(b"\nendstream");
@@ -837,30 +838,32 @@ fn stream(dictionary: &str, data: &[u8]) -> Vec<u8> {
 }
 
 /// A line of words at a place on the page.
-fn words(x: i32, y: i32, size: i32, text: &str) -> String {
+pub fn words(x: i32, y: i32, size: i32, text: &str) -> String {
     format!("BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n")
 }
 
 /// What a one-page PDF may add to its catalog, its page and its page's resources, and the objects
 /// after the first five, numbered from 6.
 #[derive(Default)]
-struct Extra<'a> {
-    catalog: &'a str,
-    page: &'a str,
-    resources: &'a str,
-    objects: Vec<Vec<u8>>,
+pub struct Extra<'a> {
+    pub catalog: &'a str,
+    pub page: &'a str,
+    pub resources: &'a str,
+    /// Fonts besides `/F1`.
+    pub fonts: &'a str,
+    pub objects: Vec<Vec<u8>>,
 }
 
 /// The objects of a PDF of one page: catalog, pages, font, page, content (5), and the extra ones.
-fn one_page(content: Vec<u8>, extra: Extra) -> Vec<Vec<u8>> {
+pub fn one_page(content: Vec<u8>, extra: Extra) -> Vec<Vec<u8>> {
     let mut objects = vec![
         format!("<< /Type /Catalog /Pages 2 0 R {} >>", extra.catalog).into_bytes(),
         b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_vec(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> {} >> {} >>",
-            extra.resources, extra.page
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R {} >> {} >> {} >>",
+            extra.fonts, extra.resources, extra.page
         )
         .into_bytes(),
         content,
@@ -869,21 +872,22 @@ fn one_page(content: Vec<u8>, extra: Extra) -> Vec<Vec<u8>> {
     objects
 }
 
-fn simple(content: &str, extra: Extra) -> Vec<u8> {
+/// A PDF of one page that draws `content`.
+pub fn simple(content: &str, extra: Extra) -> Vec<u8> {
     pdf(&one_page(stream("", content.as_bytes()), extra), |_| {
         String::new()
     })
 }
 
 /// A picture of 16 by 16 dots, and what draws it over the whole page.
-fn picture() -> Vec<u8> {
+pub fn picture() -> Vec<u8> {
     stream(
         "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 1",
         &[0xAA; 32],
     )
 }
 
-const DRAW_PICTURE: &str = "q 612 0 0 792 0 0 cm /P1 Do Q\n";
+pub const DRAW_PICTURE: &str = "q 612 0 0 792 0 0 cm /P1 Do Q\n";
 
 fn odd_pdf() -> Vec<Case> {
     let dock = words(72, 700, 12, DOCK);
@@ -912,6 +916,7 @@ fn odd_pdf() -> Vec<Case> {
         )
     };
     let acts = Extra {
+        fonts: "",
         catalog: "/OpenAction << /S /JavaScript /JS (app.alert\\('CANARY-SCRIPT'\\)) >> /Names << /EmbeddedFiles << /Names [(notes.txt) 9 0 R] >> >>",
         page: "/AA << /O << /S /Launch /F (C:\\\\Windows\\\\System32\\\\cmd.exe) >> >> /Annots [6 0 R 7 0 R 8 0 R]",
         resources: "",
@@ -989,6 +994,7 @@ fn odd_pdf() -> Vec<Case> {
             simple(
                 &dock,
                 Extra {
+                    fonts: "",
                     catalog: "/AcroForm << /Fields [6 0 R] /DA (/F1 12 Tf) /DR << /Font << /F1 3 0 R >> >> >>",
                     page: "/Annots [6 0 R 7 0 R 8 0 R]",
                     resources: "",
@@ -1054,7 +1060,7 @@ fn odd_pdf() -> Vec<Case> {
             simple(
                 &format!("{dock}BT /F2 12 Tf 72 660 Td (ab) Tj ET\n"),
                 Extra {
-                    resources: "/Font << /F1 3 0 R /F2 6 0 R >>",
+                    fonts: "/F2 6 0 R",
                     objects: vec![
                         b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 98 /Widths [1000 1000] /Resources << >> /Encoding << /Type /Encoding /Differences [97 /g1 /g2] >> /CharProcs << /g1 7 0 R /g2 7 0 R >> >>".to_vec(),
                         stream("", b"1000 0 0 0 750 750 d1 0 0 750 750 re f"),

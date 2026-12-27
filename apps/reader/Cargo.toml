@@ -15,6 +15,10 @@ delego-domain = { path = "../../crates/delego-domain" }
 # forbid `unsafe`. How an archive lists its parts, and what the parts mean, is code of our own.
 miniz_oxide.workspace = true
 quick-xml.workspace = true
+# PDFs: what a page draws, its fonts and the letters they say. Its own code forbids `unsafe`; some of
+# what it brings does not. It passes over much of what it cannot read, so `src/pdf` reads the file's
+# frame and each page's instructions itself and refuses what the two do not read alike.
+hayro-interpret.workspace = true
 
 [dev-dependencies]
 # W7's files, and what a reading of each must give (M10 T10.4).

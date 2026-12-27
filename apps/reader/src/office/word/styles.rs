@@ -10,6 +10,7 @@ use super::tables::{Empty, Table};
 use crate::office::names::Program;
 use crate::office::theme::Paint;
 use crate::office::xml::{Element, Space, Xml};
+use crate::raised::{Height, LARGE_RAISED};
 use crate::seen::{Looks, TINY};
 use crate::symbols::Font;
 use crate::{Read, refused};
@@ -47,8 +48,9 @@ pub struct Letters {
     /// A letter's width in parts of a hundred, and what stands between letters, in twips.
     width: Option<f64>,
     between: Option<f64>,
-    /// How far they stand above their line, in points.
+    /// How far they stand above their line, in points, and whether as a small number does.
     raised: Option<f64>,
+    height: Option<Height>,
     /// The font of the first 128 letters, that of the others, and that of another script's.
     fonts: [Option<Font>; 3],
     /// They are squeezed, or spread, to a width of so many twips.
@@ -101,6 +103,13 @@ impl Letters {
                 }
                 (Space::Word, "spacing") => self.between = length(xml, &look, "val")?,
                 (Space::Word, "position") => self.raised = Some(half_points(xml, &look)?),
+                (Space::Word, "vertAlign") => {
+                    self.height = Some(match xml.own(&look, "val")?.as_deref() {
+                        Some("superscript") => Height::Raised,
+                        Some("subscript") => Height::Lowered,
+                        _ => Height::Level,
+                    });
+                }
                 (Space::Word, "rFonts") => self.read_fonts(xml, &look, known)?,
                 (Space::Word, "del" | "moveFrom") => self.is_deleted = true,
                 (Space::WordLetters, "textFill") => {
@@ -148,6 +157,7 @@ impl Letters {
             width: self.width.or(below.width),
             between: self.between.or(below.between),
             raised: self.raised.or(below.raised),
+            height: self.height.or(below.height),
             fonts: [0, 1, 2].map(|n| self.fonts[n].or(below.fonts[n])),
             fit: self.fit.or(below.fit),
             is_deleted: self.is_deleted,
@@ -1096,6 +1106,7 @@ pub struct Face {
     pub advance: f64,
     /// How far they stand above their line, in points.
     pub raised: f64,
+    pub height: Height,
     fonts: [Font; 2],
     pub fit: Option<Fit>,
     /// They go as letters from right to left do.
@@ -1136,6 +1147,11 @@ impl Below {
             points: all.points(),
             advance,
             raised: all.raised.unwrap_or(0.0),
+            height: match all.raised.unwrap_or(0.0) / all.points().max(0.1) {
+                up if up >= LARGE_RAISED => Height::Raised,
+                up if up <= -LARGE_RAISED => Height::Lowered,
+                _ => all.height.unwrap_or_default(),
+            },
             looks: Looks {
                 white: match paint {
                     Some(fill) => fill == Fill::White,

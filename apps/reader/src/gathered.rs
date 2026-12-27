@@ -9,6 +9,8 @@ pub struct Gathered {
     text: String,
     parts: Vec<said::Part>,
     pub sheets: Vec<String>,
+    /// The pages that show something, but no words.
+    pub picture_pages: Vec<u32>,
     left_out: BTreeMap<LeftOut, u32>,
     /// How much of the file was read ahead, in bytes.
     ahead: u64,
@@ -60,7 +62,7 @@ impl Gathered {
             text: self.text,
             parts: self.parts,
             sheets: self.sheets,
-            picture_pages: Vec::new(),
+            picture_pages: self.picture_pages,
             left_out: self.left_out.into_iter().collect(),
         }
     }
