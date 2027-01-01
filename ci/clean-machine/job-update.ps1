@@ -49,7 +49,7 @@ if ($Programs) {
     Step "a rehearsal: a copy of the programs in $Programs, nothing installed"
     $install = Join-Path $Work "programs"
     New-Item -ItemType Directory -Force -Path $install | Out-Null
-    foreach ($exe in "delego-desktop.exe", "delego-engine.exe") { Copy-Item -LiteralPath (Join-Path $Programs $exe) -Destination $install }
+    foreach ($exe in "delego-desktop.exe", "delego-engine.exe", "delego-reader.exe") { Copy-Item -LiteralPath (Join-Path $Programs $exe) -Destination $install }
 } else {
     Step "version N's installer, out of its signed package"
     $installer = Join-Path $Work "Delego_N_setup.exe"
@@ -177,6 +177,10 @@ try {
     Write-Json (Join-Path $Out "facts.json") $facts
 
     if (-not $UpdatePackage) {
+        if (Test-Path -LiteralPath (Join-Path $install "delego-reader.exe")) {
+            Step "a rehearsal: the reader reads a PDF, contained (Q30)"
+            Test-Reader $engine $data
+        }
         Step "no update package: the rehearsal stops before the update"
         return
     }
@@ -246,6 +250,10 @@ try {
     $exported = (Ctl $engine $data @("run", "export", $report, $bundles)).body
     $facts.bundle = Split-Path -Leaf $exported.folder
     Write-Host "exported $($exported.folder): $($exported.artifacts) artifact(s)"
+
+    # Version N may have no reader (M10 T10.7 brought it): N+1's installer puts it there.
+    Step "N+1's reader reads a PDF, contained (Q30)"
+    Test-Reader $engine $data
 
     Step "the window of version N+1 says which version runs"
     $running = "Delego $versionNext is running."

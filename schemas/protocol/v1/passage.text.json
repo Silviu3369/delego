@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "ReadFromView": {
+      "additionalProperties": false,
+      "description": "What a document that was a PDF, Word or Excel file was read from (M10 T10.7; ADR-037). Its\ntext is content Delego cannot vouch for, whoever added the file.",
+      "properties": {
+        "format": {
+          "description": "`PDF`, `WORD` or `EXCEL`.",
+          "type": "string"
+        },
+        "unread": {
+          "description": "What the file holds that was not read, in Delego's words; absent when there is none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "format"
+      ],
+      "type": "object"
+    },
     "SyncedFromView": {
       "additionalProperties": false,
       "description": "Where a synced document comes from (M9 T9.8): its source's name and its path there, words\nof the person and of the repository.",
@@ -22,6 +43,13 @@
   "additionalProperties": false,
   "description": "Body of `passage.text`. Never of secret data.",
   "properties": {
+    "marks": {
+      "description": "How a person sees it there, when that is not plainly (`white`, `tiny`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "name": {
       "description": "The source's file name only, never a full path.",
       "type": "string"
@@ -30,6 +58,24 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "place": {
+      "description": "Where the passage stands in that file, in Delego's words (`page 2`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "read_from": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReadFromView"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The document was read from a PDF, Word or Excel file (M10 T10.7)."
     },
     "source_id": {
       "type": "string"

@@ -8,7 +8,7 @@ import { KnowledgePlace } from "./Knowledge";
 import { MemoryPlace } from "./Memory";
 import { RelatedCard } from "./Related";
 import { Glyph, PageHead, UntrustedMark } from "./ui";
-import { dataClassText, describe, localTime, pathText, removalWords, sizeText } from "./words";
+import { dataClassText, describe, fileWords, localTime, pathText, removalWords, sizeText } from "./words";
 
 // M3 T3.7 (ux.md §4.7): the Library. Reports and, since M5 T5.6, tables, each with its version,
 // the task that wrote it and its agent, opened in the reader with its citations (shown as text,
@@ -194,9 +194,13 @@ function Documents({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
                   {pathText(doc.name)}
                   <span className="small muted block">{sizeText(doc.bytes)}</span>
                   {/* M9 T9.9: removed from its source; its versions stay, and open from what rests on them. */}
-                  {doc.removed && <span className="small block">{`Removed: ${removalWords(doc.removed.reason)} (${localTime(doc.removed.at_ms)}). It stays listed, but no task reads it any more.`}</span>}
+                  {doc.removed && <span className="small block">{`Removed: ${removalWords(doc.removed.reason, doc.removed.refusal)} (${localTime(doc.removed.at_ms)}). It stays listed, but no task reads it any more.`}</span>}
                   {doc.synced_from && <UntrustedMark source={`Synced from the source ${doc.synced_from.source}: ${pathText(doc.synced_from.path)}`}>Its text is content Delego cannot vouch for.</UntrustedMark>}
                   {doc.from_inbox && <UntrustedMark source="Added through the inbox">Its text is content Delego cannot vouch for.</UntrustedMark>}
+                  {/* M10 T10.7: also one the person added. */}
+                  {doc.read_from && !doc.synced_from && !doc.from_inbox && (
+                    <UntrustedMark source={`Read from ${fileWords(doc.read_from)}`}>Such a file may hold text you do not see when you open it, so its text is content Delego cannot vouch for.</UntrustedMark>
+                  )}
                 </td>
                 <td>{dataClassText(doc.data_class).split(":")[0]}</td>
                 <td>{doc.version}</td>

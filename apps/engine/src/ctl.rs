@@ -318,8 +318,9 @@ pub enum RetentionCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum InboxCommand {
-    /// Copies a file (.md, .txt, .csv or .json, at most 1 MiB, UTF-8) into the inbox, where a
-    /// run reads it by name with `inbox.read` (T3.9). Its content stays external.
+    /// Copies a file (.md, .txt, .csv or .json, at most 1 MiB, UTF-8; or .pdf, .docx or .xlsx,
+    /// at most 16 MiB) into the inbox, where a run reads it by name with `inbox.read` (T3.9,
+    /// M10 T10.7). Its content stays external.
     Add { path: PathBuf },
 }
 
@@ -352,14 +353,17 @@ pub enum WatchlistCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum DocumentCommand {
-    /// Adds a workspace document (.md, .txt, .csv or .json): stored by content, indexed for
-    /// search. Adding it again after it changed makes a new version.
+    /// Adds a workspace document (.md, .txt, .csv, .json, .pdf, .docx or .xlsx): stored by
+    /// content, indexed for search. Adding it again after it changed makes a new version.
     Add {
         path: PathBuf,
         /// `PUBLIC`, `INTERNAL` (default) or `CONFIDENTIAL`.
         #[arg(long)]
         class: Option<String>,
     },
+    /// Reads the file of a PDF, Word or Excel document again, with the reader of this build: a
+    /// new version when it now reads differently (M10 T10.7).
+    ReadAgain { id: String },
     /// Each document once, at its latest version, by its file name (T3.7).
     List,
 }
@@ -1687,6 +1691,11 @@ pub async fn run(paths: Paths, command: CtlCommand) -> Result<u8, String> {
             Message::DocumentAdd(DocumentAdd {
                 path: absolute(path)?,
                 data_class: class.clone(),
+            })
+        }
+        CtlCommand::Document(DocumentCommand::ReadAgain { id }) => {
+            Message::DocumentReadAgain(delego_protocol::DocumentReadAgain {
+                source_id: id.clone(),
             })
         }
         CtlCommand::Inbox(InboxCommand::Add { path }) => Message::InboxAdd(InboxAdd {

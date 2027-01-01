@@ -9,6 +9,13 @@
         },
         "reason": {
           "type": "string"
+        },
+        "refusal": {
+          "description": "With `NOT_READ`: why the reader refused it, in Delego's words.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

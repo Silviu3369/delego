@@ -41,10 +41,10 @@ pub use catalogue::{disable_tool, disabled_tools, enable_tool, tool_disabled};
 pub use csv::{CsvLimits, CsvRow, csv_rows};
 pub use dispatch::{
     AttemptRecord, AttemptResult, GrantRecord, NewApproval, PendingApproval, Settlement,
-    account_ready, approvals_of, attempts_of, begin_attempt, close_unapproved, decide_approval,
-    decision_json, deny_refused, end_attempt, fail_awaiting_account, grant_records, grants_of,
-    insert_grant, last_payload_of, pending_approvals, receipt_of, record_decision,
-    record_workspace_event, revoke_grant, settle,
+    account_ready, append_workspace_event, approvals_of, attempts_of, begin_attempt,
+    close_unapproved, decide_approval, decision_json, deny_refused, end_attempt,
+    fail_awaiting_account, grant_records, grants_of, insert_grant, last_payload_of,
+    pending_approvals, receipt_of, record_decision, record_workspace_event, revoke_grant, settle,
 };
 pub use events::{
     BrokenLink, ChainCheck, Ledger, LedgerError, NewEvent, StoredEvent, StreamId, events_after,
@@ -149,10 +149,10 @@ pub use sync_sources::{
     sync_source, sync_sources, syncs,
 };
 pub use synced_files::{
-    DocumentRemoved, FileChange, KeptFile, PersonDecision, RemovalReason, SyncChangeRecord,
-    SyncedFile, SyncedFileRecord, bring_back_synced_file, check_synced_path, keep_synced_file,
-    refuse_synced_text, remove_synced_file, same_content_in_sync, sync_changes, synced_files,
-    synced_origin,
+    DocumentRemoved, FileChange, KeptFile, PersonDecision, ReadingNow, RefusedBy, RefusedBytes,
+    RemovalReason, SyncChangeRecord, SyncedFile, SyncedFileRecord, bring_back_synced_file,
+    check_synced_path, forget_refused_bytes, keep_synced_file, refuse_synced_file,
+    remove_synced_file, same_content_in_sync, sync_changes, synced_files, synced_origin,
 };
 pub use toolservers::{
     ListedTool, NewToolServer, ReviewDecision, ServerToolRecord, ToolApproval, ToolServerRecord,

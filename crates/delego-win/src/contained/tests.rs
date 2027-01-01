@@ -381,6 +381,26 @@ fn q30_a_reader_that_will_not_end_is_ended_by_its_limits() {
     }
 }
 
+/// Windows keeps each write of its own in the pipe. On a busy computer, where Delego takes them
+/// more slowly than they come, they reach the limit on what Windows keeps for the program before
+/// its time is up (Silviu, 1 Jan 2027): either one ends it.
+#[test]
+fn q30_a_reader_that_floods_the_pipe_is_ended_by_its_limits() {
+    let started = Instant::now();
+    match contained("letters without a pause", &[], &SMALL) {
+        Err(NoAnswer::Failed(how)) => assert!(
+            [
+                "it did not answer in time",
+                "it took more of Windows' memory than it may"
+            ]
+            .contains(&how.as_str()),
+            "{how}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(started.elapsed() < SMALL.clock + SLACK);
+}
+
 /// The time Windows spends for the program counts too, or it could take a processor for as long as
 /// the clock lets it.
 #[test]
@@ -444,7 +464,7 @@ fn q30_a_reader_cannot_make_windows_take_the_computers_memory() {
         b"describes a vast section\n",
         &limits,
     ) {
-        Err(NoAnswer::Failed(how)) => assert!(how.starts_with("Windows held much more"), "{how}"),
+        Err(NoAnswer::Crowded(how)) => assert!(how.starts_with("Windows held much more"), "{how}"),
         other => panic!("{other:?}"),
     }
     assert!(started.elapsed() < SLACK);

@@ -989,6 +989,92 @@ fn q14_missed_firings_are_recorded_and_only_a_declared_catch_up_runs_once() {
     one_task_per_key(&dir);
 }
 
+/// Independent review of T10.7 (finding 7): the inbox may hold many files of 16 MiB, and Core
+/// reads each to know whether it is new. It answers everyone meanwhile, whether a routine is
+/// enabled or comes due; the firing is then decided once, with what was read.
+#[test]
+fn q14_core_answers_while_it_reads_the_inbox_for_a_routine() {
+    let dir = fresh_dir("recovery-q14", "inbox-read");
+    let points = dir.join("failpoints");
+    std::fs::create_dir_all(&points).expect("failpoints");
+    let _core = Core::start_with_env(
+        &dir,
+        &[
+            ("DELEGO_FAILPOINTS", "inbox.reading=wait"),
+            ("DELEGO_FAILPOINTS_STATE", points.to_str().expect("path")),
+        ],
+    );
+    let (held, reached) = (
+        points.join("inbox.reading.wait"),
+        points.join("inbox.reading.reached"),
+    );
+    // While the inbox is being read, Core answers in time; then it is read to its end.
+    let answered_meanwhile = |what: &str, meanwhile: &dyn Fn()| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !reached.exists() {
+            assert!(Instant::now() < deadline, "{what}: the inbox was not read");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let asked = {
+            let dir = dir.clone();
+            std::thread::spawn(move || ctl(&dir, &["health"]).0)
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !asked.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let answered = asked.is_finished();
+        meanwhile();
+        std::fs::remove_file(&held).expect("released");
+        assert_eq!(asked.join().expect("asked"), Some(0), "{what}");
+        std::fs::remove_file(&reached).expect("reached");
+        answered
+    };
+    set_clock(&dir, instant("2027-01-11T07:00:00Z"));
+    std::fs::write(dir.join("inbox").join("old.md"), "There before.").expect("old");
+    let mut definition = routine_definition("Inbox", daily_nine(), "Europe/Brussels", answered());
+    definition["inbox"] = json!("NEW");
+    let routine = common::add_routine(&dir, &definition);
+
+    std::fs::write(&held, b"").expect("held");
+    let enabling = {
+        let (dir, routine) = (dir.clone(), routine.clone());
+        std::thread::spawn(move || ctl(&dir, &["routine", "enable", &routine, "1"]))
+    };
+    let at_enabling = answered_meanwhile("enabling", &|| ());
+    let (code, _, stderr) = enabling.join().expect("enabling");
+    assert_eq!(code, Some(0), "{stderr}");
+
+    std::fs::write(dir.join("inbox").join("new.md"), "Came in.").expect("new");
+    std::fs::write(&held, b"").expect("held");
+    // Its ten minutes end while the inbox is read: it was found due in time, and is decided so.
+    set_clock(&dir, instant("2027-01-11T08:09:59Z"));
+    let at_firing = answered_meanwhile("firing", &|| {
+        set_clock(&dir, instant("2027-01-11T08:10:01Z"));
+    });
+    let firings = wait_for_firings(&dir, &routine, 1);
+    let_the_scheduler_look();
+    assert!(
+        at_enabling,
+        "Core answered nobody while it enabled the routine"
+    );
+    assert!(at_firing, "Core answered nobody while the routine came due");
+    assert_eq!(firings_of(&dir, &routine).len(), 1);
+    assert_eq!(firings[0]["outcome"], "ON_TIME", "{firings:?}");
+    assert_eq!(firings[0]["inputs"], json!(["new.md"]));
+
+    // The computer slept while the inbox was read, the next day: eight hours late is not on time,
+    // and this routine skips what it missed.
+    std::fs::write(dir.join("inbox").join("late.md"), "Came in.").expect("late");
+    std::fs::write(&held, b"").expect("held");
+    set_clock(&dir, instant("2027-01-12T08:00:01Z"));
+    answered_meanwhile("asleep", &|| {
+        set_clock(&dir, instant("2027-01-12T16:00:01Z"));
+    });
+    let firings = wait_for_firings(&dir, &routine, 2);
+    assert_eq!(outcomes(&firings), ["MISSED", "ON_TIME"], "{firings:?}");
+}
+
 #[test]
 fn q14_a_firing_while_the_previous_task_runs_creates_none() {
     let dir = fresh_dir("recovery-q14", "overlap");
@@ -1815,7 +1901,8 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     let before = pending_approvals(&dir);
     assert_eq!(before.len(), 1);
     drop(core);
-    // The database as M6's last build left it: migration 41 added one table (M9 T9.12), empty
+    // The database as M6's last build left it: migration 42 changed the sources and their
+    // passages for files that are read (M10 T10.7), none here, migration 41 added one table (M9 T9.12), empty
     // here, migration 40 two tables, empty here, and
     // recorded the newer versions earlier decisions saw, none here (M9 T9.8), migration 39
     // rebuilt the routines' two tables
@@ -1829,10 +1916,30 @@ fn q16_core_killed_after_its_backup_before_migrating_migrates_behind_that_backup
     // files).
     let known = delego_storage::MIGRATIONS.last().expect("one").version;
     assert_eq!(
-        known, 41,
-        "this test undoes migrations 41, 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        known, 42,
+        "this test undoes migrations 42, 41, 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     let connection = Connection::open(dir.join("delego.db")).expect("database");
+    // Migration 42 (M10 T10.7) gave each version the way it came, each passage its place, and the
+    // search the whole words; the test's Core was given no PDF, Word or Excel file. What it
+    // changed of the sources' tables goes with them, below.
+    let read: i64 = connection
+        .query_row("SELECT count(*) FROM readings", [], |row| row.get(0))
+        .expect("readings");
+    assert_eq!(read, 0, "nothing to carry back");
+    connection
+        .execute_batch(&format!(
+            "DROP INDEX sources_by_content; ALTER TABLE sources DROP COLUMN way;
+             DROP TABLE readings; DROP TABLE passages_fts;
+             ALTER TABLE passages DROP COLUMN place_json;
+             ALTER TABLE passages DROP COLUMN marks;
+             ALTER TABLE passages DROP COLUMN whole_words;
+             {};
+             INSERT INTO passages_fts (passages_fts) VALUES ('rebuild');
+             DELETE FROM schema_migrations WHERE version = 42;",
+            sql_as_built(41, &["passages_fts"])[0]
+        ))
+        .expect("migration 42 undone");
     // Migration 41 (M9 T9.12) added one table, empty until a run says a document states no
     // relation.
     let said: i64 = connection

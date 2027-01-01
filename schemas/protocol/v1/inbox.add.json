@@ -4,7 +4,7 @@
   "description": "Body of `inbox.add` (M3 T3.9): a file the user chose, which Core copies into the inbox\nfolder of its data directory, where the `inbox.read` tool finds it by name. The file stays\nexternal content: it is ingested, untrusted, only when a run reads it.",
   "properties": {
     "path": {
-      "description": "The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`, at most 1 MiB, UTF-8).",
+      "description": "The file, as the user gave it: UTF-8 text (`.md`, `.txt`, `.csv` or `.json`) of at most\n1 MiB, or a PDF, Word or Excel file (`.pdf`, `.docx`, `.xlsx`) the reader reads.",
       "type": "string"
     }
   },

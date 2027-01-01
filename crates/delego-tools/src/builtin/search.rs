@@ -1,6 +1,9 @@
 //! `workspace.search`: scoped full-text search (R1, local).
 
-use super::{Builtins, descriptor, off_thread, origin_for_model, scope_of, text_argument};
+use super::{
+    Builtins, descriptor, file_receipt, marks_words, off_thread, origin_for_model, scope_of,
+    text_argument,
+};
 use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
@@ -32,8 +35,8 @@ impl Tool for WorkspaceSearch {
             "search",
             "Searches the workspace's documents and added files for passages containing the \
              given words. Answers at most `limit` passages (8 when it is not given, 20 at most), \
-             each with its source id, passage number, data class and text; a source's id is how \
-             more of it is read.",
+             each with its source id, passage number, data class and text, and its place when \
+             it was read from a PDF, Word or Excel file; a source's id is how more of it is read.",
             SideEffectClass::R1,
             None,
             json!({
@@ -77,14 +80,24 @@ impl Tool for WorkspaceSearch {
                 let passages: Vec<Value> = passages
                     .into_iter()
                     .map(|passage| {
-                        json!({
+                        let mut hit = json!({
                             "source_id": passage.source_id,
                             "origin": origin_for_model(&reader, scope.workspace, &passage.origin),
                             "version": passage.version,
                             "passage": passage.ordinal,
                             "data_class": passage.data_class.as_str(),
                             "text": passage.text,
-                        })
+                        });
+                        if let Some(place) = &passage.place {
+                            hit["place"] = place.words().into();
+                        }
+                        if !passage.marks.is_empty() {
+                            hit["marks"] = marks_words(&passage.marks).into();
+                        }
+                        if let Some(file) = &passage.file {
+                            hit["file"] = file_receipt(file, true);
+                        }
+                        hit
                     })
                     .collect();
                 Ok(json!({ "passages": passages }))

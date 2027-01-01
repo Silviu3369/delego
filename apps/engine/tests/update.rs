@@ -503,6 +503,10 @@ fn q16_a_backup_that_fails_installs_nothing_and_core_goes_on() {
     assert_eq!(pending_approval(&dir), (approval.clone(), digest));
     let run = ctl_ok(&dir, &["run", "show", &waiting]);
     assert_eq!(run["waiting_reason"], "APPROVAL", "{run}");
+    // Core takes documents again.
+    let notes = input(&dir).join("notes.md");
+    std::fs::write(&notes, "Backups run at night.").expect("a document");
+    ctl_ok(&dir, &["document", "add", notes.to_str().expect("path")]);
     // The worker, stopped for the backup, runs again: approved now, the run finishes.
     ctl_ok(&dir, &["approval", "decide", &approval, "approve"]);
     let done = wait_for_run(&dir, &waiting, |body| body["status"] == "SUCCEEDED");
@@ -665,6 +669,67 @@ fn q16_an_update_is_not_installed_while_another_package_is_checked() {
     assert_eq!(second["ok"], false, "{second}");
     assert_eq!(second["rejection"]["code"], "not_confirmed", "{second}");
     assert_eq!(pending, Some((approval, digest)));
+}
+
+/// Independent review of T10.7 (finding 3): a PDF, Word or Excel file may take minutes to read,
+/// and Core's thread outlives its answer that it stops, so the shell gave up on an update half
+/// way. An update is refused before it begins while Core takes a document, and Core goes on.
+#[test]
+fn q16_an_update_is_not_installed_while_a_document_is_taken() {
+    let dir = fresh_dir("engine-update", "while-reading");
+    let (points, points_text) = failpoints(&dir);
+    let held = "document.taking";
+    let mut core = Core::start_with_env(
+        &dir,
+        &[
+            ("DELEGO_FAILPOINTS", "document.taking=wait"),
+            ("DELEGO_FAILPOINTS_STATE", &points_text),
+        ],
+    );
+    std::fs::write(points.join(format!("{held}.wait")), b"").expect("held");
+    let notes = input(&dir).join("notes.md");
+    std::fs::write(&notes, "Backups run at night.").expect("a document");
+    let adding = {
+        let (dir, notes) = (dir.clone(), notes.clone());
+        std::thread::spawn(move || ctl(&dir, &["document", "add", notes.to_str().expect("path")]))
+    };
+    let reached = points.join(format!("{held}.reached"));
+    let taking = appeared(&reached, Duration::from_secs(30));
+    let newer_package = package(&dir, &newer());
+    let asked = {
+        let (dir, package) = (dir.clone(), newer_package.clone());
+        std::thread::spawn(move || shell_update(&dir, &package, true))
+    };
+    // Every thread is joined before anything is asserted, as in the test above.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !asked.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let answered = asked.is_finished();
+    let core_ended = core.wait_exit(Duration::from_secs(1));
+    let started = workspace_events(&dir, "workspace.update_started");
+    std::fs::remove_file(points.join(format!("{held}.wait"))).expect("released");
+    let (code, lines, stderr) = adding.join().expect("adding");
+    let refused = asked.join().expect("an answer");
+    // The document is taken: now the update goes the whole way.
+    let installed = (taking && answered).then(|| shell_update(&dir, &newer_package, true));
+    stop_engines_on(&dir);
+
+    assert!(taking, "the document was never taken");
+    assert!(answered, "the update waited for the document: {refused}");
+    assert_eq!(refused["ok"], false, "{refused}");
+    let message = refused["rejection"]["message"].as_str().expect("message");
+    assert_eq!(
+        message,
+        "Delego is reading a document; nothing was installed. Choose the file again once it is \
+         done"
+    );
+    assert_eq!(core_ended, None, "Core goes on");
+    assert_eq!(started, Vec::<Value>::new(), "no update was started");
+    assert_eq!(code, Some(0), "{stderr} {lines:?}");
+    assert_eq!(workspace_events(&dir, "document.added").len(), 1);
+    let installed = installed.expect("asked again");
+    assert_eq!(installed["ok"], true, "{installed}");
 }
 
 /// Whether `path` appears within `within`.

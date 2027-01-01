@@ -1566,7 +1566,8 @@ impl Synced<'_> {
                         sha256: Sha256::digest(text.as_bytes()).into(),
                         size: text.len() as u64,
                         media_type: "text/markdown".to_string(),
-                        passages: vec![(*text).to_string(); 6],
+                        reading: None,
+                        passages: vec![(*text).to_string().into(); 6],
                     };
                     keep_synced_file(&f.database, under(), file).expect("kept");
                 }

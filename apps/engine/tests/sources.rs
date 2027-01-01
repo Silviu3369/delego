@@ -10,13 +10,17 @@
 #![cfg(windows)]
 
 mod common;
+#[path = "common/read_by.rs"]
+mod read_by;
 
 use common::{
     Core, TestToken, add_and_enable_routine, appears_anywhere, ctl, firings_of, fresh_dir, instant,
-    let_the_scheduler_look, set_clock, wait_for_firings,
+    let_the_scheduler_look, set_clock, shell_update, wait_for_firings,
 };
+use delego_package::{Version, test_key};
 use delego_storage::rusqlite::{Connection, OpenFlags};
 use delego_tools::connectors::{FakeChange, FakeRepository, RepositoryFault};
+use read_by::{reader_beside_core, w7};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -657,6 +661,146 @@ fn q28_a_rate_limit_is_waited_for_and_never_tried_again_by_itself() {
 }
 
 /// `document list`'s documents, each under its source and path (`-` for one added by hand).
+/// A PDF, Word or Excel file of a source is a document once the reader has read it (M10 T10.7;
+/// ADR-037): one it refuses is left out with the reason, and one that could not be read this
+/// time ends the sync, which changes nothing of it.
+#[test]
+fn q29_a_sync_reads_pdf_word_and_excel_files_and_says_what_it_could_not() {
+    reader_beside_core();
+    let file = |folder: &str, name: &str| std::fs::read(w7(folder, name)).expect(name);
+    let synced = Synced::start("read-files");
+    let contract = "docs/contract.pdf";
+    synced.repository.commit(&[
+        write(contract, &file("files", "contract-nordvik-hosting.pdf")),
+        write(
+            "docs/dispatch.docx",
+            &file("files", "process-dispatch.docx"),
+        ),
+        write(
+            "docs/servers.xlsx",
+            &file("files", "inventory-servers.xlsx"),
+        ),
+        write("docs/locked.pdf", &file("refused", "contract-password.pdf")),
+    ]);
+    // Until Delego can take its turn to read, no file is, and none is refused for it.
+    let no_turn = synced.dir.join("reading.lock");
+    std::fs::create_dir(&no_turn).expect("in the lock's place");
+    let (source, shown) = synced.added_and_synced("Company", "docs");
+    assert_eq!(latest(&shown)["status"], "INCOMPLETE", "{shown}");
+    assert!(
+        latest(&shown)["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("`contract.pdf` was not read: ")),
+        "{shown}"
+    );
+    assert_eq!(rows(&synced.dir), [0; 4]);
+    std::fs::remove_dir(&no_turn).expect("gone");
+
+    let shown = synced.sync(&source);
+    assert_eq!(latest(&shown)["status"], "COMPLETE", "{shown}");
+    assert_eq!(
+        changes(&shown),
+        map(&[
+            ("contract.pdf", "NEW"),
+            ("dispatch.docx", "NEW"),
+            ("servers.xlsx", "NEW"),
+        ])
+    );
+    let locked = json!([{"path": "locked.pdf", "reason": "NOT_READ",
+                         "refusal": "it needs a password"}]);
+    assert_eq!(latest(&shown)["skipped_files"], locked);
+    let listed = documents_by_place(&synced.dir);
+    let document = &listed["Company: contract.pdf"];
+    assert_eq!(
+        document["read_from"],
+        json!({"format": "PDF", "unread": "1 picture"})
+    );
+    let first = text(&document["source_id"]);
+
+    // The same again: nothing is fetched or read, and what was left out is still said.
+    let asked = synced.blob_requests();
+    let shown = synced.sync(&source);
+    assert_eq!(latest(&shown)["found"], "NOT_MODIFIED", "{shown}");
+    assert_eq!(synced.blob_requests(), asked);
+
+    // The contract needs a password now: its document is removed, and its versions stay.
+    let refused = file("refused", "contract-password.pdf");
+    synced.repository.commit(&[write(contract, &refused)]);
+    let shown = synced.sync(&source);
+    assert_eq!(changes(&shown), map(&[("contract.pdf", "REMOVED")]));
+    let change = change_of(&shown, "contract.pdf");
+    assert_eq!(change["reason"], "NOT_READ");
+    assert_eq!(change["refusal"], "it needs a password");
+    let listed = documents_by_place(&synced.dir);
+    let removed = &listed["Company: contract.pdf"]["removed"];
+    assert_eq!(removed["reason"], "NOT_READ");
+    assert_eq!(removed["refusal"], "it needs a password");
+    let passage = ok(&synced.dir, &["passage", "show", &first, "0"]);
+    assert_eq!(passage["place"], "page 1");
+    assert!(
+        refused_of(&synced.dir, &first),
+        "a removed one is not read again"
+    );
+
+    // Back as it was, in a sync that then cannot read another file; and as it is refused, again.
+    let stop = |name: &str| {
+        std::fs::remove_file(&no_turn).expect("the lock");
+        std::fs::create_dir(&no_turn).expect(name);
+    };
+    synced.repository.commit(&[
+        write(contract, &file("files", "contract-nordvik-hosting.pdf")),
+        write("docs/late.docx", &file("files", "process-payroll-run.docx")),
+    ]);
+    stop("in the lock's place");
+    let shown = synced.sync(&source);
+    assert_eq!(latest(&shown)["status"], "INCOMPLETE", "{shown}");
+    assert_eq!(changes(&shown), map(&[("contract.pdf", "BACK")]));
+    std::fs::remove_dir(&no_turn).expect("gone");
+    synced.repository.commit(&[write(contract, &refused)]);
+    let shown = synced.sync(&source);
+    assert_eq!(latest(&shown)["status"], "COMPLETE", "{shown}");
+    assert_eq!(
+        changes(&shown),
+        map(&[("contract.pdf", "REMOVED"), ("late.docx", "NEW")])
+    );
+    assert_eq!(
+        change_of(&shown, "contract.pdf")["refusal"],
+        "it needs a password"
+    );
+
+    // A file refused with other bytes than before is not read again either, when another changed.
+    synced.repository.commit(&[write(
+        "docs/locked.pdf",
+        &file("refused", "contract-scan.pdf"),
+    )]);
+    let shown = synced.sync(&source);
+    let why = |shown: &Value| {
+        let left_out = latest(shown)["skipped_files"].clone();
+        left_out.as_array().expect("files")[1]["refusal"].clone()
+    };
+    let scan = why(&shown);
+    assert_ne!(scan, "it needs a password", "{shown}");
+    let asked = synced.blob_requests();
+    synced
+        .repository
+        .commit(&[write("docs/notes.md", b"A note.\n")]);
+    let shown = synced.sync(&source);
+    assert_eq!(changes(&shown), map(&[("notes.md", "NEW")]));
+    assert_eq!(why(&shown), scan);
+    assert_eq!(synced.blob_requests(), asked + 1, "only the note");
+
+    // Readable again, it is the next version.
+    let other = file("files", "contract-merrow-systems.pdf");
+    synced.repository.commit(&[write(contract, &other)]);
+    let shown = synced.sync(&source);
+    assert_eq!(change_of(&shown, "contract.pdf")["version"], 2, "{shown}");
+}
+
+/// Whether `document read-again` is refused for this document.
+fn refused_of(dir: &Path, source_id: &str) -> bool {
+    !refused(dir, &["document", "read-again", source_id]).is_empty()
+}
+
 fn documents_by_place(dir: &Path) -> BTreeMap<String, Value> {
     ok(dir, &["document", "list"])["documents"]
         .as_array()
@@ -859,6 +1003,71 @@ fn q27_a_sync_cut_off_is_incomplete_and_the_next_one_completes_it() {
     let shown = synced.sync(&source);
     assert_eq!(latest(&shown)["status"], "COMPLETE", "{shown}");
     assert_eq!(changes(&shown), map(&[("contracts.md", "NEW")]), "{shown}");
+}
+
+/// Independent review of T10.7's repairs: a sync may read for hours, and a repository may make its
+/// files slow on purpose, so it keeps no update out. Core stops for the update as for any stop,
+/// and the sync is closed as cut off at the next start.
+#[test]
+fn q16_a_sync_that_reads_keeps_no_update_out() {
+    reader_beside_core();
+    let mut synced = Synced::start("update-meanwhile");
+    let contract = std::fs::read(w7("files", "contract-nordvik-hosting.pdf")).expect("a file");
+    synced
+        .repository
+        .commit(&[write("docs/contract.pdf", &contract)]);
+    // As a reading that must have nothing beside it holds it: the sync waits to read.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(synced.dir.join("reading.lock"))
+        .expect("the lock's file");
+    lock.lock().expect("locked");
+    let added = synced.add("Company", "docs");
+    let source = text(&added["source"]["sync_source_id"]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while synced.blob_requests() == 0 {
+        assert!(Instant::now() < deadline, "the file was never fetched");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // It has the file and waits for its turn.
+    std::thread::sleep(Duration::from_millis(500));
+
+    let running = Version::parse(env!("CARGO_PKG_VERSION")).expect("the build's version");
+    let newer = running.to_string();
+    let (rest, patch) = newer.rsplit_once('.').expect("MAJOR.MINOR.PATCH");
+    let newer = format!("{rest}.{}", patch.parse::<u64>().expect("patch") + 1);
+    let package = synced.dir.join("newer.delego-package");
+    delego_package::build_package_from(
+        &package,
+        &Version::parse(&newer).expect("version"),
+        b"MZ, a stand-in for an installer: never run",
+        &test_key::key_pair(),
+    )
+    .expect("the package is built");
+    let outcome = shell_update(&synced.dir, &package, true);
+    assert_eq!(outcome["ok"], true, "{outcome}");
+    assert!(
+        synced
+            ._core
+            .wait_exit(Duration::from_secs(5))
+            .is_some_and(|code| code == 0),
+        "Core stopped for the update"
+    );
+    lock.unlock().expect("free");
+
+    // The same build starts again, as if the installer had not finished.
+    let base_url = synced.repository.base_url();
+    synced._core = Core::start_with_env(
+        &synced.dir,
+        &[("DELEGO_DEV_REPOSITORY_API", base_url.as_str())],
+    );
+    let shown = wait_for_sync(&synced.dir, &source, 1);
+    assert_eq!(latest(&shown)["status"], "INCOMPLETE", "{shown}");
+    let shown = synced.sync(&source);
+    assert_eq!(latest(&shown)["status"], "COMPLETE", "{shown}");
+    assert_eq!(changes(&shown), map(&[("contract.pdf", "NEW")]));
 }
 
 /// T9.7's independent review, finding 1: a first sync cut off after it kept a file has seen

@@ -5,6 +5,8 @@
 ;   updating or uninstalling the programs never touches the data.
 ; - The engine installed beside the desktop is closed before its file is replaced or removed,
 ;   as Tauri's template does for the desktop itself; Core is made to survive being stopped.
+;   A reader that was open (M10 T10.7) ends with it: Windows ends a reader's job with the
+;   process that holds it.
 
 !macro NSIS_HOOK_PREINSTALL
   ${If} $INSTDIR == "$LOCALAPPDATA\Delego"

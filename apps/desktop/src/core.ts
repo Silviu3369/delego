@@ -489,13 +489,13 @@ export type SyncView = {
   changes: Record<string, number>;
   /** How many files it left out, by reason; OTHER_TYPE is only counted. */
   skipped: Record<string, number>;
-  skipped_files: { path: string; reason: string }[];
+  skipped_files: { path: string; reason: string; refusal?: string }[];
   started_at_ms: number;
   ended_at_ms?: number;
 };
 
 /** One document a sync changed; its path is the repository's. */
-export type SyncChangeView = { path: string; change: string; source_id: string; version: number; removal_id?: string; reason?: string };
+export type SyncChangeView = { path: string; change: string; source_id: string; version: number; removal_id?: string; reason?: string; refusal?: string };
 
 /** One source with its latest syncs (at most 20) and what the last one changed. */
 export type SourceShown = {
@@ -642,7 +642,20 @@ export type PassageText = {
   passage: number;
   name: string;
   synced_from?: SyncedFromView;
+  read_from?: ReadFromView;
+  /** Where it stands in the file it was read from, in Core's words: "page 3". */
+  place?: string;
+  /** How it was hard to see in the file, in Core's words. */
+  marks?: string[];
   text: string;
+};
+
+/** What a document was read from (M10 T10.7; ADR-037). Such a file may hold text the person
+ * never saw, so its text is content Delego cannot vouch for, whoever added it. */
+export type ReadFromView = {
+  format: "PDF" | "WORD" | "EXCEL";
+  /** What the file holds that was not read, in Core's words. */
+  unread?: string;
 };
 
 /** What a watch passes on, in order (delego_client::shell::watch). */
@@ -683,6 +696,7 @@ export type RelatedItemView = {
   by_agent: boolean;
   from_inbox: boolean;
   synced_from?: SyncedFromView;
+  read_from?: ReadFromView;
 };
 
 /** One relation of a neighbourhood (M7 T7.13): step 1 is the start's own, step 2 one of the
@@ -911,8 +925,9 @@ export type DocumentView = {
   from_inbox: boolean;
   /** M9 T9.9: synced from a source, as untrusted as the inbox. */
   synced_from?: SyncedFromView;
+  read_from?: ReadFromView;
   /** No longer in its source: no task reads it; its versions stay. */
-  removed?: { reason: string; at_ms: number };
+  removed?: { reason: string; at_ms: number; refusal?: string };
 };
 
 /** One stored skill package; a validated one says what a review needs (T3.7). */

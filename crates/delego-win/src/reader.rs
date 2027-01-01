@@ -9,7 +9,7 @@ use std::io;
 use std::time::Duration;
 
 /// The reader's program, installed beside this one and of the same version.
-const PROGRAM: &str = "delego-reader.exe";
+pub const PROGRAM: &str = "delego-reader.exe";
 
 /// What one reading may use (ADR-037, 3 and 5).
 const LIMITS: Limits = Limits {
@@ -26,12 +26,17 @@ pub struct Unread {
     /// For Delego's log, when the reason is Delego's own: what happened, in Delego's words. It
     /// holds nothing of the file, of the reader's answer or of a path.
     pub happened: Option<String>,
+    /// Windows held much more of the whole computer's memory while it was read, which another
+    /// program may have brought about: read once more with no other reading beside it, it may
+    /// be read.
+    pub crowded: bool,
 }
 
 fn unread(why: Why, happened: String) -> Unread {
     Unread {
         refusal: Refusal { why, at: None },
         happened: Some(happened),
+        crowded: false,
     }
 }
 
@@ -49,6 +54,7 @@ pub fn read_document(format: Format, file: &[u8]) -> Result<Reading, Unread> {
                 at: None,
             },
             happened: None,
+            crowded: false,
         });
     }
     let program = std::env::current_exe()
@@ -57,6 +63,10 @@ pub fn read_document(format: Format, file: &[u8]) -> Result<Reading, Unread> {
     let answer = contained::run(&program, format, file, &LIMITS).map_err(|none| match none {
         NoAnswer::NotContained(happened) => unread(Why::NotContained, happened),
         NoAnswer::Failed(happened) => unread(Why::ReaderFailed, happened),
+        NoAnswer::Crowded(happened) => Unread {
+            crowded: true,
+            ..unread(Why::ReaderFailed, happened)
+        },
     })?;
     checked(format, &answer)
 }
@@ -67,6 +77,7 @@ fn checked(format: Format, answer: &[u8]) -> Result<Reading, Unread> {
         Ok(Answer::Refused(refusal)) => Err(Unread {
             refusal,
             happened: None,
+            crowded: false,
         }),
         Err(nonsense) => Err(unread(
             Why::ReaderFailed,
@@ -95,7 +106,8 @@ mod tests {
                     why: Why::TooLarge,
                     at: None
                 },
-                happened: None
+                happened: None,
+                crowded: false
             })
         );
     }

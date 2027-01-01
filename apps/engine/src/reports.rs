@@ -12,6 +12,7 @@ use delego_protocol::{
     PassageText,
 };
 use delego_storage::Database;
+use delego_storage::documents::{kept_reading, passage_place};
 use delego_storage::rusqlite::{OptionalExtension, params};
 use std::path::Path;
 
@@ -125,17 +126,21 @@ pub fn passage_text(
     get: &PassageGet,
 ) -> Result<Message, Refusal> {
     let reader = database.reader().map_err(internal)?;
-    let found: Option<(String, u32, String, String)> = reader
+    let found = reader
         .query_row(
-            "SELECT s.origin, s.version, s.data_class, p.text
+            "SELECT s.origin, s.version, s.data_class, p.text, p.place_json, p.marks
              FROM passages p JOIN sources s ON s.id = p.source_id
              WHERE p.source_id = ?1 AND p.ordinal = ?2 AND s.workspace_id = ?3",
             params![get.source_id, get.passage, workspace.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                let document: (String, u32, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                let passage: (String, _) = (row.get(3)?, passage_place(row, 4)?);
+                Ok((document, passage))
+            },
         )
         .optional()
         .map_err(internal)?;
-    let (origin, version, class, text) = found.ok_or_else(|| {
+    let ((origin, version, class), (text, (place, marks))) = found.ok_or_else(|| {
         (
             ErrorCode::NotFound,
             format!("no passage {} of source `{}`", get.passage, get.source_id),
@@ -153,6 +158,12 @@ pub fn passage_text(
         passage: get.passage,
         name: file_name(&origin),
         synced_from: crate::sources::synced_from(&reader, workspace, &origin)?,
+        read_from: kept_reading(&reader, &get.source_id)
+            .map_err(internal)?
+            .as_ref()
+            .map(crate::library::read_from),
+        place: place.map(|place| place.words()),
+        marks: marks.iter().map(|mark| mark.words().to_string()).collect(),
         text,
     }))
 }

@@ -151,7 +151,8 @@ fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Makes the stopped Core's database the one M6's last build left: migration 41 added
+/// Makes the stopped Core's database the one M6's last build left: migration 42 changed the
+/// sources and their passages for files that are read (M10 T10.7), none here, migration 41 added
 /// one table, empty until a run says a document states no relation (M9 T9.12), migration 40 two
 /// tables, empty until a person's decision or an import, and recorded the newer versions earlier
 /// decisions saw, none in the test's Core (M9 T9.8), migration 39 rebuilt the
@@ -168,14 +169,34 @@ fn sql_as_built(version: u32, names: &[&str]) -> Vec<String> {
 fn as_m6_left_it(dir: &Path) {
     assert_eq!(
         known(),
-        41,
-        "this test undoes migrations 41, 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
+        42,
+        "this test undoes migrations 42, 41, 40, 39, 38, 37, 36, 35, 34, 33 and 32; extend it for the next one"
     );
     // The stopped Core's worker ends with Core's job, a moment after Core itself; while it still
     // holds the database, closing the connection below would leave the write-ahead log behind.
     released(&dir.join("delego.db"));
     {
         let connection = Connection::open(dir.join("delego.db")).expect("database");
+        // Migration 42 (M10 T10.7) gave each version the way it came, each passage its place, and the
+        // search the whole words; the test's Core was given no PDF, Word or Excel file. What it
+        // changed of the sources' tables goes with them, below.
+        let read: i64 = connection
+            .query_row("SELECT count(*) FROM readings", [], |row| row.get(0))
+            .expect("readings");
+        assert_eq!(read, 0, "nothing to carry back");
+        connection
+            .execute_batch(&format!(
+                "DROP INDEX sources_by_content; ALTER TABLE sources DROP COLUMN way;
+                 DROP TABLE readings; DROP TABLE passages_fts;
+                 ALTER TABLE passages DROP COLUMN place_json;
+                 ALTER TABLE passages DROP COLUMN marks;
+                 ALTER TABLE passages DROP COLUMN whole_words;
+                 {};
+                 INSERT INTO passages_fts (passages_fts) VALUES ('rebuild');
+                 DELETE FROM schema_migrations WHERE version = 42;",
+                sql_as_built(41, &["passages_fts"])[0]
+            ))
+            .expect("migration 42 undone");
         // Migration 41 (M9 T9.12) added one table, empty until a run says a document states no
         // relation.
         let said: i64 = connection

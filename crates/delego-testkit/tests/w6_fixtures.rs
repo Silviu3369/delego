@@ -16,11 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use w5_truth::{CLASSES, W5, list_of, load, mentions, number_of, strings_of, text_of};
 
-/// The limits of a source (ADR-036, 4).
+/// The limits of a source (ADR-036, 4; its bytes in all: ADR-037, 11).
 const MAX_ENTRIES: usize = 10_000;
 const MAX_FILES: usize = 1_000;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
-const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SOURCE_BYTES: usize = 256 * 1024 * 1024;
 
 fn w6_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/w6")

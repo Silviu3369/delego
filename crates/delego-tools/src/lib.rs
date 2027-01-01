@@ -9,6 +9,7 @@ pub mod connectors;
 #[cfg(feature = "dev-fakes")]
 pub mod dev_fakes;
 mod dispatcher;
+pub mod documents;
 mod json;
 pub mod mcp;
 mod registry;

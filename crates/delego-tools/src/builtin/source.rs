@@ -1,14 +1,16 @@
 //! `source.read`: one source of the run's scope, a bounded part at a time (R1, local).
 
 use super::{
-    Builtins, READ_MAX_BYTES, descriptor, off_thread, origin_for_model, scope_of, text_argument,
+    Builtins, READ_MAX_BYTES, descriptor, file_receipt, marks_words, off_thread, origin_for_model,
+    scope_of, text_argument,
 };
 use crate::tool::{
     BoxFuture, DispatchToken, Tool, ToolDescriptor, ToolFailure, ToolInvocation, ToolOutcome,
 };
 use delego_artifacts::store::{ContentStore, Kind};
 use delego_domain::{SideEffectClass, WorkspaceId};
-use delego_retrieval::{SourceText, passages_of, read_source};
+use delego_retrieval::{PlacedPassages, SourceText, passages_of, read_source};
+use delego_storage::documents::kept_reading;
 use delego_storage::rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -25,14 +27,16 @@ impl SourceRead {
 }
 
 /// A source's text as a receipt: passages from `start` up to, not including, `next` (to the
-/// end when `next` is null), so a report can be checked against what was read (T2.15).
+/// end when `next` is null), so a report can be checked against what was read (T2.15). Of a
+/// file that was read it names, beside the text and never in it, where the passages stand, how
+/// a person sees them there, and the file (M10 T10.7).
 pub(super) fn source_receipt(
     reader: &Connection,
     workspace: WorkspaceId,
     text: SourceText,
     start: u32,
 ) -> Value {
-    json!({
+    let mut receipt = json!({
         "source_id": text.source_id,
         "origin": origin_for_model(reader, workspace, &text.origin),
         "version": text.version,
@@ -40,18 +44,40 @@ pub(super) fn source_receipt(
         "start": start,
         "text": text.text,
         "next": text.next,
-    })
+    });
+    if let Some(file) = &text.file {
+        receipt["file"] = file_receipt(file, start == 0);
+        receipt["places"] = text.places.iter().map(placed).collect();
+    }
+    receipt
+}
+
+fn placed(passages: &PlacedPassages) -> Value {
+    let mut said = json!({
+        "first": passages.first,
+        "last": passages.last,
+        "place": passages.place.words(),
+    });
+    if !passages.marks.is_empty() {
+        said["marks"] = marks_words(&passages.marks).into();
+    }
+    said
 }
 
 /// Whether document version `source_id` is really empty: its stored bytes are text that holds no
 /// passage. A version may have no passage stored for another reason: its file was not text, or
-/// Core stopped before they were (independent review of T9.12, finding 1).
+/// Core stopped before they were (independent review of T9.12, finding 1). A file that was read
+/// is empty when it has none: they are written with its reading, in one transaction.
 fn is_blank(
     reader: &Connection,
     store: &ContentStore,
     source_id: &str,
 ) -> Result<bool, ToolFailure> {
     let transient = |error: String| ToolFailure::Transient(error);
+    let reading = kept_reading(reader, source_id).map_err(|error| transient(error.to_string()))?;
+    if reading.is_some() {
+        return Ok(true);
+    }
     let sha256: [u8; 32] = reader
         .query_row(
             "SELECT sha256 FROM sources WHERE id = ?1",
@@ -73,7 +99,9 @@ impl Tool for SourceRead {
             "Reads one source by the source id a search or a read answered, a bounded part at \
              a time, from passage `start` (0 when it is not given). Answers the text with its \
              data class, and `next`: the passage to read on from, or null once the source has \
-             ended.",
+             ended. Of a PDF, Word or Excel file it also answers `places`: where the passages \
+             from `first` to `last` stand in it, with `marks` when a person does not see them \
+             as other text; and `file`, with what in it was not read.",
             SideEffectClass::R1,
             None,
             json!({

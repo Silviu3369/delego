@@ -90,7 +90,7 @@ function changeWords(change: SyncChangeView): string {
     case "BACK":
       return `${path}: back in its source`;
     default:
-      return `${path}: removed, ${removalWords(change.reason ?? "")}`;
+      return `${path}: removed, ${removalWords(change.reason ?? "", change.refusal)}`;
   }
 }
 
@@ -128,7 +128,7 @@ function LastSync({ sourceId }: { sourceId: string }) {
           <p>Left out:</p>
           <ul className="brief-list" aria-label="Left out by its last sync">
             {named.map((file) => (
-              <li key={`${file.path}-${file.reason}`}>{`${pathText(file.path)}: ${removalWords(file.reason)}`}</li>
+              <li key={`${file.path}-${file.reason}`}>{`${pathText(file.path)}: ${removalWords(file.reason, file.refusal)}`}</li>
             ))}
             {leftOut > named.length && <li>{`and ${leftOut - named.length} more`}</li>}
             {others > 0 && <li>{`${plural(others, "file", "files")} of another type`}</li>}
@@ -322,7 +322,7 @@ function AddSource({ accounts, onAdded }: { accounts: AccountView[]; onAdded: (o
           </select>
         </label>
       </div>
-      <p className="small muted">Every text file in it (.md, .txt, .csv, .json) becomes a document of this class, as content Delego cannot vouch for. The folder, the branch, the account and the class cannot be changed later: remove the source and add another.</p>
+      <p className="small muted">Every text file in it (.md, .txt, .csv, .json) and every PDF, Word and Excel file (.pdf, .docx, .xlsx) becomes a document of this class, as content Delego cannot vouch for. The folder, the branch, the account and the class cannot be changed later: remove the source and add another.</p>
       <p className="small muted">Delego only reads from it. For a repository Delego only reads, give the account a token that may only read (“Contents: read”).</p>
       <div className="row form-foot">
         <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>

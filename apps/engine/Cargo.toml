@@ -135,6 +135,11 @@ required-features = ["dev-approvals", "dev-fakes"]
 name = "library"
 required-features = ["dev-fakes"]
 
+# PDF, Word and Excel files through Core, the worker and the reader (M10 T10.7).
+[[test]]
+name = "read_files"
+required-features = ["dev-fakes"]
+
 # The desktop shell's link to Core, through `ctl link-probe` (T3.1); its watch approves through
 # ctl (T3.3).
 [[test]]

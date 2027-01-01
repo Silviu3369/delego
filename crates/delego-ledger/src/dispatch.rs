@@ -222,17 +222,24 @@ pub fn record_workspace_event(
     now: Timestamp,
 ) -> Result<(), LedgerError> {
     let (kind, payload) = (kind.to_string(), payload.clone());
-    database.writer().transact(move |tx| {
-        append_with_payload(
-            tx,
-            event_id,
-            StreamId::Workspace(workspace),
-            &kind,
-            &payload,
-            now,
-        )?;
-        Ok(())
-    })
+    database
+        .writer()
+        .transact(move |tx| append_workspace_event(tx, workspace, &kind, &payload, event_id, now))
+}
+
+/// [`record_workspace_event`] inside the caller's transaction: the change and its event are both
+/// committed, or neither.
+pub fn append_workspace_event(
+    tx: &Transaction<'_>,
+    workspace: delego_domain::WorkspaceId,
+    kind: &str,
+    payload: &Value,
+    event_id: EventId,
+    now: Timestamp,
+) -> Result<(), LedgerError> {
+    let stream = StreamId::Workspace(workspace);
+    append_with_payload(tx, event_id, stream, kind, payload, now)?;
+    Ok(())
 }
 
 /// The fenced run's operation, or `UnknownOperation`.

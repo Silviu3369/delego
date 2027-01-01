@@ -132,8 +132,8 @@ From the repository's root (M7 T7.6):
 bash ci/package.sh
 ```
 
-It builds the engine and the desktop in release, with no test-support feature, and makes `target/release/bundle/nsis/Delego_<version>_x64-setup.exe`. Then it prints what the installer puts where:
-- the desktop, the engine and `delego-verify.exe` (M7 T7.10), into `%LOCALAPPDATA%\Programs\Delego` by default;
+It builds the engine, the reader and the desktop in release, with no test-support feature, and makes `target/release/bundle/nsis/Delego_<version>_x64-setup.exe`. Then it prints what the installer puts where:
+- the desktop, the engine, `delego-reader.exe` (M10 T10.7: it opens PDF, Word and Excel files, closed in by Windows) and `delego-verify.exe` (M7 T7.10), into `%LOCALAPPDATA%\Programs\Delego` by default;
 - for the current user, with no administrator;
 - never into a data folder.
 

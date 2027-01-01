@@ -2519,7 +2519,8 @@ pub fn render_change(message: &Message, current: &Current) -> Result<Confirmatio
                      Folder: {folder}\n\
                      Data class: {class}\n\
                      Now: Delego reads {what} of this branch with this account, and keeps \
-                     each text file in it as a {class} document, marked as untrusted. It syncs \
+                     each text, PDF, Word or Excel file in it as a {class} document, marked as \
+                     untrusted. It syncs \
                      again when you ask, or when a routine you enable says so. It only reads: \
                      nothing is written to the repository.\n\
                      What it means: tasks that may read {class} documents may read these files, \
@@ -3154,6 +3155,7 @@ fn removal_reason_words(reason: &str) -> String {
         "SUBMODULE" => "another repository inside its source".to_string(),
         "REFUSED_NAME" => "a name Delego refuses".to_string(),
         "SAME_BUT_CASE" => "one of two files whose names differ only in case".to_string(),
+        "NOT_READ" => "Delego cannot read the file it is now".to_string(),
         other => shown(other),
     }
 }

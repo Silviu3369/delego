@@ -1,7 +1,11 @@
 //! The built-in tools of W1 (M2 T2.14) through the dispatcher, like the fake tools in M1: the
 //! run's scope, size limits, time limits and refused destinations.
 
+#[path = "common/pages.rs"]
+mod pages;
+
 use delego_artifacts::store::{ContentStore, NewSource, Step, ingest_source};
+use delego_domain::document::Way;
 use delego_domain::{
     Clock, DataClass, EntityId, EntityMergeId, EntityNameId, EntityRelationId, EventId, RunId,
     SideEffectClass, SystemIds, Taint, TaskId, Timestamp, WorkspaceId,
@@ -25,7 +29,9 @@ use delego_tools::builtin::{
 use delego_tools::{
     CallError, Dispatcher, Limits, Outcome, PinnedTool, ProposedCall, Registry, RunContext,
 };
+use pages::Pages;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -144,6 +150,10 @@ fn world(name: &str, limits: Limits, hold_first_write: bool) -> World {
         database: database.clone(),
         store: Arc::new(store),
         inbox: dir.join("inbox"),
+        reads: Arc::new(Pages {
+            version: "1.10.0".to_string(),
+            ..Pages::default()
+        }),
         clock: Arc::new(FixedClock),
     };
     let mut registry = Registry::new();
@@ -198,7 +208,7 @@ impl World {
                 workspace,
                 origin: origin.to_string(),
                 media_type: "text/markdown".to_string(),
-                taint: false,
+                way: Way::Added,
                 data_class: class,
             },
             text.as_bytes(),
@@ -214,6 +224,23 @@ impl World {
             .expect("raw")
             .query_row(sql, [], |row| row.get(0))
             .expect("count")
+    }
+
+    /// Why the last definite failure was one, as recorded with it (and shown to the model by the
+    /// engine).
+    fn last_reason(&self) -> String {
+        let failed: String = Connection::open(self.dir.join("delego.db"))
+            .expect("raw")
+            .query_row(
+                "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
+                 WHERE e.kind = 'operation.failed' ORDER BY e.gseq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("event");
+        let failed: Value = serde_json::from_str(&failed).expect("json");
+        assert_eq!(failed["error_class"], "definite");
+        failed["reason"].as_str().expect("a reason").to_string()
     }
 
     async fn dispatch(&self, step: &str, tool: &str, arguments: &Value) -> Outcome {
@@ -513,21 +540,9 @@ async fn inbox_read_ingests_an_untrusted_file_and_refuses_names_outside_the_inbo
             .await;
         assert!(failed_definitely(&outcome), "{name}: {outcome:?}");
     }
-    // The tool's reason is recorded with the failure (and shown to the model by the engine).
-    let reason: String = Connection::open(world.dir.join("delego.db"))
-        .expect("raw")
-        .query_row(
-            "SELECT CAST(p.body AS TEXT) FROM events e JOIN payloads p ON p.id = e.payload_ref
-             WHERE e.kind = 'operation.failed' ORDER BY e.gseq DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .expect("event");
-    let reason: Value = serde_json::from_str(&reason).expect("json");
-    assert_eq!(reason["error_class"], "definite");
     assert_eq!(
-        reason["reason"],
-        "only .md, .txt, .csv and .json files are read"
+        world.last_reason(),
+        "only .md, .txt, .csv, .json, .pdf, .docx and .xlsx files are read"
     );
 
     // None of them became a document: a file that is not text is refused before it is stored, so
@@ -540,6 +555,110 @@ async fn inbox_read_ingests_an_untrusted_file_and_refuses_names_outside_the_inbo
         .dispatch("p1", InboxRead::ID, &json!({"name": "notes.md"}))
         .await;
     assert!(failed_definitely(&outcome), "{outcome:?}");
+}
+
+/// M10 T10.7 (ADR-037, 9): what a run is given of a PDF, Word or Excel file names, beside the
+/// text and never in it, where each passage stands, how a person sees it, the file, and what in
+/// it was not read.
+#[tokio::test]
+async fn q29_a_run_is_told_where_the_text_of_a_file_stands() {
+    let world = world("read-file", Limits::default(), false);
+    let inbox = world.dir.join("inbox");
+    let bytes = "Backups run at night.\x0c-Restores are tried monthly.\x0cKeys rotate yearly.";
+    std::fs::write(inbox.join("policy.PDF"), bytes).expect("inbox file");
+    let name = json!({"name": "policy.PDF"});
+    let read = receipt(world.dispatch("i1", InboxRead::ID, &name).await);
+    assert_eq!(
+        read["text"],
+        "Backups run at night.\n\n-Restores are tried monthly.\n\nKeys rotate yearly."
+    );
+    assert_eq!(
+        read["places"],
+        json!([
+            {"first": 0, "last": 0, "place": "page 1"},
+            {"first": 1, "last": 1, "place": "page 2", "marks": ["white"]},
+            {"first": 2, "last": 2, "place": "page 3"},
+        ])
+    );
+    let sha256 = Sha256::digest(bytes);
+    let sha256: String = sha256.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        read["file"],
+        json!({"kind": "PDF", "sha256": sha256, "not_read": "2 comments"})
+    );
+    assert_eq!(
+        world.count("SELECT COUNT(*) FROM sources WHERE taint = 1 AND way = 'INBOX'"),
+        1
+    );
+
+    // Read on, what was not read is not said again.
+    let source = read["source_id"].as_str().expect("id");
+    let from = json!({"source_id": source, "start": 2});
+    let rest = receipt(world.dispatch("s1", SourceRead::ID, &from).await);
+    assert_eq!(rest["text"], "Keys rotate yearly.");
+    assert_eq!(
+        rest["places"],
+        json!([{"first": 2, "last": 2, "place": "page 3"}])
+    );
+    assert_eq!(rest["file"], json!({"kind": "PDF", "sha256": sha256}));
+
+    // A passage found names the same.
+    let query = json!({"query": "restores"});
+    let found = receipt(world.dispatch("w1", WorkspaceSearch::ID, &query).await);
+    let hit = &found["passages"][0];
+    assert_eq!(hit["place"], "page 2");
+    assert_eq!(hit["marks"], json!(["white"]));
+    assert_eq!(hit["file"]["sha256"], read["file"]["sha256"]);
+
+    // Of a text nothing is added.
+    std::fs::write(inbox.join("notes.md"), "Restores are tried.").expect("inbox file");
+    let text = receipt(
+        world
+            .dispatch("i2", InboxRead::ID, &json!({"name": "notes.md"}))
+            .await,
+    );
+    for key in ["places", "file"] {
+        assert_eq!(text.get(key), None, "{key}");
+    }
+}
+
+/// M10 T10.7: a refused file says why, and nothing of it is kept. A file's reading may take longer
+/// than another call: it waits for its turn.
+#[tokio::test]
+async fn q29_a_file_that_is_not_read_says_why_and_one_read_slowly_is_waited_for() {
+    let limits = Limits {
+        call_timeout: TIME_LIMIT,
+        ..Limits::default()
+    };
+    let world = world("refused-file", limits, false);
+    let inbox = world.dir.join("inbox");
+    for (step, name, bytes, why) in [
+        (
+            "r1",
+            "locked.docx",
+            "!",
+            "the file was not read: it needs a password",
+        ),
+        (
+            "r2",
+            "later.xlsx",
+            "?try again later",
+            "the file was not read: try again later",
+        ),
+    ] {
+        std::fs::write(inbox.join(name), bytes).expect("inbox file");
+        let outcome = world
+            .dispatch(step, InboxRead::ID, &json!({"name": name}))
+            .await;
+        assert!(failed_definitely(&outcome), "{name}: {outcome:?}");
+        assert_eq!(world.last_reason(), why);
+    }
+    assert_eq!(world.count("SELECT COUNT(*) FROM sources"), 0);
+    assert!(pages::SLOW > TIME_LIMIT);
+    std::fs::write(inbox.join("slow.pdf"), "~Read at last.").expect("inbox file");
+    let slow = json!({"name": "slow.pdf"});
+    let read = receipt(world.dispatch("s1", InboxRead::ID, &slow).await);
+    assert_eq!(read["text"], "~Read at last.");
 }
 
 /// M7 T7.2 (found in W4 live): an Investigator called `inbox.read` with the name of a document
@@ -1783,7 +1902,7 @@ async fn q25_the_graph_tools_read_within_the_runs_workspace_and_class() {
             workspace,
             origin: "file:C:\\Users\\silviu\\Documents\\hosts.csv".to_string(),
             media_type: "text/markdown".to_string(),
-            taint: false,
+            way: Way::Added,
             data_class: DataClass::Confidential,
         },
         text.as_bytes(),
@@ -2738,7 +2857,7 @@ async fn q27_a_document_whose_text_is_not_stored_never_reads_as_empty() {
             workspace,
             origin: origin.to_string(),
             media_type: "text/markdown".to_string(),
-            taint: false,
+            way: Way::Added,
             data_class: DataClass::Internal,
         };
         ingest_source(&store, &world.database, new, bytes, NOW)

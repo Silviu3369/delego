@@ -8,24 +8,25 @@
 //!   makes the whole listing unusable: the limits are checked on the sizes it gives, and an id may
 //!   go into the next request's address (ADR-036, 3 and 6). Above the limits, nothing is used.
 //! - **What is kept** is a regular file whose name ends in `.md`, `.txt`, `.csv` or `.json` (any
-//!   case), at most 1 MiB, whose path passes the rules a synced document's name must pass, and that
-//!   no other path of the listing equals but for case. Everything else is skipped with its reason
+//!   case), at most 1 MiB, or in `.pdf`, `.docx` or `.xlsx`, at most 16 MiB (ADR-037, 9 and 11),
+//!   whose path passes the rules a synced document's name must pass, and that no other path of
+//!   the listing equals but for case. Everything else is skipped with its reason
 //!   (a link, a submodule, a refused name, two paths that differ only in case, a file too large),
 //!   or only counted (a file of another type).
 //! - **The bytes are those the listing named:** a file read gives the id the listing named, by
 //!   git's own rule ([`git_blob_id`]).
 
-use delego_ledger::{RemovalReason, SkippedFile, SyncedFileRecord, check_synced_path};
+use crate::documents::DocumentType;
+use delego_domain::document::Way;
+use delego_ledger::{ReadingNow, RemovalReason, SkippedFile, SyncedFileRecord, check_synced_path};
 use std::collections::BTreeMap;
 
 /// The most entries a source's folder may have, folders included (ADR-036, 4).
 pub const SOURCE_MAX_ENTRIES: usize = 10_000;
 /// The most files a source keeps.
 pub const SOURCE_MAX_FILES: usize = 1_000;
-/// The largest file a source keeps, as for the inbox: 1 MiB.
-pub const SOURCE_MAX_FILE_BYTES: u64 = 1_048_576;
-/// The most bytes a source keeps in all: 64 MiB.
-pub const SOURCE_MAX_BYTES: u64 = 64 * 1_048_576;
+/// The most bytes a source keeps in all: 256 MiB.
+pub const SOURCE_MAX_BYTES: u64 = 256 * 1_048_576;
 
 /// What an entry of a listing is, as the service said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,18 +52,18 @@ pub struct ListedEntry {
     pub size: Option<u64>,
 }
 
-/// A file of the listing that a sync keeps, if its bytes are text.
+/// A file of the listing that a sync keeps, if its bytes are text or the reader reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedFile {
     pub path: String,
     /// 40 lowercase hexadecimal digits.
     pub blob_id: String,
     pub size: u64,
-    pub media_type: &'static str,
+    pub kind: DocumentType,
 }
 
-/// A whole listing, sorted out (ADR-036, 5).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A whole listing, sorted out (ADR-036, 5). The empty one is a folder's that is gone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     /// The files to keep, in the listing's order.
     pub files: Vec<ListedFile>,
@@ -80,16 +81,14 @@ pub enum ListingRefused {
     AboveTheLimits(String),
 }
 
-/// The media type of a name a source keeps: `.md`, `.txt`, `.csv` or `.json`, in any case
-/// (ADR-036, 5). Narrower than what a person may add by hand.
-pub fn kept_media_type(path: &str) -> Option<&'static str> {
-    let (_, extension) = path.rsplit_once('.')?;
-    match extension.to_ascii_lowercase().as_str() {
-        "md" => Some("text/markdown"),
-        "txt" => Some("text/plain"),
-        "csv" => Some("text/csv"),
-        "json" => Some("application/json"),
-        _ => None,
+/// What a file a source keeps is, by its name: `.md`, `.txt`, `.csv`, `.json`, `.pdf`, `.docx` or
+/// `.xlsx`, in any case (ADR-036, 5; ADR-037, 9). Narrower than what a person may add by hand: not
+/// `.markdown`.
+fn kept_type(path: &str) -> Option<DocumentType> {
+    let (_, ending) = path.rsplit_once('.')?;
+    match ending.eq_ignore_ascii_case("markdown") {
+        true => None,
+        false => DocumentType::of(path),
     }
 }
 
@@ -144,7 +143,7 @@ fn check_entries(entries: &[ListedEntry]) -> Result<(), ListingRefused> {
 
 /// What one file of the listing is to a sync: kept, skipped with a reason, or of another type.
 enum Sorted {
-    Kept(&'static str),
+    Kept(DocumentType),
     Skipped(RemovalReason),
     OtherType,
 }
@@ -156,7 +155,7 @@ fn sort_one(entry: &ListedEntry, twins: &BTreeMap<String, usize>) -> Sorted {
         EntryKind::Link => return Sorted::Skipped(RemovalReason::Link),
         EntryKind::Folder | EntryKind::File => {}
     }
-    let Some(media_type) = kept_media_type(&entry.path) else {
+    let Some(kind) = kept_type(&entry.path) else {
         return Sorted::OtherType;
     };
     if check_synced_path(&entry.path).is_err() {
@@ -165,10 +164,10 @@ fn sort_one(entry: &ListedEntry, twins: &BTreeMap<String, usize>) -> Sorted {
     if twins.get(&entry.path.to_lowercase()).copied().unwrap_or(0) > 1 {
         return Sorted::Skipped(RemovalReason::SameButCase);
     }
-    if entry.size.unwrap_or(u64::MAX) > SOURCE_MAX_FILE_BYTES {
+    if entry.size.unwrap_or(u64::MAX) > kind.most(Way::Synced) {
         return Sorted::Skipped(RemovalReason::TooLarge);
     }
-    Sorted::Kept(media_type)
+    Sorted::Kept(kind)
 }
 
 /// Sorts out a whole listing of a source's folder (ADR-036, 4 and 5): refused whole when it
@@ -187,15 +186,16 @@ pub fn sort_out(entries: &[ListedEntry]) -> Result<Listing, ListingRefused> {
     };
     for entry in entries.iter().filter(|e| e.kind != EntryKind::Folder) {
         match sort_one(entry, &twins) {
-            Sorted::Kept(media_type) => listing.files.push(ListedFile {
+            Sorted::Kept(kind) => listing.files.push(ListedFile {
                 path: entry.path.clone(),
                 blob_id: entry.id.clone(),
                 size: entry.size.unwrap_or(0),
-                media_type,
+                kind,
             }),
             Sorted::Skipped(reason) => listing.skipped.push(SkippedFile {
                 path: entry.path.clone(),
                 reason,
+                refusal: None,
             }),
             Sorted::OtherType => listing.other_types += 1,
         }
@@ -213,10 +213,14 @@ pub fn sort_out(entries: &[ListedEntry]) -> Result<Listing, ListingRefused> {
 
 impl Listing {
     /// The files whose bytes a sync must read: those whose blob id is neither the one its
-    /// document's latest version holds nor the one last read and refused as no text (ADR-036, 3).
-    /// A file whose document is removed but whose bytes are known is not read again: it comes
-    /// back as it was.
-    pub fn to_read<'a>(&'a self, known: &[SyncedFileRecord]) -> Vec<&'a ListedFile> {
+    /// document's latest version holds nor the one last read and refused, as no text or by this
+    /// reader (ADR-036, 3; ADR-037, 9). A file whose document is removed but whose bytes are known
+    /// is not read again: it comes back as it was.
+    pub fn to_read<'a>(
+        &'a self,
+        known: &[SyncedFileRecord],
+        now: ReadingNow<'_>,
+    ) -> Vec<&'a ListedFile> {
         let by_path: BTreeMap<&str, &SyncedFileRecord> = known
             .iter()
             .map(|record| (record.path.as_str(), record))
@@ -226,7 +230,7 @@ impl Listing {
             .filter(|file| {
                 by_path.get(file.path.as_str()).is_none_or(|record| {
                     record.blob_id.as_deref() != Some(file.blob_id.as_str())
-                        && record.refused_blob_id.as_deref() != Some(file.blob_id.as_str())
+                        && !record.refused(&file.blob_id, now)
                 })
             })
             .collect()
@@ -245,6 +249,9 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::documents::OUTSIDE_TEXT_MAX_BYTES;
+    use delego_domain::reading::{Format, MAX_FILE, Refusal, Why};
+    use delego_ledger::RefusedBy;
 
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -276,19 +283,30 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_names_are_kept_in_any_case() {
+    fn only_the_seven_names_are_kept_in_any_case() {
         for kept in ["a.md", "b.TXT", "c.Csv", "d/e.json"] {
-            assert!(kept_media_type(kept).is_some(), "{kept}");
+            let kind = kept_type(kept);
+            assert!(matches!(kind, Some(DocumentType::Text(_))), "{kept}");
+        }
+        for (kept, format) in [
+            ("a.pdf", Format::Pdf),
+            ("b/c.DOCX", Format::Word),
+            ("d.Xlsx", Format::Excel),
+        ] {
+            assert_eq!(kept_type(kept), Some(DocumentType::File(format)), "{kept}");
         }
         for other in [
             "a.markdown",
+            "a.Markdown",
+            "a.docm",
+            "a.xls",
             "b.html",
             "LICENSE",
             "c.md.exe",
             "d.",
             ".md.png",
         ] {
-            assert!(kept_media_type(other).is_none(), "{other}");
+            assert_eq!(kept_type(other), None, "{other}");
         }
     }
 
@@ -345,16 +363,25 @@ mod tests {
             Err(ListingRefused::AboveTheLimits(_))
         ));
         assert!(sort_out(&files[..SOURCE_MAX_FILES]).is_ok());
-        let large = |count: u64| -> Vec<ListedEntry> {
+        // ADR-037 (11): 256 MiB in all, as texts or as files.
+        let large = |count: u64, ending: &str, size: u64| -> Vec<ListedEntry> {
             (0..count)
-                .map(|n| file(&format!("bulk/{n}.md"), SOURCE_MAX_FILE_BYTES))
+                .map(|n| file(&format!("bulk/{n}.{ending}"), size))
                 .collect()
         };
-        assert!(sort_out(&large(64)).is_ok());
-        assert!(matches!(
-            sort_out(&large(65)),
-            Err(ListingRefused::AboveTheLimits(_))
-        ));
+        for (most, ending, size) in [
+            (256, "md", OUTSIDE_TEXT_MAX_BYTES),
+            (16, "pdf", MAX_FILE as u64),
+        ] {
+            assert!(sort_out(&large(most, ending, size)).is_ok(), "{ending}");
+            assert!(
+                matches!(
+                    sort_out(&large(most + 1, ending, size)),
+                    Err(ListingRefused::AboveTheLimits(_))
+                ),
+                "{ending}"
+            );
+        }
     }
 
     #[test]
@@ -368,8 +395,10 @@ mod tests {
             link,
             file("policy.md", 4),
             submodule,
-            file("big.md", SOURCE_MAX_FILE_BYTES + 1),
-            file("limit.md", SOURCE_MAX_FILE_BYTES),
+            file("big.md", OUTSIDE_TEXT_MAX_BYTES + 1),
+            file("limit.md", OUTSIDE_TEXT_MAX_BYTES),
+            file("big.docx", MAX_FILE as u64 + 1),
+            file("limit.docx", MAX_FILE as u64),
             file("aux.md", 1),
             file("a\\b.md", 1),
             file("logo.png", 1),
@@ -382,12 +411,13 @@ mod tests {
                 ("policy.md".to_string(), RemovalReason::SameButCase),
                 ("shared.md".to_string(), RemovalReason::Submodule),
                 ("big.md".to_string(), RemovalReason::TooLarge),
+                ("big.docx".to_string(), RemovalReason::TooLarge),
                 ("aux.md".to_string(), RemovalReason::RefusedName),
                 ("a\\b.md".to_string(), RemovalReason::RefusedName),
             ]
         );
-        assert_eq!(listing.files.len(), 1);
-        assert_eq!(listing.files[0].path, "limit.md");
+        let kept: Vec<&str> = listing.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(kept, ["limit.md", "limit.docx"]);
         assert_eq!(listing.other_types, 1);
         assert_eq!(
             listing.skipped_because("policy.md"),
@@ -404,6 +434,7 @@ mod tests {
             path: path.to_string(),
             blob_id: blob.map(str::to_string),
             refused_blob_id: refused.map(str::to_string),
+            refused_by: None,
             source_id: None,
             removed: None,
         };
@@ -414,11 +445,54 @@ mod tests {
             record("new.md", Some(&other), None),
         ];
         let read: Vec<&str> = listing
-            .to_read(&known)
+            .to_read(&known, NOW)
             .iter()
             .map(|file| file.path.as_str())
             .collect();
         assert_eq!(read, ["new.md"]);
-        assert_eq!(listing.to_read(&[]).len(), 3);
+        assert_eq!(listing.to_read(&[], NOW).len(), 3);
+    }
+
+    /// The reader of these tests, at a routine's sync.
+    const NOW: ReadingNow<'_> = ReadingNow {
+        reader: "2",
+        person: false,
+    };
+
+    /// ADR-037 (9): what a reader refused, another reads.
+    #[test]
+    fn q29_a_file_another_reader_refused_is_read_again() {
+        let listing = sort_out(&[file("a.pdf", 1), file("b.pdf", 1)]).expect("used");
+        let refused = |path: &str, reader: &str, why: Why| SyncedFileRecord {
+            path: path.to_string(),
+            blob_id: None,
+            refused_blob_id: Some(ID.to_string()),
+            refused_by: Some(RefusedBy {
+                refusal: Refusal { why, at: None },
+                reader: reader.to_string(),
+            }),
+            source_id: None,
+            removed: None,
+        };
+        let read = |known: &[SyncedFileRecord], person: bool| -> Vec<String> {
+            listing
+                .to_read(known, ReadingNow { person, ..NOW })
+                .iter()
+                .map(|file| file.path.clone())
+                .collect()
+        };
+        let known = [
+            refused("a.pdf", "1", Why::Scanned),
+            refused("b.pdf", "2", Why::Scanned),
+        ];
+        assert_eq!(read(&known, false), ["a.pdf"]);
+        assert_eq!(read(&known, true), ["a.pdf"], "whoever asks");
+        // One on which the same reader failed is worth another try, when a person asks.
+        let failed = [
+            refused("a.pdf", "2", Why::ReaderFailed),
+            refused("b.pdf", "2", Why::Scanned),
+        ];
+        assert!(read(&failed, false).is_empty());
+        assert_eq!(read(&failed, true), ["a.pdf"]);
     }
 }

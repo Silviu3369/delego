@@ -41,6 +41,17 @@ function Install-Delego([string]$Installer, [string]$Dir, [string]$Version) {
     }
 }
 
+# One of W7's synthetic files added with the engine $Engine: the reader beside it, which starts only
+# contained, reads a PDF on this Windows (M10 T10.7, gate Q30).
+function Test-Reader([string]$Engine, [string]$Data) {
+    $pdf = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\fixtures\w7\files\contract-nordvik-hosting.pdf"))
+    $read = (Ctl $Engine $Data @("document", "add", $pdf)).body
+    if ($read.read_from.format -ne "PDF") { Fail "the reader did not read a PDF: $($read | ConvertTo-Json -Compress)" }
+    $first = (Ctl $Engine $Data @("passage", "show", $read.source_id, "0")).body
+    if ($first.place -ne "page 1") { Fail "the PDF's first passage stands at $($first.place), not page 1" }
+    Write-Host "a PDF was read: $($read.passages) passages, the first on $($first.place)"
+}
+
 # Runs `ctl` with the engine $Engine on the data folder $Data; its answer (the first JSON line),
 # or $null when it fails. Windows PowerShell turns a native command's standard error into
 # errors, which "Stop" would throw; ctl says there when Core is not there yet.

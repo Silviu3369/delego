@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Body of `document.add` (M2 T2.16): a file the user chose, read by Core and ingested as an\nuntainted workspace document, then indexed for search. Its name goes through the path rules.",
+  "description": "Body of `document.add` (M2 T2.16): a file the user chose, read by Core and ingested as an\nworkspace document, then indexed for search. Its name goes through the path rules. Text is the\nperson's own; what the reader made of a PDF, Word or Excel file is untrusted.",
   "properties": {
     "data_class": {
       "default": null,
@@ -12,7 +12,7 @@
       ]
     },
     "path": {
-      "description": "The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`).",
+      "description": "The file, as the user gave it (`.md`, `.txt`, `.csv`, `.json`, `.pdf`, `.docx` or `.xlsx`).",
       "type": "string"
     }
   },

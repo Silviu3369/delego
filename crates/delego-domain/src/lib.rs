@@ -9,6 +9,7 @@ pub mod canonical;
 mod capability;
 pub mod chain;
 mod classes;
+pub mod document;
 mod ids;
 pub mod outputs;
 pub mod reading;

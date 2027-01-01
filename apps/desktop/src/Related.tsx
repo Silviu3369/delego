@@ -3,7 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { call, isRejection, type KnowledgeRelatedListing, type RelatedItemView, type RelatedView, type RelationsListing } from "./core";
 import { documentText, relationText, tierWords } from "./KnowledgeReview";
 import { Glyph } from "./ui";
-import { describe, versionText } from "./words";
+import { describe, fileWords, versionText } from "./words";
 
 // M7 T7.13 (architecture.md §17, ADR-020): "Related" on a task's, an output's and a document's
 // page. What Delego's own records state, at most two steps away and at most 50, never anything
@@ -50,7 +50,9 @@ export function itemText(item: RelatedItemView): string {
         // M9 T9.9: its source, never the inbox.
         return `${versionText({ name: item.name ?? "A document", version: item.version ?? "?", synced_from: item.synced_from })}: content Delego cannot vouch for`;
       }
-      return `${item.name ?? "A document"}${item.version ? `, version ${item.version}` : ""}${inbox}`;
+      // M10 T10.7: also one the person added, as such a file may hold text they never saw.
+      const read = item.read_from && !item.from_inbox ? `, read from ${fileWords(item.read_from)}: content Delego cannot vouch for` : "";
+      return `${item.name ?? "A document"}${item.version ? `, version ${item.version}` : ""}${inbox}${read}`;
     }
     case "SKILL":
       return item.name ? `Skill ${item.name}${item.version ? ` ${item.version}` : ""}` : `A skill not stored here (${item.id.slice(0, 12)}…)`;

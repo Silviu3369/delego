@@ -63,7 +63,7 @@ if ($Programs) {
     Step "a rehearsal: a copy of the programs in $Programs, nothing installed"
     $install = Join-Path $Work "programs"
     New-Item -ItemType Directory -Force -Path $install | Out-Null
-    foreach ($exe in "delego-desktop.exe", "delego-engine.exe") { Copy-Item -LiteralPath (Join-Path $Programs $exe) -Destination $install }
+    foreach ($exe in "delego-desktop.exe", "delego-engine.exe", "delego-reader.exe") { Copy-Item -LiteralPath (Join-Path $Programs $exe) -Destination $install }
 } else {
     Step "version N installed silently for this user"
     $installer = Join-Path $Work "Delego_N_setup.exe"

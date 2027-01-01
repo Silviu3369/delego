@@ -88,6 +88,7 @@ fn sync_view() -> SyncView {
         skipped_files: vec![SkippedFileView {
             path: "link.md".to_string(),
             reason: "LINK".to_string(),
+            refusal: None,
         }],
         started_at_ms: 1,
         ended_at_ms: Some(2),
@@ -389,6 +390,21 @@ fn round_trip_of_every_message_kind() {
             version: 1,
             data_class: "INTERNAL".to_string(),
             passages: 4,
+            read_from: None,
+        }),
+        Message::DocumentReadAgain(DocumentReadAgain {
+            source_id: "s".to_string(),
+        }),
+        Message::DocumentRead(DocumentRead {
+            document: DocumentAdded {
+                source_id: "s2".to_string(),
+                origin: r"file:C:\docs\q3.pdf".to_string(),
+                version: 2,
+                data_class: "INTERNAL".to_string(),
+                passages: 4,
+                read_from: Some(read_from()),
+            },
+            changed: true,
         }),
         Message::InboxAdd(InboxAdd {
             path: r"C:\docs\analyst-note.md".to_string(),
@@ -412,8 +428,10 @@ fn round_trip_of_every_message_kind() {
                 added_at_ms: 1_794_086_826_616,
                 from_inbox: false,
                 synced_from: Some(synced_from()),
+                read_from: Some(read_from()),
                 removed: Some(DocumentRemovedView {
-                    reason: "GONE".to_string(),
+                    reason: "NOT_READ".to_string(),
+                    refusal: Some("it needs a password".to_string()),
                     at_ms: 1_797_929_647_859,
                 }),
             }],
@@ -544,6 +562,9 @@ fn round_trip_of_every_message_kind() {
             passage: 1,
             name: "q3.md".to_string(),
             synced_from: Some(synced_from()),
+            read_from: Some(read_from()),
+            place: Some("page 2".to_string()),
+            marks: vec!["white".to_string()],
             text: "Revenue grew 12%.".to_string(),
         }),
         Message::AccountAdd(AccountAdd {
@@ -1259,6 +1280,7 @@ fn round_trip_of_every_message_kind() {
                 by_agent: false,
                 from_inbox: false,
                 synced_from: None,
+                read_from: None,
             },
             related: vec![RelatedView {
                 relation: "RETRIEVED".to_string(),
@@ -1272,6 +1294,7 @@ fn round_trip_of_every_message_kind() {
                     by_agent: true,
                     from_inbox: false,
                     synced_from: None,
+                    read_from: None,
                 },
                 to: RelatedItemView {
                     kind: "DOCUMENT".to_string(),
@@ -1283,6 +1306,7 @@ fn round_trip_of_every_message_kind() {
                     by_agent: false,
                     from_inbox: false,
                     synced_from: Some(synced_from()),
+                    read_from: Some(read_from()),
                 },
                 via: None,
                 step: 2,
@@ -1554,7 +1578,8 @@ fn round_trip_of_every_message_kind() {
                 source_id: "v".to_string(),
                 version: 2,
                 removal_id: Some("r".to_string()),
-                reason: Some("GONE".to_string()),
+                reason: Some("NOT_READ".to_string()),
+                refusal: Some("it needs a password".to_string()),
             }],
             same_content: vec![SameContentView {
                 removed: "old.md".to_string(),
@@ -2303,6 +2328,13 @@ fn synced_from() -> SyncedFromView {
     SyncedFromView {
         source: "Company".to_string(),
         path: "finance/q3.md".to_string(),
+    }
+}
+
+fn read_from() -> ReadFromView {
+    ReadFromView {
+        format: "PDF".to_string(),
+        unread: Some("2 comments".to_string()),
     }
 }
 

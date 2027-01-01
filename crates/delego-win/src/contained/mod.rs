@@ -35,12 +35,15 @@ pub(crate) struct Limits {
 }
 
 /// Why there is no answer, with what happened in Delego's own words.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NoAnswer {
     /// A layer could not be made or was not there: the program never ran.
     NotContained(String),
     /// It ran, and was stopped by a limit, ended, or did not answer as agreed.
     Failed(String),
+    /// It was stopped because Windows held much more of the whole computer's memory while it ran,
+    /// which another program may have brought about.
+    Crowded(String),
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -74,7 +77,7 @@ pub(crate) fn run(
         // Nothing of a program that would not go is taken.
         return Err(NoAnswer::Failed("it could not be ended".to_string()));
     }
-    answer.map_err(NoAnswer::Failed)
+    answer
 }
 
 /// The most a pipe holds before a writer waits for the reader. Windows takes one write whole, so
@@ -165,18 +168,19 @@ fn take(
     mut output: File,
     started: Instant,
     limits: &Limits,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, NoAnswer> {
     const HEAD: usize = 4;
     /// Between two looks, each of which takes about 40 µs: they are 1.6 ms apart (measured on
     /// 24 Dec 2026). Waiting for the process instead of sleeping makes that 15 ms.
     const PAUSE: Duration = Duration::from_millis(1);
-    let broken = |error: io::Error| format!("its output could not be read: {error}");
+    let failed = |how: &str| NoAnswer::Failed(how.to_string());
+    let broken = |error: io::Error| failed(&format!("its output could not be read: {error}"));
     let mut answer: Vec<u8> = Vec::new();
     let mut head: Option<[u8; HEAD]> = None;
     let mut wanted = HEAD;
     loop {
         if started.elapsed() >= limits.clock {
-            return Err("it did not answer in time".to_string());
+            return Err(failed("it did not answer in time"));
         }
         within(contained.used().map_err(broken)?, limits)?;
         // Asked before the pipe: what it wrote before it ended is still there to be read.
@@ -190,7 +194,8 @@ fn take(
             }
             _ => {
                 if let Some(code) = ended {
-                    return Err(format!("it ended before it answered, with code 0x{code:X}"));
+                    let how = format!("it ended before it answered, with code 0x{code:X}");
+                    return Err(failed(&how));
                 }
                 std::thread::sleep(PAUSE);
                 continue;
@@ -206,7 +211,7 @@ fn take(
         said.copy_from_slice(&answer);
         head = Some(said);
         wanted = answer_length(said)
-            .ok_or_else(|| "it said its answer has a length no answer has".to_string())?;
+            .ok_or_else(|| failed("it said its answer has a length no answer has"))?;
         answer.clear();
     }
 }
@@ -229,21 +234,24 @@ const MAX_WINDOWS_HOLDS_MORE: u64 = 1 << 30;
 
 /// The limits a job holds only in part, or not at all. A program can go past them for the moment
 /// between two looks, no longer.
-fn within(used: Used, limits: &Limits) -> Result<(), String> {
+fn within(used: Used, limits: &Limits) -> Result<(), NoAnswer> {
+    let over = |how: &str| Err(NoAnswer::Failed(how.to_string()));
     if used.processor >= limits.processor {
-        return Err("it used up its processor time".to_string());
+        return over("it used up its processor time");
     }
     if used.memory > limits.memory as u64 {
-        return Err("it took more memory than it may".to_string());
+        return over("it took more memory than it may");
     }
     if used.described > MAX_DESCRIBED {
-        return Err("it took more of Windows' memory than it may".to_string());
+        return over("it took more of Windows' memory than it may");
     }
     if used.windows_holds_more > MAX_WINDOWS_HOLDS_MORE {
-        return Err("Windows held much more of the computer's memory while it ran".to_string());
+        return Err(NoAnswer::Crowded(
+            "Windows held much more of the computer's memory while it ran".to_string(),
+        ));
     }
     if used.handles > MAX_HANDLES {
-        return Err("it held more open than it may".to_string());
+        return over("it held more open than it may");
     }
     Ok(())
 }

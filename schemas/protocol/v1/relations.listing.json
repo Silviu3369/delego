@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "ReadFromView": {
+      "additionalProperties": false,
+      "description": "What a document that was a PDF, Word or Excel file was read from (M10 T10.7; ADR-037). Its\ntext is content Delego cannot vouch for, whoever added the file.",
+      "properties": {
+        "format": {
+          "description": "`PDF`, `WORD` or `EXCEL`.",
+          "type": "string"
+        },
+        "unread": {
+          "description": "What the file holds that was not read, in Delego's words; absent when there is none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "format"
+      ],
+      "type": "object"
+    },
     "RelatedItemView": {
       "additionalProperties": false,
       "description": "An end of a relation as a window shows it (M7 T7.13).",
@@ -35,6 +56,17 @@
             "string",
             "null"
           ]
+        },
+        "read_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadFromView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A document read from a PDF, Word or Excel file (M10 T10.7), as untrusted as the inbox."
         },
         "status": {
           "description": "A run's status.",

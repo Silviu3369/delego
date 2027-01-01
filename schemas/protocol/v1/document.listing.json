@@ -10,8 +10,15 @@
           "type": "integer"
         },
         "reason": {
-          "description": "`GONE`, `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`, `REFUSED_NAME`, `SAME_BUT_CASE` or\n`SOURCE_REMOVED`.",
+          "description": "`GONE`, `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`, `REFUSED_NAME`, `SAME_BUT_CASE`,\n`SOURCE_REMOVED` or `NOT_READ`.",
           "type": "string"
+        },
+        "refusal": {
+          "description": "With `NOT_READ`: why the reader refused the file it has now, in Delego's words.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -55,6 +62,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "read_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadFromView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Read from a PDF, Word or Excel file (M10 T10.7), as untrusted as the inbox."
+        },
         "removed": {
           "anyOf": [
             {
@@ -96,6 +114,27 @@
         "bytes",
         "added_at_ms",
         "from_inbox"
+      ],
+      "type": "object"
+    },
+    "ReadFromView": {
+      "additionalProperties": false,
+      "description": "What a document that was a PDF, Word or Excel file was read from (M10 T10.7; ADR-037). Its\ntext is content Delego cannot vouch for, whoever added the file.",
+      "properties": {
+        "format": {
+          "description": "`PDF`, `WORD` or `EXCEL`.",
+          "type": "string"
+        },
+        "unread": {
+          "description": "What the file holds that was not read, in Delego's words; absent when there is none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "format"
       ],
       "type": "object"
     },

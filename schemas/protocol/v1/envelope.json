@@ -44,6 +44,8 @@
         "model.qualified",
         "document.add",
         "document.added",
+        "document.read_again",
+        "document.read",
         "inbox.add",
         "inbox.added",
         "document.list",

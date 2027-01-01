@@ -38,6 +38,7 @@ use delego_protocol::{
     KnowledgeSourceView, Message, SyncedFromView,
 };
 use delego_storage::Database;
+use delego_storage::documents::kept_reading;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
@@ -371,6 +372,15 @@ fn import_request(
         .ok_or_else(missing)?
         .try_into()
         .map_err(|_| internal("a stored document's SHA-256"))?;
+    if kept_reading(&reader, source_id)
+        .map_err(internal)?
+        .is_some()
+    {
+        // Until T10.8, which reads an Excel sheet as the table it is.
+        return Err(invalid(
+            "only the table of a CSV file is imported, not what was read from a PDF, Word or Excel file",
+        ));
+    }
     let path = ContentStore::new(data_dir).path_of(Kind::Source, &sha256);
     let unreadable = || invalid("the stored file of this document cannot be read");
     let metadata = std::fs::metadata(&path).map_err(|_| unreadable())?;

@@ -26,6 +26,7 @@ mod paths;
 mod planning;
 mod plans;
 mod providers;
+mod reading;
 mod relations;
 mod reports;
 mod restore;

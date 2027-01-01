@@ -270,6 +270,8 @@ describe("Library → Documents", () => {
         document("suppliers.csv", { source_id: "d2", synced_from: { source: "Company", path: "suppliers.csv" }, removed: { reason: "GONE", at_ms: 1_797_900_000_000 } }),
         document("note.md", { source_id: "d3", from_inbox: true }),
         document("own.md", { source_id: "d4" }),
+        document("contract.pdf", { source_id: "d5", read_from: { format: "PDF", unread: "1 picture" } }),
+        document("list.xlsx", { source_id: "d6", synced_from: { source: "Company", path: "list.xlsx" }, read_from: { format: "EXCEL" }, removed: { reason: "NOT_READ", refusal: "it needs a password", at_ms: 1_797_900_000_000 } }),
       ],
     });
     render(<LibraryPlace onOpenRun={() => undefined} />);
@@ -287,5 +289,10 @@ describe("Library → Documents", () => {
     // A quote in a cell is left out of what a screen reader says of it: the marking is none.
     expect(screen.getByRole("table").querySelector("blockquote")).toBeNull();
     expect((await row("own.md")).textContent).not.toMatch(/cannot vouch|Removed|Synced/);
+    // M10 T10.7: the person added it, and it says why its text is still not vouched for.
+    const read = (await row("contract.pdf")).textContent;
+    expect(read).toContain("Read from a PDF file · not verified");
+    expect(read).toContain("may hold text you do not see when you open it");
+    expect((await row("list.xlsx")).textContent).toContain("Removed: Delego cannot read it: it needs a password");
   });
 });

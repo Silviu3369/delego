@@ -9,22 +9,26 @@
 //!   removal: a sync cut off leaves no half file.
 //! - A document's removal has an id of its own, and the document comes back as the same document.
 
+use delego_domain::document::{LeftUnread, PassagePlace};
+use delego_domain::reading::{At, Format, Mark, Refusal, Why};
 use delego_domain::{
     Clock, ConnectionId, DataClass, DocumentRemovalId, EventId, RoutineId, RunId, SourceId, SyncId,
     SyncSourceId, SystemIds, TaskId, Timestamp, WorkspaceId,
 };
 use delego_ledger::{
-    FileChange, Firing, FiringOutcome, LedgerError, NewAccount, NewRun, NewSyncSource,
-    RemovalReason, RoutineFields, SkippedFile, StepTool, StreamId, SyncEnd, SyncFiring, SyncFound,
-    SyncRecord, SyncStart, SyncStartedBy, SyncStatus, SyncStop, SyncedFile, SyncedState, UnderSync,
-    account_has_new_token, add_account, add_routine, add_sync_source, begin_sync,
-    bring_back_synced_file, check_sync_branch, check_sync_folder, check_synced_path,
-    close_interrupted_syncs, create_workspace, enable_routine, end_sync, keep_synced_file,
-    record_firing, record_repository, record_sync_firing, refuse_synced_text, remove_account,
-    remove_sync_source, remove_synced_file, routine_versions, same_content_in_sync, stream_events,
-    sync_changes, sync_source, sync_sources, synced_files, syncs, update_routine, verify_chain,
+    FileChange, Firing, FiringOutcome, LedgerError, NewAccount, NewRun, NewSyncSource, ReadingNow,
+    RefusedBy, RefusedBytes, RemovalReason, RoutineFields, SkippedFile, StepTool, StreamId,
+    SyncEnd, SyncFiring, SyncFound, SyncRecord, SyncStart, SyncStartedBy, SyncStatus, SyncStop,
+    SyncedFile, SyncedState, UnderSync, account_has_new_token, add_account, add_routine,
+    add_sync_source, begin_sync, bring_back_synced_file, check_sync_branch, check_sync_folder,
+    check_synced_path, close_interrupted_syncs, create_workspace, enable_routine, end_sync,
+    forget_refused_bytes, keep_synced_file, record_firing, record_repository, record_sync_firing,
+    refuse_synced_file, remove_account, remove_sync_source, remove_synced_file, routine_versions,
+    same_content_in_sync, stream_events, sync_changes, sync_source, sync_sources, synced_files,
+    syncs, update_routine, verify_chain,
 };
 use delego_storage::Database;
+use delego_storage::documents::{NewPassage, NewReading, kept_reading};
 use delego_storage::rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -214,7 +218,32 @@ impl Fixture {
             sha256: Sha256::digest(text.as_bytes()).into(),
             size: text.len() as u64,
             media_type: "text/markdown".to_string(),
-            passages: text.split("\n\n").map(str::to_string).collect(),
+            reading: None,
+            passages: text
+                .split("\n\n")
+                .map(|passage| NewPassage::from(passage.to_string()))
+                .collect(),
+        }
+    }
+
+    /// A PDF that version `reader` of the reader read: one page with one line.
+    fn pdf(path: &str, text: &str, reader: &str) -> SyncedFile {
+        SyncedFile {
+            media_type: "application/pdf".to_string(),
+            reading: Some(NewReading {
+                sha256: Sha256::digest(format!("{reader} read {text}")).into(),
+                size: 40,
+                format: Format::Pdf,
+                reader: reader.to_string(),
+                unread: LeftUnread::default(),
+            }),
+            passages: vec![NewPassage {
+                text: text.to_string(),
+                place: Some(PassagePlace::Page(3)),
+                marks: vec![Mark::White],
+                whole_words: Vec::new(),
+            }],
+            ..Self::file(path, text)
         }
     }
 
@@ -253,14 +282,24 @@ impl Fixture {
             .expect("removed")
     }
 
-    fn refuse_text(&self, sync: &str, path: &str, blob: &str) -> Result<(), LedgerError> {
-        refuse_synced_text(
+    fn refuse(
+        &self,
+        sync: &str,
+        path: &str,
+        blob: &str,
+        why: RefusedBytes,
+    ) -> Result<(), LedgerError> {
+        refuse_synced_file(
             &self.database,
             self.under(sync, NOW),
             path,
-            &id_of(blob),
+            (&id_of(blob), why),
             DocumentRemovalId::new(&mut SystemIds),
         )
+    }
+
+    fn refuse_text(&self, sync: &str, path: &str, blob: &str) -> Result<(), LedgerError> {
+        self.refuse(sync, path, blob, RefusedBytes::NotUtf8)
     }
 
     fn back(&self, sync: &str, path: &str, text: &str) -> Result<(), LedgerError> {
@@ -1370,10 +1409,12 @@ fn q27_what_a_listing_left_out_is_counted_and_the_first_named() {
     let mut skipped = vec![SkippedFile {
         path: format!("{}.md", "x".repeat(400)),
         reason: RemovalReason::TooLarge,
+        refusal: None,
     }];
     skipped.extend((0..130).map(|n| SkippedFile {
         path: format!("links/{n:03}.md"),
         reason: RemovalReason::Link,
+        refusal: None,
     }));
     let end = SyncEnd::Changed {
         state: state("c1", "t1"),
@@ -1395,6 +1436,232 @@ fn q27_what_a_listing_left_out_is_counted_and_the_first_named() {
     assert!(left_out.first[0].path.ends_with('…'));
     assert_eq!(left_out.first[1].path, "links/000.md");
     assert_eq!(f.last_sync(&company).skipped, Some(left_out));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files a reader reads (M10 T10.7; ADR-037, 9)
+// ---------------------------------------------------------------------------------------------
+
+/// What version `reader` of the reader said of a file it does not read.
+fn not_read(why: Why, reader: &str) -> RefusedBytes {
+    RefusedBytes::NotRead(RefusedBy {
+        refusal: Refusal {
+            why,
+            at: Some(At::Page(2)),
+        },
+        reader: reader.to_string(),
+    })
+}
+
+#[test]
+fn q29_a_synced_file_that_was_read_is_kept_whole_with_its_reading() {
+    let f = fixture("read-file");
+    let company = f.company();
+    let sync = f.begin(&company, NOW);
+    let keep = |file| f.try_keep(&sync, file, NOW).expect("kept");
+    assert_eq!(
+        keep(Fixture::pdf("policy.pdf", "Backups run at night.", "1")),
+        [FileChange::New]
+    );
+    let source_id = synced_files(&f.reader(), f.workspace, &company).expect("files")[0]
+        .source_id
+        .clone()
+        .expect("a document");
+    let reading = kept_reading(&f.reader(), &source_id)
+        .expect("read")
+        .expect("there");
+    assert_eq!(
+        (reading.format, reading.reader.as_str()),
+        (Format::Pdf, "1")
+    );
+    let passage: (String, String, String) = f
+        .reader()
+        .query_row(
+            "SELECT text, place_json, marks FROM passages WHERE source_id = ?1",
+            params![source_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("one passage");
+    assert_eq!(passage.0, "Backups run at night.");
+    assert_eq!(
+        PassagePlace::from_json(&passage.1),
+        Some(PassagePlace::Page(3))
+    );
+    assert_eq!(Mark::of_letters(&passage.2), Some(vec![Mark::White]));
+    assert_eq!(f.versions(&company, "policy.pdf")[0].2, 1, "untrusted");
+    let kept = &f.events("sync.document_kept")[0];
+    assert_eq!(
+        kept["reading"],
+        json!({"format": "PDF", "reader": "1", "sha256": hex(&reading.sha256)})
+    );
+    // The same bytes, read by another reader: the version stays as it was read (ADR-037, 9).
+    assert_eq!(
+        keep(Fixture::pdf("policy.pdf", "Backups run at night.", "2")),
+        []
+    );
+    assert_eq!(f.count("readings"), 1);
+    // A text has none, and its event says none.
+    keep(Fixture::file("notes.md", "one"));
+    assert_eq!(f.count("readings"), 1);
+    assert_eq!(f.events("sync.document_kept")[1].get("reading"), None);
+}
+
+#[test]
+fn q29_a_file_the_reader_refuses_is_removed_with_its_refusal() {
+    let f = fixture("refused-file");
+    let company = f.company();
+    let sync = f.begin(&company, NOW);
+    f.try_keep(&sync, Fixture::pdf("a.pdf", "one", "1"), NOW)
+        .expect("kept");
+    let damaged = not_read(Why::Damaged, "1");
+    for path in ["a.pdf", "b.pdf"] {
+        f.refuse(&sync, path, "two", damaged.clone()).expect(path);
+    }
+    let files = synced_files(&f.reader(), f.workspace, &company).expect("files");
+    assert_eq!(files[0].removed, Some(RemovalReason::NotRead));
+    assert_eq!(files[0].refused_bytes(), damaged);
+    assert_eq!((&files[1].source_id, files[1].removed), (&None, None));
+    assert_eq!(files[1].refused_bytes(), damaged);
+    let refusal = json!({"why": "DAMAGED", "at": {"page": 2}});
+    let removed = &f.events("sync.document_removed")[0];
+    assert_eq!(removed["reason"], json!("NOT_READ"));
+    assert_eq!(removed["refusal"], refusal);
+    let refused_event = &f.events("sync.file_refused")[0];
+    assert_eq!(refused_event["refusal"], refusal);
+    assert_eq!(refused_event["reader"], json!("1"));
+    let changes = sync_changes(&f.reader(), f.workspace, &sync).expect("changes");
+    let last = changes.last().expect("the removal");
+    assert_eq!(last.reason, Some(RemovalReason::NotRead));
+    assert_eq!(last.refusal.map(|refusal| refusal.why), Some(Why::Damaged));
+    // The same again: nothing is written.
+    let before = f.counts();
+    f.refuse(&sync, "a.pdf", "two", damaged).expect("the same");
+    assert_eq!(f.counts(), before);
+    // Another reader refuses it too: that is remembered, and said once.
+    f.refuse(&sync, "b.pdf", "two", not_read(Why::Damaged, "2"))
+        .expect("another reader");
+    assert_eq!(f.events("sync.file_refused").len(), 2);
+}
+
+/// A reader never reads again what it refused; another one does, and so does the same one when
+/// it failed itself and the person asks. What was kept is then not also refused.
+#[test]
+fn q29_bytes_a_reader_refused_are_read_again_by_another() {
+    let f = fixture("read-again");
+    let company = f.company();
+    let sync = f.begin(&company, NOW);
+    f.refuse(&sync, "a.pdf", "one", not_read(Why::Scanned, "1"))
+        .expect("refused");
+    f.refuse(&sync, "b.pdf", "one", not_read(Why::ReaderFailed, "1"))
+        .expect("refused");
+    f.refuse_text(&sync, "c.md", "one").expect("refused");
+    let files = || synced_files(&f.reader(), f.workspace, &company).expect("files");
+    let known = |reader, person| -> Vec<bool> {
+        let now = ReadingNow { reader, person };
+        files()
+            .iter()
+            .map(|file| file.refused(&id_of("one"), now))
+            .collect()
+    };
+    assert_eq!(known("1", false), [true, true, true]);
+    assert_eq!(known("1", true), [true, false, true]);
+    assert_eq!(known("2", false), [false, false, true]);
+    let now = ReadingNow {
+        reader: "1",
+        person: false,
+    };
+    assert!(!files()[0].refused(&id_of("other bytes"), now));
+    f.try_keep(&sync, Fixture::pdf("a.pdf", "one", "2"), NOW)
+        .expect("read by another");
+    let file = files().remove(0);
+    assert_eq!(file.blob_id, Some(id_of("one")));
+    assert_eq!((file.refused_blob_id, file.refused_by), (None, None));
+    // Other bytes of it stay remembered as refused.
+    f.refuse(&sync, "b.pdf", "two", not_read(Why::Scanned, "2"))
+        .expect("refused");
+    f.try_keep(&sync, Fixture::pdf("b.pdf", "three", "2"), NOW)
+        .expect("kept");
+    assert_eq!(files()[1].refused_blob_id, Some(id_of("two")));
+    // Until a whole listing does not name them: the document stays, a file never kept is gone.
+    let said = || (f.count("sources"), f.count("document_removals"));
+    let before = (said(), f.count("events"));
+    let forget = |path: &str, text: &str| {
+        let under = f.under(&sync, NOW);
+        forget_refused_bytes(&f.database, under, path, &id_of(text)).expect(path);
+    };
+    // Bytes refused before others were: those others stay remembered.
+    for path in ["b.pdf", "c.md"] {
+        forget(path, "older");
+    }
+    assert_eq!(files()[1].refused_blob_id, Some(id_of("two")));
+    assert_eq!(files()[2].refused_blob_id, Some(id_of("one")));
+    assert_eq!((said(), f.count("events")), before, "nothing was forgotten");
+    forget("b.pdf", "two");
+    forget("c.md", "one");
+    let paths: Vec<_> = files()
+        .into_iter()
+        .map(|file| (file.path, file.blob_id, file.refused_blob_id))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("a.pdf".to_string(), Some(id_of("one")), None),
+            ("b.pdf".to_string(), Some(id_of("three")), None),
+        ]
+    );
+    assert_eq!(said(), before.0);
+    let forgotten: Vec<_> = f
+        .events("sync.refused_bytes_forgotten")
+        .iter()
+        .map(|event| (event["path"].clone(), event["blob_id"].clone()))
+        .collect();
+    assert_eq!(
+        forgotten,
+        [
+            (json!("b.pdf"), json!(id_of("two"))),
+            (json!("c.md"), json!(id_of("one"))),
+        ]
+    );
+}
+
+/// `NOT_READ` never stands without what the reader said, nor its words beside another reason.
+#[test]
+fn q29_a_file_is_left_out_as_not_read_only_with_the_refusal() {
+    let f = fixture("left-out-read");
+    let company = f.company();
+    let sync = f.begin(&company, NOW);
+    f.keep(&sync, "a.md", "one", NOW);
+    refused(
+        f.try_remove(&sync, "a.md", RemovalReason::NotRead, NOW),
+        "only a reader's refusal",
+    );
+    let refusal = Refusal {
+        why: Why::Password,
+        at: None,
+    };
+    let ending = |reason, refusal| SyncEnd::Changed {
+        state: state("c1", "t1"),
+        skipped: vec![SkippedFile {
+            path: "a.pdf".to_string(),
+            reason,
+            refusal,
+        }],
+        other_types: 0,
+    };
+    for (reason, refusal) in [
+        (RemovalReason::NotRead, None),
+        (RemovalReason::TooLarge, Some(refusal)),
+    ] {
+        refused(
+            f.end(&sync, ending(reason, refusal), NOW),
+            "the reader's refusal",
+        );
+    }
+    f.end(&sync, ending(RemovalReason::NotRead, Some(refusal)), NOW)
+        .expect("complete");
+    let left_out = f.last_sync(&company).skipped.expect("left out");
+    assert_eq!(left_out.counts[&RemovalReason::NotRead], 1);
+    assert_eq!(left_out.first[0].refusal, Some(refusal));
 }
 
 // ---------------------------------------------------------------------------------------------

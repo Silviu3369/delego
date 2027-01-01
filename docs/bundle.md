@@ -36,6 +36,8 @@ delego-proof-20261209T100000Z-0190a000/
   artifacts/<sha256>         each output its write receipts name, by the SHA-256 of its bytes
 ```
 
+**A document a run read is not in its bundle** (Silviu, 1 Jan 2027), whatever its format: the receipts of the tools that read it hold the passages the run was given. Beside a passage of a PDF, Word or Excel file stands its place, such as "page 3", and with the document the SHA-256 of the original file (`read_from`). Whoever has the file can check that it is the same one and find the place (M10 T10.7).
+
 ### Event lines
 
 **Each line of `events.jsonl`** has exactly these fields:

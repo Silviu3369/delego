@@ -41,6 +41,21 @@ pub enum Format {
 }
 
 impl Format {
+    /// As the database keeps it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Format::Pdf => "PDF",
+            Format::Word => "WORD",
+            Format::Excel => "EXCEL",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Format> {
+        [Format::Pdf, Format::Word, Format::Excel]
+            .into_iter()
+            .find(|format| format.as_str() == text)
+    }
+
     fn code(self) -> u8 {
         match self {
             Format::Pdf => 1,
@@ -132,6 +147,26 @@ pub enum Mark {
 impl Mark {
     const ALL: [Mark; 4] = [Mark::White, Mark::Tiny, Mark::Partly, Mark::Computed];
 
+    /// Marks as an answer says them and the database keeps them, a letter each.
+    pub fn to_letters(marks: &[Mark]) -> String {
+        marks.iter().map(|mark| mark.letter()).collect()
+    }
+
+    pub fn of_letters(letters: &str) -> Option<Vec<Mark>> {
+        let mark = |letter| Mark::ALL.into_iter().find(|mark| mark.letter() == letter);
+        letters.chars().map(mark).collect()
+    }
+
+    /// What a mark says of a text, in Delego's words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Mark::White => "white",
+            Mark::Tiny => "tiny",
+            Mark::Partly => "partly out of sight",
+            Mark::Computed => "worked out again when the file is opened",
+        }
+    }
+
     /// How an answer says it. Every row may have all of them, and must still fit.
     fn letter(self) -> char {
         match self {
@@ -161,8 +196,9 @@ pub enum LeftOut {
     FormatWords,
 }
 
-/// Why a file is not read (ADR-037, 8). Delego writes the sentence for each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Why a file is not read (ADR-037, 8). Delego writes the sentence for each
+/// (`document::refusal_words`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Why {
     NotItsFormat,
@@ -183,7 +219,7 @@ pub enum Why {
 }
 
 /// Where in the file the reason stands. Everything is counted from 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum At {
     Page(u32),
@@ -193,7 +229,7 @@ pub enum At {
     Cell(u32, u32, u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Refusal {
     pub why: Why,
@@ -281,14 +317,12 @@ pub mod said {
     );
 
     fn to_letters<S: Serializer>(marks: &[Mark], words: S) -> Result<S::Ok, S::Error> {
-        words.collect_str(&marks.iter().map(|mark| mark.letter()).collect::<String>())
+        words.serialize_str(&Mark::to_letters(marks))
     }
 
     fn of_letters<'de, D: Deserializer<'de>>(words: D) -> Result<Vec<Mark>, D::Error> {
         let letters = String::deserialize(words)?;
-        let mark = |letter| Mark::ALL.into_iter().find(|mark| mark.letter() == letter);
-        let marks = letters.chars().map(mark).collect::<Option<_>>();
-        marks.ok_or_else(|| D::Error::custom("no such mark"))
+        Mark::of_letters(&letters).ok_or_else(|| D::Error::custom("no such mark"))
     }
 }
 
@@ -314,6 +348,11 @@ pub struct Part<'a> {
 }
 
 impl Reading {
+    /// The reading as the reader answered it, to be kept: [`check`] takes it back.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        said::Answer::Reading(self.0.clone()).to_bytes()
+    }
+
     pub fn text(&self) -> &str {
         &self.0.text
     }

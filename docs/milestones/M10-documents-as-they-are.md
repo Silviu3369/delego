@@ -886,9 +886,9 @@ Trying the seventh showed what matters more than all of them, for honest program
 - How much of a letter is in sight is worked out from points on it, so where about half of it is, a person may judge otherwise.
 - Edge and Windows were asked what a person sees. Acrobat is not on this computer.
 - Refused though nothing is wrong: Hindi, Thai and other writing whose signs stand on their letters; Hebrew or Arabic in one line with Latin letters; letters filled with a gradient; stacked fractions. The list is in `fixtures/w7/README.md`.
-- ADR-037 (Consequences of 8) names a limit that this reader closes: a fault inside a page's own instructions no longer ends the page unseen, the file is refused. The sentence in the ADR waits for Silviu's yes, since an accepted decision is his to change.
+- ADR-037 (8) named a limit that this reader closes: a fault inside a page's own instructions no longer ends the page unseen, the file is refused. Silviu accepted the corrected sentence on 1 Jan 2027.
 
-**Status (27 Dec 2026).** The reader reads all three formats, so T10.6 is done once its commit is green on Windows CI; the commit and the run are named here with the next change of documents.
+**Status (27 Dec 2026).** Done: commit d847a2e, Windows CI run 52131650889 green. The reader reads all three formats.
 
 ## T10.7 — Documents, from every way in
 
@@ -896,11 +896,67 @@ Trying the seventh showed what matters more than all of them, for honest program
 - **The ways in:** `document add`, the inbox and a source that syncs, with the same limits and the same refusals.
 - **Always untrusted,** and the person's screens and confirmations say why.
 - **Search, `source.read` and citations** work on the reading and name the place.
-- **Backup, restore, retention and the run bundle** hold the original too.
+- **Backup, restore and retention** hold the original too. The run bundle names it by its SHA-256 and does not hold it (Silviu, 1 Jan 2027).
 - **The reader where Delego is:** `delego-reader.exe` in the installer, the update package and the clean-machine run (`ci/package.sh` and its checks, `ci/package-install-test.ps1`, `tauri.package.conf.json`, README), from the task in which Core first starts it; until then no installed Delego needs it (T10.5).
 - **How many at once:** a reading may take 512 MiB and 60 s, so Core and the worker bound how many run together, and neither waits for one on its own thread. A reading ended because Windows held much more for the whole computer may have been another one's fault: it is tried once more, alone (T10.5).
 
 Done when: the ledger's, the store's and the tools' tests pass, with this task's independent review recorded.
+
+### T10.7 design (1 Jan 2027, before its code)
+
+- **Migration 0042.**
+  - `readings`: one row for each document version that was read, with the SHA-256 of the kept reading and its size, the format, the reader's version and what was left out. The reading is kept as the bytes the reader answered, in a folder of its own, so it goes through the same check each time it is opened.
+  - `passages`: the place, the marks and the whole words of cut ones. The index finds the last two columns' words too; the text never changes.
+  - `sources`: by which way a version came (added, inbox, synced). Until now "untrusted" stood for "from the inbox", which is no longer so.
+  - `document_removals`: one more reason, `NOT_READ`, with the refusal. `synced_files`: the refusal of the bytes last refused, and the version of the reader that refused them.
+- **One transaction** for the version, its reading and its passages. No version stands without its reading. In a sync the event is in it too; for a file the person adds it is written right after, as before.
+- **Passages.** Word: a paragraph or a table's row. PDF: a block of text on a page. Excel: rows that follow one another in a sheet and have the same marks, together up to 1,200 bytes, as "rows 2 to 14". What is longer than 1,200 bytes is split as a text's paragraph is, never at a cut word's hyphen.
+- **Once.** The same file again answers the version it has. The same bytes elsewhere take the reading already there, if the same version of the reader and the same format made it. Only "Read again" reads anew (`ctl document read-again`; the button comes in T10.9). Adding to the inbox reads a file to know that it can be read, and keeps nothing of it: the run that names it reads it.
+- **Turns.** Core reads one file at a time, the worker two; each on a thread of its own. Readings of both hold a lock file shared. One that ended because Windows held much more for the whole computer is tried once more with the lock held alone; if it ends so again, it is no refusal of the file: a sync stops there as incomplete and removes nothing.
+- **A sync** skips a file the reader refuses, with the reason, and removes its document from view, as for one that is not UTF-8. It is read again when its bytes change or the reader does, and one on which the reader failed also at a sync the person starts. What was refused is forgotten once a whole listing no longer names the file. If the containment cannot be made, the sync ends as incomplete.
+- **In a tool's answer** the text stays as it is. Beside it: each passage's place and marks, what was left out, and the original's SHA-256, which is how a run bundle names it.
+- **A refusal's sentence,** and the one for what was left out, are written in one place, for `ctl`, the tools, the window and the confirmations.
+
+### T10.7 record
+
+**Built (1 Jan 2027).**
+- **The records** (migration 0042, `delego-storage`, `delego-artifacts`): the reading beside its original, the place and the marks of each passage, by which way a version came. Whether a version is untrusted now follows from that way and from whether it was read, in one place.
+- **The ways in:** `delego_tools::documents::Documents` for a file added and one of the inbox, the sync for a source, the same limits and the same words for each refusal.
+- **Turns** (`apps/engine/src/reading.rs`): Core reads one file at a time and the worker two, off the async threads, with a lock file both share.
+- **What a run gets:** beside the text its place, its marks, what was left out and the original's SHA-256. The run bundle holds them through the tools' receipts, and not the file (Silviu, 1 Jan 2027).
+- **`ctl document read-again`.** The button comes with T10.9.
+- **The installer** holds `delego-reader.exe`: `ci/package.sh` checks that exactly four programs are installed, `ci/package-install-test.ps1` and the clean-machine run have the installed one read a PDF.
+- **In the window,** only the reasons: why such a document is not vouched for, and why a file could not be read.
+- **A table of a PDF, Word or Excel file** is not imported yet. Core says so until T10.8.
+
+**Measured** (release build): a contract of two pages is added in 0.2 s. The most a Word file may hold, 199,000 paragraphs, is added in 2.8 s, and another request waits at most 1.4 s for the database meanwhile. So one transaction for a version and its passages stays. Reading the inbox's files to know which are new takes 0.5 s for 20 files of 5 MB and 3.9 s for 40 of 16 MB, so it left the thread that answers everyone.
+
+**A test made steady.** `q30_a_reader_that_will_not_end_is_ended_by_its_limits` failed once in six runs on a computer kept busy on purpose: the hostile program wrote letters so fast that the limit on what Windows keeps for it came before its time was up. It was ended each time. The test is now two (Silviu, 1 Jan 2027): letters with a pause, which only the time may end, and letters without one, which either limit may.
+
+**Another.** `a_run_in_a_long_model_call_delays_neither_another_run_nor_a_cancellation` failed once beside other tests: it read the record between a run's end and the release of its lease, which the worker records one after the other. It now waits up to five seconds for the release and then checks what it checked before (Silviu, 1 Jan 2027).
+
+**Rules broken on purpose.** 22 rules of this task were broken one at a time, and the tests noticed 17. The five they missed have a test now, and each was broken again to see it noticed: a removed document is not read again, a kept reading is checked as the reader's own answer is, a file the reader refuses is not put in the inbox, a file the same reader refused is read again only when the reader itself had failed and a person asks, and a file refused again after it came back loses its document again.
+
+**Independent review (1 Jan 2027).** A reviewer that did not write the change read it whole, with probes of its own. Nothing critical.
+
+| # | Severity | Finding | What became of it |
+| --- | --- | --- | --- |
+| 1 | important | The words a line's end cuts were looked for in the whole next passage, in a time that grew with its square: minutes for a file made for it, outside the reader, and a passage was found by words it does not hold | Of the next passage only the end of the cut word is taken, and the time grows with the text |
+| 2 | important | A file refused, changed and refused again with other bytes was forgotten at the sync's end, so the next sync fetched it once more | Only the bytes this sync did not meet are forgotten |
+| 3 | important | An update that began while Core read a document could not end: Core waits for the reading, the window gives up, and the document's answer is lost | An update is refused before it begins while a document is taken, and none is taken once it began |
+| 4 | minor | A document read again was recorded after its version: a stop between the two left a version no event tells of | One transaction |
+| 5 | minor | A row longer than one passage lost its empty first cells, so its values stood under other columns | It is cut at a cell or a word and never trimmed |
+| 6 | minor | A sheet's name or a title with a quotation mark could go on as Delego's own words | It stands in marks it cannot end |
+| 7 | minor | The inbox's files, now up to 16 MB, were read on the one thread that answers everyone | Read on a thread of their own, when a routine is enabled and when it comes due |
+| 8 | minor | Forgetting a refusal changed a record with no event | `sync.refused_bytes_forgotten` |
+| 9 | minor | The same request sent again while the first is answered was answered twice | Refused as still being answered |
+| 10 | important | Found in the repair of 3: each file a sync reads kept an update out too, so a large or hostile source could do so for hours | A sync holds no update up. It is cut off, as by any stop, and closed at the next start |
+| 11 | minor | Found in the repair of 7: a firing found due in time was recorded as missed when its ten minutes ended while the inbox was read | It is decided by the clock that found it due |
+| 12 | minor | Found in the repair of 11: a computer that slept while the inbox was read ran the firing hours late, as on time | After more than those ten minutes the next look decides, by the usual rule |
+
+The reviewer read the repairs again, with probes of its own, and found 10 and 11; then the repairs of those two, and found 12. Nothing critical or important is left. It also names an older limit, outside this task: a backup being checked, a run's proof being saved and the database being checked also hold Core's end, so an update asked for during a long one may still end half way.
+
+15 rules of these repairs were broken one at a time too: the tests noticed 14, and the fifteenth (how far the end of a cut word is looked for) once its test was made stronger.
 
 ## T10.8 — An Excel sheet in the knowledge layer
 

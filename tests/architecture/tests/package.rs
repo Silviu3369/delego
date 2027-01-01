@@ -108,9 +108,14 @@ fn the_bundle_is_an_nsis_installer_for_the_current_user() {
     let package = json(PACKAGE_CONF);
     assert_eq!(
         package["bundle"]["externalBin"],
-        serde_json::json!(["binaries/delego-engine", "binaries/delego-verify"]),
-        "installed as delego-engine.exe beside the desktop, where the shell starts it, and the \
-         run bundles' verifier as delego-verify.exe (M7 T7.10)"
+        serde_json::json!([
+            "binaries/delego-engine",
+            "binaries/delego-reader",
+            "binaries/delego-verify"
+        ]),
+        "installed as delego-engine.exe beside the desktop, where the shell starts it, the \
+         reader as delego-reader.exe, where the engine starts it (M10 T10.7), and the run \
+         bundles' verifier as delego-verify.exe (M7 T7.10)"
     );
 }
 

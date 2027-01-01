@@ -26,11 +26,13 @@
 use crate::dispatch::append_with_payload;
 use crate::events::{LedgerError, StreamId};
 use crate::knowledge::invalid;
-use crate::synced_files::{RemovalReason, hides_text, mark_source_removed};
+use crate::synced_files::{RefusedBytes, RemovalReason, hides_text, mark_source_removed};
+use delego_domain::reading::Refusal;
 use delego_domain::text::{is_blank, is_invisible};
 use delego_domain::{DataClass, EventId, IdSource, SyncId, SyncSourceId, Timestamp, WorkspaceId};
 use delego_storage::Database;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, params};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
@@ -266,6 +268,19 @@ pub struct SyncedState {
 pub struct SkippedFile {
     pub path: String,
     pub reason: RemovalReason,
+    /// With the reason `NotRead`, and only then: what the reader said.
+    pub refusal: Option<Refusal>,
+}
+
+impl SkippedFile {
+    /// One whose bytes were read and refused, now or before.
+    pub fn refused(path: &str, why: &RefusedBytes) -> SkippedFile {
+        SkippedFile {
+            path: path.to_string(),
+            reason: why.reason(),
+            refusal: why.by().map(|by| by.refusal),
+        }
+    }
 }
 
 /// What a whole listing left out: every file counted, the first [`SYNC_SKIPPED_LISTED`] named.
@@ -1574,6 +1589,9 @@ fn left_out_of(skipped: &[SkippedFile], other_types: usize) -> Result<LeftOut, L
         ) {
             return Err(invalid("a listed file is left out for what it is"));
         }
+        if (file.reason == RemovalReason::NotRead) != file.refusal.is_some() {
+            return Err(invalid("a file is not read with the reader's refusal"));
+        }
         *counts.entry(file.reason).or_insert(0) += 1;
     }
     let first = skipped
@@ -1581,7 +1599,7 @@ fn left_out_of(skipped: &[SkippedFile], other_types: usize) -> Result<LeftOut, L
         .take(SYNC_SKIPPED_LISTED)
         .map(|file| SkippedFile {
             path: cut(&file.path, SKIPPED_PATH_MAX_CHARS),
-            reason: file.reason,
+            ..file.clone()
         })
         .collect();
     Ok(LeftOut {
@@ -1604,7 +1622,13 @@ fn left_out_json(left_out: &LeftOut) -> Value {
     let first: Vec<Value> = left_out
         .first
         .iter()
-        .map(|file| json!({"path": file.path, "reason": file.reason.as_str()}))
+        .map(|file| {
+            let mut said = json!({"path": file.path, "reason": file.reason.as_str()});
+            if let Some(refusal) = file.refusal {
+                said["refusal"] = json!(refusal);
+            }
+            said
+        })
         .collect();
     json!({
         "counts": counts_json(&left_out.counts),
@@ -1628,6 +1652,10 @@ fn left_out_from(text: &str) -> Option<LeftOut> {
             Some(SkippedFile {
                 path: file["path"].as_str()?.to_string(),
                 reason: RemovalReason::parse(file["reason"].as_str()?)?,
+                refusal: match &file["refusal"] {
+                    Value::Null => None,
+                    kept => Some(Refusal::deserialize(kept).ok()?),
+                },
             })
         })
         .collect::<Option<_>>()?;

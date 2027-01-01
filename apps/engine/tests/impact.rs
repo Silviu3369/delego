@@ -22,6 +22,7 @@
 //!   `providers.rs`), so the run that does is INTERNAL.
 
 use delego_artifacts::store::{ContentStore, NewSource, ingest_source};
+use delego_domain::document::Way;
 use delego_domain::{
     Clock, DataClass, EntityMergeId, EventId, RunId, SystemIds, Timestamp, WorkspaceId,
 };
@@ -46,6 +47,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
+
+#[path = "common/unread.rs"]
+mod unread;
+use unread::ReadsNothing;
 
 /// A clock that moves a millisecond each time it is read, and jumps when the test says so: the
 /// order in which a person adds, imports and confirms is the order of the records' times.
@@ -432,7 +437,7 @@ impl World {
                 workspace: self.workspace,
                 origin: format!("file:{document}.{}", if csv { "csv" } else { "md" }),
                 media_type: if csv { "text/csv" } else { "text/markdown" }.to_string(),
-                taint: false,
+                way: Way::Added,
                 data_class: DataClass::parse(&class).expect("a class"),
             },
             text.as_bytes(),
@@ -832,6 +837,7 @@ async fn world() -> World {
         database: database.clone(),
         store,
         inbox: dir.join("inbox"),
+        reads: Arc::new(ReadsNothing),
         clock: as_clock.clone(),
     };
     let mut registry = Registry::new();

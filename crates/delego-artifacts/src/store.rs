@@ -1,5 +1,6 @@
 //! The content store (architecture.md §11.3, M2 T2.12): artifacts (outputs) and sources (inputs)
-//! are kept by SHA-256 under `artifacts\<aa>\<hash>` and `sources\<aa>\<hash>`.
+//! are kept by SHA-256 under `artifacts\<aa>\<hash>` and `sources\<aa>\<hash>`; and, since M10
+//! T10.7, what a reader answered of a source under `readings\<aa>\<hash>` (ADR-037, 9).
 //!
 //! Invariant: the database never refers to incomplete bytes. Every write goes
 //! `staging → hash → validate → atomic rename → database row`: the bytes are written and flushed
@@ -9,14 +10,17 @@
 //! at start-up, before anything else writes.
 
 use crate::paths::{LogicalPath, PathError, check_logical_path, resolve_under};
+use delego_domain::document::Way;
 use delego_domain::{ArtifactId, DataClass, RunId, SourceId, Timestamp, WorkspaceId};
-use delego_storage::documents::{NewVersion, record_version};
+use delego_storage::documents::{
+    NewPassage, NewReading, NewVersion, StoredVersion, record_passages, record_version,
+};
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use delego_storage::{Database, StorageError};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,22 +32,26 @@ pub const MAX_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 pub enum Kind {
     Artifact,
     Source,
+    /// What the reader answered of a source, byte for byte.
+    Reading,
 }
 
 impl Kind {
+    /// Everything the store keeps: a backup copies each, and [`reconcile`] checks each.
+    pub const ALL: [Kind; 3] = [Kind::Artifact, Kind::Source, Kind::Reading];
+
     /// The folder of the data directory it is kept in.
     pub const fn folder(self) -> &'static str {
         match self {
             Kind::Artifact => "artifacts",
             Kind::Source => "sources",
+            Kind::Reading => "readings",
         }
     }
 
+    /// The table whose rows refer to it, by `sha256`.
     const fn table(self) -> &'static str {
-        match self {
-            Kind::Artifact => "artifacts",
-            Kind::Source => "sources",
-        }
+        self.folder()
     }
 }
 
@@ -64,9 +72,8 @@ pub enum StoreError {
     Io(std::io::Error),
     Storage(StorageError),
     Path(PathError),
-    TooLarge,
-    /// A document's file that is not UTF-8 text.
-    NotText,
+    /// Above this many bytes, the most that is taken there.
+    TooLarge(u64),
     InvalidMediaType(String),
     /// A stored value is not what the schema promises.
     Corrupt(String),
@@ -78,8 +85,7 @@ impl fmt::Display for StoreError {
             StoreError::Io(error) => write!(f, "{error}"),
             StoreError::Storage(error) => write!(f, "{error}"),
             StoreError::Path(error) => write!(f, "path: {error}"),
-            StoreError::TooLarge => write!(f, "larger than {MAX_CONTENT_BYTES} bytes"),
-            StoreError::NotText => write!(f, "the file is not UTF-8 text"),
+            StoreError::TooLarge(most) => write!(f, "larger than {most} bytes"),
             StoreError::InvalidMediaType(media) => write!(f, "media type `{media}`"),
             StoreError::Corrupt(what) => write!(f, "corrupt: {what}"),
         }
@@ -243,7 +249,7 @@ impl ContentStore {
     /// `staging → hash → validate → atomic rename`, without the row: the caller writes it.
     fn put(&self, kind: Kind, bytes: &[u8], media_type: &str) -> Result<Content, StoreError> {
         if bytes.len() > MAX_CONTENT_BYTES {
-            return Err(StoreError::TooLarge);
+            return Err(StoreError::TooLarge(MAX_CONTENT_BYTES as u64));
         }
         std::fs::create_dir_all(self.staging())?;
         let staged = self
@@ -460,11 +466,12 @@ pub struct NewSource {
     /// Where it came from: `file:<path the user chose>`, later `url:<address>`.
     pub origin: String,
     pub media_type: String,
-    pub taint: bool,
+    /// How it came, from which follows whether it is untrusted.
+    pub way: Way,
     pub data_class: DataClass,
 }
 
-/// Stores the bytes of a source; a new version only if they differ from the latest one of its
+/// Stores the bytes of a text; a new version only if they differ from the latest one of its
 /// origin.
 pub fn ingest_source(
     store: &ContentStore,
@@ -473,91 +480,112 @@ pub fn ingest_source(
     bytes: &[u8],
     now: Timestamp,
 ) -> Result<SourceRecord, StoreError> {
-    let NewSource {
-        workspace,
-        origin,
-        media_type,
-        taint,
-        data_class,
-    } = new;
-    let content = store.put(Kind::Source, bytes, &media_type)?;
+    ingest(store, database, new, bytes, None, now)
+}
+
+/// Stores the bytes of a file that was read, whose reading is in the store already: like
+/// [`ingest_source`], with the reading and its passages in the transaction that makes the
+/// version.
+pub fn ingest_read_source(
+    store: &ContentStore,
+    database: &Database,
+    new: NewSource,
+    bytes: &[u8],
+    (reading, passages): (NewReading, Vec<NewPassage>),
+    now: Timestamp,
+) -> Result<SourceRecord, StoreError> {
+    ingest(store, database, new, bytes, Some((reading, passages)), now)
+}
+
+fn ingest(
+    store: &ContentStore,
+    database: &Database,
+    new: NewSource,
+    bytes: &[u8],
+    read: Option<(NewReading, Vec<NewPassage>)>,
+    now: Timestamp,
+) -> Result<SourceRecord, StoreError> {
+    let content = store.put(Kind::Source, bytes, &new.media_type)?;
+    let (reading, passages) = read.map_or((None, None), |(r, p)| (Some(r), Some(p)));
     let version = NewVersion {
         id: SourceId::new(&mut delego_domain::SystemIds),
-        workspace,
-        origin,
+        workspace: new.workspace,
+        origin: new.origin,
         sha256: content.sha256,
         size: content.size,
-        media_type,
-        taint,
-        data_class,
+        media_type: new.media_type,
+        way: new.way,
+        data_class: new.data_class,
         added_at: now,
+        reading,
     };
     let record = database.writer().transact(move |tx| {
         let stored = record_version(tx, &version)?;
-        let data_class = DataClass::parse(&stored.data_class)
-            .ok_or_else(|| StoreError::Corrupt(format!("data class `{}`", stored.data_class)))?;
-        Ok::<_, StoreError>(SourceRecord {
-            id: stored.id,
-            origin: version.origin,
-            version: stored.version,
-            sha256: version.sha256,
-            media_type: stored.media_type,
-            size: u64::try_from(stored.size).unwrap_or(0),
-            taint: stored.taint,
-            data_class,
-        })
+        if let Some(passages) = &passages {
+            record_passages(tx, &stored.id, passages)?;
+        }
+        source_record(stored, version.origin, version.sha256)
     })?;
     store.reached(Step::Recorded);
     Ok(record)
 }
 
-/// A workspace document in a folder the user chose.
-#[derive(Clone, Copy, Debug)]
-pub struct DocumentFile<'a> {
-    pub workspace: WorkspaceId,
-    pub folder: &'a Path,
-    /// Its name inside the folder, checked by the path rules.
-    pub name: &'a str,
-    pub media_type: &'a str,
-    pub data_class: DataClass,
-    /// False for the user's own workspace documents; true for anything from outside.
-    pub taint: bool,
-    /// The largest file accepted, at most [`MAX_CONTENT_BYTES`].
-    pub max_bytes: u64,
+/// A version as it stands in the database, whose bytes have this hash.
+pub fn source_record(
+    stored: StoredVersion,
+    origin: String,
+    sha256: [u8; 32],
+) -> Result<SourceRecord, StoreError> {
+    let data_class = DataClass::parse(&stored.data_class)
+        .ok_or_else(|| StoreError::Corrupt(format!("data class `{}`", stored.data_class)))?;
+    Ok(SourceRecord {
+        id: stored.id,
+        origin,
+        version: stored.version,
+        sha256,
+        media_type: stored.media_type,
+        size: u64::try_from(stored.size).unwrap_or(0),
+        taint: stored.taint,
+        data_class,
+    })
 }
 
-/// Reads a document and ingests it. No reparse point may be on the way to it.
-///
-/// Invariant: only UTF-8 text becomes a version of a document. Any other file is refused before
-/// anything of it is stored, so no version stands that nobody can read, in the place of one that
-/// could be (independent review of T9.12, finding 1).
-pub fn ingest_file(
-    store: &ContentStore,
-    database: &Database,
-    file: DocumentFile<'_>,
-    now: Timestamp,
-) -> Result<SourceRecord, StoreError> {
-    let path: LogicalPath = check_logical_path(file.name).map_err(StoreError::Path)?;
-    let full = resolve_under(file.folder, &path)?.map_err(StoreError::Path)?;
-    let metadata = std::fs::metadata(&full)?;
+/// A file as it was found in a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundFile {
+    /// Where it is: the origin of the document it makes.
+    pub origin: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The bytes of a file the person chose, or put in a folder: `name` inside `folder`, checked by
+/// the path rules, with no reparse point on the way to it, and at most `most` bytes.
+pub fn find_file(folder: &Path, name: &str, most: u64) -> Result<FoundFile, StoreError> {
+    let path: LogicalPath = check_logical_path(name).map_err(StoreError::Path)?;
+    let full = resolve_under(folder, &path)?.map_err(StoreError::Path)?;
+    let not_a_file = || StoreError::Io(std::io::Error::other("not a regular file"));
+    // Windows opens no folder here, and says only that access is denied.
+    if full.is_dir() {
+        return Err(not_a_file());
+    }
+    let mut file = std::fs::File::open(&full)?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
-        return Err(StoreError::Io(std::io::Error::other("not a regular file")));
+        return Err(not_a_file());
     }
-    if metadata.len() > file.max_bytes.min(MAX_CONTENT_BYTES as u64) {
-        return Err(StoreError::TooLarge);
+    if metadata.len() > most {
+        return Err(StoreError::TooLarge(most));
     }
-    let bytes = std::fs::read(&full)?;
-    if std::str::from_utf8(&bytes).is_err() {
-        return Err(StoreError::NotText);
+    let mut bytes = Vec::new();
+    // One byte more than it may have: it may have grown since its size was read.
+    Read::take(&mut file, most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(StoreError::TooLarge(most));
     }
-    let new = NewSource {
-        workspace: file.workspace,
+    Ok(FoundFile {
         origin: format!("file:{}", full.display()),
-        media_type: file.media_type.to_string(),
-        taint: file.taint,
-        data_class: file.data_class,
-    };
-    ingest_source(store, database, new, &bytes, now)
+        bytes,
+    })
 }
 
 /// What [`reconcile`] found.
@@ -572,8 +600,17 @@ pub struct Reconciled {
 }
 
 /// The hashes (lowercase hex) of the content of `kind` the database's rows refer to; a backup
-/// copies these files (M7 T7.3).
+/// copies these files (M7 T7.3). The backup before a migration copies a database of an earlier
+/// Delego, which may not know this kind yet.
 pub fn referenced(connection: &Connection, kind: Kind) -> Result<BTreeSet<String>, StoreError> {
+    let known: bool = connection.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![kind.table()],
+        |row| row.get(0),
+    )?;
+    if !known {
+        return Ok(BTreeSet::new());
+    }
     let mut statement =
         connection.prepare(&format!("SELECT DISTINCT sha256 FROM {}", kind.table()))?;
     let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
@@ -598,7 +635,7 @@ pub fn reconcile(store: &ContentStore, database: &Database) -> Result<Reconciled
         }
     }
     let reader = database.reader()?;
-    for kind in [Kind::Artifact, Kind::Source] {
+    for kind in Kind::ALL {
         let wanted = referenced(&reader, kind)?;
         let folder = store.root.join(kind.folder());
         let mut present = BTreeSet::new();

@@ -25,6 +25,7 @@
 
 use crate::approvals::Client;
 use crate::schedule::{self, Decision, MissedPolicy, Trigger};
+use delego_domain::document::Way;
 use delego_domain::{EventId, RoutineId, RunId, SyncId, SystemIds, TaskId, Timestamp, WorkspaceId};
 use delego_ledger::{
     self as ledger, Firing, FiringOutcome, FiringRecord, LedgerError, NewRun, RoutineFields,
@@ -39,7 +40,7 @@ use delego_protocol::{
 use delego_storage::Database;
 use delego_storage::paths::check_logical_path;
 use delego_tools::ToolDescriptor;
-use delego_tools::builtin::{INBOX_MAX_BYTES, text_media_type};
+use delego_tools::documents::DocumentType;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -228,8 +229,9 @@ pub const INBOX_NAMED_MAX: usize = 20;
 const READ_ONLY: [&str; 3] = ["R0", "R1", "R2"];
 
 /// Failpoints of the recovery tests (gate Q14): Core stops just before or just after it records
-/// a firing.
+/// a firing, or is held while it reads the inbox's files.
 pub mod failpoints {
+    pub const READING_THE_INBOX: &str = "inbox.reading";
     pub const BEFORE_FIRING: &str = "routine.before_firing";
     pub const AFTER_FIRING: &str = "routine.after_firing";
 }
@@ -381,10 +383,16 @@ fn task_now(maker: &dyn TaskMaker, fields: &RoutineFields, goal: &str) -> Result
     maker.make(goal, &config, &fields.task["acceptance"])
 }
 
+/// What the inbox held when it was read, or why it could not be.
+pub type InboxFiles = Result<BTreeMap<String, String>, String>;
+
 /// The inbox files `inbox.read` would read, by name, each with the SHA-256 of its content: a
-/// regular file directly in the folder (no link), a `.md`, `.txt`, `.csv` or `.json` name the
-/// path rules accept, at most `INBOX_MAX_BYTES` of UTF-8 text.
-pub fn inbox_files(inbox: &Path) -> Result<BTreeMap<String, String>, String> {
+/// regular file directly in the folder (no link), of a type and size it takes and a name the
+/// path rules accept, UTF-8 text when it is text. A PDF, Word or Excel file is not read here, as
+/// that takes a while: a run that cannot read one is told why. Each may be 16 MiB, so this is
+/// never called on the thread that answers everyone (independent review of T10.7).
+pub fn inbox_files(inbox: &Path) -> InboxFiles {
+    failpoint::hit(failpoints::READING_THE_INBOX);
     let mut files = BTreeMap::new();
     let entries = match std::fs::read_dir(inbox) {
         Ok(entries) => entries,
@@ -396,19 +404,24 @@ pub fn inbox_files(inbox: &Path) -> Result<BTreeMap<String, String>, String> {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if text_media_type(&name).is_none() || check_logical_path(&name).is_err() {
+        let Some(kind) = DocumentType::of(&name) else {
+            continue;
+        };
+        let most = kind.most(Way::Inbox);
+        if check_logical_path(&name).is_err() {
             continue;
         }
         let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
             continue;
         };
-        if !metadata.file_type().is_file() || metadata.len() > INBOX_MAX_BYTES {
+        if !metadata.file_type().is_file() || metadata.len() > most {
             continue;
         }
         let Ok(bytes) = std::fs::read(entry.path()) else {
             continue;
         };
-        if bytes.len() as u64 > INBOX_MAX_BYTES || std::str::from_utf8(&bytes).is_err() {
+        let is_text = matches!(kind, DocumentType::Text(_));
+        if bytes.len() as u64 > most || (is_text && std::str::from_utf8(&bytes).is_err()) {
             continue;
         }
         files.insert(name, delego_skills::package::hex(&Sha256::digest(&bytes)));
@@ -417,26 +430,34 @@ pub fn inbox_files(inbox: &Path) -> Result<BTreeMap<String, String>, String> {
 }
 
 /// What the inbox holds now, as a version that reads it is enabled with: none of it is new.
-fn inbox_snapshot(inbox: &Path) -> Result<Value, Refusal> {
-    let files = inbox_files(inbox).map_err(internal)?;
+fn inbox_snapshot(inbox: &InboxFiles) -> Result<Value, Refusal> {
+    let files = inbox.as_ref().map_err(internal)?;
     Ok(Value::Object(
         files
-            .into_iter()
-            .map(|(name, hash)| (name, json!(hash)))
+            .iter()
+            .map(|(name, hash)| (name.clone(), json!(hash)))
             .collect(),
     ))
 }
 
 /// The inbox files new for `routine` (not in what it has seen, at that content), by name, at
 /// most [`INBOX_NAMED_MAX`].
-fn new_in_inbox(routine: &RoutineRecord, inbox: &Path) -> Result<Vec<(String, String)>, String> {
+fn new_in_inbox(
+    routine: &RoutineRecord,
+    inbox: &InboxFiles,
+) -> Result<Vec<(String, String)>, String> {
     let seen = routine.inbox_seen.as_ref().and_then(Value::as_object);
-    Ok(inbox_files(inbox)?
-        .into_iter()
+    Ok(inbox
+        .as_ref()
+        .map_err(String::clone)?
+        .iter()
         .filter(|(name, hash)| {
-            seen.and_then(|seen| seen.get(name)).and_then(Value::as_str) != Some(hash.as_str())
+            seen.and_then(|seen| seen.get(*name))
+                .and_then(Value::as_str)
+                != Some(hash.as_str())
         })
         .take(INBOX_NAMED_MAX)
+        .map(|(name, hash)| (name.clone(), hash.clone()))
         .collect())
 }
 
@@ -720,27 +741,35 @@ pub fn check_enable(
     Ok(())
 }
 
+/// Whether the version to enable reads the inbox, which is then read first.
+pub fn reads_inbox(
+    database: &Database,
+    workspace: WorkspaceId,
+    enable: &RoutineEnable,
+) -> Result<bool, Refusal> {
+    let versions = versions(database, workspace, &enable.routine_id)?;
+    Ok(versions
+        .iter()
+        .find(|record| record.version == enable.version)
+        .is_some_and(|record| record.fields.inbox.is_some()))
+}
+
 /// `routine.enable`, after [`check_enable`] and Core's `widening`: the scheduler considers the
 /// instants after `clock_now` only, so nothing before is caught up; a version that reads the
-/// inbox finds nothing new in what `inbox` holds now.
+/// inbox finds nothing new in what `inbox` held just before ([`reads_inbox`]).
 pub fn enable(
     database: &Database,
     workspace: WorkspaceId,
-    inbox: &Path,
+    inbox: Option<&InboxFiles>,
     enable: &RoutineEnable,
     client: Client,
     clock_now: i64,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
-    let versions = versions(database, workspace, &enable.routine_id)?;
-    let reads_inbox = versions
-        .iter()
-        .find(|record| record.version == enable.version)
-        .is_some_and(|record| record.fields.inbox.is_some());
-    let seen = if reads_inbox {
-        Some(inbox_snapshot(inbox)?)
-    } else {
-        None
+    let seen = match (reads_inbox(database, workspace, enable)?, inbox) {
+        (false, _) => None,
+        (true, Some(files)) => Some(inbox_snapshot(files)?),
+        (true, None) => return Err(internal("the inbox was not read")),
     };
     let record = ledger::enable_routine(
         database,
@@ -816,6 +845,8 @@ enum TaskFor {
     /// The run, and the inbox files its goal names.
     Run(Box<NewRun>, Value),
     Overlap,
+    /// The routine reads the inbox's new files, and the inbox was not read for this look.
+    InboxFirst,
     /// The routine reads the inbox's new files and none is new.
     NothingNew,
     /// No task; the routine stays enabled.
@@ -842,7 +873,7 @@ fn task_for(
     tools: Result<&Tools, &str>,
     builtins: &Tools,
     maker: &dyn TaskMaker,
-    inbox: &Path,
+    inbox: Option<&InboxFiles>,
     routine: &RoutineRecord,
 ) -> TaskFor {
     let fields = &routine.fields;
@@ -879,6 +910,9 @@ fn task_for(
         Err(reason) => return not_now(reason),
     }
     let (goal, inputs) = if fields.inbox.is_some() {
+        let Some(inbox) = inbox else {
+            return TaskFor::InboxFirst;
+        };
         let files = match new_in_inbox(routine, inbox) {
             Ok(files) => files,
             Err(reason) => return not_now(reason),
@@ -959,8 +993,17 @@ fn sync_firing(
     }
 }
 
+/// What one look at the routines did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Looked {
+    /// A run was created: the worker is woken.
+    pub created: bool,
+    /// A firing that is due was left undecided, as its routine reads the inbox: Core reads it on
+    /// a thread of its own and looks again with what it held.
+    pub inbox_first: bool,
+}
+
 /// Decides every instant of `routine` that came due by `clock_now`, then moves its mark there.
-/// Returns whether a task was created.
 #[allow(clippy::too_many_arguments)]
 fn fire_due(
     database: &Database,
@@ -969,12 +1012,13 @@ fn fire_due(
     tools: Result<&Tools, &str>,
     builtins: &Tools,
     maker: &dyn TaskMaker,
-    inbox: &Path,
+    inbox: Option<&InboxFiles>,
     routine: &RoutineRecord,
     deferred: &mut Deferred,
     clock_now: i64,
     now: Timestamp,
-) -> Result<bool, String> {
+) -> Result<Looked, String> {
+    let mut looked = Looked::default();
     // A schedule that no longer computes (its trigger or zone stored as this build cannot read)
     // can never fire: the routine is held with the reason rather than looked at in vain
     // (fifteenth independent review).
@@ -997,11 +1041,11 @@ fn fire_due(
                 now,
             )
             .map_err(|error| error.to_string())?;
-            return Ok(false);
+            return Ok(looked);
         }
     };
     if due.is_empty() {
-        return Ok(false);
+        return Ok(looked);
     }
     let missed = if routine.fields.missed == "LATEST_ONCE" {
         MissedPolicy::LatestOnce
@@ -1010,7 +1054,6 @@ fn fire_due(
     };
     let decisions = schedule::decide(&due, clock_now, missed);
     let latest = decisions.last().map(|(instant, _)| *instant);
-    let mut created = false;
     for (instant, decision) in decisions {
         let key = (routine.id.clone(), routine.version, instant);
         // A firing decided again for an error and missed since says so, not "not running".
@@ -1057,7 +1100,7 @@ fn fire_due(
                     now,
                 )
                 .map_err(|error| error.to_string())?;
-                return Ok(created);
+                return Ok(looked);
             }
             continue;
         }
@@ -1086,6 +1129,11 @@ fn fire_due(
                         },
                         Some(*run),
                     ),
+                    // Nothing is recorded and the mark stays.
+                    TaskFor::InboxFirst => {
+                        looked.inbox_first = true;
+                        return Ok(looked);
+                    }
                     TaskFor::NothingNew => (
                         firing(FiringOutcome::NothingNew, Some(NOTHING_NEW.to_string())),
                         None,
@@ -1136,7 +1184,7 @@ fn fire_due(
             };
         failpoint::hit(failpoints::AFTER_FIRING);
         deferred.forget(&key);
-        created |= recorded && creates;
+        looked.created |= recorded && creates;
         if let Some(reason) = hold {
             // The version is no longer enabled: its mark stays where it was.
             ledger::hold_routine(
@@ -1149,12 +1197,12 @@ fn fire_due(
                 now,
             )
             .map_err(|error| error.to_string())?;
-            return Ok(created);
+            return Ok(looked);
         }
     }
     ledger::advance_routine(database, &routine.id, routine.version, clock_now)
         .map_err(|error| error.to_string())?;
-    Ok(created)
+    Ok(looked)
 }
 
 /// Tries the task of the routine's latest firing again when its last run failed: first sets
@@ -1313,7 +1361,7 @@ fn retry_due(
 }
 
 /// One look of the scheduler at every enabled routine of the workspace, by the routine clock
-/// `clock_now`. Returns whether a run was created (the worker is then woken).
+/// `clock_now`, with what the inbox held if it was read for this look.
 #[allow(clippy::too_many_arguments)]
 pub fn tick(
     database: &Database,
@@ -1322,23 +1370,26 @@ pub fn tick(
     tools: Result<&Tools, &str>,
     builtins: &Tools,
     maker: &dyn TaskMaker,
-    inbox: &Path,
+    inbox: Option<&InboxFiles>,
     deferred: &mut Deferred,
     clock_now: i64,
     now: Timestamp,
-) -> Result<bool, String> {
+) -> Result<Looked, String> {
     deferred.prune(clock_now);
     let reader = database.reader().map_err(|error| error.to_string())?;
     let enabled =
         ledger::enabled_routines(&reader, workspace).map_err(|error| error.to_string())?;
     drop(reader);
-    let mut created = false;
+    let mut looked = Looked::default();
     for routine in enabled {
         match fire_due(
             database, workspace, syncing, tools, builtins, maker, inbox, &routine, deferred,
             clock_now, now,
         ) {
-            Ok(made) => created |= made,
+            Ok(one) => {
+                looked.created |= one.created;
+                looked.inbox_first |= one.inbox_first;
+            }
             Err(error) => {
                 tracing::warn!(routine = %routine.id, clock = clock_now, %error, "routine not fired")
             }
@@ -1346,13 +1397,13 @@ pub fn tick(
         match retry_due(
             database, workspace, tools, builtins, maker, &routine, deferred, clock_now, now,
         ) {
-            Ok(made) => created |= made,
+            Ok(made) => looked.created |= made,
             Err(error) => {
                 tracing::warn!(routine = %routine.id, clock = clock_now, %error, "routine task not retried")
             }
         }
     }
-    Ok(created)
+    Ok(looked)
 }
 
 #[cfg(test)]

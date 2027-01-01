@@ -104,6 +104,11 @@ pub enum Message {
     DocumentAdd(DocumentAdd),
     /// The document's source version and how many passages were indexed.
     DocumentAdded(DocumentAdded),
+    /// Reads a PDF, Word or Excel document's file again, with the reader Delego has now (M10
+    /// T10.7). Idempotent by envelope id.
+    DocumentReadAgain(DocumentReadAgain),
+    /// The document's latest version, a new one when its file now reads differently.
+    DocumentRead(DocumentRead),
     /// Copies a file the user chose into the inbox, where `inbox.read` finds it (M3 T3.9).
     InboxAdd(InboxAdd),
     /// The file's name in the inbox, its size and hash, and whether it was new, replaced or
@@ -350,7 +355,7 @@ pub enum Message {
 
 impl Message {
     /// The `kind` names, in the order of the variants.
-    pub const KINDS: [&'static str; 223] = [
+    pub const KINDS: [&'static str; 225] = [
         "error",
         "health.get",
         "health.status",
@@ -392,6 +397,8 @@ impl Message {
         "model.qualified",
         "document.add",
         "document.added",
+        "document.read_again",
+        "document.read",
         "inbox.add",
         "inbox.added",
         "document.list",
@@ -620,6 +627,8 @@ impl Message {
             Message::ModelQualified(_) => "model.qualified",
             Message::DocumentAdd(_) => "document.add",
             Message::DocumentAdded(_) => "document.added",
+            Message::DocumentReadAgain(_) => "document.read_again",
+            Message::DocumentRead(_) => "document.read",
             Message::InboxAdd(_) => "inbox.add",
             Message::InboxAdded(_) => "inbox.added",
             Message::DocumentList(_) => "document.list",
@@ -849,6 +858,8 @@ impl Message {
             Message::ModelQualified(body) => serde_json::to_value(body),
             Message::DocumentAdd(body) => serde_json::to_value(body),
             Message::DocumentAdded(body) => serde_json::to_value(body),
+            Message::DocumentReadAgain(body) => serde_json::to_value(body),
+            Message::DocumentRead(body) => serde_json::to_value(body),
             Message::InboxAdd(body) => serde_json::to_value(body),
             Message::InboxAdded(body) => serde_json::to_value(body),
             Message::DocumentList(body) => serde_json::to_value(body),
@@ -1094,6 +1105,10 @@ impl Message {
             "model.qualified" => parse("model.qualified", body).map(Message::ModelQualified),
             "document.add" => parse("document.add", body).map(Message::DocumentAdd),
             "document.added" => parse("document.added", body).map(Message::DocumentAdded),
+            "document.read_again" => {
+                parse("document.read_again", body).map(Message::DocumentReadAgain)
+            }
+            "document.read" => parse("document.read", body).map(Message::DocumentRead),
             "inbox.add" => parse("inbox.add", body).map(Message::InboxAdd),
             "inbox.added" => parse("inbox.added", body).map(Message::InboxAdded),
             "document.list" => parse("document.list", body).map(Message::DocumentList),
@@ -3288,6 +3303,9 @@ pub struct RelatedItemView {
     /// A document synced from a source (M9 T9.9), as untrusted as the inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synced_from: Option<SyncedFromView>,
+    /// A document read from a PDF, Word or Excel file (M10 T10.7), as untrusted as the inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_from: Option<ReadFromView>,
 }
 
 /// One relation of a neighbourhood (M7 T7.13).
@@ -4271,6 +4289,9 @@ pub struct SyncView {
 pub struct SkippedFileView {
     pub path: String,
     pub reason: String,
+    /// With `NOT_READ`: why the reader refused it, in Delego's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 /// One change of one sync.
@@ -4288,6 +4309,9 @@ pub struct SyncChangeView {
     /// Why a document was removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// With `NOT_READ`: why the reader refused the file it has now, in Delego's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 /// A document removed and one made in the same sync with the same content.
@@ -4971,11 +4995,12 @@ pub struct ModelQualified {
 }
 
 /// Body of `document.add` (M2 T2.16): a file the user chose, read by Core and ingested as an
-/// untainted workspace document, then indexed for search. Its name goes through the path rules.
+/// workspace document, then indexed for search. Its name goes through the path rules. Text is the
+/// person's own; what the reader made of a PDF, Word or Excel file is untrusted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentAdd {
-    /// The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`).
+    /// The file, as the user gave it (`.md`, `.txt`, `.csv`, `.json`, `.pdf`, `.docx` or `.xlsx`).
     pub path: String,
     /// `PUBLIC`, `INTERNAL` (the default) or `CONFIDENTIAL`; never `SECRET`.
     #[serde(default)]
@@ -4993,6 +5018,37 @@ pub struct DocumentAdded {
     pub data_class: String,
     /// Passages indexed for search.
     pub passages: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_from: Option<ReadFromView>,
+}
+
+/// What a document that was a PDF, Word or Excel file was read from (M10 T10.7; ADR-037). Its
+/// text is content Delego cannot vouch for, whoever added the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadFromView {
+    /// `PDF`, `WORD` or `EXCEL`.
+    pub format: String,
+    /// What the file holds that was not read, in Delego's words; absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
+}
+
+/// Body of `document.read_again` (M10 T10.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentReadAgain {
+    /// The document's latest version.
+    pub source_id: String,
+}
+
+/// Body of `document.read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentRead {
+    pub document: DocumentAdded,
+    /// Whether the file reads differently now, so that this version was made.
+    pub changed: bool,
 }
 
 /// Body of `inbox.add` (M3 T3.9): a file the user chose, which Core copies into the inbox
@@ -5001,7 +5057,8 @@ pub struct DocumentAdded {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InboxAdd {
-    /// The file, as the user gave it (`.md`, `.txt`, `.csv` or `.json`, at most 1 MiB, UTF-8).
+    /// The file, as the user gave it: UTF-8 text (`.md`, `.txt`, `.csv` or `.json`) of at most
+    /// 1 MiB, or a PDF, Word or Excel file (`.pdf`, `.docx`, `.xlsx`) the reader reads.
     pub path: String,
 }
 
@@ -5177,6 +5234,9 @@ pub struct DocumentView {
     /// Synced from a source (M9 T9.9), as untrusted as the inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synced_from: Option<SyncedFromView>,
+    /// Read from a PDF, Word or Excel file (M10 T10.7), as untrusted as the inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_from: Option<ReadFromView>,
     /// No longer in its source (M9 T9.9): nothing reads it any more; its versions stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<DocumentRemovedView>,
@@ -5186,9 +5246,12 @@ pub struct DocumentView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentRemovedView {
-    /// `GONE`, `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`, `REFUSED_NAME`, `SAME_BUT_CASE` or
-    /// `SOURCE_REMOVED`.
+    /// `GONE`, `TOO_LARGE`, `NOT_UTF8`, `LINK`, `SUBMODULE`, `REFUSED_NAME`, `SAME_BUT_CASE`,
+    /// `SOURCE_REMOVED` or `NOT_READ`.
     pub reason: String,
+    /// With `NOT_READ`: why the reader refused the file it has now, in Delego's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
     /// Unix milliseconds.
     pub at_ms: i64,
 }
@@ -5359,6 +5422,15 @@ pub struct PassageText {
     /// The document was synced from a source (M9 T9.9): its name there and its path in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synced_from: Option<SyncedFromView>,
+    /// The document was read from a PDF, Word or Excel file (M10 T10.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_from: Option<ReadFromView>,
+    /// Where the passage stands in that file, in Delego's words (`page 2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// How a person sees it there, when that is not plainly (`white`, `tiny`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<String>,
     pub text: String,
 }
 

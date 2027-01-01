@@ -36,7 +36,8 @@ fn q30_the_reader_answers_from_inside_its_containment() {
                     why: Why::NotItsFormat,
                     at: None
                 },
-                happened: None
+                happened: None,
+                crowded: false
             }),
             "{format:?}"
         );
@@ -108,6 +109,7 @@ fn q30_a_drawing_of_many_bends_is_refused_with_its_reason() {
     let unread = Unread {
         refusal,
         happened: None,
+        crowded: false,
     };
     assert_eq!(bends(200_000), Err(unread));
 }
@@ -177,6 +179,7 @@ fn q30_letters_drawn_of_very_much_are_refused_with_their_reason() {
     let unread = Unread {
         refusal,
         happened: None,
+        crowded: false,
     };
     assert_eq!(letters(8_000), Err(unread));
 

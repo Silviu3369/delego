@@ -145,6 +145,12 @@ pub trait Tool: Send + Sync {
         token: &'a DispatchToken,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolFailure>>;
 
+    /// Whether a call with these arguments may take minutes: it reads a file, which waits for its
+    /// turn (M10 T10.7). Its time limit is then [`crate::Limits::long_call_timeout`].
+    fn may_take_long(&self, _arguments: &Value) -> bool {
+        false
+    }
+
     /// Whether the call with this invocation's idempotency key took effect. It is given the same
     /// invocation as [`Tool::invoke`] (arguments, destination, artifacts, credential), so a tool
     /// can look the effect up where it would have made it. Tools that cannot tell keep the

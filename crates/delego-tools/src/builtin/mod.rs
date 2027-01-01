@@ -42,7 +42,7 @@ mod source;
 pub use artifact::ArtifactWrite;
 pub use artifact_read::ArtifactRead;
 pub use graph::{GRAPH_ANSWER_MAX_BYTES, GraphImpact, GraphNeighbours, RecordedGraph};
-pub use inbox::{INBOX_MAX_BYTES, InboxRead};
+pub use inbox::InboxRead;
 pub use knowledge::{KnowledgeSchemaRead, RelationPropose};
 pub use memory::MemoryPropose;
 pub use moves::{PlanAddItem, PlanMark, PlanNext, PlanProposeChange, PlanRework, PlanStop};
@@ -51,13 +51,15 @@ pub use search::WorkspaceSearch;
 pub use skill::SkillRead;
 pub use source::SourceRead;
 
+use crate::documents::{Documents, ReadsDocuments};
 use crate::tool::{BoxFuture, Tool, ToolDescriptor, ToolFailure, ToolOutcome, ToolRun};
 use delego_artifacts::store::ContentStore;
+use delego_domain::reading::Mark;
 use delego_domain::{Clock, DataClass, SideEffectClass, WorkspaceId};
-use delego_retrieval::Scope;
+use delego_retrieval::{FileOf, Scope};
 use delego_storage::Database;
 use delego_storage::rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -71,10 +73,21 @@ pub struct Builtins {
     pub store: Arc<ContentStore>,
     /// The folder where the user adds external files (`<data directory>\inbox`).
     pub inbox: PathBuf,
+    /// What opens the PDF, Word and Excel files there.
+    pub reads: Arc<dyn ReadsDocuments>,
     pub clock: Arc<dyn Clock>,
 }
 
 impl Builtins {
+    fn documents(&self, workspace: WorkspaceId) -> Documents<'_> {
+        Documents {
+            reads: self.reads.as_ref(),
+            store: &self.store,
+            database: &self.database,
+            workspace,
+        }
+    }
+
     /// The built-in tools, ready to register.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         vec![
@@ -125,17 +138,23 @@ fn descriptor(
     }
 }
 
-/// The media type for a file name's extension; only these text formats are read, by
-/// `inbox.read` and by Core for workspace documents (T2.16).
-pub fn text_media_type(name: &str) -> Option<&'static str> {
-    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
-    match extension.as_str() {
-        "md" | "markdown" => Some("text/markdown"),
-        "txt" => Some("text/plain"),
-        "csv" => Some("text/csv"),
-        "json" => Some("application/json"),
-        _ => None,
+/// The file a document was read from, as a tool's answer names it (M10 T10.7): its kind, its
+/// SHA-256, by which whoever has it can check that it is the one that was read, and, where
+/// `unread` says so, what it holds and the answer does not.
+fn file_receipt(file: &FileOf, unread: bool) -> Value {
+    let mut said = json!({
+        "kind": file.format.as_str(),
+        "sha256": hex(&file.sha256),
+    });
+    if unread && let Some(words) = file.unread.words() {
+        said["not_read"] = words.into();
     }
+    said
+}
+
+/// How a person sees a passage in its file, when it is not as other text.
+fn marks_words(marks: &[Mark]) -> Vec<&'static str> {
+    marks.iter().map(|mark| mark.words()).collect()
 }
 
 /// What the run may read: its own workspace, up to its data class (secret data never).

@@ -98,12 +98,28 @@ fn lease_events(dir: &Path) -> Vec<(String, String)> {
         .expect("events")
 }
 
+/// The lease events once as many are releases as claims, for up to five seconds: the worker
+/// records a run's end and then, in its own transaction, releases its lease, so a run is seen to
+/// have ended a moment before.
+fn lease_events_at_rest(dir: &Path) -> Vec<(String, String)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = lease_events(dir);
+        let claimed = |(_, kind): &&(String, String)| kind == "run.lease_claimed";
+        let at_rest = events.iter().filter(claimed).count() * 2 == events.len();
+        if at_rest || Instant::now() >= deadline {
+            return events;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Checks that each run was held by one driver at a time (with no crash, every claim is
 /// released before the next), and returns the most runs held at once.
 fn one_holder_at_a_time(dir: &Path) -> usize {
     let mut held: BTreeMap<String, bool> = BTreeMap::new();
     let (mut now, mut most) = (0usize, 0usize);
-    for (run, kind) in lease_events(dir) {
+    for (run, kind) in lease_events_at_rest(dir) {
         let holder = held.entry(run.clone()).or_insert(false);
         match kind.as_str() {
             "run.lease_claimed" => {

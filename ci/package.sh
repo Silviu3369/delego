@@ -4,14 +4,16 @@
 #      external binary (apps/desktop/src-tauri/binaries/delego-engine-<target>.exe). The package
 #      installs it as delego-engine.exe beside the desktop, where the shell starts it. The run
 #      bundles' verifier (M7 T7.10, Silviu, 9 Dec 2026) the same way, as delego-verify.exe, and
-#      beside the installer, for anyone who checks a proof without installing Delego.
+#      beside the installer, for anyone who checks a proof without installing Delego. The reader
+#      of PDF, Word and Excel files (M10 T10.7, ADR-037) the same way, as delego-reader.exe
+#      beside the engine, which starts it and no other.
 #   2. NSIS for Tauri's bundler, in target/.tauri (bundle.useLocalToolsDir): when it is not there,
 #      the two files Tauri would download are downloaded here instead, each checked against the
 #      SHA-256 recorded in docs/dependencies.md before it is used. Tauri checks its own SHA-1s too.
 #   3. `tauri build` with tauri.package.conf.json: the desktop (release) and the NSIS installer.
 #   4. Checks: no executable holds test-support code or the package test key, the engine holds
-#      the release key (M7 T7.7); the installer's script installs exactly the desktop, the engine
-#      and the verifier, into %LOCALAPPDATA%\Programs\Delego by default.
+#      the release key (M7 T7.7); the installer's script installs exactly the desktop, the engine,
+#      the reader and the verifier, into %LOCALAPPDATA%\Programs\Delego by default.
 #   5. Only when every check passed: the installer's SHA-256 in <installer>.checked, the record
 #      without which delego-signer signs nothing (M7 T7.7, independent review finding 1). The
 #      record of an earlier build is removed before anything is built.
@@ -75,6 +77,10 @@ cargo build --release --locked -p delego-engine
 mkdir -p apps/desktop/src-tauri/binaries
 cp target/release/delego-engine.exe "apps/desktop/src-tauri/binaries/delego-engine-$target_triple.exe"
 
+echo "== the reader of PDF, Word and Excel files (release)"
+cargo build --release --locked -p delego-reader --bin delego-reader
+cp target/release/delego-reader.exe "apps/desktop/src-tauri/binaries/delego-reader-$target_triple.exe"
+
 echo "== the run bundles' verifier (release)"
 cargo build --release --locked -p delego-bundle --bin delego-verify
 cp target/release/delego-verify.exe "apps/desktop/src-tauri/binaries/delego-verify-$target_triple.exe"
@@ -126,7 +132,7 @@ if ! grep -q -a -F "$release_key" target/release/delego-engine.exe; then
   rm -f "$installer"
   fail "the engine does not hold the release key $release_key; the installer was removed"
 fi
-for exe in target/release/delego-desktop.exe target/release/delego-engine.exe target/release/delego-verify.exe; do
+for exe in target/release/delego-desktop.exe target/release/delego-engine.exe target/release/delego-reader.exe target/release/delego-verify.exe; do
   for marker in "${test_markers[@]}"; do
     if grep -q -a -F "$marker" "$exe"; then
       rm -f "$installer"
@@ -134,15 +140,16 @@ for exe in target/release/delego-desktop.exe target/release/delego-engine.exe ta
     fi
   done
 done
-# What the installer's script copies: exactly the desktop, the engine and the verifier (and it
-# writes its uninstaller). The WebView2 installers the template can embed go to $TEMP, and only in modes
+# What the installer's script copies: exactly the desktop, the engine, the reader and the verifier
+# (and it writes its uninstaller). The WebView2 installers the template can embed go to $TEMP, and only in modes
 # Delego does not use.
 files="$(grep -E '^\s*File ' "$script" | grep -v -F '/oname=$TEMP' | sed -E 's/^\s+//')"
 copied="$(printf '%s\n' "$files" | grep -c '' || true)"
-[ "$copied" = "3" ] || fail "the installer copies $copied files, not 3: $files"
+[ "$copied" = "4" ] || fail "the installer copies $copied files, not 4: $files"
 printf '%s\n' "$files" | grep -q -F 'File "${MAINBINARYSRCPATH}"' || fail "the desktop is not installed"
 grep -q -E '^!define MAINBINARYSRCPATH ".*delego-desktop\.exe"' "$script" || fail "the main executable is not the desktop"
 printf '%s\n' "$files" | grep -q -F '"/oname=delego-engine.exe"' || fail "the engine is not installed as delego-engine.exe"
+printf '%s\n' "$files" | grep -q -F '"/oname=delego-reader.exe"' || fail "the reader is not installed as delego-reader.exe"
 printf '%s\n' "$files" | grep -q -F '"/oname=delego-verify.exe"' || fail "the verifier is not installed as delego-verify.exe"
 grep -q -F '!define INSTALLMODE "currentUser"' "$script" || fail "the installer is not for the current user"
 grep -q -F '!define INSTALLWEBVIEW2MODE "downloadBootstrapper"' "$script" || fail "the installer embeds a WebView2 installer"
@@ -163,6 +170,7 @@ echo "installs, for the current user and with no administrator:"
 echo "  into %LOCALAPPDATA%\\Programs\\Delego (the person may choose another folder; never a data folder)"
 echo "    delego-desktop.exe  SHA-256 $(sha256_of target/release/delego-desktop.exe)"
 echo "    delego-engine.exe   SHA-256 $(sha256_of target/release/delego-engine.exe)"
+echo "    delego-reader.exe   SHA-256 $(sha256_of target/release/delego-reader.exe)"
 echo "    delego-verify.exe   SHA-256 $(sha256_of target/release/delego-verify.exe)"
 echo "    uninstall.exe       written by the installer"
 echo "  registry: HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Delego (Apps > Installed apps)"

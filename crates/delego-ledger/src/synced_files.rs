@@ -12,6 +12,9 @@
 //!   its own, so the person's look at one never covers a later one. Nothing is deleted: its
 //!   versions stay.
 //! - The same bytes again make nothing new: no version, no change, no event.
+//! - A file the reader refused is kept with its refusal and the reader's version: that reader does
+//!   not read it again, another does (M10 T10.7; ADR-037, 9). `NOT_READ` never stands without the
+//!   refusal.
 
 use crate::events::LedgerError;
 use crate::knowledge::invalid;
@@ -19,10 +22,14 @@ use crate::sync_sources::{
     SyncRecord, SyncSourceRecord, UnderSync, append_sync_event, check_git_id, check_saw_repository,
     running, sync_source,
 };
+use delego_domain::document::Way;
+use delego_domain::reading::{Refusal, Why};
 use delego_domain::text::is_invisible;
 use delego_domain::{DocumentRemovalId, IdSource, SourceId, Timestamp, WorkspaceId};
 use delego_storage::Database;
-use delego_storage::documents::{NewVersion, is_removed, record_passages, record_version};
+use delego_storage::documents::{
+    NewPassage, NewReading, NewVersion, is_removed, record_passages, record_version,
+};
 use delego_storage::paths::check_logical_path;
 use delego_storage::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -42,10 +49,12 @@ pub enum RemovalReason {
     SameButCase,
     /// The person removed the source from Delego.
     SourceRemoved,
+    /// The reader refused it. Its refusal is kept beside, wherever this reason is.
+    NotRead,
 }
 
 impl RemovalReason {
-    const ALL: [RemovalReason; 8] = [
+    const ALL: [RemovalReason; 9] = [
         RemovalReason::Gone,
         RemovalReason::TooLarge,
         RemovalReason::NotUtf8,
@@ -54,6 +63,7 @@ impl RemovalReason {
         RemovalReason::RefusedName,
         RemovalReason::SameButCase,
         RemovalReason::SourceRemoved,
+        RemovalReason::NotRead,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -66,6 +76,7 @@ impl RemovalReason {
             RemovalReason::RefusedName => "REFUSED_NAME",
             RemovalReason::SameButCase => "SAME_BUT_CASE",
             RemovalReason::SourceRemoved => "SOURCE_REMOVED",
+            RemovalReason::NotRead => "NOT_READ",
         }
     }
 
@@ -108,7 +119,8 @@ impl FileChange {
     }
 }
 
-/// A file a sync read: its bytes checked against the listing and stored, its text split.
+/// A file a sync read: its bytes checked against the listing and stored, its text split, or what
+/// the reader answered of it.
 #[derive(Clone, Debug)]
 pub struct SyncedFile {
     /// In the source's folder, with `/`.
@@ -120,7 +132,52 @@ pub struct SyncedFile {
     pub sha256: [u8; 32],
     pub size: u64,
     pub media_type: String,
-    pub passages: Vec<String>,
+    /// For a PDF, Word or Excel file, its content in the store.
+    pub reading: Option<NewReading>,
+    pub passages: Vec<NewPassage>,
+}
+
+/// Why the bytes of a file are not kept, once read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefusedBytes {
+    /// No text. They stay that.
+    NotUtf8,
+    /// A reader refused them.
+    NotRead(RefusedBy),
+}
+
+/// What a reader refused, and which one: another version of it may read the same bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedBy {
+    pub refusal: Refusal,
+    /// The reader's version.
+    pub reader: String,
+}
+
+impl RefusedBytes {
+    pub(crate) fn reason(&self) -> RemovalReason {
+        match self {
+            RefusedBytes::NotUtf8 => RemovalReason::NotUtf8,
+            RefusedBytes::NotRead(_) => RemovalReason::NotRead,
+        }
+    }
+
+    pub(crate) fn by(&self) -> Option<&RefusedBy> {
+        match self {
+            RefusedBytes::NotUtf8 => None,
+            RefusedBytes::NotRead(by) => Some(by),
+        }
+    }
+}
+
+/// Who reads now: what it refused before is not read again, except what follows.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadingNow<'a> {
+    /// The version of the reader.
+    pub reader: &'a str,
+    /// The person started this sync. A file on which the reader itself failed, perhaps because
+    /// the computer was busy, is then read again; a routine would do so at each firing.
+    pub person: bool,
 }
 
 /// What keeping a file did: the document's latest version, and the changes, none when it held
@@ -138,12 +195,37 @@ pub struct SyncedFileRecord {
     pub path: String,
     /// Its document's latest version holds these bytes; `None` when it never was text.
     pub blob_id: Option<String>,
-    /// The bytes last read and refused: no text.
+    /// The bytes last read and refused.
     pub refused_blob_id: Option<String>,
+    /// What refused them; `None` when they are no text.
+    pub refused_by: Option<RefusedBy>,
     /// Its document's latest version, if there is one.
     pub source_id: Option<String>,
     /// Why the document is removed now; `None` when it is not.
     pub removed: Option<RemovalReason>,
+}
+
+impl SyncedFileRecord {
+    /// Whether the bytes `blob_id` were refused and need no reading now: text that is none stays
+    /// so, a file is asked of a reader that has not refused it.
+    pub fn refused(&self, blob_id: &str, now: ReadingNow<'_>) -> bool {
+        self.refused_blob_id.as_deref() == Some(blob_id) && !self.to_read_again(now)
+    }
+
+    /// Whether the bytes last refused are worth another reading now.
+    pub fn to_read_again(&self, now: ReadingNow<'_>) -> bool {
+        self.refused_by.as_ref().is_some_and(|by| {
+            by.reader != now.reader || (now.person && by.refusal.why == Why::ReaderFailed)
+        })
+    }
+
+    /// Why the bytes last refused were.
+    pub fn refused_bytes(&self) -> RefusedBytes {
+        match &self.refused_by {
+            None => RefusedBytes::NotUtf8,
+            Some(by) => RefusedBytes::NotRead(by.clone()),
+        }
+    }
 }
 
 /// One change of one sync.
@@ -157,6 +239,8 @@ pub struct SyncChangeRecord {
     /// The removal it made or ended.
     pub removal_id: Option<String>,
     pub reason: Option<RemovalReason>,
+    /// With the reason `NotRead`: what the reader said.
+    pub refusal: Option<Refusal>,
 }
 
 /// The origin of the document kept for `path` of source `source` (ADR-036, 7).
@@ -245,23 +329,36 @@ fn mark_removed(
     workspace: WorkspaceId,
     source: &str,
     origin: &str,
-    reason: RemovalReason,
+    (reason, refusal): (RemovalReason, Option<Refusal>),
     (removal, now): (DocumentRemovalId, Timestamp),
 ) -> Result<String, LedgerError> {
     let id = removal.to_string();
     tx.execute(
-        "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason, removed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO document_removals (id, workspace_id, origin, sync_source_id, reason,
+                                        removed_at, refusal_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             id,
             workspace.to_string(),
             origin,
             source,
             reason.as_str(),
-            now.unix_millis()
+            now.unix_millis(),
+            refusal.as_ref().map(refusal_json).transpose()?
         ],
     )?;
     Ok(id)
+}
+
+fn refusal_json(refusal: &Refusal) -> Result<String, LedgerError> {
+    serde_json::to_string(refusal).map_err(|_| invalid("a refusal that cannot be written"))
+}
+
+fn refusal_of(kept: Option<String>) -> Result<Option<Refusal>, LedgerError> {
+    kept.map(|kept| {
+        serde_json::from_str(&kept).map_err(|_| invalid("stored sync record: a refusal"))
+    })
+    .transpose()
 }
 
 /// Ends the removal of the document `origin`, if it is removed: it is the same document again.
@@ -319,16 +416,13 @@ pub fn keep_synced_file(
                 sha256: file.sha256,
                 size: file.size,
                 media_type: file.media_type.clone(),
-                taint: true,
+                way: Way::Synced,
                 data_class: source.data_class,
                 added_at: under.now,
+                reading: file.reading.clone(),
             },
         )?;
-        tx.execute(
-            "INSERT INTO synced_files (sync_source_id, path, blob_id) VALUES (?1, ?2, ?3)
-             ON CONFLICT (sync_source_id, path) DO UPDATE SET blob_id = excluded.blob_id",
-            params![source.id, file.path, file.blob_id],
-        )?;
+        keep_blob(tx, &source.id, &file)?;
         let mut changes = Vec::new();
         let returned = bring_back(tx, &under, &origin)?;
         if let Some(removal) = &returned {
@@ -347,7 +441,7 @@ pub fn keep_synced_file(
         }
         if !changes.is_empty() {
             let said: Vec<&str> = changes.iter().map(|change| change.as_str()).collect();
-            let payload = json!({
+            let mut payload = json!({
                 "sync_id": sync.id,
                 "sync_source_id": source.id,
                 "path": file.path,
@@ -360,6 +454,13 @@ pub fn keep_synced_file(
                 // The removal it ends, when its document was removed.
                 "removal_id": returned,
             });
+            if let Some(reading) = &file.reading {
+                payload["reading"] = json!({
+                    "format": reading.format.as_str(),
+                    "reader": reading.reader,
+                    "sha256": hex(&reading.sha256),
+                });
+            }
             append_sync_event(tx, &under, "sync.document_kept", &payload)?;
         }
         Ok(KeptFile {
@@ -370,25 +471,66 @@ pub fn keep_synced_file(
     })
 }
 
+/// Remembers the bytes the document of a file holds. Invariant: the same bytes are never both
+/// kept and refused, as when another reader read what one refused.
+fn keep_blob(tx: &Connection, source: &str, file: &SyncedFile) -> Result<(), LedgerError> {
+    tx.execute(
+        "INSERT INTO synced_files (sync_source_id, path, blob_id) VALUES (?1, ?2, ?3)
+         ON CONFLICT (sync_source_id, path) DO UPDATE SET blob_id = excluded.blob_id",
+        params![source, file.path, file.blob_id],
+    )?;
+    tx.execute(
+        "UPDATE synced_files
+         SET refused_blob_id = NULL, refusal_json = NULL, refused_reader = NULL
+         WHERE sync_source_id = ?1 AND path = ?2 AND refused_blob_id = ?3",
+        params![source, file.path, file.blob_id],
+    )?;
+    Ok(())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The blob ids kept for `path` of `source`: its document's, and the last one refused.
-fn blobs_of(
-    tx: &Connection,
-    source: &str,
-    path: &str,
-) -> Result<(Option<String>, Option<String>), LedgerError> {
-    let found = tx
+/// The blob id of the bytes the document of `path` of `source` holds, if it has one.
+fn kept_blob(tx: &Connection, source: &str, path: &str) -> Result<Option<String>, LedgerError> {
+    let found: Option<Option<String>> = tx
         .query_row(
-            "SELECT blob_id, refused_blob_id FROM synced_files
-             WHERE sync_source_id = ?1 AND path = ?2",
+            "SELECT blob_id FROM synced_files WHERE sync_source_id = ?1 AND path = ?2",
             params![source, path],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()?;
-    Ok(found.unwrap_or_default())
+    Ok(found.flatten())
+}
+
+/// Remembers the bytes of `path` refused last, and by what. Answers whether that is new.
+fn refuse_blob(
+    tx: &Connection,
+    source: &str,
+    (path, blob_id): (&str, &str),
+    by: Option<&RefusedBy>,
+) -> Result<bool, LedgerError> {
+    let refusal = by.map(|by| refusal_json(&by.refusal)).transpose()?;
+    let reader = by.map(|by| by.reader.as_str());
+    let same: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM synced_files
+         WHERE sync_source_id = ?1 AND path = ?2 AND refused_blob_id = ?3
+           AND refusal_json IS ?4 AND refused_reader IS ?5",
+        params![source, path, blob_id, refusal, reader],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO synced_files (sync_source_id, path, refused_blob_id, refusal_json,
+                                   refused_reader)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (sync_source_id, path)
+           DO UPDATE SET refused_blob_id = excluded.refused_blob_id,
+                         refusal_json = excluded.refusal_json,
+                         refused_reader = excluded.refused_reader",
+        params![source, path, blob_id, refusal, reader],
+    )?;
+    Ok(!same)
 }
 
 /// A removed file is there again with the bytes its document's latest version holds: the same
@@ -407,7 +549,7 @@ pub fn bring_back_synced_file(
         let Some(removal) = bring_back(tx, &under, &origin)? else {
             return Err(invalid("this file's document is not removed"));
         };
-        if blobs_of(tx, &source.id, &path)?.0 != Some(blob_id) {
+        if kept_blob(tx, &source.id, &path)? != Some(blob_id) {
             return Err(invalid(
                 "this file is not as it was when its document was removed: read it first",
             ));
@@ -435,17 +577,18 @@ fn remove_document(
     under: &UnderSync,
     (sync, source): (&SyncRecord, &SyncSourceRecord),
     path: &str,
-    reason: RemovalReason,
+    (reason, refusal): (RemovalReason, Option<Refusal>),
     removal: DocumentRemovalId,
 ) -> Result<String, LedgerError> {
     let origin = synced_origin(&source.id, path);
     let (source_id, version) = latest_version(tx, under.workspace, &origin)?
         .ok_or_else(|| invalid("this file has no document"))?;
     let at = (removal, under.now);
-    let removal = mark_removed(tx, under.workspace, &source.id, &origin, reason, at)?;
+    let why = (reason, refusal);
+    let removal = mark_removed(tx, under.workspace, &source.id, &origin, why, at)?;
     let change = FileChange::Removed;
     record_change(tx, sync, path, change, &source_id, Some(&removal))?;
-    let payload = json!({
+    let mut payload = json!({
         "sync_id": sync.id,
         "sync_source_id": source.id,
         "path": path,
@@ -454,6 +597,9 @@ fn remove_document(
         "removal_id": removal,
         "reason": reason.as_str(),
     });
+    if let Some(refusal) = refusal {
+        payload["refusal"] = json!(refusal);
+    }
     append_sync_event(tx, under, "sync.document_removed", &payload)?;
     Ok(removal)
 }
@@ -470,6 +616,9 @@ pub fn remove_synced_file(
     if reason == RemovalReason::SourceRemoved {
         return Err(invalid("only removing the source gives this reason"));
     }
+    if reason == RemovalReason::NotRead {
+        return Err(invalid("only a reader's refusal gives this reason"));
+    }
     let path = path.to_string();
     database.writer().transact(move |tx| {
         let (sync, source) = writing(tx, &under)?;
@@ -477,18 +626,20 @@ pub fn remove_synced_file(
         if removal_now(tx, under.workspace, &origin)?.is_some() {
             return Err(invalid("this file's document is already removed"));
         }
-        remove_document(tx, &under, (&sync, &source), &path, reason, removal)
+        let why = (reason, None);
+        remove_document(tx, &under, (&sync, &source), &path, why, removal)
     })
 }
 
-/// A file was read and is no text (ADR-036, 3 and 5). Its blob id is kept, so it is not read
-/// again while it stays the same. A document it had is removed, with the reason `NOT_UTF8`: an
-/// old version is never left looking current. Again with the same bytes, nothing is written.
-pub fn refuse_synced_text(
+/// A file was read and is no text (ADR-036, 3 and 5), or the reader refused it (ADR-037, 9). Its
+/// blob id is kept, so it is not read again while it stays the same. A document it had is removed,
+/// with the reason: an old version is never left looking current. Again with the same bytes and
+/// the same refusal, nothing is written.
+pub fn refuse_synced_file(
     database: &Database,
     under: UnderSync,
     path: &str,
-    blob_id: &str,
+    (blob_id, why): (&str, RefusedBytes),
     removal: DocumentRemovalId,
 ) -> Result<(), LedgerError> {
     check_git_id("the file", blob_id)?;
@@ -496,27 +647,63 @@ pub fn refuse_synced_text(
     let (path, blob_id) = (path.to_string(), blob_id.to_string());
     database.writer().transact(move |tx| {
         let (sync, source) = writing(tx, &under)?;
-        let (kept, refused) = blobs_of(tx, &source.id, &path)?;
-        let new = refused.as_deref() != Some(&blob_id);
-        tx.execute(
-            "INSERT INTO synced_files (sync_source_id, path, refused_blob_id) VALUES (?1, ?2, ?3)
-             ON CONFLICT (sync_source_id, path)
-               DO UPDATE SET refused_blob_id = excluded.refused_blob_id",
-            params![source.id, path, blob_id],
-        )?;
+        let kept = kept_blob(tx, &source.id, &path)?;
+        let new = refuse_blob(tx, &source.id, (&path, &blob_id), why.by())?;
         let origin = synced_origin(&source.id, &path);
         if kept.is_some() && removal_now(tx, under.workspace, &origin)?.is_none() {
-            let reason = RemovalReason::NotUtf8;
-            remove_document(tx, &under, (&sync, &source), &path, reason, removal)?;
+            let why = (why.reason(), why.by().map(|by| by.refusal));
+            remove_document(tx, &under, (&sync, &source), &path, why, removal)?;
         } else if new {
+            let mut payload = json!({
+                "sync_id": sync.id,
+                "sync_source_id": source.id,
+                "path": path,
+                "blob_id": blob_id,
+                "reason": why.reason().as_str(),
+            });
+            if let Some(by) = why.by() {
+                payload["refusal"] = json!(by.refusal);
+                payload["reader"] = by.reader.as_str().into();
+            }
+            append_sync_event(tx, &under, "sync.file_refused", &payload)?;
+        }
+        Ok(())
+    })
+}
+
+/// A whole listing names other bytes at `path` than `blob_id`, refused before, or no such file:
+/// they are forgotten, and no others. So what stays remembered as refused is what the folder
+/// holds, and only that makes another reader look at a folder that did not change. Nothing the
+/// person sees changes; the change is an event all the same, as every change is (ADR-036).
+pub fn forget_refused_bytes(
+    database: &Database,
+    under: UnderSync,
+    path: &str,
+    blob_id: &str,
+) -> Result<(), LedgerError> {
+    let (path, blob_id) = (path.to_string(), blob_id.to_string());
+    database.writer().transact(move |tx| {
+        let (sync, source) = writing(tx, &under)?;
+        // A file that never was kept has nothing else to remember.
+        let whole = tx.execute(
+            "DELETE FROM synced_files
+             WHERE sync_source_id = ?1 AND path = ?2 AND refused_blob_id = ?3 AND blob_id IS NULL",
+            params![source.id, path, blob_id],
+        )?;
+        let beside = tx.execute(
+            "UPDATE synced_files
+             SET refused_blob_id = NULL, refusal_json = NULL, refused_reader = NULL
+             WHERE sync_source_id = ?1 AND path = ?2 AND refused_blob_id = ?3",
+            params![source.id, path, blob_id],
+        )?;
+        if whole + beside > 0 {
             let payload = json!({
                 "sync_id": sync.id,
                 "sync_source_id": source.id,
                 "path": path,
                 "blob_id": blob_id,
-                "reason": RemovalReason::NotUtf8.as_str(),
             });
-            append_sync_event(tx, &under, "sync.file_refused", &payload)?;
+            append_sync_event(tx, &under, "sync.refused_bytes_forgotten", &payload)?;
         }
         Ok(())
     })
@@ -539,8 +726,8 @@ pub(crate) fn mark_source_removed<I: IdSource>(
         };
         let origin = synced_origin(source, &file.path);
         let at = (DocumentRemovalId::new(ids), now);
-        let reason = RemovalReason::SourceRemoved;
-        let removal = mark_removed(tx, workspace, source, &origin, reason, at)?;
+        let why = (RemovalReason::SourceRemoved, None);
+        let removal = mark_removed(tx, workspace, source, &origin, why, at)?;
         removed.push((source_id, removal));
     }
     Ok(removed)
@@ -569,7 +756,8 @@ pub fn synced_files(
                 (SELECT d.reason FROM document_removals d
                  WHERE d.workspace_id = ss.workspace_id
                    AND d.origin = 'sync:' || f.sync_source_id || '/' || f.path
-                   AND d.returned_at IS NULL)
+                   AND d.returned_at IS NULL),
+                f.refusal_json, f.refused_reader
          FROM synced_files f JOIN sync_sources ss ON ss.id = f.sync_source_id
          WHERE f.sync_source_id = ?1 AND ss.workspace_id = ?2 ORDER BY f.path",
     )?;
@@ -579,16 +767,24 @@ pub fn synced_files(
                 path: row.get(0)?,
                 blob_id: row.get(1)?,
                 refused_blob_id: row.get(2)?,
+                refused_by: None,
                 source_id: row.get(3)?,
                 removed: None,
             };
-            Ok((file, row.get::<_, Option<String>>(4)?))
+            let reason: Option<String> = row.get(4)?;
+            let refusal: Option<String> = row.get(5)?;
+            let reader: Option<String> = row.get(6)?;
+            Ok((file, reason, refusal, reader))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(file, reason)| {
+        .map(|(file, reason, refusal, reader)| {
+            let refused_by = refusal_of(refusal)?
+                .zip(reader)
+                .map(|(refusal, reader)| RefusedBy { refusal, reader });
             Ok(SyncedFileRecord {
                 removed: reason_of(reason)?,
+                refused_by,
                 ..file
             })
         })
@@ -602,7 +798,7 @@ pub fn sync_changes(
     sync: &str,
 ) -> Result<Vec<SyncChangeRecord>, LedgerError> {
     let mut statement = connection.prepare(
-        "SELECT c.path, c.change, c.source_id, s.version, c.removal_id, d.reason
+        "SELECT c.path, c.change, c.source_id, s.version, c.removal_id, d.reason, d.refusal_json
          FROM sync_changes c
          JOIN syncs y ON y.id = c.sync_id
          JOIN sources s ON s.id = c.source_id
@@ -617,12 +813,15 @@ pub fn sync_changes(
                 row.get::<_, String>(2)?,
                 row.get::<_, u32>(3)?,
                 row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
+                (
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ),
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(path, change, source_id, version, removal_id, reason)| {
+        .map(|(path, change, source_id, version, removal_id, why)| {
             Ok(SyncChangeRecord {
                 path,
                 change: FileChange::parse(&change)
@@ -630,7 +829,8 @@ pub fn sync_changes(
                 source_id,
                 version,
                 removal_id,
-                reason: reason_of(reason)?,
+                reason: reason_of(why.0)?,
+                refusal: refusal_of(why.1)?,
             })
         })
         .collect()

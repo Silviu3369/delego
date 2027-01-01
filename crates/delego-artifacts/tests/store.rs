@@ -3,11 +3,15 @@
 //! bytes, and start-up reconciliation removes exactly what the crash left behind.
 
 use delego_artifacts::store::{
-    ContentStore, DocumentFile, NewArtifact, NewSource, Reconciled, Step, StoreError, artifact,
-    create_artifact, create_artifact_unless_unchanged, ingest_file, ingest_source, reconcile,
+    ContentStore, Kind, NewArtifact, NewSource, Reconciled, Step, StoreError, artifact,
+    create_artifact, create_artifact_unless_unchanged, find_file, ingest_read_source,
+    ingest_source, reconcile,
 };
+use delego_domain::document::{LeftUnread, PassagePlace, Way};
+use delego_domain::reading::Format;
 use delego_domain::{ArtifactId, Clock, SystemIds, Timestamp, WorkspaceId};
 use delego_storage::Database;
+use delego_storage::documents::{NewPassage, NewReading};
 use delego_storage::rusqlite::params;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,9 +70,33 @@ fn source(workspace: WorkspaceId, media_type: &str) -> NewSource {
         workspace,
         origin: r"file:C:\docs\q3.md".to_string(),
         media_type: media_type.to_string(),
-        taint: false,
+        way: Way::Added,
         data_class: delego_domain::DataClass::Internal,
     }
+}
+
+/// A file that was read: its bytes, and its reading with one passage. The reading goes into the
+/// store first.
+fn read_source(
+    store: &ContentStore,
+    database: &Database,
+    workspace: WorkspaceId,
+) -> Result<delego_artifacts::store::SourceRecord, StoreError> {
+    let kept = store.store(Kind::Reading, b"what the reader said", "application/json")?;
+    let reading = NewReading {
+        sha256: kept.sha256,
+        size: kept.size,
+        format: Format::Pdf,
+        reader: "1.10.0".to_string(),
+        unread: LeftUnread::default(),
+    };
+    let passage = NewPassage {
+        text: "Revenue grew.".to_string(),
+        place: Some(PassagePlace::Page(1)),
+        ..NewPassage::default()
+    };
+    let new = source(workspace, "application/pdf");
+    ingest_read_source(store, database, new, BYTES, (reading, vec![passage]), NOW)
 }
 
 fn write(kind: &str, store: &ContentStore, database: &Database, workspace: WorkspaceId) {
@@ -83,6 +111,10 @@ fn write(kind: &str, store: &ContentStore, database: &Database, workspace: Works
             )
             .map(|_| ())
             .expect("artifact");
+        }
+        // A file that was read: its reading is written first, then the file, then their rows.
+        "reading" | "original" => {
+            read_source(store, database, workspace).expect("read");
         }
         _ => {
             ingest_source(
@@ -110,8 +142,10 @@ fn crash_child() {
     };
     let database = Database::open(&Path::new(root).join("delego.db"), &FixedClock).expect("open");
     let crash_at = step.to_string();
+    // The original is the second thing written; the rows are written once.
+    let passed = AtomicUsize::new(usize::from(*kind != "original" || *step == "Recorded"));
     let store = ContentStore::new(*root).with_hook(move |reached| {
-        if format!("{reached:?}") == crash_at {
+        if format!("{reached:?}") == crash_at && passed.fetch_add(1, Ordering::SeqCst) == 1 {
             std::process::abort();
         }
     });
@@ -158,6 +192,8 @@ fn a_crash_at_any_step_leaves_no_reference_to_incomplete_bytes() {
     for (kind, table, folder) in [
         ("artifact", "artifacts", "artifacts"),
         ("source", "sources", "sources"),
+        ("reading", "readings", "readings"),
+        ("original", "readings", "sources"),
     ] {
         for step in steps {
             let (root, database, workspace) = fresh("crash");
@@ -189,9 +225,11 @@ fn a_crash_at_any_step_leaves_no_reference_to_incomplete_bytes() {
                 usize::from(staged),
                 "{kind} {step:?}"
             );
+            // The reading of a file that was not kept yet.
+            let alone = usize::from(kind == "original" && !recorded);
             assert_eq!(
                 found.orphans_removed,
-                usize::from(step == Step::Renamed),
+                usize::from(step == Step::Renamed) + alone,
                 "{kind} {step:?}: bytes in place but no row"
             );
             assert_eq!(files_under(&root.join("staging")), 0);
@@ -296,54 +334,63 @@ fn a_source_gets_a_new_version_only_when_its_content_changes() {
 }
 
 #[test]
-fn documents_are_read_only_through_the_path_rules() {
-    let (root, database, workspace) = fresh("files");
-    let store = ContentStore::new(&root);
+fn a_file_is_found_only_through_the_path_rules_and_within_its_limit() {
+    let (root, _database, _workspace) = fresh("files");
     let folder = root.join("documents");
     std::fs::create_dir_all(folder.join("q3")).expect("folder");
     std::fs::write(folder.join("q3").join("notes.md"), b"notes").expect("file");
-    let file = |name| DocumentFile {
-        workspace,
-        folder: &folder,
-        name,
-        media_type: "text/markdown",
-        data_class: delego_domain::DataClass::Confidential,
-        taint: false,
-        max_bytes: 1024,
-    };
-    std::fs::write(folder.join("big.md"), vec![b'x'; 1025]).expect("big file");
+    let found = find_file(&folder, "q3/notes.md", 5).expect("found");
+    assert!(found.origin.starts_with("file:") && found.origin.ends_with("notes.md"));
+    assert_eq!(found.bytes, b"notes");
     assert!(matches!(
-        ingest_file(&store, &database, file("big.md"), NOW),
-        Err(StoreError::TooLarge)
+        find_file(&folder, "q3/notes.md", 4),
+        Err(StoreError::TooLarge(4))
     ));
-    // UTF-16, as another editor saves it: refused before anything of it is stored.
-    std::fs::write(folder.join("utf-16.md"), [0xff, 0xfe, 0x41, 0x00]).expect("not UTF-8");
-    let refused = ingest_file(&store, &database, file("utf-16.md"), NOW);
-    assert!(matches!(refused, Err(StoreError::NotText)), "{refused:?}");
-    assert_eq!(rows(&database, "sources"), 0);
+    assert!(matches!(
+        find_file(&folder, "q3", 1024),
+        Err(StoreError::Io(_))
+    ));
+    for bad in ["../delego.db", "q3/../../delego.db", "C:\\Windows\\win.ini"] {
+        assert!(
+            matches!(find_file(&folder, bad, 1024), Err(StoreError::Path(_))),
+            "{bad}"
+        );
+    }
+}
+
+/// M10 T10.7 (ADR-037, 9): the original, its reading, the row of it and its passages stand
+/// together, and start-up finds nothing of them to remove.
+#[test]
+fn q29_a_read_file_is_kept_beside_its_reading() {
+    let (root, database, workspace) = fresh("read");
+    let store = ContentStore::new(&root);
+    let first = read_source(&store, &database, workspace).expect("read");
+    assert!(first.taint, "a file that was read is untrusted");
+    let again = read_source(&store, &database, workspace).expect("read again");
+    assert_eq!(again, first, "the same file: the same version");
+    assert_eq!(rows(&database, "sources"), 1);
+    assert_eq!(rows(&database, "readings"), 1);
+    assert_eq!(rows(&database, "passages"), 1);
     assert_eq!(
         reconcile(&store, &database).expect("reconciled"),
         Reconciled::default()
     );
-    let mut outside = file("q3/notes.md");
-    outside.taint = true;
-    assert!(
-        ingest_file(&store, &database, outside, NOW)
-            .expect("ingested")
-            .taint
-    );
-    let source = ingest_file(&store, &database, file("q3/notes.md"), NOW).expect("ingested");
-    assert!(source.origin.starts_with("file:") && source.origin.ends_with("notes.md"));
-    assert_eq!(source.data_class, delego_domain::DataClass::Confidential);
-    for bad in ["../delego.db", "q3/../../delego.db", "C:\\Windows\\win.ini"] {
-        assert!(
-            matches!(
-                ingest_file(&store, &database, file(bad), NOW),
-                Err(StoreError::Path(_))
-            ),
-            "{bad}"
-        );
-    }
+    let kept = *b"what the reader said";
+    let sha256 = store
+        .store(Kind::Reading, &kept, "application/json")
+        .expect("there already")
+        .sha256;
+    assert_eq!(store.read(Kind::Reading, &sha256).expect("whole"), kept);
+
+    // A reading nothing refers to is removed, and one that is missing is said.
+    store
+        .store(Kind::Reading, b"of a file never kept", "application/json")
+        .expect("stored");
+    std::fs::remove_file(store.path_of(Kind::Reading, &sha256)).expect("lost");
+    let found = reconcile(&store, &database).expect("reconciled");
+    assert_eq!(found.orphans_removed, 1);
+    assert_eq!(found.damaged.len(), 1);
+    assert!(found.damaged[0].starts_with("readings/"), "{found:?}");
 }
 
 #[test]

@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "DocumentAdded": {
+      "additionalProperties": false,
+      "description": "Body of `document.added`.",
+      "properties": {
+        "data_class": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "passages": {
+          "description": "Passages indexed for search.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadFromView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "version": {
+          "description": "A new version only when the content changed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_id",
+        "origin",
+        "version",
+        "data_class",
+        "passages"
+      ],
+      "type": "object"
+    },
+    "ReadFromView": {
+      "additionalProperties": false,
+      "description": "What a document that was a PDF, Word or Excel file was read from (M10 T10.7; ADR-037). Its\ntext is content Delego cannot vouch for, whoever added the file.",
+      "properties": {
+        "format": {
+          "description": "`PDF`, `WORD` or `EXCEL`.",
+          "type": "string"
+        },
+        "unread": {
+          "description": "What the file holds that was not read, in Delego's words; absent when there is none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "format"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Body of `document.read`.",
+  "properties": {
+    "changed": {
+      "description": "Whether the file reads differently now, so that this version was made.",
+      "type": "boolean"
+    },
+    "document": {
+      "$ref": "#/$defs/DocumentAdded"
+    }
+  },
+  "required": [
+    "document",
+    "changed"
+  ],
+  "title": "DocumentRead",
+  "type": "object"
+}

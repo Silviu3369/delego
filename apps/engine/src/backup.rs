@@ -61,9 +61,6 @@ const MAX_PROBLEMS: usize = 20;
 /// How long after a failed automatic backup the next is tried.
 const RETRY_AFTER: Duration = Duration::from_secs(3600);
 
-/// The content a backup copies after the database.
-const CONTENT: [Kind; 2] = [Kind::Artifact, Kind::Source];
-
 /// Failpoints of a backup (recovery tests, development builds only).
 pub mod failpoints {
     /// After the database is copied, before the content is: a test holds a backup here.
@@ -297,7 +294,7 @@ fn write_into(
         let version = delego_storage::schema_version(&connection).map_err(text)?;
         let streams = stream_heads(&connection).map_err(text)?;
         let mut wanted = Vec::new();
-        for kind in CONTENT {
+        for kind in Kind::ALL {
             for sha256 in referenced(&connection, kind).map_err(text)? {
                 wanted.push((kind, sha256));
             }
@@ -455,7 +452,7 @@ fn is_backup_path(path: &str) -> bool {
     let [folder, prefix, name] = parts.as_slice() else {
         return false;
     };
-    CONTENT.iter().any(|kind| kind.folder() == *folder)
+    Kind::ALL.iter().any(|kind| kind.folder() == *folder)
         && is_hex(name, 64)
         && name.starts_with(prefix)
         && prefix.len() == 2

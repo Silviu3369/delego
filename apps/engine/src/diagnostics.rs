@@ -54,6 +54,8 @@ pub const KNOWN_MESSAGES: &[&str] = &[
     "a backup outside Delego's backups folder is not removed",
     "a backup's check was not recorded",
     "a cut-off backup was not removed",
+    "a file was not read",
+    "a file's turn to be read could not be taken",
     "a log file was not deleted",
     "a plan run's notes were not deleted now",
     "a proposed change to a plan was not settled",

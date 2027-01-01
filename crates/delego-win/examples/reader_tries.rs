@@ -618,6 +618,13 @@ fn main() {
         }
         "a letter at a time" => {
             write(&u32::try_from(MAX_ANSWER).expect("a length").to_le_bytes());
+            forever(|| {
+                write(b" ");
+                std::thread::sleep(Duration::from_millis(1));
+            });
+        }
+        "letters without a pause" => {
+            write(&u32::try_from(MAX_ANSWER).expect("a length").to_le_bytes());
             forever(|| write(b" "));
         }
         "too long" => {

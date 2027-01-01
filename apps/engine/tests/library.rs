@@ -639,9 +639,9 @@ fn a_file_is_added_to_the_inbox_through_ctl_and_read_by_a_run() {
     );
 
     // Refused, each before anything is written: what `inbox.read` would not read.
-    let pdf = chosen.join("scan.pdf");
-    std::fs::write(&pdf, "%PDF-1.7").expect("pdf");
-    assert!(refused(&dir, &["inbox", "add", pdf.to_str().expect("p")]).contains(".md"));
+    let picture = chosen.join("scan.png");
+    std::fs::write(&picture, "PNG").expect("picture");
+    assert!(refused(&dir, &["inbox", "add", picture.to_str().expect("p")]).contains(".md"));
     let large = chosen.join("large.txt");
     std::fs::write(&large, vec![b'a'; 1024 * 1024 + 1]).expect("large");
     assert!(

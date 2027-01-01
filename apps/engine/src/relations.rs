@@ -13,6 +13,7 @@
 //!   are not given, and the item says they are an agent's (`by_agent`), as notices do.
 
 use delego_artifacts::store::{ContentStore, Kind};
+use delego_domain::document::Way;
 use delego_domain::{DataClass, WorkspaceId};
 use delego_ledger as ledger;
 use delego_ledger::relations::{self as graph, Node, NodeKind, RelationRecord};
@@ -21,6 +22,7 @@ use delego_protocol::{
     ErrorCode, Message, RelatedItemView, RelatedView, RelationsListing, RelationsNeighbourhood,
 };
 use delego_storage::Database;
+use delego_storage::documents::kept_reading;
 use delego_storage::rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -297,6 +299,7 @@ impl<'a> Names<'a> {
             by_agent: false,
             from_inbox: false,
             synced_from: None,
+            read_from: None,
         };
         match node.kind {
             NodeKind::Run => self.run(&mut view)?,
@@ -360,21 +363,25 @@ impl<'a> Names<'a> {
     }
 
     fn document(&self, view: &mut RelatedItemView) -> Result<(), Refusal> {
-        let row: Option<(String, i64, i64)> = self
+        let row: Option<(String, i64, String)> = self
             .connection
             .query_row(
-                "SELECT origin, version, taint FROM sources WHERE id = ?1 AND workspace_id = ?2",
+                "SELECT origin, version, way FROM sources WHERE id = ?1 AND workspace_id = ?2",
                 params![view.id, self.workspace.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(internal)?;
-        if let Some((origin, version, taint)) = row {
+        if let Some((origin, version, way)) = row {
             view.name = Some(file_name(&origin));
             view.version = Some(version.to_string());
             view.synced_from =
                 crate::sources::synced_from(self.connection, self.workspace, &origin)?;
-            view.from_inbox = taint == 1 && view.synced_from.is_none();
+            view.from_inbox = way == Way::Inbox.as_str();
+            view.read_from = kept_reading(self.connection, &view.id)
+                .map_err(internal)?
+                .as_ref()
+                .map(crate::library::read_from);
         }
         Ok(())
     }

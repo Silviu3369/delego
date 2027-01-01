@@ -9,19 +9,20 @@ use crate::message::{
     AgentList, AgentListing, AgentRetire, AgentRetired, AgentUpdate, AgentUpdated, AgentView,
     ApprovalDecide, ApprovalDecided, ApprovalList, ApprovalPending, ArtifactContent, ArtifactGet,
     ArtifactList, ArtifactListing, DataPolicyGet, DataPolicySet, DataPolicyState, DocumentAdd,
-    DocumentAdded, DocumentList, DocumentListing, ErrorBody, EventsVerified, EventsVerify,
-    GrantList, GrantListing, GrantRevoke, GrantRevoked, HealthGet, HealthStatus, InboxAdd,
-    InboxAdded, MemoryCorrect, MemoryCorrected, MemoryKeep, MemoryKept, MemoryList, MemoryListing,
-    MemoryNoteProposed, MemoryProposeNote, MemoryReject, MemoryRejected, ModelEnable, ModelEnabled,
-    ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd, ProviderAdded, ProviderGet,
-    ProviderList, ProviderListing, ProviderModelList, ProviderModels, ProviderRemove,
-    ProviderRemoved, ProviderSetEnabled, ProviderTest, ProviderTested, ProviderUpdated,
-    ProviderView, RunAnswer, RunAnswered, RunCancel, RunCancelRequested, RunCheck, RunChecked,
-    RunEvents, RunGet, RunList, RunListing, RunState, RunWatch, SkillEnable, SkillEnabled,
-    SkillImport, SkillImported, SkillList, SkillListing, TaskBrief, TaskBriefed, TaskSubmit,
-    TaskSubmitted, ToolList, ToolListing, ToolReview, ToolReviewed, ToolServerAdd, ToolServerAdded,
-    ToolServerList, ToolServerListing, ToolServerRefresh, ToolServerRefreshed, ToolServerRemove,
-    ToolServerRemoved, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello, WorkerWake,
+    DocumentAdded, DocumentList, DocumentListing, DocumentRead, DocumentReadAgain, ErrorBody,
+    EventsVerified, EventsVerify, GrantList, GrantListing, GrantRevoke, GrantRevoked, HealthGet,
+    HealthStatus, InboxAdd, InboxAdded, MemoryCorrect, MemoryCorrected, MemoryKeep, MemoryKept,
+    MemoryList, MemoryListing, MemoryNoteProposed, MemoryProposeNote, MemoryReject, MemoryRejected,
+    ModelEnable, ModelEnabled, ModelQualified, ModelQualify, PassageGet, PassageText, ProviderAdd,
+    ProviderAdded, ProviderGet, ProviderList, ProviderListing, ProviderModelList, ProviderModels,
+    ProviderRemove, ProviderRemoved, ProviderSetEnabled, ProviderTest, ProviderTested,
+    ProviderUpdated, ProviderView, RunAnswer, RunAnswered, RunCancel, RunCancelRequested, RunCheck,
+    RunChecked, RunEvents, RunGet, RunList, RunListing, RunState, RunWatch, SkillEnable,
+    SkillEnabled, SkillImport, SkillImported, SkillList, SkillListing, TaskBrief, TaskBriefed,
+    TaskSubmit, TaskSubmitted, ToolList, ToolListing, ToolReview, ToolReviewed, ToolServerAdd,
+    ToolServerAdded, ToolServerList, ToolServerListing, ToolServerRefresh, ToolServerRefreshed,
+    ToolServerRemove, ToolServerRemoved, WatchlistGet, WatchlistSet, WatchlistState, WorkerHello,
+    WorkerWake,
 };
 use crate::message::{
     BackupList, BackupListing, BackupMade, BackupMake, BackupVerified, BackupVerify,
@@ -159,6 +160,10 @@ enum Kind {
     DocumentAdd,
     #[serde(rename = "document.added")]
     DocumentAdded,
+    #[serde(rename = "document.read_again")]
+    DocumentReadAgain,
+    #[serde(rename = "document.read")]
+    DocumentRead,
     #[serde(rename = "inbox.add")]
     InboxAdd,
     #[serde(rename = "inbox.added")]
@@ -579,6 +584,11 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         ("model.qualified.json", value(schema_for!(ModelQualified))),
         ("document.add.json", value(schema_for!(DocumentAdd))),
         ("document.added.json", value(schema_for!(DocumentAdded))),
+        (
+            "document.read_again.json",
+            value(schema_for!(DocumentReadAgain)),
+        ),
+        ("document.read.json", value(schema_for!(DocumentRead))),
         ("inbox.add.json", value(schema_for!(InboxAdd))),
         ("inbox.added.json", value(schema_for!(InboxAdded))),
         ("document.list.json", value(schema_for!(DocumentList))),

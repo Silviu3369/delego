@@ -541,6 +541,7 @@ impl FakeCore {
                                                 .clone()
                                                 .unwrap_or_else(|| "INTERNAL".to_string()),
                                             passages: 1,
+                                            read_from: None,
                                         })
                                     }
                                     // M7 T7.3: a backup in the folder the person chose.

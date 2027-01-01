@@ -161,6 +161,8 @@ fn fresh_database_gets_every_migration_and_the_expected_tables() {
             "plans",
             "providers",
             "qualification_progress",
+            // What a reader answered of a PDF, Word or Excel file (M10 T10.7).
+            "readings",
             // The relationship view's records and how far they are read (M7 T7.13).
             "relations",
             "relations_progress",

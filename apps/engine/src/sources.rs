@@ -17,6 +17,11 @@
 //!   kept by the ledger in one transaction with its passages and its event (9). Removals come
 //!   only from a whole listing, after every file of it was kept. A file read and found not to be
 //!   text is refused, and not read again while its id stays the same (5).
+//! - **A PDF, Word or Excel file** is opened by the reader (M10 T10.7; ADR-037), which takes up
+//!   to a few minutes, on another thread. What the reader refuses is read again only by another
+//!   version of it, or, when the reader itself failed, at a sync the person starts; then also a
+//!   folder that did not change is listed. A file that could not be read this time, for a reason
+//!   that may not be its own, ends the sync incomplete: nothing is refused or removed for it.
 //! - **Before each request** the sync asks whether it may go on: the source still active, its
 //!   account not removed and waiting for no token, and no rate limit to wait for (11). Another
 //!   source's sync may have been refused or limited meanwhile.
@@ -26,7 +31,9 @@
 //! - **Removing** a source narrows, so any client may: its documents are marked removed, a
 //!   running sync ends, nothing is deleted (13).
 
+use crate::reading::InHand;
 use delego_artifacts::store::{ContentStore, Kind};
+use delego_domain::document::refusal_words;
 use delego_domain::{
     Clock, DataClass, DocumentRemovalId, EventId, SourceId, SyncId, SyncSourceId, SystemIds,
     Timestamp, WorkspaceId,
@@ -35,7 +42,9 @@ use delego_ledger::sync_sources::{
     self as syncing, NewSyncSource, SkippedFile, SyncEnd, SyncRecord, SyncSourceRecord, SyncStart,
     SyncStartedBy, SyncStatus, SyncStop, SyncedState, UnderSync,
 };
-use delego_ledger::synced_files::{self as files, RemovalReason, SyncedFile, SyncedFileRecord};
+use delego_ledger::synced_files::{
+    self as files, ReadingNow, RefusedBy, RefusedBytes, RemovalReason, SyncedFile, SyncedFileRecord,
+};
 use delego_ledger::{self as ledger, LedgerError};
 use delego_observability::failpoint;
 use delego_protocol::{
@@ -45,9 +54,12 @@ use delego_protocol::{
 };
 use delego_secrets::{CredentialRef, CredentialStore};
 use delego_storage::Database;
+use delego_storage::documents::{NewPassage, NewReading};
+use delego_tools::connectors::listing::{ListedFile, Listing};
 use delego_tools::connectors::{
-    FolderTree, Head, HeadAt, ReadStop, Reading, RepositoryReader, connector,
+    FileRead, FolderTree, Head, HeadAt, ReadStop, Reading, RepositoryReader, connector,
 };
+use delego_tools::documents::{DocumentType, Documents, NotRead, NotTaken, ReadsDocuments};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -99,6 +111,10 @@ pub struct Syncing {
     pub data: PathBuf,
     /// Read once per sync for its account's token, which never leaves the sync.
     pub credentials: Arc<dyn CredentialStore>,
+    /// Core's reader of PDF, Word and Excel files.
+    pub reads: Arc<dyn ReadsDocuments>,
+    /// What Core reads for the person; a sync looks there whether Core stops for an update.
+    pub in_hand: Arc<InHand>,
 }
 
 /// Closes every sync a stopped Core left running (ADR-036, 2): called when Core starts, before
@@ -228,6 +244,7 @@ pub fn get(syncs: &Syncing, get: &SourceGet) -> Result<Message, Refusal> {
                     version: change.version,
                     removal_id: change.removal_id,
                     reason: change.reason.map(|reason| reason.as_str().to_string()),
+                    refusal: change.refusal.as_ref().map(refusal_words),
                 })
                 .collect(),
             files::same_content_in_sync(&reader, syncs.workspace, &latest.id)
@@ -459,6 +476,7 @@ fn sync_view(
             .map(|file| SkippedFileView {
                 path: file.path.clone(),
                 reason: file.reason.as_str().to_string(),
+                refusal: file.refusal.as_ref().map(refusal_words),
             })
             .collect();
     }
@@ -501,6 +519,8 @@ enum Stopped {
     Ledger(LedgerError),
     /// A file's bytes could not be stored.
     Store(String),
+    /// The file at this path was not read this time, in words for the person.
+    NotNow(String, String),
 }
 
 impl From<ReadStop> for Stopped {
@@ -632,6 +652,11 @@ async fn sync_to_end(syncs: &Syncing, start: &SyncStart) -> SyncEnd {
         },
         Err(Stopped::Ledger(error)) => failed("Delego could not record what it read", &error),
         Err(Stopped::Store(error)) => failed("Delego could not store a file", &error),
+        // The reader's log says why.
+        Err(Stopped::NotNow(path, why)) => SyncEnd::Incomplete {
+            because: SyncStop::Failed,
+            detail: format!("`{path}` was not read: {why}"),
+        },
     }
 }
 
@@ -693,7 +718,7 @@ fn may_go_on(syncs: &Syncing, source: &str, sync: &str) -> Result<(), ReadStop> 
 /// Whether a sync of the source ever saw its folder: one completed, or one kept a file of it,
 /// even if it was cut off afterwards. A folder gone fails only a source that never saw it
 /// (ADR-036, 11); once seen, its documents are removed (T9.7's independent review, finding 1).
-fn folder_seen(syncs: &Syncing, source: &str) -> Result<bool, Stopped> {
+fn folder_seen(syncs: &Syncing, source: &str, known: &[SyncedFileRecord]) -> Result<bool, Stopped> {
     let reader = syncs
         .database
         .reader()
@@ -702,7 +727,7 @@ fn folder_seen(syncs: &Syncing, source: &str) -> Result<bool, Stopped> {
     if all.iter().any(|sync| sync.status == SyncStatus::Complete) {
         return Ok(true);
     }
-    Ok(!kept_files(syncs, source)?.is_empty())
+    Ok(!known.is_empty())
 }
 
 fn kept_files(syncs: &Syncing, source: &str) -> Result<Vec<SyncedFileRecord>, Stopped> {
@@ -723,8 +748,17 @@ async fn steps(
 ) -> Result<SyncEnd, Stopped> {
     let source = &start.source;
     let sync = start.sync.id.as_str();
-    // The last state only from a complete sync (9): after an incomplete one, no shortcut.
-    let last: Option<&SyncedState> = start.last.as_ref();
+    let known = kept_files(syncs, &source.id)?;
+    let reads_now = ReadingNow {
+        reader: syncs.reads.version(),
+        person: start.sync.started_by != SyncStartedBy::Routine,
+    };
+    // The last state only from a complete sync (9): after an incomplete one, no shortcut. None
+    // either while the folder holds a file that was refused and is worth another reading.
+    let last: Option<&SyncedState> = start
+        .last
+        .as_ref()
+        .filter(|_| !known.iter().any(|file| file.to_read_again(reads_now)));
     let head: HeadAt = match reading
         .head(&source.branch, last.and_then(|state| state.etag.as_deref()))
         .await?
@@ -743,18 +777,14 @@ async fn steps(
         return Ok(SyncEnd::SameFolder { commit_id, etag });
     }
     let Some(tree) = tree else {
-        if !folder_seen(syncs, &source.id)? {
+        if !folder_seen(syncs, &source.id, &known)? {
             return Err(Stopped::Read(ReadStop::new(
                 SyncStop::FolderGone,
                 "the folder is not on the branch",
             )));
         }
         // The folder was there: each of its documents is removed.
-        for file in kept_files(syncs, &source.id)? {
-            if file.blob_id.is_some() && file.removed.is_none() {
-                remove_file(syncs, sync, &file.path, RemovalReason::Gone)?;
-            }
-        }
+        leave_unlisted(syncs, sync, &known, &Listing::default())?;
         return Ok(SyncEnd::Changed {
             state: SyncedState {
                 commit_id,
@@ -766,59 +796,40 @@ async fn steps(
         });
     };
     let listing = reading.listing(&tree).await?;
-    let records = kept_files(syncs, &source.id)?;
-    let by_path: BTreeMap<&str, &SyncedFileRecord> = records
+    let by_path: BTreeMap<&str, &SyncedFileRecord> = known
         .iter()
         .map(|record| (record.path.as_str(), record))
         .collect();
     let to_read: BTreeSet<&str> = listing
-        .to_read(&records)
+        .to_read(&known, reads_now)
         .into_iter()
         .map(|file| file.path.as_str())
         .collect();
-    // The paths that are text now, and those read in this sync and refused.
-    let mut text_now = BTreeSet::new();
-    let mut refused_now = BTreeSet::new();
-    // What the person is told was left out: also each file that is no text, read now or before
+    // What the person is told was left out: also each file that was refused, now or before
     // (ADR-036, 5).
     let mut skipped = listing.skipped.clone();
-    let not_text = |path: &str| SkippedFile {
-        path: path.to_string(),
-        reason: RemovalReason::NotUtf8,
-    };
     for file in &listing.files {
-        let record = by_path.get(file.path.as_str());
+        let record = by_path.get(file.path.as_str()).copied();
         if to_read.contains(file.path.as_str()) {
             let read = reading.file(file).await?;
-            match read.text {
-                Some(text) => {
-                    keep(syncs, sync, file, &read.bytes, &text)?;
-                    text_now.insert(file.path.as_str());
-                }
-                None => {
-                    files::refuse_synced_text(
-                        &syncs.database,
-                        under(syncs.workspace, sync),
-                        &file.path,
-                        &file.blob_id,
-                        DocumentRemovalId::new(&mut SystemIds),
-                    )?;
-                    refused_now.insert(file.path.as_str());
-                    skipped.push(not_text(&file.path));
+            match opened(syncs, file, read).await? {
+                Opened::Kept(whole) => keep(syncs, sync, file, *whole)?,
+                Opened::Refused(why) => {
+                    refuse(syncs, sync, file, &why)?;
+                    skipped.push(SkippedFile::refused(&file.path, &why));
                 }
             }
             continue;
         }
-        // Not read: its bytes are known, as a document's or as refused.
-        let refused = record.and_then(|record| record.refused_blob_id.as_deref())
-            == Some(file.blob_id.as_str());
-        if refused {
-            skipped.push(not_text(&file.path));
-            continue;
-        }
-        text_now.insert(file.path.as_str());
-        let removed = record.is_some_and(|record| record.removed.is_some());
-        if removed {
+        // Not read: its bytes are known, as refused or as a document's.
+        let refused = record.filter(|record| record.refused(&file.blob_id, reads_now));
+        if let Some(record) = refused {
+            let why = record.refused_bytes();
+            skipped.push(SkippedFile::refused(&file.path, &why));
+            if has_document(record) {
+                refuse(syncs, sync, file, &why)?;
+            }
+        } else if record.is_some_and(|record| record.removed.is_some()) {
             // A removed file there again with the bytes its document holds: the same document.
             files::bring_back_synced_file(
                 &syncs.database,
@@ -829,22 +840,7 @@ async fn steps(
         }
     }
     // Removals, only now that the whole listing was kept.
-    let listed: BTreeSet<&str> = listing.files.iter().map(|f| f.path.as_str()).collect();
-    for record in &records {
-        let has_document = record.blob_id.is_some() && record.removed.is_none();
-        let path = record.path.as_str();
-        if !has_document || text_now.contains(path) || refused_now.contains(path) {
-            continue;
-        }
-        let reason = listing
-            .skipped_because(path)
-            .unwrap_or(if listed.contains(path) {
-                RemovalReason::NotUtf8
-            } else {
-                RemovalReason::Gone
-            });
-        remove_file(syncs, sync, path, reason)?;
-    }
+    leave_unlisted(syncs, sync, &known, &listing)?;
     Ok(SyncEnd::Changed {
         state: SyncedState {
             commit_id,
@@ -856,17 +852,115 @@ async fn steps(
     })
 }
 
-/// Stores a file's bytes with the content store's discipline, then keeps it: its version, its
-/// passages and its event in one transaction (ADR-036, 9).
-fn keep(
+/// Whether the file has a document that is not removed.
+fn has_document(record: &SyncedFileRecord) -> bool {
+    record.blob_id.is_some() && record.removed.is_none()
+}
+
+/// What a whole listing does not name any more: the documents of its files are removed, and the
+/// bytes refused before are forgotten.
+fn leave_unlisted(
     syncs: &Syncing,
     sync: &str,
-    file: &delego_tools::connectors::listing::ListedFile,
-    bytes: &[u8],
-    text: &str,
+    known: &[SyncedFileRecord],
+    listing: &Listing,
 ) -> Result<(), Stopped> {
+    let listed: BTreeMap<&str, &str> = listing
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.blob_id.as_str()))
+        .collect();
+    for record in known {
+        let path = record.path.as_str();
+        let now = listed.get(path).copied();
+        if now.is_none() && has_document(record) {
+            let reason = listing.skipped_because(path);
+            remove_file(syncs, sync, path, reason.unwrap_or(RemovalReason::Gone))?;
+        }
+        // Those refused before this sync; what it refused itself stays remembered.
+        if let Some(refused) = record.refused_blob_id.as_deref()
+            && now != Some(refused)
+        {
+            let under = under(syncs.workspace, sync);
+            files::forget_refused_bytes(&syncs.database, under, path, refused)?;
+        }
+    }
+    Ok(())
+}
+
+/// A file's bytes, once opened.
+enum Opened {
+    Kept(Box<Whole>),
+    Refused(RefusedBytes),
+}
+
+/// A file's bytes and what stands in them.
+struct Whole {
+    bytes: Vec<u8>,
+    /// For a PDF, Word or Excel file.
+    reading: Option<NewReading>,
+    passages: Vec<NewPassage>,
+}
+
+/// Opens the bytes the service sent: text as it is, another file with the reader, on a thread of
+/// its own, so the connection to the service is kept meanwhile.
+async fn opened(syncs: &Syncing, file: &ListedFile, read: FileRead) -> Result<Opened, Stopped> {
+    let format = match file.kind {
+        DocumentType::File(format) => format,
+        DocumentType::Text(_) => {
+            return Ok(match read.text {
+                None => Opened::Refused(RefusedBytes::NotUtf8),
+                Some(text) => Opened::Kept(Box::new(Whole {
+                    bytes: read.bytes,
+                    reading: None,
+                    passages: delego_retrieval::passages_of(&text)
+                        .into_iter()
+                        .map(NewPassage::from)
+                        .collect(),
+                })),
+            });
+        }
+    };
+    if syncs.in_hand.is_closed() {
+        let why = "Delego is stopping to install an update".to_string();
+        return Err(Stopped::NotNow(file.path.clone(), why));
+    }
+    let (syncing, bytes) = (syncs.clone(), read.bytes);
+    let (bytes, answer) = tokio::task::spawn_blocking(move || {
+        let documents = Documents {
+            reads: syncing.reads.as_ref(),
+            store: &ContentStore::new(&syncing.data),
+            database: &syncing.database,
+            workspace: syncing.workspace,
+        };
+        let answer = documents.read(format, &bytes);
+        (bytes, answer)
+    })
+    .await
+    .map_err(|error| Stopped::Store(error.to_string()))?;
+    match answer {
+        Ok((reading, passages)) => Ok(Opened::Kept(Box::new(Whole {
+            bytes,
+            reading: Some(reading),
+            passages,
+        }))),
+        Err(NotTaken::NotRead(NotRead::File(refusal))) => {
+            Ok(Opened::Refused(RefusedBytes::NotRead(RefusedBy {
+                refusal,
+                reader: syncs.reads.version().to_string(),
+            })))
+        }
+        Err(NotTaken::NotRead(NotRead::Now(why))) => Err(Stopped::NotNow(file.path.clone(), why)),
+        Err(other) => Err(Stopped::Store(other.to_string())),
+    }
+}
+
+/// Stores a file's bytes with the content store's discipline, then keeps it: its version, its
+/// reading, its passages and its event in one transaction (ADR-036, 9).
+fn keep(syncs: &Syncing, sync: &str, file: &ListedFile, whole: Whole) -> Result<(), Stopped> {
+    let media_type = file.kind.media_type();
     let content = ContentStore::new(&syncs.data)
-        .store(Kind::Source, bytes, file.media_type)
+        .store(Kind::Source, &whole.bytes, media_type)
         .map_err(|error| Stopped::Store(error.to_string()))?;
     if failpoint::hit(failpoints::FILE_STORED) == failpoint::Action::Error {
         return Err(Stopped::Store("failpoint".to_string()));
@@ -880,13 +974,30 @@ fn keep(
             version_id: SourceId::new(&mut SystemIds),
             sha256: content.sha256,
             size: content.size,
-            media_type: file.media_type.to_string(),
-            passages: delego_retrieval::passages_of(text),
+            media_type: media_type.to_string(),
+            reading: whole.reading,
+            passages: whole.passages,
         },
     )?;
     if failpoint::hit(failpoints::FILE_KEPT) == failpoint::Action::Error {
         return Err(Stopped::Store("failpoint".to_string()));
     }
+    Ok(())
+}
+
+fn refuse(
+    syncs: &Syncing,
+    sync: &str,
+    file: &ListedFile,
+    why: &RefusedBytes,
+) -> Result<(), Stopped> {
+    files::refuse_synced_file(
+        &syncs.database,
+        under(syncs.workspace, sync),
+        &file.path,
+        (&file.blob_id, why.clone()),
+        DocumentRemovalId::new(&mut SystemIds),
+    )?;
     Ok(())
 }
 

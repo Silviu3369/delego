@@ -16,6 +16,8 @@ use crate::approvals::{Answer, Client, may_decide};
 use crate::clock::SystemClock;
 use crate::paths::{Paths, create_or_read_pipe_name};
 use crate::providers::{check_credential_ref, check_provider_id, echo_request, gateway_for};
+use crate::reading::NotBegun;
+use crate::routines::InboxFiles;
 use crate::verify::check_client;
 use delego_client::wire::{WireError, read_envelope, reply, write_envelope};
 use delego_domain::{
@@ -34,9 +36,9 @@ use delego_protocol::{
     ModelQualified, ModelQualify, ModelView, ProviderAdd, ProviderAdded, ProviderGet,
     ProviderListing, ProviderModelList, ProviderModels, ProviderRemove, ProviderRemoved,
     ProviderResume, ProviderResumed, ProviderSetEnabled, ProviderTest, ProviderTested,
-    ProviderUpdated, ProviderView, QualificationPause, RunAnswer, RunAnswered, RunCancelRequested,
-    RunChecked, RunEvents, RunListing, RunState, RunSummary, TaskSubmitted, WatchedItem,
-    WatchlistSet, WatchlistState, WorkerWake, decode_payload,
+    ProviderUpdated, ProviderView, QualificationPause, RoutineEnable, RunAnswer, RunAnswered,
+    RunCancelRequested, RunChecked, RunEvents, RunListing, RunState, RunSummary, TaskSubmitted,
+    WatchedItem, WatchlistSet, WatchlistState, WorkerWake, decode_payload,
 };
 use delego_runtime::{Acceptance, ModelPin, RunConfig};
 use delego_secrets::{CredentialStore, WindowsCredentials};
@@ -221,10 +223,12 @@ struct WorkerSeen {
     version: String,
 }
 
-/// Failpoints of Core's start (recovery tests, development builds only).
+/// Failpoints of Core's start and of its requests (tests, development builds only).
 pub mod failpoints {
     /// Core holds its pipe and has not opened its database yet.
     pub const PIPE_HELD: &str = "core.pipe_held";
+    /// A document the person gave is about to be read.
+    pub const TAKING_A_DOCUMENT: &str = "document.taking";
 }
 
 pub async fn run(paths: Paths) -> Result<(), CoreError> {
@@ -324,8 +328,9 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
     // The agents shipped with Delego, which follow those skills (M5 T5.3).
     crate::agents::install(&database, workspace, clock.now());
     let tool_clock: Arc<dyn delego_domain::Clock> = Arc::new(SystemClock);
-    let tools = crate::tools::descriptors(&paths, &database, &tool_clock);
-    let builtin_tools = crate::tools::builtin_ids(&paths, &database, &tool_clock);
+    let reads = crate::reading::Reader::contained(&paths.data, crate::reading::AT_ONCE_IN_CORE);
+    let tools = crate::tools::descriptors(&paths, &database, &tool_clock, &reads);
+    let builtin_tools = crate::tools::builtin_ids(&paths, &database, &tool_clock, &reads);
     tracing::info!(pipe = %name, "listening");
 
     let backups = Arc::new(crate::backup::Backups::new(
@@ -348,6 +353,8 @@ pub async fn run(paths: Paths) -> Result<(), CoreError> {
         workspace,
         data: paths.data.clone(),
         credentials: credentials.clone(),
+        reads,
+        in_hand: Arc::new(crate::reading::InHand::default()),
     };
     let state = Arc::new(CoreState {
         database,
@@ -662,10 +669,18 @@ async fn schedule(state: Arc<CoreState>) {
             Err(error) => tracing::warn!(%error, "scheduler"),
         }
         // M5 T5.9: the routines, by the routine clock.
-        match state.tick_routines() {
-            Ok(true) => state.wake.notify_one(),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "routines"),
+        let clock_now = state.routine_now();
+        if state.look_at_routines(None, clock_now) {
+            // A routine that is due reads the inbox: everyone is answered while Core does. What
+            // was due in time then is decided so, however long the reading took.
+            let inbox = state.read_inbox().await;
+            if state.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                continue;
+            }
+            // The computer may have slept meanwhile: then the next look decides what is late.
+            if state.routine_now() - clock_now <= crate::schedule::GRACE_MS {
+                state.look_at_routines(Some(&inbox), clock_now);
+            }
         }
         // M6 T6.1: the plans' steps.
         match state.tick_plans() {
@@ -877,6 +892,11 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 let answer = state.backup_request(&envelope).await;
                 write_envelope(&mut pipe, &answer).await
             }
+            // M10 T10.7: a PDF, Word or Excel file waits for its turn and is read.
+            Message::DocumentAdd(_) | Message::DocumentReadAgain(_) | Message::InboxAdd(_) => {
+                let answer = state.document_request(&envelope).await;
+                write_envelope(&mut pipe, &answer).await
+            }
             // M7 T7.10: a bundle copies the run's payloads and artifacts.
             Message::RunExport(_) => {
                 let answer = state.export_request(&envelope).await;
@@ -918,7 +938,13 @@ async fn serve(state: &CoreState, mut pipe: NamedPipeServer) {
                 served
             }
             _ => {
-                let answer = state.handle(&envelope, client);
+                let inbox = match &envelope.message {
+                    Message::RoutineEnable(enable) if state.reads_inbox(enable) => {
+                        Some(state.read_inbox().await)
+                    }
+                    _ => None,
+                };
+                let answer = state.handle(&envelope, client, inbox.as_ref());
                 write_envelope(&mut pipe, &answer).await
             }
         };
@@ -956,7 +982,45 @@ impl CoreState {
     }
 
     /// One look of the scheduler at the enabled routines (M5 T5.9).
-    fn tick_routines(&self) -> Result<bool, String> {
+    /// Looks at the routines by the routine clock `clock_now`, and wakes the worker for a run it
+    /// created. Whether a firing waits for the inbox to be read.
+    fn look_at_routines(&self, inbox: Option<&InboxFiles>, clock_now: i64) -> bool {
+        match self.tick_routines(inbox, clock_now) {
+            Ok(looked) => {
+                if looked.created {
+                    self.wake.notify_one();
+                }
+                looked.inbox_first
+            }
+            Err(error) => {
+                tracing::warn!(%error, "routines");
+                false
+            }
+        }
+    }
+
+    /// Reads the inbox's files on a thread of its own. An update waits for it no more than for a
+    /// document (`crate::reading::InHand`).
+    async fn read_inbox(&self) -> InboxFiles {
+        let taking = self
+            .syncing
+            .in_hand
+            .begin(Uuid::now_v7())
+            .map_err(|_| stopping_for_an_update().1)?;
+        let inbox = self.data.join("inbox");
+        tokio::task::spawn_blocking(move || {
+            let _taking = taking;
+            crate::routines::inbox_files(&inbox)
+        })
+        .await
+        .unwrap_or_else(|error| Err(format!("the inbox: {error}")))
+    }
+
+    fn tick_routines(
+        &self,
+        inbox: Option<&InboxFiles>,
+        clock_now: i64,
+    ) -> Result<crate::routines::Looked, String> {
         // The tool servers' tools are read once for the look; a routine that uses none of them
         // is looked at with this build's own when they cannot be read (fifteenth independent
         // review, 30 Nov 2026).
@@ -973,14 +1037,21 @@ impl CoreState {
             tools.as_ref().map_err(|(_, reason)| reason.as_str()),
             &builtins,
             self,
-            &self.data.join("inbox"),
+            inbox,
             &mut deferred,
-            self.routine_now(),
+            clock_now,
             self.now(),
         )
     }
 
-    fn handle(&self, request: &Envelope, client: Client) -> Envelope {
+    /// Whether the inbox is read before this routine is enabled; a routine it does not find is
+    /// refused where it is enabled.
+    fn reads_inbox(&self, enable: &RoutineEnable) -> bool {
+        crate::routines::reads_inbox(&self.database, self.workspace, enable).unwrap_or(false)
+    }
+
+    /// Answers one request; `inbox` is what [`CoreState::read_inbox`] found for it.
+    fn handle(&self, request: &Envelope, client: Client, inbox: Option<&InboxFiles>) -> Envelope {
         let idempotent = matches!(
             request.message,
             Message::TaskSubmit(_)
@@ -992,8 +1063,6 @@ impl CoreState {
                 | Message::ProviderRemove(_)
                 | Message::ProviderResume(_)
                 | Message::ModelEnable(_)
-                | Message::DocumentAdd(_)
-                | Message::InboxAdd(_)
                 | Message::SkillImport(_)
                 | Message::SkillEnable(_)
                 | Message::DataPolicySet(_)
@@ -1042,7 +1111,7 @@ impl CoreState {
         if idempotent && let Some(answer) = self.remembered(request.id) {
             return answer;
         }
-        let result = self.respond(request, client);
+        let result = self.respond(request, client, inbox);
         let message =
             result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
         let answer = reply(request, message);
@@ -1053,7 +1122,12 @@ impl CoreState {
     }
 
     /// The answer to one request of `handle`, or why it is refused.
-    fn respond(&self, request: &Envelope, client: Client) -> Result<Message, Refusal> {
+    fn respond(
+        &self,
+        request: &Envelope,
+        client: Client,
+        inbox: Option<&InboxFiles>,
+    ) -> Result<Message, Refusal> {
         match &request.message {
             Message::HealthGet(_) => Ok(Message::HealthStatus(HealthStatus {
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1104,21 +1178,6 @@ impl CoreState {
             Message::ProviderResume(resume) => self.resume_provider(resume),
             Message::CredentialList(_) => self.list_credentials(),
             Message::ModelEnable(enable) => self.enable_model(enable),
-            Message::DocumentAdd(add) => crate::library::add_document(
-                &self.database,
-                self.workspace,
-                &self.data,
-                add,
-                self.now(),
-            ),
-            // The inbox of `Paths::inbox`.
-            Message::InboxAdd(add) => crate::library::add_to_inbox(
-                &self.database,
-                self.workspace,
-                &self.data.join("inbox"),
-                add,
-                self.now(),
-            ),
             Message::SkillImport(import) => {
                 crate::library::import_skill(&self.database, self.workspace, import, self.now())
             }
@@ -1447,7 +1506,7 @@ impl CoreState {
                 crate::routines::enable(
                     &self.database,
                     self.workspace,
-                    &self.data.join("inbox"),
+                    inbox,
                     enable,
                     client,
                     self.routine_now(),
@@ -1619,6 +1678,44 @@ impl CoreState {
         if making {
             self.remember(request, &answer);
         }
+        answer
+    }
+
+    /// `document.add`, `document.read_again` and `inbox.add`, on a blocking thread: the reader
+    /// takes up to a few minutes, and first the file waits for its turn (M10 T10.7). Each is
+    /// remembered as any change is, and in hand until then (`crate::reading::InHand`).
+    async fn document_request(&self, request: &Envelope) -> Envelope {
+        if let Some(answer) = self.remembered(request.id) {
+            return answer;
+        }
+        let taking = match self.syncing.in_hand.begin(request.id) {
+            Ok(taking) => taking,
+            Err(why) => {
+                let (code, message) = match why {
+                    NotBegun::Stopping => stopping_for_an_update(),
+                    NotBegun::Again => (
+                        ErrorCode::Conflict,
+                        "this request is still being answered".to_string(),
+                    ),
+                };
+                return reply(request, Message::Error(ErrorBody { code, message }));
+            }
+        };
+        let (syncing, message) = (self.syncing.clone(), request.message.clone());
+        // The thread holds `taking` too: it goes on when nobody waits for it any more.
+        let done = tokio::task::spawn_blocking(move || {
+            delego_observability::failpoint::hit(failpoints::TAKING_A_DOCUMENT);
+            (crate::library::take_document(&syncing, &message), taking)
+        })
+        .await;
+        let (result, _taking) = match done {
+            Ok((result, taking)) => (result, Some(taking)),
+            Err(error) => (Err(internal(error)), None),
+        };
+        let message =
+            result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }));
+        let answer = reply(request, message);
+        self.remember(request, &answer);
         answer
     }
 
@@ -1800,6 +1897,13 @@ impl CoreState {
         result.unwrap_or_else(|(code, message)| Message::Error(ErrorBody { code, message }))
     }
 
+    /// The update ended before Core stopped for it.
+    fn go_on(&self) {
+        self.stopping
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.syncing.in_hand.reopen();
+    }
+
     async fn installed(
         &self,
         install: &delego_protocol::UpdateInstall,
@@ -1845,9 +1949,18 @@ impl CoreState {
             &checked.subject(),
             cfg!(feature = "dev-approvals"),
         )?;
-        if self.stopping.swap(true, Ordering::SeqCst) {
+        if self.stopping.load(Ordering::SeqCst) {
             return Err(stopping_for_an_update());
         }
+        if !self.syncing.in_hand.close() {
+            return Err((
+                ErrorCode::Conflict,
+                "Delego is reading a document; nothing was installed. Choose the file again once \
+                 it is done"
+                    .to_string(),
+            ));
+        }
+        self.stopping.store(true, Ordering::SeqCst);
         // Installed once: the checked package is taken.
         if let Ok(mut held) = self.checked_update.lock() {
             *held = None;
@@ -1863,7 +1976,7 @@ impl CoreState {
             .unwrap_or_else(|error| Err(internal(error)))
         };
         if let Err(refusal) = begun {
-            self.stopping.store(false, Ordering::SeqCst);
+            self.go_on();
             return Err(refusal);
         }
         // The worker stops before the backup (independent review of T7.8): the backup then
@@ -1897,7 +2010,7 @@ impl CoreState {
             Ok(backup_id) => backup_id,
             Err(refusal) => {
                 self.worker.resume();
-                self.stopping.store(false, Ordering::SeqCst);
+                self.go_on();
                 return Err(refusal);
             }
         };

@@ -85,6 +85,7 @@ describe("related items' words", () => {
     expect(itemText({ ...document, synced_from: { source: "Company", path: "archive/policy.md" } })).toBe("policy.md, version 2, of the source Company (archive/policy.md): content Delego cannot vouch for");
     expect(itemText({ ...document, from_inbox: true })).toBe("policy.md, version 2, added through the inbox: content Delego cannot vouch for");
     expect(itemText(document)).toBe("policy.md, version 2");
+    expect(itemText({ ...document, name: "policy.docx", read_from: { format: "WORD" } })).toBe("policy.docx, version 2, read from a Word file: content Delego cannot vouch for");
   });
 
   it("say each relation from the side of the item nearer the start, keeping retrieved, given and cited apart", () => {

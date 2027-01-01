@@ -5,6 +5,7 @@
 use crate::paths::Paths;
 use delego_domain::Clock;
 use delego_storage::Database;
+use delego_tools::documents::ReadsDocuments;
 use delego_tools::{Registry, ToolDescriptor};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,6 +20,7 @@ pub fn registry(
     paths: &Paths,
     database: &Arc<Database>,
     clock: &Arc<dyn Clock>,
+    reads: &Arc<dyn ReadsDocuments>,
     uses_mcp: bool,
 ) -> Result<Registry, String> {
     let mut registry = Registry::new();
@@ -26,6 +28,7 @@ pub fn registry(
         database: database.clone(),
         store: Arc::new(delego_artifacts::store::ContentStore::new(&paths.data)),
         inbox: paths.inbox(),
+        reads: reads.clone(),
         clock: clock.clone(),
     };
     for tool in builtins.tools() {
@@ -144,9 +147,10 @@ pub fn descriptors(
     paths: &Paths,
     database: &Arc<Database>,
     clock: &Arc<dyn Clock>,
+    reads: &Arc<dyn ReadsDocuments>,
 ) -> BTreeMap<String, ToolDescriptor> {
     // Core's view: without the tool servers' tools when the store cannot read them now.
-    let registry = match registry(paths, database, clock, false) {
+    let registry = match registry(paths, database, clock, reads, false) {
         Ok(registry) => registry,
         Err(error) => {
             tracing::error!(%error, "tools not read");
@@ -166,11 +170,13 @@ pub fn builtin_ids(
     paths: &Paths,
     database: &Arc<Database>,
     clock: &Arc<dyn Clock>,
+    reads: &Arc<dyn ReadsDocuments>,
 ) -> BTreeSet<String> {
     let builtins = delego_tools::builtin::Builtins {
         database: database.clone(),
         store: Arc::new(delego_artifacts::store::ContentStore::new(&paths.data)),
         inbox: paths.inbox(),
+        reads: reads.clone(),
         clock: clock.clone(),
     };
     let mut ids: BTreeSet<String> = builtins
@@ -232,7 +238,8 @@ mod tests {
             data: dir.clone(),
             logs: dir.join("logs"),
         };
-        let registry = registry(&paths, &database, &clock, true).expect("the tools");
+        let reads = crate::reading::Reader::contained(&dir, 1);
+        let registry = registry(&paths, &database, &clock, &reads, true).expect("the tools");
 
         // Every tool is there: one the registry refused would be missing, not silent.
         #[allow(unused_mut)]

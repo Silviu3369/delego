@@ -3,10 +3,11 @@
 # `bash ci/package.sh`; on Silviu's computer only with his yes at that moment (M7: nothing is
 # installed without it).
 #   1. Refused: an install into a folder that holds a Delego database.
-#   2. A silent install (/S, no shortcuts with /NS) puts exactly the desktop, the engine and the
-#      uninstaller in the folder, and registers it under Apps for the current user.
+#   2. A silent install (/S, no shortcuts with /NS) puts exactly the desktop, the engine, the
+#      reader, the verifier and the uninstaller in the folder, and registers it under Apps for the current user.
 #   3. The installed engine starts Core on the test data folder, and Core answers healthy with
-#      this version; then the installed desktop starts Core from beside itself.
+#      this version, and reads a PDF with the installed reader (M10 T10.7); then the installed
+#      desktop starts Core from beside itself.
 #   4. A silent uninstall removes the programs, the folder and the registration, and leaves the
 #      data folder exactly as it was.
 # It never runs where Delego is already installed for this user, and it puts back the one
@@ -117,7 +118,7 @@ try {
     $installed = Start-Process -FilePath $Installer -ArgumentList "/S", "/NS", "/D=$installDir" -Wait -PassThru
     if ($installed.ExitCode -ne 0) { Fail "the installer exited with $($installed.ExitCode)" }
     $files = (Get-ChildItem -LiteralPath $installDir -Recurse -File | ForEach-Object { $_.FullName.Substring($installDir.Length + 1) } | Sort-Object) -join ", "
-    if ($files -ne "delego-desktop.exe, delego-engine.exe, delego-verify.exe, uninstall.exe") { Fail "installed: $files" }
+    if ($files -ne "delego-desktop.exe, delego-engine.exe, delego-reader.exe, delego-verify.exe, uninstall.exe") { Fail "installed: $files" }
     $registered = Get-ItemProperty $uninstallKey
     if ($registered.DisplayVersion -ne $version) { Fail "registered version $($registered.DisplayVersion), not $version" }
     if ($registered.InstallLocation.Trim('"') -ne $installDir) { Fail "registered at $($registered.InstallLocation)" }
@@ -134,6 +135,10 @@ try {
     $health = Wait-Healthy $engine $data 60
     if ($health.body.version -ne $version) { Fail "Core answered version $($health.body.version), not $version" }
     Write-Output "Core healthy, version $($health.body.version)"
+    # One of W7's synthetic files: the reader starts only contained, from beside the engine.
+    $read = Invoke-Ctl $engine $data @("document", "add", (Join-Path $root "fixtures\w7\files\contract-nordvik-hosting.pdf"))
+    if ($read.body.read_from.format -ne "PDF") { Fail "the installed reader did not read a PDF" }
+    Write-Output "the installed reader read a PDF: $($read.body.passages) passages"
     Stop-From $installDir
     if (-not $core.HasExited) { Fail "Core did not stop" }
 

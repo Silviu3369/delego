@@ -28,6 +28,7 @@ use super::check_repository;
 use crate::connectors::listing::{
     EntryKind, ListedEntry, ListedFile, Listing, ListingRefused, git_blob_id, is_git_id, sort_out,
 };
+use crate::documents::DocumentType;
 use delego_domain::{Clock, Locality, Timestamp};
 use delego_ledger::{SyncEnd, SyncStop};
 #[cfg(feature = "dev-fakes")]
@@ -200,7 +201,7 @@ impl FolderTree {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRead {
     pub bytes: Vec<u8>,
-    /// Its text, or `None` when it is not UTF-8.
+    /// The text of a text file; `None` when it is not UTF-8, and for a file the reader opens.
     pub text: Option<String>,
 }
 
@@ -705,7 +706,11 @@ impl Reading<'_> {
         if bytes.len() as u64 != file.size || git_blob_id(&bytes) != file.blob_id {
             return Err(not_listed());
         }
-        let text = String::from_utf8(bytes.clone()).ok();
+        // Any other file is the reader's to open.
+        let text = match file.kind {
+            DocumentType::Text(_) => String::from_utf8(bytes.clone()).ok(),
+            DocumentType::File(_) => None,
+        };
         Ok(FileRead { bytes, text })
     }
 }

@@ -34,6 +34,7 @@ use delego_protocol::{Message, WorkerHello};
 use delego_runtime::{Drive, Engine, ModelPin, RunConfig};
 use delego_secrets::WindowsCredentials;
 use delego_storage::Database;
+use delego_tools::documents::ReadsDocuments;
 use delego_tools::{Dispatcher, Limits};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -338,11 +339,14 @@ pub async fn run(paths: Paths) -> Result<(), String> {
         }
     });
     let worker = format!("worker-{}", std::process::id());
+    let reads =
+        crate::reading::Reader::contained(&paths.data, crate::reading::AT_ONCE_IN_THE_WORKER);
     tracing::info!(%worker, "worker ready");
     let driver = Driver {
         database,
         clock,
         paths,
+        reads,
         worker,
         lanes: Rc::new(RefCell::new(Lanes::default())),
         backoff: Rc::new(RefCell::new(Backoff::default())),
@@ -359,6 +363,8 @@ struct Driver {
     database: Arc<Database>,
     clock: Arc<dyn Clock>,
     paths: Paths,
+    /// One for all the runs, so together they read so many files at once.
+    reads: Arc<dyn ReadsDocuments>,
     worker: String,
     lanes: Rc<RefCell<Lanes>>,
     /// The runs whose last drive failed, and when each may be driven again.
@@ -424,6 +430,7 @@ impl Driver {
                 &driver.database,
                 &driver.clock,
                 &driver.paths,
+                &driver.reads,
                 &driver.worker,
                 &run,
                 purpose == Purpose::Reconcile,
@@ -457,6 +464,7 @@ async fn drive(
     database: &Arc<Database>,
     clock: &Arc<dyn Clock>,
     paths: &Paths,
+    reads: &Arc<dyn ReadsDocuments>,
     worker: &str,
     run: &str,
     reconcile: bool,
@@ -502,7 +510,7 @@ async fn drive(
             .iter()
             .chain(config.tool_pins.iter().flatten().map(|pin| &pin.tool_id))
             .any(|tool| tool.starts_with(delego_tools::mcp::ID_PREFIX));
-    let registry = match crate::tools::registry(paths, database, clock, uses_mcp) {
+    let registry = match crate::tools::registry(paths, database, clock, reads, uses_mcp) {
         Ok(registry) => registry,
         Err(error) => {
             tracing::warn!(%run, %error, "run not driven");

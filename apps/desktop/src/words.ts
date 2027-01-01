@@ -1,6 +1,6 @@
 // Plain words for what Core records (M3 T3.6). Every screen says what happened and what to do,
 // never only a code; the code stays visible too, so the user and Core say the same thing.
-import { isRejection, type PassageText, type SyncedFromView } from "./core";
+import { isRejection, type PassageText, type ReadFromView, type SyncedFromView } from "./core";
 
 export function describe(error: unknown): string {
   if (isRejection(error)) {
@@ -389,7 +389,12 @@ export function passageFrom(passage: PassageText): string {
 
 /** Why a sync removed a document from its source (M9 T9.8; ADR-036), as the native confirmation
  * says it. */
-export function removalWords(reason: string): string {
+/** The kind of file a document was read from. */
+export function fileWords(from: ReadFromView): string {
+  return { PDF: "a PDF file", WORD: "a Word file", EXCEL: "an Excel file" }[from.format];
+}
+
+export function removalWords(reason: string, refusal?: string): string {
   switch (reason) {
     case "GONE":
       return "no longer in its source";
@@ -407,6 +412,8 @@ export function removalWords(reason: string): string {
       return "a name Delego refuses";
     case "SAME_BUT_CASE":
       return "one of two files whose names differ only in case";
+    case "NOT_READ":
+      return refusal ? `Delego cannot read it: ${refusal}` : "Delego cannot read the file it is now";
     default:
       return "removed from its source";
   }

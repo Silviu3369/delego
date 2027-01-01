@@ -147,6 +147,8 @@ pub struct ProposedCall<'a> {
 pub struct Limits {
     /// How long one call may take before its outcome counts as unknown.
     pub call_timeout: Duration,
+    /// The same for a call whose tool says it may take long ([`crate::Tool::may_take_long`]).
+    pub long_call_timeout: Duration,
     /// Attempts per operation for transient failures, the first one included.
     pub max_attempts: u32,
     pub retry_delay: Duration,
@@ -160,6 +162,8 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             call_timeout: Duration::from_secs(30),
+            // A file is read in at most a minute, perhaps twice, after others have been.
+            long_call_timeout: Duration::from_secs(5 * 60),
             max_attempts: 3,
             retry_delay: Duration::from_millis(200),
             max_receipt_bytes: 256 * 1024,
@@ -429,7 +433,7 @@ fn artifact_ids(descriptor: &ToolDescriptor, arguments: &Value) -> Vec<String> {
     ids
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -1051,15 +1055,17 @@ impl Dispatcher {
         let destination = destination(checked);
         let invocation = invocation(run, checked, &key, credential, destination.as_deref());
         failpoint::hit(failpoints::BEFORE_INVOKE);
-        let result = match tokio::time::timeout(
-            self.limits.call_timeout,
-            checked.entry.tool.invoke(invocation, &token),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(ToolFailure::Ambiguous("no answer in time".to_string())),
+        let time_limit = match checked.entry.tool.may_take_long(checked.arguments.value()) {
+            true => self.limits.long_call_timeout,
+            false => self.limits.call_timeout,
         };
+        let result =
+            match tokio::time::timeout(time_limit, checked.entry.tool.invoke(invocation, &token))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(ToolFailure::Ambiguous("no answer in time".to_string())),
+            };
         if failpoint::hit(failpoints::AFTER_INVOKE) != Failpoint::Continue {
             return Err(ToolFailure::Ambiguous("response dropped".to_string()));
         }

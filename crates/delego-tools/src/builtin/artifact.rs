@@ -31,7 +31,7 @@ fn failed(error: StoreError) -> ToolFailure {
     match error {
         // Refused before anything was recorded.
         StoreError::Path(reason) => ToolFailure::Definite(format!("refused path: {reason}")),
-        StoreError::TooLarge => ToolFailure::Definite("too large".to_string()),
+        StoreError::TooLarge(_) => ToolFailure::Definite("too large".to_string()),
         StoreError::InvalidMediaType(media) => {
             ToolFailure::Definite(format!("media type `{media}`"))
         }

@@ -6,7 +6,7 @@
 
 use super::{REPOSITORY, START, TOKEN};
 use delego_domain::{Clock, Timestamp};
-use delego_ledger::{RemovalReason, SyncStop, SyncedFileRecord};
+use delego_ledger::{ReadingNow, RemovalReason, SyncStop, SyncedFileRecord};
 use delego_models::egress::{EgressLimits, EgressRules, SystemLookup};
 use delego_secrets::Secret;
 use delego_tools::connectors::listing::{ListedFile, git_blob_id};
@@ -14,6 +14,7 @@ use delego_tools::connectors::{
     FakeChange, FakeRepository, Head, Lies, ReadStop, Reading, RepositoryFault, RepositoryReader,
     reader_limits,
 };
+use delego_tools::documents::DocumentType;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -213,6 +214,7 @@ impl Kept {
                 path: path.clone(),
                 blob_id: self.documents.get(path).map(|d| d.blob_id.clone()),
                 refused_blob_id: self.refused.get(path).cloned(),
+                refused_by: None,
                 source_id: None,
                 removed: self.documents.get(path).and_then(|d| d.removed),
             })
@@ -322,7 +324,13 @@ async fn steps(
     did.other_types = listing.other_types;
     let records = kept.records();
     let to_read: BTreeSet<String> = listing
-        .to_read(&records)
+        .to_read(
+            &records,
+            ReadingNow {
+                reader: "1",
+                person: false,
+            },
+        )
         .into_iter()
         .map(|file| file.path.clone())
         .collect();
@@ -1257,7 +1265,7 @@ async fn q28_nothing_unchecked_goes_into_an_address() {
         path: "policy.md".to_string(),
         blob_id: "../../../../user/repos".to_string(),
         size: 4,
-        media_type: "text/markdown",
+        kind: DocumentType::Text("text/markdown"),
     };
     let stop = reading.file(&file).await.expect_err("not an id");
     assert_eq!(stop.because, SyncStop::AnswerNotRead);

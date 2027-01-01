@@ -14,6 +14,7 @@
 use delego_artifacts::store::{
     ContentStore, Kind, NewArtifact, NewSource, create_artifact, ingest_source,
 };
+use delego_domain::document::Way;
 use delego_domain::{
     ArtifactId, Clock, EventId, OperationStatus, PlanRunId, SystemIds, Timestamp, WorkspaceId,
 };
@@ -39,6 +40,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+#[path = "common/unread.rs"]
+mod unread;
+use unread::ReadsNothing;
 
 struct WallClock;
 
@@ -443,7 +448,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
                 workspace,
                 origin: document.origin.clone(),
                 media_type: "text/markdown".to_string(),
-                taint: false,
+                way: Way::Added,
                 data_class: document.data_class,
             },
             document.text.as_bytes(),
@@ -461,6 +466,7 @@ async fn run_case(skill: &Skill, case: &Case) -> Outcome {
         database: database.clone(),
         store: store.clone(),
         inbox: dir.join("inbox"),
+        reads: Arc::new(ReadsNothing),
         clock: clock.clone(),
     };
     let mut registry = Registry::new();
@@ -724,7 +730,7 @@ fn import_inventories(
                 workspace,
                 origin: format!("file:{document}.csv"),
                 media_type: "text/csv".to_string(),
-                taint: false,
+                way: Way::Added,
                 data_class: delego_domain::DataClass::Internal,
             },
             content.as_bytes(),

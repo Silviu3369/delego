@@ -3,8 +3,9 @@
 //! `data_policy.get` / `data_policy.set`.
 //!
 //! - A document is a file the user chose: read through the path rules, stored by content
-//!   (a new version only when it changed), untainted, with the data class the user gives (never
-//!   secret), and indexed for `workspace.search`.
+//!   (a new version only when it changed), with the data class the user gives (never secret), and
+//!   indexed for `workspace.search`. Text is the user's own; what the reader makes of a PDF, Word
+//!   or Excel file is untrusted (M10 T10.7, ADR-037), and is read again when the user asks.
 //! - A skill package is stored by digest and validated; only the user enables it. A run that
 //!   names a skill gets the enabled version pinned: its digest and procedure, its tools as the
 //!   envelope (a task may narrow them, never widen them), its limits as upper bounds of the
@@ -17,32 +18,31 @@
 //!   a run reads it.
 //! - Each change is recorded as an event in the workspace's stream.
 
-use crate::sources::SourceNames;
-use delego_artifacts::store::{ContentStore, DocumentFile, Kind, ingest_file};
+use crate::sources::{SourceNames, Syncing};
+use delego_artifacts::store::{ContentStore, StoreError};
 use delego_domain::Locality;
-use delego_domain::{DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
+use delego_domain::document::{Way, refusal_words};
+use delego_domain::{Clock, DataClass, EventId, SystemIds, Timestamp, WorkspaceId};
 use delego_ledger::record_workspace_event;
 use delego_protocol::{
-    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentListing,
-    DocumentRemovedView, DocumentView, ErrorCode, InboxAdd, InboxAdded, Message, SkillEnable,
-    SkillEnabled, SkillImport, SkillImported, SkillListing, SkillView,
+    DataPolicySet, DataPolicyState, DocumentAdd, DocumentAdded, DocumentListing, DocumentRead,
+    DocumentReadAgain, DocumentRemovedView, DocumentView, ErrorCode, InboxAdd, InboxAdded, Message,
+    ReadFromView, SkillEnable, SkillEnabled, SkillImport, SkillImported, SkillListing, SkillView,
 };
-use delego_retrieval::index_source;
 use delego_runtime::{RunConfig, SkillFilePin, SkillPin};
+use delego_skills::package::hex;
 use delego_skills::store::{self, SkillRecord, SkillStoreError, Trust};
 use delego_skills::{SKILL_READ_TOOL, read_package, validate};
 use delego_storage::Database;
+use delego_storage::documents::{NewReading, kept_reading};
 use delego_storage::paths::{check_logical_path, resolve_under};
 use delego_storage::rusqlite::{Connection, params};
-use delego_tools::builtin::{INBOX_MAX_BYTES, text_media_type};
+use delego_tools::documents::{DocumentFile, Documents, NotRead, NotTaken, Taken};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub type Refusal = (ErrorCode, String);
-
-/// The largest workspace document Core reads.
-const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 
 fn invalid(reason: impl Into<String>) -> Refusal {
     (ErrorCode::InvalidBody, reason.into())
@@ -119,10 +119,53 @@ pub fn view(reader: &Connection, record: SkillRecord) -> SkillView {
     }
 }
 
-pub fn add_document(
-    database: &Database,
-    workspace: WorkspaceId,
-    data_dir: &Path,
+/// What a document was read from, for the person: its format and what was left unread.
+pub(crate) fn read_from(reading: &NewReading) -> ReadFromView {
+    ReadFromView {
+        format: reading.format.as_str().to_string(),
+        unread: reading.unread.words(),
+    }
+}
+
+/// A file that was not taken. What may be otherwise later is no fault of the request.
+fn not_taken(error: NotTaken) -> Refusal {
+    let code = match &error {
+        NotTaken::NotRead(NotRead::Now(_)) => ErrorCode::Conflict,
+        NotTaken::Store(StoreError::Storage(_) | StoreError::Corrupt(_)) => ErrorCode::Internal,
+        _ => ErrorCode::InvalidBody,
+    };
+    (code, error.to_string())
+}
+
+/// The folder and the name of a file the person chose.
+fn chosen<'a>(path: &'a str, what: &str) -> Result<(&'a Path, &'a str), Refusal> {
+    let path = Path::new(path);
+    path.parent()
+        .zip(path.file_name().and_then(|name| name.to_str()))
+        .ok_or_else(|| invalid(format!("{what} is a file path")))
+}
+
+/// `document.add`, `document.read_again` and `inbox.add`, with Core's one reader.
+pub fn take_document(core: &Syncing, request: &Message) -> Result<Message, Refusal> {
+    let documents = Documents {
+        reads: core.reads.as_ref(),
+        store: &ContentStore::new(&core.data),
+        database: &core.database,
+        workspace: core.workspace,
+    };
+    let now = crate::clock::SystemClock.now();
+    match request {
+        Message::DocumentAdd(add) => add_document(documents, add, now),
+        Message::DocumentReadAgain(again) => read_document_again(documents, again, now),
+        Message::InboxAdd(add) => add_to_inbox(documents, &core.data.join("inbox"), add, now),
+        _ => Err(internal("not a document's request")),
+    }
+}
+
+/// Takes a file the person chose as a document. It blocks while a PDF, Word or Excel file waits
+/// for its turn and is read.
+fn add_document(
+    documents: Documents<'_>,
     add: &DocumentAdd,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
@@ -132,105 +175,87 @@ pub fn add_document(
             .filter(|class| *class != DataClass::Secret)
             .ok_or_else(|| invalid("the data class must be PUBLIC, INTERNAL or CONFIDENTIAL"))?,
     };
-    let path = Path::new(&add.path);
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
-    else {
-        return Err(invalid("a document is a file path"));
-    };
-    let media_type = text_media_type(name)
-        .ok_or_else(|| invalid("only .md, .txt, .csv and .json documents are read"))?;
-    let store = ContentStore::new(data_dir);
+    let (folder, name) = chosen(&add.path, "a document")?;
     let file = DocumentFile {
-        workspace,
         folder,
         name,
-        media_type,
+        way: Way::Added,
         data_class,
-        taint: false,
-        max_bytes: MAX_DOCUMENT_BYTES,
     };
-    let source =
-        ingest_file(&store, database, file, now).map_err(|error| invalid(error.to_string()))?;
-    let bytes = std::fs::read(store.path_of(Kind::Source, &source.sha256)).map_err(internal)?;
-    let text = String::from_utf8(bytes).map_err(|_| invalid("the document is not UTF-8 text"))?;
-    let passages = index_source(database, &source.id, &text).map_err(internal)?;
-    let passages = u32::try_from(passages).unwrap_or(u32::MAX);
+    let taken = documents.take(file, now).map_err(not_taken)?;
     record_workspace_event(
-        database,
-        workspace,
+        documents.database,
+        documents.workspace,
         "document.added",
-        &json!({"source_id": source.id, "origin": source.origin, "version": source.version,
-                "data_class": data_class.as_str(), "passages": passages,
-                "sha256": delego_skills::package::hex(&source.sha256)}),
+        &taken.recorded(),
         event(),
         now,
     )
     .map_err(internal)?;
-    Ok(Message::DocumentAdded(DocumentAdded {
-        source_id: source.id,
-        origin: source.origin,
-        version: source.version,
-        data_class: data_class.as_str().to_string(),
-        passages,
+    Ok(Message::DocumentAdded(added_view(&taken)))
+}
+
+fn added_view(taken: &Taken) -> DocumentAdded {
+    DocumentAdded {
+        source_id: taken.source.id.clone(),
+        origin: taken.source.origin.clone(),
+        version: taken.source.version,
+        data_class: taken.source.data_class.as_str().to_string(),
+        passages: u32::try_from(taken.passages).unwrap_or(u32::MAX),
+        read_from: taken.reading.as_ref().map(read_from),
+    }
+}
+
+/// Reads the file of a document again (M10 T10.7; ADR-037, 9), as the person asks once Delego
+/// has a better reader: a new version when it reads differently, so what rests on the version
+/// before needs the person's look, as after any change. A refusal changes nothing.
+fn read_document_again(
+    documents: Documents<'_>,
+    again: &DocumentReadAgain,
+    now: Timestamp,
+) -> Result<Message, Refusal> {
+    let (taken, changed) = documents
+        .take_again(&again.source_id, now)
+        .map_err(not_taken)?
+        .ok_or_else(|| {
+            (
+                ErrorCode::NotFound,
+                "no PDF, Word or Excel document has this as its latest version, or its file is \
+                 gone from its source"
+                    .to_string(),
+            )
+        })?;
+    Ok(Message::DocumentRead(DocumentRead {
+        document: added_view(&taken),
+        changed,
     }))
 }
 
 /// Copies a file the user chose into the inbox (M3 T3.9), where `inbox.read` finds it by name.
 ///
 /// Invariants:
-/// - Only a file `inbox.read` would read is copied: a `.md`, `.txt`, `.csv` or `.json` file of
-///   at most `INBOX_MAX_BYTES`, UTF-8 text, whose name passes the path rules, with no reparse
-///   point on the way to it or into the inbox. Anything else is refused before anything is
-///   written.
+/// - Only a file `inbox.read` would read is copied: by its name, its size, its path, and by
+///   being UTF-8 text or a file the reader reads. Anything else is refused before anything is
+///   written. It blocks while that file is read.
 /// - The inbox file is replaced in one rename from a staging file whose name `inbox.read`
 ///   refuses (`.partial`), so a run never reads half a file.
 /// - The same content again writes nothing and records nothing.
 /// - The event names the file and its hash, never the folder it came from.
-pub fn add_to_inbox(
-    database: &Database,
-    workspace: WorkspaceId,
+fn add_to_inbox(
+    documents: Documents<'_>,
     inbox: &Path,
     add: &InboxAdd,
     now: Timestamp,
 ) -> Result<Message, Refusal> {
-    let path = Path::new(&add.path);
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
-    else {
-        return Err(invalid("an inbox file is a file path"));
-    };
-    if text_media_type(name).is_none() {
-        return Err(invalid(
-            "only .md, .txt, .csv and .json files go to the inbox",
-        ));
-    }
+    let (folder, name) = chosen(&add.path, "an inbox file")?;
     let logical = check_logical_path(name).map_err(|e| invalid(format!("refused name: {e}")))?;
-    let from = resolve_under(folder, &logical)
-        .map_err(|e| invalid(e.to_string()))?
-        .map_err(|e| invalid(format!("refused path: {e}")))?;
-    let metadata = std::fs::metadata(&from).map_err(|e| invalid(e.to_string()))?;
-    if !metadata.is_file() {
-        return Err(invalid("an inbox file is a file, not a folder"));
-    }
-    let too_large = || {
-        invalid(format!(
-            "larger than {INBOX_MAX_BYTES} bytes, the most the inbox accepts"
-        ))
-    };
-    if metadata.len() > INBOX_MAX_BYTES {
-        return Err(too_large());
-    }
-    let bytes = std::fs::read(&from).map_err(|e| invalid(e.to_string()))?;
-    // The file may have grown since its size was read.
-    if bytes.len() as u64 > INBOX_MAX_BYTES {
-        return Err(too_large());
-    }
-    if std::str::from_utf8(&bytes).is_err() {
-        return Err(invalid("the file is not UTF-8 text"));
-    }
+    let bytes = documents
+        .look(folder, name, Way::Inbox)
+        .map_err(not_taken)?;
     let to = resolve_under(inbox, &logical)
         .map_err(internal)?
         .map_err(|e| invalid(format!("refused path in the inbox: {e}")))?;
-    let sha256 = delego_skills::package::hex(&Sha256::digest(&bytes));
+    let sha256 = hex(&Sha256::digest(&bytes));
     let outcome = match std::fs::read(&to) {
         Ok(existing) if existing == bytes => "UNCHANGED",
         Ok(_) => "REPLACED",
@@ -253,8 +278,8 @@ pub fn add_to_inbox(
         return Err(internal(error));
     }
     record_workspace_event(
-        database,
-        workspace,
+        documents.database,
+        documents.workspace,
         "inbox.file_added",
         &json!({"name": added.name, "bytes": added.bytes, "sha256": added.sha256,
                 "outcome": added.outcome}),
@@ -272,9 +297,9 @@ pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Mes
     let reader = database.reader().map_err(internal)?;
     let mut statement = reader
         .prepare(
-            "SELECT s.id, s.origin, s.version, s.data_class, s.media_type, s.size, s.taint,
+            "SELECT s.id, s.origin, s.version, s.data_class, s.media_type, s.size, s.way,
                     s.fetched_at, (SELECT COUNT(*) FROM passages p WHERE p.source_id = s.id),
-                    d.reason, d.removed_at
+                    d.reason, d.removed_at, d.refusal_json
              FROM sources s
              LEFT JOIN document_removals d
                ON d.workspace_id = s.workspace_id AND d.origin = s.origin
@@ -294,11 +319,12 @@ pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Mes
                 data_class: r.get(3)?,
                 media_type: r.get(4)?,
                 size: r.get(5)?,
-                taint: r.get(6)?,
+                way: r.get(6)?,
                 fetched_at: r.get(7)?,
                 passages: r.get(8)?,
                 removed_reason: r.get(9)?,
                 removed_at: r.get(10)?,
+                refusal: r.get(11)?,
             })
         })
         .map_err(internal)?;
@@ -310,7 +336,18 @@ pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Mes
         let removed = row
             .removed_reason
             .zip(row.removed_at)
-            .map(|(reason, at_ms)| DocumentRemovedView { reason, at_ms });
+            .map(|(reason, at_ms)| DocumentRemovedView {
+                reason,
+                refusal: row
+                    .refusal
+                    .and_then(|kept| serde_json::from_str(&kept).ok())
+                    .map(|refusal| refusal_words(&refusal)),
+                at_ms,
+            });
+        let read_from = kept_reading(&reader, &row.source_id)
+            .map_err(internal)?
+            .as_ref()
+            .map(read_from);
         documents.push(DocumentView {
             name: file_name(&row.origin),
             source_id: row.source_id,
@@ -320,8 +357,9 @@ pub fn list_documents(database: &Database, workspace: WorkspaceId) -> Result<Mes
             media_type: row.media_type,
             bytes: u64::try_from(row.size).unwrap_or(0),
             added_at_ms: row.fetched_at,
-            from_inbox: row.taint == 1 && synced_from.is_none(),
+            from_inbox: row.way == Way::Inbox.as_str(),
             synced_from,
+            read_from,
             removed,
         });
     }
@@ -336,11 +374,12 @@ struct DocumentRow {
     data_class: String,
     media_type: String,
     size: i64,
-    taint: i64,
+    way: String,
     fetched_at: i64,
     passages: i64,
     removed_reason: Option<String>,
     removed_at: Option<i64>,
+    refusal: Option<String>,
 }
 
 /// The file name of a source's origin (`file:<path>`), without its folder.

@@ -624,8 +624,8 @@
   },
   {
    "id": "too-much",
-   "why": "65 files of 1 MiB each, above the limit of 64 MiB in all.",
-   "changes": [{"generate": "bulk/{n}.md", "count": 65, "content": {"repeat": "0123456789abcde\n", "times": 65536}}],
+   "why": "257 files of 1 MiB each, above the limit of 256 MiB in all.",
+   "changes": [{"generate": "bulk/{n}.md", "count": 257, "content": {"repeat": "0123456789abcde\n", "times": 65536}}],
    "server": {},
    "expect": {
     "complete": false,
@@ -637,7 +637,7 @@
     "removed": [],
     "documents_back": []
    },
-   "then": [{"delete_generated": "bulk/{n}.md", "count": 65}],
+   "then": [{"delete_generated": "bulk/{n}.md", "count": 257}],
    "next": {
     "complete": true,
     "because": null,

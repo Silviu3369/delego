@@ -26,6 +26,13 @@
         },
         "reason": {
           "type": "string"
+        },
+        "refusal": {
+          "description": "With `NOT_READ`: why the reader refused it, in Delego's words.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -140,6 +147,13 @@
         },
         "reason": {
           "description": "Why a document was removed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refusal": {
+          "description": "With `NOT_READ`: why the reader refused the file it has now, in Delego's words.",
           "type": [
             "string",
             "null"
